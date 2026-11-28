@@ -66,3 +66,13 @@ test('observer serves only bounded read facts with a page capability and removes
   for(const cleanup of cleanups.reverse())cleanup()
   assert.equal((await fetch(url,{headers})).status,404)
 })
+
+test('awaiting user decisions are not misreported as blocked',()=>{
+  const j=createHandoffJournal()
+  for(const status of ['awaiting_clarification','awaiting_plan_approval']){
+    j.start({runId:status,sessionId:'lead',workspace:'repo'})
+    j.finish(status,status,'')
+    assert.equal(j.snapshot().runs[0].status,status)
+    assert.notEqual(j.snapshot().runs[0].endedAt,null)
+  }
+})

@@ -155,3 +155,47 @@ test('handoff terminal states follow actual cancellation and failed native clean
     assert.notEqual(shown.steps[0].endedAt,null)
   })
 })
+
+test('interactive pending plan is session-bound and unrelated requests cannot authorize coding',async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-interactive-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'))
+  const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false
+  let version=1,seq=0,request='',unavailable=false
+  libs.s.computeFingerprint=()=>unavailable?{available:false,tree:null,reason:'budget'}:{available:true,tree:'tree-'+version}
+  const tools=new Map(),guards=[],roles=[],agents=new Map()
+  const parent={id:'root',session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:seq-1},{type:'user/message',seq,data:{source:{kind:'user'},content:[{type:'text',text:request}]}}]}}
+  agents.set(parent.id,parent)
+  const ctx={agents:{get:id=>agents.get(id)},shell:{},on(){},effect:fn=>fn(),
+    tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
+    subagents:{rootOf:()=>parent,async startActivation(spec){
+      const role=spec.label.split(' ').at(-1);roles.push(role)
+      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src/value.txt'],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
+      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){}}
+    }}}
+  mountEngineering(ctx,{workspace:root,planApproval:'always'},libs,()=>{throw Error('XML not needed')})
+  const exec=()=>({agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal})
+  const invoke=async text=>{seq+=2;request=text;return JSON.parse(await tools.get('harness_run').execute({},exec()))}
+  const proposed=await invoke('Create value')
+  assert.equal(proposed.status,'awaiting_plan_approval')
+  assert.equal(handoffJournal.snapshot().runs[0].status,'awaiting_plan_approval')
+  assert.deepEqual(roles,['planning'])
+  assert.equal((await invoke('Unrelated user request')).status,'awaiting_plan_approval')
+  assert.deepEqual(roles,['planning'])
+  assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
+  assert.deepEqual(roles,['planning','coding'])
+  assert(guards.some(g=>g({...exec(),name:'grep'})))
+  assert(guards.every(g=>!g({...exec(),name:'ask_user_question'})))
+  assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
+  assert.deepEqual(roles,['planning','coding'])
+  const proposed2=await invoke('Create value again')
+  assert.equal(proposed2.status,'awaiting_plan_approval')
+  version++
+  assert.equal((await invoke(proposed2.approvalCommand)).status,'blocked')
+  assert.deepEqual(roles,['planning','coding','planning'])
+  unavailable=true
+  const failure=await invoke('Create another value')
+  assert.equal(failure.status,'blocked')
+  assert.equal(failure.failureClass,'fingerprint-timeout')
+  assert.deepEqual(roles,['planning','coding','planning'])
+})

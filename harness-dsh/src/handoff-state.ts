@@ -28,7 +28,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
     },
     finish(id,status,detail=''){
       const r=runs.get(id);if(!r)return
-      r.status=['completed','cancelled','blocked'].includes(status)?status:'blocked';r.detail=text(detail)
+      r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail)
       for(const s of r.steps)if(s.endedAt===null){s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
       r.endedAt=clock();changed(r)
     },
