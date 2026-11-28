@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -125,4 +125,38 @@ test('fingerprint resolves a root alias without allowing descendant path escapes
     assert.equal(escaped.available,false)
     assert.match(escaped.reason,/not a regular in-tree file/)
   }
+})
+
+for(const strategy of ['native','combined'])test(strategy+' NTFS seal rejects hidden changes, aliases, hardlink writes and concurrent edits', {
+  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64.exe',import.meta.url))
+},t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh native seal '));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'.gitignore'),'hidden.cs\n')
+  mkdirSync(join(root,'src'));const file=join(root,'src','tracked.cs')
+  writeFileSync(file,'aaaa')
+  execFileSync('git',['add','.'],{cwd:root})
+  const stub={pathIgnorer:()=>()=>false,computeFingerprint:()=>({available:true,tree:'stub'})}
+  const fresh=createWorkspaceFingerprint(root,stub,60000,undefined,{strategy})
+  const baseline=fresh();assert.equal(baseline.available,true,baseline.reason)
+  assert.equal(fresh().tree,baseline.tree)
+  const stamp=statSync(file)
+  writeFileSync(file,'bbbb');utimesSync(file,stamp.atime,stamp.mtime)
+  const changed=fresh();assert.equal(changed.available,true,changed.reason);assert.notEqual(changed.tree,baseline.tree)
+  const hard=join(root,'src','hard.cs');linkSync(file,hard)
+  const linked=fresh();assert.equal(linked.available,true,linked.reason)
+  writeFileSync(hard,'cccc');utimesSync(hard,stamp.atime,stamp.mtime)
+  assert.notEqual(fresh().tree,linked.tree)
+  const racing={...stub,computeFingerprint:()=>{writeFileSync(file,'dddd');return {available:true,tree:'stub'}}}
+  assert.equal(createWorkspaceFingerprint(root,racing,60000,undefined,{strategy})().available,false)
+  writeFileSync(join(root,'hidden.cs'),'ignored')
+  assert.equal(fresh().available,false);rmSync(join(root,'hidden.cs'))
+  execFileSync('git',['update-index','--skip-worktree','src/tracked.cs'],{cwd:root})
+  assert.equal(fresh().available,false)
+  execFileSync('git',['update-index','--no-skip-worktree','src/tracked.cs'],{cwd:root})
+  // A tracked file beneath a directory replaced with a junction must not pass.
+  rmSync(join(root,'src'),{recursive:true,force:true})
+  mkdirSync(join(root,'outside'));writeFileSync(join(root,'outside','tracked.cs'),'aaaa')
+  symlinkSync(join(root,'outside'),join(root,'src'),'junction')
+  const escaped=fresh();assert.equal(escaped.available,false);assert.match(escaped.reason,/not a regular in-tree file|index state/)
 })

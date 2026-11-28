@@ -335,10 +335,27 @@ class EvidenceBook {
     state.semantic=entries
   }
   async evaluate(state){
+    return (await this.evaluateMany([state]))[0]
+  }
+  // A group is checked against one fresh pair. No snapshot is cached or reused
+  // across mutations, role execution, command execution or separate gates.
+  async evaluateMany(states,requiredSnapshot=undefined){
     await this.drain()
+    const seq=this.seq,now=this.fingerprint()
+    const compare=this.lib.s.compareFingerprints
+    const invalid=reason=>states.map(()=>({status:'blocked',details:[{reason}],reasons:[reason],fingerprint:now}))
+    if(!now?.available||!now.tree)return invalid('workspace freshness unavailable')
+    if(requiredSnapshot&&compare(requiredSnapshot,now)!=='same')return invalid('review snapshot stale')
+    const results=[]
+    for(const state of states)results.push(await this.evaluateAt(state,now))
+    const after=this.fingerprint()
+    if(seq!==this.seq||compare(now,after)!=='same')return invalid('workspace or evidence changed, or freshness unavailable during gate')
+    return results
+  }
+  async evaluateAt(state,now){
     const {v,e,s}=this.lib
     if(state.captureOverflow)return {status:'blocked',details:[{reason:'evidence limit reached'}],reasons:['evidence limit reached']}
-    const seq=this.seq,now=this.fingerprint(),verdicts=new Map(),details=[]
+    const verdicts=new Map(),details=[]
     let uncertain=false
     const failure=(ac,reason,blocked=true)=>{if(blocked)uncertain=true;details.push({id:ac.id,reason});verdicts.set(ac.id,{claimId:ac.id,acId:ac.id,result:blocked?'need_human':'fail',oracleTier:'T4',contractIdentity:state.identity,detail:reason})}
     const refs=state.refs.filter(r=>r.resultSeq>(state.attemptStart??0))
@@ -364,8 +381,7 @@ class EvidenceBook {
       }catch(error){failure(ac,String(error))}
     }
     const gate=new v.CompletionGate().evaluate(state.contract,verdicts,[])
-    const stable=seq===this.seq&&s.compareFingerprints(now,this.fingerprint())==='same'
-    return {status:!stable?'blocked':gate.status==='done'?'pass':gate.status==='failed'?'fail':'blocked',details:stable?details:[...details,{reason:'workspace or evidence changed, or freshness unavailable during gate'}],reasons:gate.reasons,fingerprint:now,uncertain}
+    return {status:gate.status==='done'?'pass':gate.status==='failed'?'fail':'blocked',details,reasons:gate.reasons,fingerprint:now,uncertain}
   }
 }
 
@@ -490,8 +506,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const r=reviewed.structured
       progress('review-outcome',null,r.verdict)
       if(r.verdict==='pass'&&Array.isArray(r.issues)&&!r.issues.length){
-        for(const s of states)if((await book.evaluate(s)).status!=='pass')throw Error('evidence changed after review')
-        if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(reviewed.fingerprint,book.fingerprint())!=='same')throw Error('review snapshot stale')
+        if(!reviewed.fingerprint?.available||!reviewed.fingerprint.tree)throw Error('review snapshot stale')
+        const gates=await book.evaluateMany(states,reviewed.fingerprint)
+        if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
         progress('completed',null);return {status:'completed',tasks:states.map(s=>({id:s.task.id,attempts:s.attempts}))}
       }
