@@ -8,6 +8,7 @@ import { projectRoot, safePath, discoverTests, validateTaskPaths, hashFiles, run
 import { tddController } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import { handoffJournal } from './handoff-state.ts'
+import { continuation } from './planning-boundary.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell']
@@ -142,15 +143,23 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
     const current=userBasis(parent)
     const sid=sessionId(parent), pending=pendingPlans.get(sid)
-    const reply=current.request.trim()
-    const approved=!!pending&&pending.kind==='approval'&&reply===('APPROVE '+pending.token)
-    const cancelled=!!pending&&reply==='CANCEL'
-    if(cancelled){pendingPlans.delete(sid);return JSON.stringify({status:'cancelled',reason:'User cancelled pending plan'})}
-    const request=pending?pending.request+'\nUser follow-up: '+reply:current.request
-    const basis=pending?[...pending.basis,...current.basis]:current.basis
     const seq=current.seq
-    if(seenTurns.get(sessionId(parent))===seq)throw Error('this user request already started a Harness run; a new user request is required')
+    if(seenTurns.get(sid)===seq)throw Error('this user request already started a Harness run; a new user request is required')
+    const decision=continuation(pending,current.request)
+    if(decision.action==='waiting'||decision.action==='invalid'){
+      seenTurns.set(sid,seq)
+      return JSON.stringify({status:pending?'awaiting_'+(pending.kind==='approval'?'plan_approval':'clarification'):'blocked',reason:'No valid continuation command; pending plan unchanged',...(pending?{continuationToken:pending.token}: {})})
+    }
+    if(decision.action==='cancel'){
+      seenTurns.set(sid,seq);pendingPlans.delete(sid)
+      return JSON.stringify({status:'cancelled',reason:'User cancelled pending plan'})
+    }
+    const approved=decision.action==='approve'
+    const request=pending?(approved?pending.request:pending.request+'\nUser follow-up: '+decision.text):current.request
+    const basis=pending?[...pending.basis,...current.basis]:current.basis
+    const requireApproval=approval==='always'||(approval==='on-request'&&(pending?.requireApproval||pending?.kind==='approval'||/^PLAN APPROVAL:/i.test(request)||/approve|approval|утвержд|согласован|покажи.*план/i.test(request)))
     const lock=acquireWorkspaceLock(root)
+    if(pending)pendingPlans.delete(sid) // consume the old token before any new work
     let run,displayResult
     try{
     seenTurns.set(sessionId(parent),seq)
@@ -169,20 +178,26 @@ export function mountEngineering(ctx,config,libs,xml){
     const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints)
     const host={
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
-      async planningDecision(raw,plan){
+      async planningDecision(raw,plan,plannedFingerprint){
+        if(signal.aborted)throw Error('cancelled')
         const questions=raw.questions??[]
-        if(!Array.isArray(questions)||questions.length>10||questions.some(q=>typeof q!=='string'||!q.trim()||q.length>2000))throw Error('invalid planning questions')
-        if(questions.length){pendingPlans.set(sid,{kind:'clarification',request,basis});return {status:'awaiting_clarification',questions}}
+        if(questions.length){
+          const token=randomUUID()
+          pendingPlans.set(sid,{kind:'clarification',request,basis,token,requireApproval})
+          return {status:'awaiting_clarification',questions,answerCommand:'ANSWER '+token+' <answers>',cancelCommand:'CANCEL '+token}
+        }
         if(approved)return null
-        if(approval==='always'||(approval==='on-request'&&/approve|approval|утвержд|согласован|покажи.*план/i.test(request))){
-          const token=randomUUID();const snapshot=fresh();if(!snapshot.available)throw Error('cannot snapshot proposed plan: '+snapshot.reason)
-          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot});return {status:'awaiting_plan_approval',plan,approvalCommand:'APPROVE '+token,revisionInstructions:'Reply with changes or CANCEL'}
+        if(requireApproval){
+          const token=randomUUID(),snapshot=plannedFingerprint
+          if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
+          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true})
+          return {status:'awaiting_plan_approval',plan,approvalCommand:'APPROVE '+token,revisionInstructions:'REVISE '+token+' <changes>',cancelCommand:'CANCEL '+token,rejectCommand:'REJECT '+token}
         }
         return null
       },
       async resumePlan(){
         if(!approved)return null
-        const now=fresh();if(s.compareFingerprints(pending.snapshot,now)!=='same')throw Error('approved plan workspace changed; revise plan before implementation')
+        const now=fresh();if(!now.available||s.compareFingerprints(pending.snapshot,now)!=='same')throw Error('approved plan workspace changed; revise plan before implementation')
         return pending.plan
       },
       async validate(plan){
@@ -254,7 +269,7 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
   }),{when:({agent})=>isRoot(agent)}))
-  ctx.on('session/disposed',session=>{{seenTurns.delete(String(session.id));pendingPlans.delete(String(session.id))}})
+  ctx.on('session/disposed',session=>{const sid=String(session.id);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid)})
   ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear()})
 }
 

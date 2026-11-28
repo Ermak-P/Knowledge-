@@ -127,3 +127,7 @@ A successful `knowledge_capabilities` call confirms connection and discovery onl
 ## CI isolation
 
 Existing workflows at the branch baseline do not match feature/deepseek-harness push. No workflows changed, no PR to main, no legacy test dispatch. Do not open a PR targeting main before reviewing its P4 workflow trigger.
+
+### Interactive planning continuation
+
+`planApproval` accepts `auto`, `always` or `on-request` (default). Prefix a change request with `PLAN APPROVAL:` to explicitly request approval. When the plugin returns a pending plan or clarification, copy its exact command into a direct user message: `APPROVE <token>`, `REVISE <token> <changes>`, `ANSWER <token> <answers>`, `REJECT <token>` or `CANCEL <token>`. Unrelated messages do not continue or overwrite pending work. Tokens are session-scoped, single-use and invalid after plugin reload or session disposal. A changed workspace invalidates approval. Pending state is in memory; there is no active worker or workspace lock solely while waiting. Native interactive UI and the complete native acceptance scenario still require validation.

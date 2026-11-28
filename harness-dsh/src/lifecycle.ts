@@ -1,4 +1,5 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
+import { validateQuestions } from './planning-boundary.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -463,13 +464,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     let plan=resumed
     if(!plan){
       const planned=await child('planning',null,{request},planSchema)
-      if(planned.structured.questions?.length){
+      if(validateQuestions(planned.structured).length){
         if(!host.planningDecision)throw Error('planning clarification unavailable')
-        return await host.planningDecision(planned.structured,null)
+        return await host.planningDecision(planned.structured,null,planned.fingerprint)
       }
       plan=validatePlan(planned.structured)
       await host.validate(plan)
-      const decision=await host.planningDecision?.(planned.structured,plan)
+      const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
       if(decision)return decision
     }else await host.validate(plan)
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))

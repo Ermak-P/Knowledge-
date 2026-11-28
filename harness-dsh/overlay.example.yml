@@ -7,7 +7,9 @@
       config:
         workspace: 'C:/Temp/DSH-Smoke'
         maxAttempts: 3
-        fingerprintBudgetMs: 5000
+        # auto | always | on-request; prefix a request with PLAN APPROVAL: to opt in.
+        planApproval: on-request
+        fingerprintBudgetMs: 60000
         fingerprintMetrics: false
         checkTimeoutMs: 300000
         presets:
