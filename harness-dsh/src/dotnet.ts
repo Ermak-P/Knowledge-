@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
+import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 export function safePath(root: string, value: string) {
@@ -185,7 +187,7 @@ export function createTrxParser(xml) {
 
 // Supplement stalegreen's Git-content snapshot with file identity and change times.
 // Git can hide changes to assume-unchanged and skip-worktree entries.
-function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics){
+function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy){
   const checkBudget=()=>{
     const remaining=budgetMs-(performance.now()-started)
     if(remaining<1)throw Error('workspace fingerprint budget exhausted')
@@ -197,6 +199,37 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics){
     try{return execFileSync('git',args,{cwd:root,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true}).toString('utf8').split('\0').filter(Boolean)}
     finally{metrics.sealGitMs+=performance.now()-start}
   }
+  const dotnetInputs=['*.cs','*.fs','*.vb','*.*proj','*.props','*.targets','*.sln','*.slnx','*.runsettings','global.json','NuGet.Config']
+  const generatedDirs=['bin','obj','node_modules','TestResults']
+  const hiddenArgs=['ls-files','--others','--ignored','--exclude-standard','-z','--',
+    ...dotnetInputs.map(pattern=>':(glob,icase)**/'+pattern),
+    ...generatedDirs.map(dir=>':(exclude,glob,icase)**/'+dir+'/**'),
+  ]
+  const parallel=['parallel','directory'].includes(strategy)
+  let hiddenWorker,control,output
+  const hiddenStarted=performance.now()
+  if(parallel){
+    control=new SharedArrayBuffer(12);output=new SharedArrayBuffer(4096)
+    hiddenWorker=new Worker(new URL('./native/hidden-input-scan.mjs',import.meta.url),{
+      workerData:{root,args:hiddenArgs,budget:checkBudget(),control,output},execArgv:[]
+    })
+    hiddenWorker.on('error',()=>{}) // timeout or missing result remains fail-closed
+    hiddenWorker.unref()
+    metrics.sealGitCommands++
+  }
+  const finishHidden=()=>{
+    if(!parallel)return
+    const state=new Int32Array(control)
+    if(Atomics.load(state,0)===0)Atomics.wait(state,0,0,checkBudget())
+    const status=Atomics.load(state,0)
+    metrics.sealHiddenGitMs+=Atomics.load(state,2)
+    metrics.sealHiddenWallMs+=performance.now()-hiddenStarted
+    if(status!==1){
+      if(!status)throw Error('hidden input Git scan unavailable or timed out')
+      throw Error(Buffer.from(output,0,Atomics.load(state,1)).toString('utf8'))
+    }
+  }
+  try{
   const paths=new Set()
   const excluded=pathIgnorer(ignore)
   for(const entry of git(['ls-files','-v','-z','--cached','--others','--exclude-standard'])){
@@ -205,15 +238,37 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics){
     if(!['H','?'].includes(entry[0])||entry[1]!==' ')throw Error('unsupported Git index state: '+path)
     paths.add(path)
   }
-  const dotnetInputs=['*.cs','*.fs','*.vb','*.*proj','*.props','*.targets','*.sln','*.slnx','*.runsettings','global.json','NuGet.Config']
-  const generatedDirs=['bin','obj','node_modules','TestResults']
-  const hidden=git(['ls-files','--others','--ignored','--exclude-standard','-z','--',
-    ...dotnetInputs.map(pattern=>':(glob,icase)**/'+pattern),
-    ...generatedDirs.map(dir=>':(exclude,glob,icase)**/'+dir+'/**'),
-  ])
-  if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
+  if(!parallel){
+    const hidden=git(hiddenArgs)
+    if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
+  }
+  const sorted=[...paths].sort()
+  const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64-v2.exe',import.meta.url))
+  const useNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&
+    (['native','combined','parallel','directory'].includes(strategy)||sorted.length>=1000)&&existsSync(helper)
+  if(['native','combined','parallel','directory'].includes(strategy)&&!useNative)throw Error('native workspace seal helper v2 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v2.exe')
+  if(useNative){
+    const start=performance.now()
+    const input=Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
+    const mode=strategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
+    const result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})
+    metrics.sealNativeMs+=performance.now()-start
+    // Unsupported local filesystem: keep the original conservative implementation.
+    // Never fall back after a metadata/read/path/canonicalization error.
+    if(result.error)throw Error('native workspace seal failed: '+String(result.error))
+    if(result.status===0){
+      if(result.stdout.length!==sorted.length*64)throw Error('invalid native workspace seal response')
+      metrics.sealPathsInspected+=sorted.length
+      metrics.sealStrategy=strategy==='auto'?'native':strategy
+      finishHidden()
+      checkBudget()
+      return createHash('sha256').update('dsh-native-seal-v1\0').update(input).update(result.stdout).digest('hex')
+    }
+    if(result.status!==3||['native','combined','parallel','directory'].includes(strategy))throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
+  }
+  metrics.sealStrategy='legacy'
   const hash=createHash('sha256')
-  for(const path of [...paths].sort()){
+  for(const path of sorted){
     checkBudget()
     metrics.sealPathsInspected++
     const file=resolve(root,path)
@@ -224,23 +279,25 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics){
     if(stat&&(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path))throw Error('workspace input is not a regular in-tree file: '+path)
     hash.update(JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])]))
   }
+  finishHidden()
   checkBudget()
   return hash.digest('hex')
+  }finally{if(hiddenWorker)void hiddenWorker.terminate().catch(()=>{})}
 }
 
-export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined){
+export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
   return (ignore=[])=>{
-    const started=performance.now(),metrics={sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,available:false}
+    const started=performance.now(),metrics={sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
       // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
       // Resolve the root before comparing native real paths of its descendants.
       const canonicalRoot=realpathSync.native(root)
-      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics))
+      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,options.strategy??'auto'))
       const remaining=Math.max(1,Math.floor(budgetMs-(performance.now()-started)))
       const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(canonicalRoot,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
       if(!fp.available||!fp.tree)return fp
-      if(seal!==timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics)))throw Error('workspace changed during fingerprint')
+      if(seal!==timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,options.strategy??'auto')))throw Error('workspace changed during fingerprint')
       metrics.available=true
       return {...fp,tree:fp.tree+':'+seal}
     }catch(error){return {available:false,tree:null,reason:String(error)}}

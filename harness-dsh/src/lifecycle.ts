@@ -335,10 +335,40 @@ class EvidenceBook {
     state.semantic=entries
   }
   async evaluate(state){
+    return (await this.evaluateMany([state]))[0]
+  }
+  // A gate without evidence cannot possibly accept. Avoid two workspace scans
+  // just to discover that all checks are missing; runCheck and read-only role
+  // entry still establish their own fresh snapshots before executing anything.
+  async evaluateInitial(state){
     await this.drain()
+    const start=state.attemptStart??0
+    if(state.captureOverflow||state.semantic.size||state.refs.some(r=>r.resultSeq>start)||
+       state.failures.some(r=>r.resultSeq>start))return this.evaluate(state)
+    const details=state.task.criteria.map(c=>c.kind==='review'?
+      {id:c.id,reason:'missing or stale independent semantic review'}:
+      {id:c.id,reason:'missing evidence',recheck:true})
+    return {status:'blocked',details,reasons:details.map(d=>d.reason)}
+  }
+  // A group is checked against one fresh pair. No snapshot is cached or reused
+  // across mutations, role execution, command execution or separate gates.
+  async evaluateMany(states,requiredSnapshot=undefined){
+    await this.drain()
+    const seq=this.seq,now=this.fingerprint()
+    const compare=this.lib.s.compareFingerprints
+    const invalid=reason=>states.map(()=>({status:'blocked',details:[{reason}],reasons:[reason],fingerprint:now}))
+    if(!now?.available||!now.tree)return invalid('workspace freshness unavailable')
+    if(requiredSnapshot&&compare(requiredSnapshot,now)!=='same')return invalid('review snapshot stale')
+    const results=[]
+    for(const state of states)results.push(await this.evaluateAt(state,now))
+    const after=this.fingerprint()
+    if(seq!==this.seq||compare(now,after)!=='same')return invalid('workspace or evidence changed, or freshness unavailable during gate')
+    return results
+  }
+  async evaluateAt(state,now){
     const {v,e,s}=this.lib
     if(state.captureOverflow)return {status:'blocked',details:[{reason:'evidence limit reached'}],reasons:['evidence limit reached']}
-    const seq=this.seq,now=this.fingerprint(),verdicts=new Map(),details=[]
+    const verdicts=new Map(),details=[]
     let uncertain=false
     const failure=(ac,reason,blocked=true)=>{if(blocked)uncertain=true;details.push({id:ac.id,reason});verdicts.set(ac.id,{claimId:ac.id,acId:ac.id,result:blocked?'need_human':'fail',oracleTier:'T4',contractIdentity:state.identity,detail:reason})}
     const refs=state.refs.filter(r=>r.resultSeq>(state.attemptStart??0))
@@ -364,8 +394,7 @@ class EvidenceBook {
       }catch(error){failure(ac,String(error))}
     }
     const gate=new v.CompletionGate().evaluate(state.contract,verdicts,[])
-    const stable=seq===this.seq&&s.compareFingerprints(now,this.fingerprint())==='same'
-    return {status:!stable?'blocked':gate.status==='done'?'pass':gate.status==='failed'?'fail':'blocked',details:stable?details:[...details,{reason:'workspace or evidence changed, or freshness unavailable during gate'}],reasons:gate.reasons,fingerprint:now,uncertain}
+    return {status:gate.status==='done'?'pass':gate.status==='failed'?'fail':'blocked',details,reasons:gate.reasons,fingerprint:now,uncertain}
   }
 }
 
@@ -381,15 +410,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     return result
   }
   const taskPrompt=(s)=>({task:s.task,contract:s.contract})
-  const verify=async(s)=>{
+  const verify=async(s,initialGate=undefined)=>{
     progress('verification',s.task)
-    const evaluate=async()=>{
-      const gate=await book.evaluate(s)
+    const evaluate=async(initial=false)=>{
+      const gate=initial?(initialGate??await book.evaluateInitial(s)):await book.evaluate(s)
       check()
       progress('gate',s.task,gate.status+(gate.details.length?': '+JSON.stringify(gate.details):''))
       return gate
     }
-    let gate=await evaluate()
+    let gate=await evaluate(true)
     if(gate.status==='pass')return gate
     // Deterministic work is executed by the trusted host only when missing or stale.
     // Fresh failed evidence is not retried until Coding repairs it.
@@ -478,20 +507,30 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     for(const s of states)await execute(s,'')
     for(let round=0;round<=maxAttempts*states.length;round++){
       check();progress('final-verification',null)
-      let repaired=false
-      for(const s of states){
-        if(s.red&&host.checkTdd&&!host.checkTdd(s,s.red))throw Error('frozen TDD inputs changed: '+s.task.id)
-        const gate=await verify(s)
+      for(const s of states)if(s.red&&host.checkTdd&&!host.checkTdd(s,s.red))throw Error('frozen TDD inputs changed: '+s.task.id)
+      // Fast path: all tasks already have fresh independent acceptance evidence.
+      // If any task needs work, refresh each affected task and recheck the whole
+      // group afterward. Never retain a pass across a check or repair.
+      let repaired=false,refreshed=false
+      const initial=states.length>1?await book.evaluateMany(states):null
+      for(let i=0;i<states.length;i++){
+        const s=states[i]
+        if(initial&&!refreshed&&initial[i].status==='pass')continue
+        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined)
+        refreshed=true
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id)
         if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
       }
       if(repaired)continue
+      if(initial&&refreshed&&(await book.evaluateMany(states)).some(g=>g.status!=='pass'))
+        throw Error('final verification evidence changed during refresh')
       const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes()},reviewSchema)
       const r=reviewed.structured
       progress('review-outcome',null,r.verdict)
       if(r.verdict==='pass'&&Array.isArray(r.issues)&&!r.issues.length){
-        for(const s of states)if((await book.evaluate(s)).status!=='pass')throw Error('evidence changed after review')
-        if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(reviewed.fingerprint,book.fingerprint())!=='same')throw Error('review snapshot stale')
+        if(!reviewed.fingerprint?.available||!reviewed.fingerprint.tree)throw Error('review snapshot stale')
+        const gates=await book.evaluateMany(states,reviewed.fingerprint)
+        if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
         progress('completed',null);return {status:'completed',tasks:states.map(s=>({id:s.task.id,attempts:s.attempts}))}
       }
