@@ -87,7 +87,8 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   let metrics
   const stub={pathIgnorer:()=>()=>false,computeFingerprint:()=>({available:true,tree:'stub'})}
   const fresh=createWorkspaceFingerprint(root,stub,5000,m=>{metrics=m})
-  assert.equal(fresh().available,true)
+  const initial=fresh()
+  assert.equal(initial.available,true,initial.reason)
   assert.equal(metrics.sealGitCommands,4)
   assert.equal(metrics.sealPathsInspected,6)
   writeFileSync(join(root,'hidden.cs'),'ignored')
@@ -101,4 +102,27 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(result.outcome,'unverified')
   assert.equal(result.fingerprint.available,false)
   assert.equal(calls,1)
+})
+
+test('fingerprint resolves a root alias without allowing descendant path escapes',t=>{
+  const parent=mkdtempSync(join(tmpdir(),'dsh fingerprint alias '))
+  t.after(()=>rmSync(parent,{recursive:true,force:true}))
+  const root=join(parent,'actual'),alias=join(parent,'alias')
+  mkdirSync(root)
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'tracked.cs'),'initial')
+  execFileSync('git',['add','.'],{cwd:root})
+  symlinkSync(root,alias,process.platform==='win32'?'junction':'dir')
+  const stub={pathIgnorer:()=>()=>false,computeFingerprint:()=>({available:true,tree:'stub'})}
+  const actual=createWorkspaceFingerprint(root,stub)()
+  const viaAlias=createWorkspaceFingerprint(alias,stub)()
+  assert.equal(actual.available,true,actual.reason)
+  assert.equal(viaAlias.available,true,viaAlias.reason)
+  assert.equal(viaAlias.tree,actual.tree)
+  if(process.platform!=='win32'){
+    symlinkSync(join(root,'tracked.cs'),join(root,'linked.cs'),'file')
+    const escaped=createWorkspaceFingerprint(alias,stub)()
+    assert.equal(escaped.available,false)
+    assert.match(escaped.reason,/not a regular in-tree file/)
+  }
 })

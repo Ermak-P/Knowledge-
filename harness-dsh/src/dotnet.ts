@@ -233,11 +233,14 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
     const started=performance.now(),metrics={sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,available:false}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
-      const seal=timed('sealBeforeMs',()=>workspaceSeal(root,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics))
+      // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
+      // Resolve the root before comparing native real paths of its descendants.
+      const canonicalRoot=realpathSync.native(root)
+      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics))
       const remaining=Math.max(1,Math.floor(budgetMs-(performance.now()-started)))
-      const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(root,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
+      const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(canonicalRoot,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
       if(!fp.available||!fp.tree)return fp
-      if(seal!==timed('sealAfterMs',()=>workspaceSeal(root,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics)))throw Error('workspace changed during fingerprint')
+      if(seal!==timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics)))throw Error('workspace changed during fingerprint')
       metrics.available=true
       return {...fp,tree:fp.tree+':'+seal}
     }catch(error){return {available:false,tree:null,reason:String(error)}}
