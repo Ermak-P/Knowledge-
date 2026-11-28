@@ -186,7 +186,7 @@ for(const scenario of ['first-attempt acceptance','review repair','read-only Kno
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,maxAttempts:limit?2:3,readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
@@ -214,7 +214,7 @@ for(const scenario of ['first-attempt acceptance','review repair','read-only Kno
     resumedContext.llm.registerAdapter(['script'],resumedScript)
     await resumedContext.plugin(Loader)
     await resumedContext.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,
-      config:{workspace:root,maxAttempts:1,presets:{planning:null,coding:null}}})
+      config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:1,presets:{planning:null,coding:null}}})
     await resumedContext.loader.await()
     rmSync(join(root,'value.txt'))
     const resumedResult=[]

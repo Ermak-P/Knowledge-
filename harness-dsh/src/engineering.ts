@@ -56,6 +56,8 @@ export function mountEngineering(ctx,config,libs,xml){
   const root=projectRoot(config.workspace),s=libs.s
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
+  const fingerprintStrategy=config.fingerprintStrategy??'auto'
+  if(!['auto','legacy','native','combined','parallel','directory'].includes(fingerprintStrategy))throw Error('invalid fingerprintStrategy')
   const budgetMs=config.fingerprintBudgetMs??60000
   if(!Number.isInteger(budgetMs)||budgetMs<150||budgetMs>60000)throw Error('invalid fingerprintBudgetMs')
   const timeoutMs=config.checkTimeoutMs??300000
@@ -71,7 +73,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!run)return
     run.fingerprintCount++;run.fingerprintMs+=metrics.totalMs
     if(config.fingerprintMetrics===true)console.log('[harness-dsh-fingerprint] '+JSON.stringify({runId:run.id,phase:run.phase,...metrics}))
-  })
+  },{strategy:fingerprintStrategy})
   const fresh=(ignore=[])=>{
     try{runs.values().next().value?.lock.assertOwned()}
     catch(error){return {available:false,tree:null,reason:String(error)}}

@@ -10,7 +10,7 @@ import { mountEngineering } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 
-async function exerciseHost(mount,root,libs,files,signal){
+async function exerciseHost(mount,root,libs,files,signal,config={}){
   let version=1,seq=0,disposed=0,checks=0
   const guards=[],listeners=new Map(),tools=new Map(),roles=[]
   const parent={id:'root',session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:'Implement value'}]}}]}}
@@ -65,7 +65,7 @@ async function exerciseHost(mount,root,libs,files,signal){
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }
-  mount(ctx,{workspace:root,readOnlyTools:['mcp__knowledge__knowledge_context']},libs,()=>{throw Error('XML not needed')})
+  mount(ctx,{workspace:root,readOnlyTools:['mcp__knowledge__knowledge_context'],...config},libs,()=>{throw Error('XML not needed')})
   assert.equal(deny(parent,'write',{file_path:'Src/value.txt'}),true)
   assert.equal(deny(parent,'harness_run'),false)
   const tool=tools.get('harness_run')
@@ -198,4 +198,18 @@ test('interactive pending plan is session-bound and unrelated requests cannot au
   assert.equal(failure.status,'blocked')
   assert.equal(failure.failureClass,'fingerprint-timeout')
   assert.deepEqual(roles,['planning','coding','planning'])
+})
+
+test('invalid fingerprint strategy is rejected at mount',t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-strategy-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  assert.throws(()=>mountEngineering({}, {workspace:root,fingerprintStrategy:'typo'},mockLibraries(),()=>{}),/invalid fingerprintStrategy/)
+})
+
+test('explicit legacy fingerprint strategy works through the host lifecycle',async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-legacy-strategy-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fingerprintStrategy:'legacy'})
 })
