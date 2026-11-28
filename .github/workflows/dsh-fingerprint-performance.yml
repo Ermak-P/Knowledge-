@@ -12,6 +12,8 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 35
+    permissions:
+      contents: write
     defaults:
       run:
         shell: pwsh
@@ -33,9 +35,24 @@ jobs:
         run: npm ci --include=dev --offline --cache (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())) --no-audit --no-fund
       - name: Correctness regressions and full unit tests
         run: npm test
+      - name: Save correctness-tested helper on experimental branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $binary = 'src/native/workspace-seal-win-x64.exe'
+          $hash = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii src/native/SHA256SUMS "$hash  workspace-seal-win-x64.exe"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f $binary src/native/SHA256SUMS
+          git commit -m 'Retain correctness-tested experimental Windows fingerprint helper'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GH_TOKEN"))
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/codex/dsh-fingerprint-performance
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Benchmark identical clean and dirty repositories
         run: |
-          node scripts/benchmark-fingerprint-scale.mjs 1000,40000 5 60000 legacy,native | Tee-Object -FilePath "$env:RUNNER_TEMP\fingerprint-comparison.txt"
+          node scripts/benchmark-fingerprint-scale.mjs 1000,40000 5 60000 legacy,native --require-speedup | Tee-Object -FilePath "$env:RUNNER_TEMP\fingerprint-comparison.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
