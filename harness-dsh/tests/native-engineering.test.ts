@@ -240,7 +240,10 @@ for(const scenario of ['first-attempt acceptance','review repair','read-only Kno
     assert.match(outcome.reason,limit?/repair limit reached/:replaced?/failed to capture/:unavailable?/unverified/:/review blocked/)
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
-    assert.deepEqual(outcome,{status:'completed',tasks})
+    assert.equal(outcome.status,'completed')
+    assert.deepEqual(outcome.tasks,tasks.map(task=>({...task,tdd,redVerified:tdd?true:null,verification:'pass',review:'pass'})))
+    assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map(task=>task.id))
+    assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
   assert.equal(script.steps.length,0)

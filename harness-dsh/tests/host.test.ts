@@ -227,3 +227,55 @@ test('explicit legacy fingerprint strategy works through the host lifecycle',asy
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
   await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fingerprintStrategy:'legacy'})
 })
+
+// Regression for the path shape and protected solution entry observed in the
+// greenfield Calculator Planning failure. No live SDK is needed before approval.
+test('Windows Calculator plan reaches approval in one Planning activation',async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-calculator-plan-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'IPM','Src'),{recursive:true})
+  writeFileSync(join(root,'IPM','Src','Ipm.sln'),'Microsoft Visual Studio Solution File')
+  const rootPlan={
+    id:'calculator-console',objective:'Create Calculator with signed decimals, invalid input and four operations',
+    codingFiles:['IPM\\Src\\Tools\\Calculator\\Calculator.csproj','IPM\\Src\\Tools\\Calculator\\Calculator.cs','IPM\\Src\\Tools\\Calculator\\Program.cs','IPM\\Src\\Ipm.sln'],
+    testFiles:['IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj','IPM\\Src\\Tools\\Calculator.UnitTests\\CalculatorTests.cs'],
+    tdd:true,
+    criteria:[
+      {id:'build',desc:'application builds',kind:'build',target:'IPM\\Src\\Tools\\Calculator\\Calculator.csproj'},
+      {id:'test',desc:'assert all four operations, signed fractions, invalid input, unsupported operation and division by zero through public entry point',kind:'test',target:'IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj'},
+      {id:'registration',desc:'review both project registrations',kind:'review',target:'IPM\\Src\\Ipm.sln'},
+      {id:'console',desc:'review console parsing and output',kind:'review',target:'IPM\\Src\\Tools\\Calculator\\Program.cs'}
+    ]
+  }
+  const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false;libs.s.computeFingerprint=()=>({available:true,tree:'constant'})
+  const roles=[],tools=new Map(),guards=[]
+  const request='Create a new C# console application named Calculator. Support decimal and negative numbers and handle invalid input.'
+  const parent={id:'root',session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:request}]}}]}}
+  const ctx={agents:{get:id=>id===parent.id?parent:undefined},shell:{},on(){},effect:fn=>fn(),
+    tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
+    subagents:{rootOf:()=>parent,async startActivation(spec){
+      const role=spec.label.split(' ').at(-1);roles.push(role)
+      assert.equal(role,'planning')
+      const prompt=spec.prompt[0].text
+      assert.match(prompt,/forward-slash repo-relative/)
+      assert.match(prompt,/signed|decimal\/negative/)
+      assert.match(prompt,/input, output, invalid input/)
+      assert.match(prompt,/File criteria prove existence only/)
+      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[rootPlan]}}),async dispose(){}}
+    }}}
+  mountEngineering(ctx,{workspace:root,planApproval:'auto'},libs,()=>{throw Error('XML not needed')})
+  const exec={agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal}
+  assert(guards.some(g=>g({...exec,name:'glob'})))
+  const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
+  assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
+  assert.deepEqual(roles,['planning'])
+  assert.deepEqual(outcome.protectedFiles,['IPM/Src/Ipm.sln'])
+  assert.equal(outcome.plan[0].tdd,true)
+  assert.equal(outcome.plan[0].testFiles.length,2)
+  assert.equal(outcome.plan[0].criteria.length,4)
+  assert(outcome.plan[0].codingFiles.every(p=>!p.includes('\\')))
+  assert(outcome.plan[0].testFiles.every(p=>!p.includes('\\')))
+  assert(outcome.plan[0].criteria.every(c=>!c.target.includes('\\')))
+  assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File')
+})

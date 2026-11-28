@@ -52,7 +52,7 @@ test('separator-only repair preserves scope and rejects ambiguous paths on every
 })
 test('root discovery routing is limited to direct imperative changes',()=>{
   for(const request of ['Create a new C# console application named Calculator.','PLAN APPROVAL: Implement a feature','Please fix the tests','Исправь ошибку','Создай проект'])assert.equal(directChangeRequest(request),true,request)
-  for(const request of ['How do I create a calculator?','Explain how to fix it','Review the code','Как создать проект?','Проверь проект','What files need changing?',''])assert.equal(directChangeRequest(request),false,request)
+  for(const request of ['How do I create a calculator?','Explain how to fix it','Review the code','Как создать проект?','Проверь проект','What files need changing?','Write a summary of the code','Create a list of projects','Напиши отчёт о проекте',''])assert.equal(directChangeRequest(request),false,request)
 })
 test('approval response preserves the frozen plan and exact continuation commands',()=>{
   const plan=[{id:'calculator',tdd:true,testFiles:['Tests/CalculatorTests.cs'],criteria:[{kind:'test'}]}]

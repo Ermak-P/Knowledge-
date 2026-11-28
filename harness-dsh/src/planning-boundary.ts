@@ -61,7 +61,9 @@ export function normalizePlanPath(value) {
 export function directChangeRequest(request) {
   if(typeof request!=='string')return false
   const text=request.trim().replace(/^PLAN APPROVAL:\s*/i,'').replace(/^(?:please\s+|пожалуйста,?\s+)/i,'')
-  if(/^(?:how|why|what|where|can|could|would|should|explain|review|analy[sz]e|inspect|show|как|почему|что|где|можно|объясни|проверь|проанализируй|покажи)\b/i.test(text))return false
+  if(/^(?:how|why|what|where|can|could|would|should|explain|review|analy[sz]e|inspect|show)\b/i.test(text))return false
+  // Do not route explicitly requested informational artifacts as code edits.
+  if(/^(?:write|create|add)\s+(?:(?:a|an|the)\s+)?(?:summary|report|list|explanation|review|description)\b/i.test(text)||/^(?:напиши|создай|добавь)\s+(?:отч[её]т|список|объяснение|описание|резюме)(?:\s|$)/iu.test(text))return false
   return /^(?:implement|create|add|fix|refactor|modify|update|remove|rename|write|change)\s+\S/i.test(text)||
     /^(?:реализуй|создай|добавь|исправь|почини|измени|обнови|удали|переименуй|перепиши|напиши|отрефактори)\s+\S/iu.test(text)
 }
