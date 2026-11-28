@@ -1,7 +1,7 @@
 // Real Git/filesystem in Node; native DSH services and external libraries are doubles.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -148,6 +148,7 @@ test('handoff terminal states follow actual cancellation and failed native clean
     const execute=()=>tools.get('harness_run').execute({},{agent:parent,signal:abort.signal})
     if(outcome==='cleanup-failure')await assert.rejects(execute,/teardown failed/)
     else assert.equal(JSON.parse(await execute()).status,'cancelled')
+    assert.equal(existsSync(join(root,'.git','harness-dsh-run.lock')),outcome==='cleanup-failure')
     const shown=handoffJournal.snapshot().runs[0]
     assert.equal(shown.status,outcome==='cancelled'?'cancelled':'blocked')
     assert.equal(shown.steps.length,1)

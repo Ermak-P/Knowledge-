@@ -94,8 +94,12 @@ export function mountEngineering(ctx,config,libs,xml){
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
   const log=(run,p)=>console.log('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
   const deny=reason=>'harness-dsh: '+reason
+  const failProcessCleanup=(run,error)=>{
+    run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000)
+    run.abort.abort(error)
+  }
   const allowedWrite=(a,agent,args)=>{
-    if(!a.state||!['coding','testing'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
+    if(!a.state||a.run.teardownFailed||a.run.signal.aborted||!['coding','testing'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
     const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles)
@@ -106,6 +110,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const a=assignment(exec.agent)
     if(!scoped(exec.agent))return undefined
     if(!own(exec.agent))return deny('unknown agent')
+    if(a?.run.teardownFailed&&['write','edit',commandTool].includes(exec.name))return deny('process cleanup unconfirmed; workspace remains locked')
     if(isRoot(exec.agent)&&blockedTurns.has(sessionId(exec.agent))){
       let sameTurn=true
       try{sameTurn=blockedTurns.get(sessionId(exec.agent))===userBasis(exec.agent).seq}catch{}
@@ -149,7 +154,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const c=a.state.task.criteria.find(x=>x.id===args.criterion_id&&x.kind!=='review')
     if(!c)throw Error('unknown deterministic criterion')
     const signal=AbortSignal.any([exec.signal,a.run.signal])
-    const pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs)
+    const pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error))
     a.run.checks.add(pending)
     let value
     try{value=resultForCapture(await pending)}finally{a.run.checks.delete(pending)}
@@ -194,7 +199,7 @@ export function mountEngineering(ctx,config,libs,xml){
     runs.set(run.id,run)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
-    const checkRaw=(_state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs)
+    const checkRaw=(_state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error))
     const captureTrusted=async(state,c,value)=>{
       await run.book.capture({taskId:state.task.id,role:'host',agentId:'harness:'+run.id,sessionId:sessionId(parent)},{callId:randomUUID(),name:commandTool,arguments:{criterion_id:c.id},isError:false,value:resultForCapture(value)})
       log(run,{taskId:state.task.id,phase:'check:'+c.kind,detail:JSON.stringify(diagnostic(value))})
@@ -303,12 +308,12 @@ export function mountEngineering(ctx,config,libs,xml){
         try{
           await Promise.allSettled([...run.checks])
           await run.book.drain()
-          if(run.teardownFailed)throw Error('Harness teardown failed; workspace lock retained: '+lock.path)
+          if(run.teardownFailed)throw Error('Harness teardown failed; workspace lock retained: '+lock.path+(run.teardownReason?'; '+run.teardownReason:''))
           lock.release()
           cleaned=true
         }finally{
           if(!cleaned){pendingPlans.delete(sid);blockedTurns.set(sid,seq)}
-          handoffJournal.finish(run.id,cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked',cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete')
+          handoffJournal.finish(run.id,run.teardownFailed?'blocked':cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked',run.teardownReason??(cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete'))
           runs.delete(run.id)
           console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',count:run.fingerprintCount,totalMs:run.fingerprintMs}))
         }

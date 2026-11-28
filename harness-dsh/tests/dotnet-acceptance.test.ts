@@ -97,8 +97,12 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   assert.match(stale.result.summary,/workspace changed/)
   writeFileSync(production,originalCode)
 
-  const {result,pid}=await whileTestRuns('cancel',(_marker,controller)=>controller.abort())
+  let cancellationRequestedAt
+  const {result,pid}=await whileTestRuns('cancel',(_marker,controller)=>{cancellationRequestedAt=performance.now();controller.abort()})
   expect(result,'unverified')
+  assert.equal(result.classifier,'cancelled',result.summary)
+  assert.equal(result.cleanupIncomplete,undefined,result.summary)
+  assert.ok(performance.now()-cancellationRequestedAt<20000,'cancellation waited for the fixture to finish instead of terminating it')
   assert.ok(Number.isInteger(pid)&&pid>0)
   const processState=()=>{
     try{
