@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,normalizePlanPath,directChangeRequest,planApprovalResponse} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -44,4 +44,20 @@ test('planning hints are bounded without altering authoritative project discover
   const hints=planningTestHints('Create Calculator application',projects)
   assert.equal(hints.length,8);assert.equal(hints[0],'Tools/Calculator.UnitTests.csproj')
   assert.equal(projects.length,55)
+})
+
+test('separator-only repair preserves scope and rejects ambiguous paths on every OS',()=>{
+  assert.equal(normalizePlanPath('IPM\\Src/Tools\\Calculator.csproj'),'IPM/Src/Tools/Calculator.csproj')
+  for(const path of ['../escape.cs','Src\\..\\escape.cs','./App.cs','C:\\Repo\\App.cs','C:App.cs','\\\\host\\share\\App.cs','/App.cs','Src//App.cs','Src\\','Src/App.cs:stream','Src/App.cs.','Src/App.cs ','Src/\0App.cs'])assert.throws(()=>normalizePlanPath(path),/invalid plan path/,path)
+})
+test('root discovery routing is limited to direct imperative changes',()=>{
+  for(const request of ['Create a new C# console application named Calculator.','PLAN APPROVAL: Implement a feature','Please fix the tests','Исправь ошибку','Создай проект'])assert.equal(directChangeRequest(request),true,request)
+  for(const request of ['How do I create a calculator?','Explain how to fix it','Review the code','Как создать проект?','Проверь проект','What files need changing?',''])assert.equal(directChangeRequest(request),false,request)
+})
+test('approval response preserves the frozen plan and exact continuation commands',()=>{
+  const plan=[{id:'calculator',tdd:true,testFiles:['Tests/CalculatorTests.cs'],criteria:[{kind:'test'}]}]
+  const result=planApprovalResponse({token,plan,controlFiles:['App.sln']})
+  assert.equal(result.plan,plan)
+  assert.deepEqual(result.protectedFiles,['App.sln'])
+  assert.equal(result.approvalCommand,'APPROVE '+token)
 })

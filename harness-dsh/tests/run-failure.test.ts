@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {failureClass,blockedResult} from '../src/run-failure.ts'
 test('failure classes distinguish timeout, changes and access failures',()=>{
-  for(const [reason,expected] of [['workspace fingerprint budget exhausted','fingerprint-timeout'],['workspace changed during fingerprint','concurrent-workspace-change'],['workspace changed','workspace-changed'],['unsupported Git index state: a','unsupported-workspace-state'],['EACCES','filesystem-access-failed'],['Command failed: git ls-files','git-command-failed'],['freshness unavailable','fingerprint-unavailable'],['Harness workspace already locked','workspace-lock'],['review rejected','engineering-stage-failed']])assert.equal(failureClass(reason),expected)
+  for(const [reason,expected] of [['workspace fingerprint budget exhausted','fingerprint-timeout'],['workspace changed during fingerprint','concurrent-workspace-change'],['workspace changed','workspace-changed'],['unsupported Git index state: a','unsupported-workspace-state'],['EACCES','filesystem-access-failed'],['Command failed: git ls-files','git-command-failed'],['freshness unavailable','fingerprint-unavailable'],['Harness workspace already locked','workspace-lock'],['review rejected','engineering-stage-failed'],['invalid plan path: ../App.cs','invalid-plan-path']])assert.equal(failureClass(reason),expected)
 })
 test('blocked result is bounded and never claims completion',()=>{
   const r=blockedResult('run','planning','x'.repeat(100000))
   assert.equal(r.status,'blocked');assert.equal(r.reason.length,2000);assert.equal(r.retrySafe,false);assert.equal(r.runId,'run');assert.equal(r.failedStage,'planning')
-  assert.equal(blockedResult('run','planning','fingerprint budget exhausted',true).retrySafe,true)
+  const retry=blockedResult('run','planning','fingerprint budget exhausted',true)
+  assert.equal(retry.retrySafe,true);assert.equal(retry.retryRequiresNewUserTurn,true);assert.match(retry.recommendedAction,/Do not call harness_run again in this turn/)
 })

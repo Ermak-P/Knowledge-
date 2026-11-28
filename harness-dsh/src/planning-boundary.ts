@@ -44,3 +44,32 @@ export function planningReadDenial(name,args,byteSize,seen) {
   if(name==='grep'&&/\.slnx?$/i.test(args.path??'')&&(/TargetFramework|LangVersion|OutputType|PackageReference/i.test(args.pattern??'')||args.pattern==='Project\\("'))return 'search a specific project name in a solution; read project properties from .csproj or .props'
   return null
 }
+
+// Normalize only path separators, never resolve traversal, absolute paths or
+// alternate streams into an authorized scope. The host still checks Git,
+// symlinks/junctions, protected files and role ownership.
+export function normalizePlanPath(value) {
+  if(typeof value!=='string'||!value.trim()||/[\0\r\n:]/.test(value))throw Error('invalid plan path')
+  const path=value.replaceAll('\\','/')
+  if(path.split('/').some(p=>!p||p==='.'||p==='..'||p.endsWith('.')||p.endsWith(' ')))throw Error('invalid plan path: '+value)
+  return path
+}
+
+// Only clear, imperative change requests are routed before root discovery.
+// Ambiguous requests and read-only questions retain the existing read access.
+// This is a routing optimization, not an authorization boundary.
+export function directChangeRequest(request) {
+  if(typeof request!=='string')return false
+  const text=request.trim().replace(/^PLAN APPROVAL:\s*/i,'').replace(/^(?:please\s+|пожалуйста,?\s+)/i,'')
+  if(/^(?:how|why|what|where|can|could|would|should|explain|review|analy[sz]e|inspect|show|как|почему|что|где|можно|объясни|проверь|проанализируй|покажи)\b/i.test(text))return false
+  return /^(?:implement|create|add|fix|refactor|modify|update|remove|rename|write|change)\s+\S/i.test(text)||
+    /^(?:реализуй|создай|добавь|исправь|почини|измени|обнови|удали|переименуй|перепиши|напиши|отрефактори)\s+\S/iu.test(text)
+}
+
+export function planApprovalResponse(pending) {
+  const token=pending.token
+  return {status:'awaiting_plan_approval',plan:pending.plan,protectedFiles:pending.controlFiles,
+    approvalRequiredFor:pending.controlFiles.length?'Explicit approval of the listed protected files and frozen plan':'Plan review',
+    approvalCommand:'APPROVE '+token,revisionInstructions:'REVISE '+token+' <changes>',
+    cancelCommand:'CANCEL '+token,rejectCommand:'REJECT '+token}
+}

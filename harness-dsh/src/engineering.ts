@@ -8,7 +8,7 @@ import { projectRoot, safePath, discoverTests, validateTaskPaths, hashFiles, run
 import { tddController } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import { handoffJournal } from './handoff-state.ts'
-import { continuation, planningReadKey, planningReadDenial, planningTestHints } from './planning-boundary.ts'
+import { continuation, planningReadKey, planningReadDenial, planningTestHints, directChangeRequest, planApprovalResponse } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 
 export const name='harness-dsh-engineering'
@@ -44,11 +44,11 @@ function diagnostic(value){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes}
 }
 const roleInstructions={
-  planning:'Plan only; no mutations. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; use targeted glob/grep and at most one or two representative projects. Do not repeat successful searches, enumerate large solutions, or read entire central package lists. Use project/props files for framework and package conventions. A short list of test project hints is provided; search narrowly if no hint matches. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing or explicitly planned .NET project/solution). C# changes need build and test criteria. New test projects must be listed in testFiles; new build projects in codingFiles. Include protected control files only if necessary; they require explicit user approval. For a new TDD project, the host creates a compile-only scaffold stage before RED; do not require full implementation before tests. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal.',
+  planning:'Plan only; no mutations. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; use targeted glob/grep and at most one or two representative projects. Do not repeat successful searches, enumerate large solutions, or read entire central package lists. Use project/props files for framework and package conventions. A short list of test project hints is provided; search narrowly if no hint matches. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing or explicitly planned .NET project/solution). C# changes need build and test criteria. New test projects must be listed in testFiles; new build projects in codingFiles. Include protected control files only if necessary; they require explicit user approval. For a new TDD project, the host creates a compile-only scaffold stage before RED; do not require full implementation before tests. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal. Emit forward-slash repo-relative paths in every scope and criterion target. Plan tests for every executable behavioral requirement, including public entry points and error paths, not only internal helpers. For console applications exercise input, output, invalid input, unsupported operations, end-of-input and requested numeric formats through a testable entry point (e.g. injected TextReader/TextWriter) or process integration tests. Do not prescribe an unverified parsing API or flags; if decimal/negative numbers are required, test both together (e.g. -12.5) using the declared culture. File criteria prove existence only; use review for file contents, project registrations and other semantic requirements. Do not substitute review for executable behavioral tests.',
   coding:'Implement only this task and only its codingFiles. Use native read/edit/write. Never change tests. Change build/test control files only when explicitly approved and included in your current writable scope. In scaffold mode create minimal compilable project/entry point/API stubs, not requested behavior; failing assertions must be demonstrated before implementation. After RED, do not change frozen control files. You can run harness_run_check with a criterion_id from the contract. Do not approve the task. Return a factual summary.',
-  testing:'Independently analyze test design, coverage of acceptance criteria, missing cases and assertion quality. Write only listed testFiles. In RED mode create the planned test project if missing and create tests before implementing behavior; use assertion failures, not compiler or infrastructure failures; identify exact TRX test names and expected failure-message substrings. Never weaken existing assertions to match incorrect behavior. If no test files were approved, analyze read-only. Report coverage as qualitative unless measured evidence is available.',
+  testing:'Independently analyze test design, coverage of acceptance criteria, missing cases and assertion quality. Write only listed testFiles. In RED mode create the planned test project if missing and create tests before implementing behavior; use assertion failures, not compiler or infrastructure failures; identify exact TRX test names and expected failure-message substrings. Never weaken existing assertions to match incorrect behavior. If no test files were approved, analyze read-only. Before freezing RED, map every executable requirement to concrete assertions; exercise the public entry point as well as core logic, valid and invalid input, boundary cases and observable errors. For requested decimal/negative input test signed fractional values, invalid text and the declared culture through the actual parsing path. Do not rely on manual review for behavior that can be tested automatically. Report coverage as qualitative unless measured evidence is available.',
   verification:'Read the actual files for each review criterion and independently compare expected and actual. Native read results are required for every cited path. Return one criterion verdict per review criterion with exact repo-relative paths and a specific reason. Use harness_run_check only for checks explicitly missing or stale. Do not modify files or approve the task yourself.',
-  reviewing:'Review final implementation against the original request and entire plan. Read every changed planned file; inspect the provided actual Git diff and test/gate context. Check omissions, business logic, architecture, regressions, test manipulation and unnecessary changes. Return pass with no issues or rework with concrete findings assigned to task ids. Do not modify files.'
+  reviewing:'Review final implementation against the original request and entire plan. Read every changed planned file; inspect the provided actual Git diff and test/gate context. Check omissions, business logic, architecture, regressions, test manipulation and unnecessary changes. Independently trace the original requirements through actual entry points and tests, including parsing flags/culture for signed fractional numbers when applicable, invalid input, and observable output/errors. Reject helper-only tests when an executable user-facing requirement is untested. A file-exists check is not evidence of file contents or solution registration. If frozen RED tests lack required behavior, report blocked with the concrete missing tests instead of asking Coding to bypass or alter frozen tests. Return pass with no issues or rework with concrete findings assigned to task ids. Do not modify files.'
 }
 
 export function mountEngineering(ctx,config,libs,xml){
@@ -120,6 +120,12 @@ export function mountEngineering(ctx,config,libs,xml){
       const reason=planningReadDenial(exec.name,args,size,a.discovery)
       if(reason)return deny(reason)
     }
+    if(isRoot(exec.agent)&&!runs.size&&(readTools.has(exec.name)||trustedReads.has(exec.name))){
+      // Use only a direct user message; never infer mutation intent from tool output.
+      let current
+      try{current=userBasis(exec.agent)}catch{}
+      if(current&&seenTurns.get(sessionId(exec.agent))!==current.seq&&(pendingPlans.has(sessionId(exec.agent))||directChangeRequest(current.request)))return deny('Call harness_run now; Planning owns repository discovery. Do not repeat discovery in Main.')
+    }
     if((a&&exec.name==='structured_output')||readTools.has(exec.name)||discoveryTools.has(exec.name)||trustedReads.has(exec.name))return undefined
     if(isRoot(exec.agent)&&!runs.size&&['harness_run','ask_user_question'].includes(exec.name))return undefined
     if(a&&a.state&&exec.name===commandTool&&['coding','testing','verification'].includes(a.role))return undefined
@@ -157,7 +163,7 @@ export function mountEngineering(ctx,config,libs,xml){
     a.receipts.set(exec.token??exec.callId,{rendered,value})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return !!a?.state&&['coding','testing','verification'].includes(a.role)}}))
-  ctx.effect(()=>ctx.tools.register(tool('harness_run','Execute a software change through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. Uses the actual current user request. Call immediately for software changes; Planning performs repository discovery. For awaiting_clarification or awaiting_plan_approval, present the result and end the turn; call again after user reply. For blocked, report the reason and end the turn; never retry or search for plugin internals. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
+  ctx.effect(()=>ctx.tools.register(tool('harness_run','Execute a software change through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. Uses the actual current user request. Call immediately for software changes; Planning performs repository discovery. For awaiting_plan_approval present the exact returned plan: objectives, TDD flags, coding/test files, all criteria, protected files and continuation commands; do not substitute your own summary or omit tests. For awaiting_clarification present the questions and answer command. End the turn and call again only after a direct user reply. For completed or blocked report the actual returned status, task evidence and validated plan if present; distinguish planned work from completed work. For blocked end the turn; retrySafe means a new user turn only, never retry or search for plugin internals. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
     const parent=exec.agent
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
     const current=userBasis(parent)
@@ -167,7 +173,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const decision=continuation(pending,current.request)
     if(decision.action==='waiting'||decision.action==='invalid'){
       seenTurns.set(sid,seq)
-      return JSON.stringify({status:pending?'awaiting_'+(pending.kind==='approval'?'plan_approval':'clarification'):'blocked',reason:'No valid continuation command; pending plan unchanged',...(pending?{continuationToken:pending.token}: {})})
+      return JSON.stringify({...(pending?.kind==='approval'?planApprovalResponse(pending):{status:pending?'awaiting_clarification':'blocked',...(pending?{questions:pending.questions,answerCommand:'ANSWER '+pending.token+' <answers>',cancelCommand:'CANCEL '+pending.token}: {})}),reason:'No valid continuation command; pending plan unchanged',...(pending?{continuationToken:pending.token}: {})})
     }
     if(decision.action==='cancel'){
       seenTurns.set(sid,seq);pendingPlans.delete(sid)
@@ -208,7 +214,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const questions=raw.questions??[]
         if(questions.length){
           const token=randomUUID()
-          pendingPlans.set(sid,{kind:'clarification',request,basis,token,requireApproval})
+          pendingPlans.set(sid,{kind:'clarification',request,basis,token,requireApproval,questions})
           return {status:'awaiting_clarification',questions,answerCommand:'ANSWER '+token+' <answers>',cancelCommand:'CANCEL '+token}
         }
         if(approved)return null
@@ -217,7 +223,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const token=randomUUID(),snapshot=plannedFingerprint
           if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
           pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true,controlFiles:protectedFiles})
-          return {status:'awaiting_plan_approval',plan,protectedFiles,approvalRequiredFor:protectedFiles.length?'Explicit approval of the listed protected files and frozen plan':'Plan review',approvalCommand:'APPROVE '+token,revisionInstructions:'REVISE '+token+' <changes>',cancelCommand:'CANCEL '+token,rejectCommand:'REJECT '+token}
+          return planApprovalResponse(pendingPlans.get(sid))
         }
         return null
       },
@@ -289,7 +295,7 @@ export function mountEngineering(ctx,config,libs,xml){
     lock.assertOwned()
     if(result.status==='blocked'){
       blockedTurns.set(sid,seq)
-      displayResult=blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning')
+      displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),...(result.plan?{plan:result.plan}: {})}
     }else displayResult=result
     return JSON.stringify(displayResult)
     }catch(error){

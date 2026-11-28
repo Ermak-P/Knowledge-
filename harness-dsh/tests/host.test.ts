@@ -68,6 +68,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   mount(ctx,{workspace:root,readOnlyTools:['mcp__knowledge__knowledge_context'],...config},libs,()=>{throw Error('XML not needed')})
   assert.equal(deny(parent,'write',{file_path:'Src/value.txt'}),true)
   assert.equal(deny(parent,'harness_run'),false)
+  for(const name of ['read','glob','grep','mcp__knowledge__knowledge_context'])assert.equal(deny(parent,name),true,name+' must route to Planning')
+  assert.equal(deny(parent,'mcp__knowledge__knowledge_capabilities'),false)
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
@@ -176,7 +178,7 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
         assert.equal(denied,role==='planning')
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
-      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src/value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
+      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
@@ -187,7 +189,12 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert.deepEqual(proposed.protectedFiles,protectedFile?['App.sln']:[])
   assert.equal(handoffJournal.snapshot().runs[0].status,'awaiting_plan_approval')
   assert.deepEqual(roles,['planning'])
-  assert.equal((await invoke('Unrelated user request')).status,'awaiting_plan_approval')
+  assert.deepEqual(proposed.plan[0].codingFiles,['Src/value.txt',...(protectedFile?['App.sln']:[])])
+  assert.equal(proposed.plan[0].criteria[0].target,'Src/value.txt')
+  const waiting=await invoke('Unrelated user request')
+  assert.equal(waiting.status,'awaiting_plan_approval')
+  assert.deepEqual(waiting.plan,proposed.plan)
+  assert.equal(waiting.approvalCommand,proposed.approvalCommand)
   assert.deepEqual(roles,['planning'])
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
   assert.deepEqual(roles,['planning','coding'])

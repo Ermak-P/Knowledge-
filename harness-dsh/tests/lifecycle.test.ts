@@ -30,6 +30,16 @@ async function lifecycleCases(core,check){
     check.throws(()=>core.validatePlan({tasks:[{...t,tdd:true}]}))
     check.equal(Object.isFrozen(core.validatePlan({tasks:[t]})[0].criteria),true)
   })
+  await run('plan repairs Windows separators before freezing and rejects normalized overlap',()=>{
+    const f=fixture(core),t=f.task('one','test',true)
+    const raw={tasks:[{...t,codingFiles:['Src\\one.cs'],testFiles:['Tests\\oneTests.cs'],criteria:[{...t.criteria[0],target:'Tests\\UnitTests.csproj'}]}]}
+    const [plan]=core.validatePlan(raw)
+    check.deepEqual(plan.codingFiles,['Src/one.cs']);check.deepEqual(plan.testFiles,['Tests/oneTests.cs']);check.equal(plan.criteria[0].target,'Tests/UnitTests.csproj')
+    check.equal(raw.tasks[0].codingFiles[0],'Src\\one.cs');check.equal(Object.isFrozen(plan),true)
+    check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Src\\one.cs','Src/one.cs']}]}),/duplicate normalized/)
+    check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Tests\\oneTests.cs']}]}),/overlapping/)
+    check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Src\\..\\one.cs']}]}),/invalid plan path/)
+  })
   await run('independent immutable contracts; missing and cross-task evidence blocked',async()=>{
     const f=fixture(core),a=f.add(f.task('a')),b=f.add(f.task('b'))
     check.notEqual(a.identity.contractId,b.identity.contractId);check.equal(Object.isFrozen(a.contract),true)
@@ -130,7 +140,7 @@ async function lifecycleCases(core,check){
   await run('invalid RED blocks before Coding; valid RED precedes GREEN',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const invalid=scenario({tasks,red:false});check.equal((await invalid.execute()).status,'blocked');check.equal(invalid.counts.get('coding:a'),undefined)
-    const valid=scenario({tasks});check.equal((await valid.execute()).status,'completed');check.equal(valid.calls.indexOf('testing:a')<valid.calls.indexOf('coding:a'),true)
+    const valid=scenario({tasks});const result=await valid.execute();check.equal(result.status,'completed');check.equal(result.plan[0].tdd,true);check.equal(result.tasks[0].redVerified,true);check.equal(result.tasks[0].verification,'pass');check.equal(valid.calls.indexOf('testing:a')<valid.calls.indexOf('coding:a'),true)
   })
   await run('greenfield scaffold happens once before RED, never replaces actual RED',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]

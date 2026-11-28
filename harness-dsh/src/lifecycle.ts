@@ -1,5 +1,5 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath } from './planning-boundary.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -8,7 +8,7 @@ function validatePlan(raw){
   if(!raw||!Array.isArray(raw.tasks)||raw.tasks.length===0||raw.tasks.length>32)throw Error('plan must contain 1–32 tasks')
   const ids=new Set()
   const str=(v)=>typeof v==='string'&&v.trim().length>0&&v.length<=8000
-  const files=(v)=>{if(!Array.isArray(v)||v.length>100||v.some(x=>!str(x))||new Set(v).size!==v.length)throw Error('invalid file scope');return [...v]}
+  const files=(v)=>{if(!Array.isArray(v)||v.length>100||v.some(x=>!str(x)))throw Error('invalid file scope');const paths=v.map(normalizePlanPath);if(new Set(paths).size!==paths.length)throw Error('duplicate normalized file scope');return paths}
   return freeze(raw.tasks.map(t=>{
     if(!str(t.id)||! /^[a-zA-Z0-9_-]{1,48}$/.test(t.id)||ids.has(t.id)||!str(t.objective))throw Error('invalid or duplicate task id/objective')
     ids.add(t.id)
@@ -21,7 +21,7 @@ function validatePlan(raw){
     const criteria=t.criteria.map(c=>{
       if(!str(c.id)||! /^[a-zA-Z0-9_-]{1,48}$/.test(c.id)||cids.has(c.id)||!str(c.desc)||!['build','test','file','review'].includes(c.kind)||!str(c.target))throw Error('invalid acceptance criterion')
       cids.add(c.id)
-      return {id:c.id,desc:c.desc,kind:c.kind,target:c.target}
+      return {id:c.id,desc:c.desc,kind:c.kind,target:normalizePlanPath(c.target)}
     })
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))throw Error('TDD requires test files and exactly one frozen test criterion')
     return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria}
@@ -399,7 +399,7 @@ class EvidenceBook {
 }
 
 async function runEngineering(host,book,request,basis,runId,sessionId,signal,maxAttempts=3){
-  let stage='setup'
+  let stage='setup',acceptedPlan
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
@@ -505,9 +505,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       plan=validatePlan(planned.structured)
       await host.validate(plan)
+      acceptedPlan=plan
       const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
       if(decision)return decision
-    }else await host.validate(plan)
+    }else {await host.validate(plan);acceptedPlan=plan}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
     for(let round=0;round<=maxAttempts*states.length;round++){
@@ -537,7 +538,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const gates=await book.evaluateMany(states,reviewed.fingerprint)
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
-        progress('completed',null);return {status:'completed',tasks:states.map(s=>({id:s.task.id,attempts:s.attempts}))}
+        progress('completed',null);return {status:'completed',plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length)throw Error('review blocked: '+r.detail)
       const affected=new Map()
@@ -545,7 +546,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       for(const [s,why] of affected)await execute(s,why)
     }
     throw Error('final review repair limit reached')
-  }catch(error){const status=signal.aborted?'cancelled':'blocked',failedStage=stage;progress(status,null,String(error));return {status,failedStage,reason:String(error)}}
+  }catch(error){const status=signal.aborted?'cancelled':'blocked',failedStage=stage;progress(status,null,String(error));return {status,failedStage,reason:String(error),...(acceptedPlan?{plan:acceptedPlan}: {})}}
 }
 
 export { freeze, validatePlan, planSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }
