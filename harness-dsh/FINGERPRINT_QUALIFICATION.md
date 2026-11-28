@@ -1,0 +1,15 @@
+# Fingerprint qualification (experimental Windows NTFS path)
+
+The original Node.js path performs an lstat and a native realpath for every Git-selected path twice per fingerprint. The experimental Windows x64 helper opens each existing path once, obtains file identity, volume, size, attributes, creation/write/change timestamps from that handle, checks the canonical path on the same handle, and parallelizes the independent file inspections. It retains the two Git path/hidden-input scans, the two metadata seals, and the upstream stalegreen fingerprint. No cache or watcher is introduced.
+
+This is an experimental branch, not a qualified release. The helper is compiled from checked-in C++ source using the Windows SDK with a static C++ runtime. The source-only checkout uses the original Node implementation until the executable is available. Other architectures and explicitly unsupported filesystems retain the original implementation. Read/access/path errors fail closed; they are not bypassed by fallback. No new npm dependency or installer is needed.
+
+## Benchmark
+
+Run on the same Windows machine and identical Git fixtures:
+
+```powershell
+npm run benchmark:fingerprint:scale -- 1000,40000 5 60000 legacy,native --require-speedup
+```
+
+The gate requires both clean and dirty 40,000-file fixtures to meet 5x median speedup, median below 1s, p95 below 2s, and no unavailable results. It measures fingerprint only, not fixture setup. The reference machine and CI runner are different; record CPU, OS, Node version, timings and skip counts. A passing correctness suite alone is not proof that the speed target was met. The native helper has not been promoted to main pending these measurements.
