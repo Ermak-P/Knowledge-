@@ -1,11 +1,12 @@
 // Trusted .NET verification. No agent-supplied shell fragments.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 export function safePath(root: string, value: string) {
@@ -144,11 +145,11 @@ export function hashFiles(root: string, paths: string[]) {
   }
   return hash.digest('hex')
 }
-export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000){
+export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined){
   const before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
-  let temp,release
+  let temp,release,retainTemp=false
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
     const target=safePath(root,criterion.target)
@@ -160,21 +161,35 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       return {kind:'file',outcome:compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
     }
     if(!['build','test'].includes(criterion.kind)||!existsSync(path))return unknown('unknown or missing check target')
-    let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers'
-    if(criterion.kind==='test'){
-      temp=mkdtempSync(join(tmpdir(),'harness-dsh-trx-'))
+    const windows=process.platform==='win32'
+    let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers',controlDir,helper
+    if(windows){
+      helper=fileURLToPath(new URL('./native/dotnet-job-win-x64.exe',import.meta.url))
+      if(process.arch!=='x64'||!existsSync(helper))return unknown('Windows x64 .NET job supervisor unavailable; update the complete checkout')
+      if(createHash('sha256').update(readFileSync(helper)).digest('hex')!=='62030ba65b359192515f835469667b4e5c8960a5ab0137aa05749de65fad95e3')return unknown('Windows .NET job supervisor checksum mismatch')
+    }
+    if(criterion.kind==='test'||windows){
+      temp=mkdtempSync(join(tmpdir(),windows?'harness-dsh-job-':'harness-dsh-trx-'))
+      if(windows){controlDir=join(temp,'job');mkdirSync(controlDir)}
       // Respect the live native sandbox; never ask for wider privileges.
       if(ctx.shell.sandboxMode!==undefined){
         if(!sandboxPolicy?.registerWritableRoot)return unknown('native sandbox grant unavailable')
         release=sandboxPolicy.registerWritableRoot(agent.session,temp)
       }
-      command+=' --logger trx --results-directory '+quote(temp)
     }
+    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp)
+    else if(criterion.kind==='test')command+=' --logger trx --results-directory '+quote(temp)
     const policy=sandboxPolicy?.resolve({session:agent.session})
     if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
-    const shell=await (await ctx.shell.execute(ctx.shell.resolve({command,workdir:root,timeoutMs,signal,...(policy?{sandboxPolicy:policy}:{})}))).result()
+    const request={command,workdir:root,timeoutMs,signal,...(policy?{sandboxPolicy:policy}:{})}
+    const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
+    if(shell.jobFailure)return unknown('Windows .NET job infrastructure failure: '+String(shell.stderr?.text??''))
+    // No evidence can be accepted after cancellation or expiry. On Windows
+    // this boundary is reached only after the owned job's cleanup protocol.
+    if(shell.timedOut)return {...unknown('check timed out'),classifier:'timed_out'}
+    if(signal.aborted||shell.aborted)return {...unknown('check cancelled'),classifier:'cancelled'}
     const after=fresh()
-    if(signal.aborted||compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
+    if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
@@ -189,8 +204,15 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const classifier=classifyTest(shell,trx)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
     return {kind:'test',outcome,exitCode:shell.exitCode,classifier,...(trx??{}),summary:(parseError||('passed='+ (trx?.passed??0)+' failed='+ (trx?.failed??0)+' skipped='+ (trx?.skipped??0)+'; '+classifier)).slice(0,4000),fingerprint:after}
-  }catch(e){return unknown(e)}
-  finally{try{release?.()}finally{if(temp)rmSync(temp,{recursive:true,force:true})}}
+  }catch(e){
+    if(e instanceof WindowsJobCleanupError){
+      retainTemp=true
+      onCleanupFailure?.(e)
+      return {...unknown(e),cleanupIncomplete:true}
+    }
+    return unknown(e)
+  }
+  finally{try{release?.()}finally{if(temp&&!retainTemp)rmSync(temp,{recursive:true,force:true})}}
 }
 
 export function createTrxParser(xml) {
