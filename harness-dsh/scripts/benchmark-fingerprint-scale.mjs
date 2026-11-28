@@ -9,12 +9,14 @@ const iterations=Number(process.argv[3]??10),budget=Number(process.argv[4]??6000
 assert(sizes.length&&sizes.every(n=>Number.isInteger(n)&&n>=1&&n<=100000))
 assert(Number.isInteger(iterations)&&iterations>=1&&iterations<=1000)
 assert(Number.isInteger(budget)&&budget>=150&&budget<=60000)
+const strategies=(process.argv[5]??'auto').split(',')
+assert(strategies.every(x=>['auto','legacy','native'].includes(x)))
 const script=fileURLToPath(new URL('./benchmark-fingerprint.mjs',import.meta.url))
-console.log(JSON.stringify({node:process.version,os:platform(),release:release(),cpu:cpus()[0]?.model,logicalCpus:cpus().length,memoryBytes:totalmem(),sizes,iterations,budget}))
+console.log(JSON.stringify({node:process.version,os:platform(),release:release(),cpu:cpus()[0]?.model,logicalCpus:cpus().length,memoryBytes:totalmem(),sizes,iterations,budget,strategies}))
 let failed=false
 for(const n of sizes){
   const root=mkdtempSync(join(tmpdir(),'dsh-fingerprint-scale-'))
-  const git=args=>execFileSync('git',args,{cwd:root,timeout:120000,maxBuffer:64*1024*1024,windowsHide:true,stdio:['ignore','pipe','pipe']})
+  const git=args=>execFileSync('git',args,{cwd:root,timeout:600000,maxBuffer:64*1024*1024,windowsHide:true,stdio:['ignore','pipe','pipe']})
   try{
     git(['init','-q'])
     // Keep synthetic LF fixtures identical across platforms and avoid a warning per file.
@@ -32,9 +34,11 @@ for(const n of sizes){
         writeFileSync(join(root,'src','0','file0.cs'),'// synthetic changed C# input 0\n')
         writeFileSync(join(root,'untracked.cs'),'// synthetic untracked input\n')
       }
-      console.log(JSON.stringify({scenario,trackedFiles:n}))
-      const result=spawnSync(process.execPath,['--experimental-strip-types',script,root,String(iterations),String(budget)],{stdio:'inherit',windowsHide:true})
-      if(result.error||result.status!==0)failed=true
+      for(const strategy of strategies){
+        console.log(JSON.stringify({scenario,trackedFiles:n,strategy}))
+        const result=spawnSync(process.execPath,['--experimental-strip-types',script,root,String(iterations),String(budget),strategy],{stdio:'inherit',windowsHide:true})
+        if(result.error||result.status!==0)failed=true
+      }
     }
   }finally{rmSync(root,{recursive:true,force:true})}
 }

@@ -1,0 +1,46 @@
+name: DSH fingerprint performance qualification
+on:
+  push:
+    branches: ['codex/dsh-fingerprint-performance']
+    paths:
+      - '.github/workflows/dsh-fingerprint-performance.yml'
+      - 'harness-dsh/src/native/workspace-seal-win.cpp'
+      - 'harness-dsh/src/dotnet.ts'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: harness-dsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - name: Build statically linked Windows x64 helper
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl.exe /nologo /std:c++20 /O2 /MT /EHsc /W4 /DUNICODE /D_UNICODE src/native/workspace-seal-win.cpp /Fo:"$env:RUNNER_TEMP\workspace-seal.obj" /Fe:src/native/workspace-seal-win-x64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install exact locked dependencies offline
+        run: npm ci --include=dev --offline --cache (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())) --no-audit --no-fund
+      - name: Correctness regressions and full unit tests
+        run: npm test
+      - name: Benchmark identical clean and dirty repositories
+        run: |
+          node scripts/benchmark-fingerprint-scale.mjs 1000,40000 5 60000 legacy,native | Tee-Object -FilePath "$env:RUNNER_TEMP\fingerprint-comparison.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fingerprint-windows-comparison
+          path: |
+            ${{ runner.temp }}/fingerprint-comparison.txt
+            harness-dsh/src/native/workspace-seal-win-x64.exe
