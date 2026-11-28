@@ -14,9 +14,13 @@ console.log(JSON.stringify({node:process.version,os:platform(),release:release()
 let failed=false
 for(const n of sizes){
   const root=mkdtempSync(join(tmpdir(),'dsh-fingerprint-scale-'))
-  const git=args=>execFileSync('git',args,{cwd:root,timeout:120000,windowsHide:true,stdio:['ignore','pipe','pipe']})
+  const git=args=>execFileSync('git',args,{cwd:root,timeout:120000,maxBuffer:64*1024*1024,windowsHide:true,stdio:['ignore','pipe','pipe']})
   try{
     git(['init','-q'])
+    // Keep synthetic LF fixtures identical across platforms and avoid a warning per file.
+    // These settings apply only to the disposable benchmark repository.
+    git(['config','--local','core.autocrlf','false'])
+    git(['config','--local','core.safecrlf','false'])
     for(let i=0;i<n;i++){
       const dir=join(root,'src',String(Math.floor(i/100)))
       if(i%100===0)mkdirSync(dir,{recursive:true})
