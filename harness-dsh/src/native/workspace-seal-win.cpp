@@ -22,6 +22,8 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+#include <map>
+#include <unordered_map>
 
 struct Handle {
   HANDLE value;
@@ -84,23 +86,19 @@ struct DshAll {
 static_assert(offsetof(DshAll,index)==64);
 static_assert(offsetof(DshAll,nameLength)==96);
 using QueryFile=NTSTATUS (NTAPI*)(HANDLE,PIO_STATUS_BLOCK,PVOID,ULONG,FILE_INFORMATION_CLASS);
+using CreateRelative=NTSTATUS (NTAPI*)(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES,PIO_STATUS_BLOCK,PLARGE_INTEGER,ULONG,ULONG,ULONG,ULONG,PVOID,ULONG);
 static QueryFile queryFile=nullptr;
+static CreateRelative createRelative=nullptr;
 static DWORD rootVolume=0;
-static bool combined=false;
-static Record inspect(const std::wstring& expected){
-  auto h=openPath(expected);
-  if(h.value==INVALID_HANDLE_VALUE){
-    DWORD e=GetLastError();
-    if(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND)return {};
-    fail("open file",e);
-  }
-  if(GetFileType(h.value)!=FILE_TYPE_DISK)throw std::runtime_error("not a disk file");
+static bool combined=false, directoryMode=false;
+static Record inspectHandle(HANDLE handle){
+  if(GetFileType(handle)!=FILE_TYPE_DISK)throw std::runtime_error("not a disk file");
   Record result{};
   if(combined){
     // Large enough for the fixed part and maximum supported NTFS name.
     alignas(8) std::array<unsigned char, 65536+128> buffer;
     IO_STATUS_BLOCK ios{};
-    const auto status=queryFile(h.value,&ios,buffer.data(),static_cast<ULONG>(buffer.size()),
+    const auto status=queryFile(handle,&ios,buffer.data(),static_cast<ULONG>(buffer.size()),
       static_cast<FILE_INFORMATION_CLASS>(18));
     if(status<0||ios.Information<offsetof(DshAll,name))throw std::runtime_error("combined file information failed");
     const auto& a=*reinterpret_cast<const DshAll*>(buffer.data());
@@ -113,11 +111,11 @@ static Record inspect(const std::wstring& expected){
       std::uint64_t(a.basic.write.QuadPart),std::uint64_t(a.basic.change.QuadPart)};
   }else{
     FILE_BASIC_INFO basic{};
-    if(!GetFileInformationByHandleEx(h.value,FileBasicInfo,&basic,sizeof(basic)))fail("file basic info",GetLastError());
+    if(!GetFileInformationByHandleEx(handle,FileBasicInfo,&basic,sizeof(basic)))fail("file basic info",GetLastError());
     if(basic.FileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DEVICE))
       throw std::runtime_error("not a regular in-tree file");
     BY_HANDLE_FILE_INFORMATION info{};
-    if(!GetFileInformationByHandle(h.value,&info))fail("file identity",GetLastError());
+    if(!GetFileInformationByHandle(handle,&info))fail("file identity",GetLastError());
     if(info.dwFileAttributes!=basic.FileAttributes)throw std::runtime_error("file attributes changed during scan");
     const auto id=(std::uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow;
     if(!id)throw std::runtime_error("missing NTFS file identity");
@@ -126,28 +124,139 @@ static Record inspect(const std::wstring& expected){
       std::uint64_t(basic.CreationTime.QuadPart),std::uint64_t(basic.LastWriteTime.QuadPart),
       std::uint64_t(basic.ChangeTime.QuadPart)};
   }
+  return result;
+}
+static void requireCanonical(HANDLE handle,const std::wstring& expected){
   // Resolve the same open handle, not a second path lookup; detect reparse
   // ancestors, alias names and case differences, including short DOS names.
   std::array<wchar_t,1024> local{};
-  DWORD n=GetFinalPathNameByHandleW(h.value,local.data(),static_cast<DWORD>(local.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+  DWORD n=GetFinalPathNameByHandleW(handle,local.data(),static_cast<DWORD>(local.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
   if(!n)fail("final path",GetLastError());
   if(n>=local.size()){
     std::wstring full(n,L'\0');
-    DWORD got=GetFinalPathNameByHandleW(h.value,full.data(),n,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    DWORD got=GetFinalPathNameByHandleW(handle,full.data(),n,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
     if(!got||got>=n)fail("final path length",GetLastError());
     full.resize(got);
     if(full!=expected)throw std::runtime_error("not a regular in-tree file");
   }else if(std::wstring_view(local.data(),n)!=expected)throw std::runtime_error("not a regular in-tree file");
+}
+
+// Individual-handle path: reference for differential tests.
+static Record inspect(const std::wstring& expected){
+  auto h=openPath(expected);
+  if(h.value==INVALID_HANDLE_VALUE){
+    DWORD e=GetLastError();
+    if(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND)return {};
+    fail("open file",e);
+  }
+  const auto result=inspectHandle(h.value);
+  requireCanonical(h.value,expected);
   return result;
+}
+using Members=std::vector<std::pair<size_t,std::wstring>>;
+using DirectoryIds=std::unordered_map<std::wstring,std::uint64_t>;
+static DirectoryIds selectedDirectoryIds(HANDLE dir,const Members& members){
+  DirectoryIds result;
+  for(const auto& item:members)result.emplace(item.second,0);
+  alignas(8) std::array<unsigned char,65536> buffer;
+  bool first=true;
+  size_t rows=0;
+  for(;;){
+    const auto cls=first?FileIdBothDirectoryRestartInfo:FileIdBothDirectoryInfo;
+    first=false;
+    if(!GetFileInformationByHandleEx(dir,cls,buffer.data(),static_cast<DWORD>(buffer.size()))){
+      const DWORD err=GetLastError();
+      if(err==ERROR_NO_MORE_FILES)break;
+      fail("directory enumeration",err);
+    }
+    size_t offset=0;
+    for(;;){
+      if(++rows>2000000||offset>buffer.size()-offsetof(FILE_ID_BOTH_DIR_INFO,FileName))
+        throw std::runtime_error("directory listing limit or invalid framing");
+      const auto& entry=*reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(buffer.data()+offset);
+      if(entry.FileNameLength%sizeof(WCHAR)||entry.FileNameLength>buffer.size()-offset-offsetof(FILE_ID_BOTH_DIR_INFO,FileName))
+        throw std::runtime_error("invalid directory name length");
+      std::wstring name(entry.FileName,entry.FileNameLength/sizeof(WCHAR));
+      auto match=result.find(name);
+      if(match!=result.end()){
+        if(match->second||!entry.FileId.QuadPart)throw std::runtime_error("invalid directory file identity");
+        match->second=std::uint64_t(entry.FileId.QuadPart);
+      }
+      if(!entry.NextEntryOffset)break;
+      if(entry.NextEntryOffset<offsetof(FILE_ID_BOTH_DIR_INFO,FileName)+entry.FileNameLength||
+         entry.NextEntryOffset>buffer.size()-offset)throw std::runtime_error("invalid directory record");
+      offset+=entry.NextEntryOffset;
+    }
+  }
+  return result;
+}
+static Handle openRelative(HANDLE dir,const std::wstring& name){
+  if(name.empty()||name.size()>32766)throw std::runtime_error("invalid relative name");
+  UNICODE_STRING str{};
+  str.Buffer=const_cast<PWSTR>(name.data());
+  str.Length=static_cast<USHORT>(name.size()*sizeof(WCHAR));
+  str.MaximumLength=str.Length;
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length=sizeof(oa);oa.RootDirectory=dir;oa.ObjectName=&str;
+  // A single enumerated long filename relative to an already validated parent.
+  // Do not follow a leaf reparse point; never use a short-name alias as evidence.
+  IO_STATUS_BLOCK io{};HANDLE h=INVALID_HANDLE_VALUE;
+  const auto status=createRelative(&h,FILE_READ_ATTRIBUTES|SYNCHRONIZE,&oa,&io,nullptr,
+    FILE_ATTRIBUTE_NORMAL,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+    1 /* FILE_OPEN */,0x00200020 /* FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT */,
+    nullptr,0);
+  if(status<0){
+    const auto code=static_cast<ULONG>(status);
+    if(code==0xC0000034u||code==0xC000003Au||code==0xC000000Fu)return Handle(INVALID_HANDLE_VALUE);
+    throw std::runtime_error("relative open failed: "+std::to_string(code));
+  }
+  return Handle(h);
+}
+static void inspectDirectory(const std::wstring& parent,const Members& members,std::vector<Record>& records){
+  Handle dir(CreateFileW(parent.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+    FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+  if(dir.value==INVALID_HANDLE_VALUE){
+    const DWORD err=GetLastError();
+    if(err==ERROR_FILE_NOT_FOUND||err==ERROR_PATH_NOT_FOUND)return;
+    fail("open directory",err);
+  }
+  BY_HANDLE_FILE_INFORMATION info{};
+  if(!GetFileInformationByHandle(dir.value,&info))fail("directory identity",GetLastError());
+  if(!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)||
+     (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||info.dwVolumeSerialNumber!=rootVolume)
+    throw std::runtime_error("not a regular in-tree file: invalid parent directory");
+  requireCanonical(dir.value,parent);
+  const auto names=selectedDirectoryIds(dir.value,members);
+  for(const auto& [index,name]:members){
+    auto h=openRelative(dir.value,name);
+    const auto expected=names.at(name);
+    if(h.value==INVALID_HANDLE_VALUE){
+      if(expected)throw std::runtime_error("directory entry disappeared during scan");
+      continue;
+    }
+    const auto record=inspectHandle(h.value);
+    // Directory enumeration supplies names and identity only, never file
+    // modification times. All actual file metadata is queried from its handle.
+    if(!expected||record[2]!=expected)throw std::runtime_error("not a regular in-tree file: name or identity changed");
+    records[index]=record;
+  }
+  if(names!=selectedDirectoryIds(dir.value,members))throw std::runtime_error("directory entries changed during scan");
+  requireCanonical(dir.value,parent);
 }
 int wmain(int argc,wchar_t** argv){
   try{
     if(argc<2||argc>3)throw std::runtime_error("expected workspace root");
-    combined=argc==3&&std::wstring_view(argv[2])==L"combined";
+    directoryMode=argc==3&&std::wstring_view(argv[2])==L"directory";
+    combined=directoryMode||(argc==3&&std::wstring_view(argv[2])==L"combined");
     if(argc==3&&!combined)throw std::runtime_error("unknown mode");
     if(combined){
       queryFile=reinterpret_cast<QueryFile>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationFile"));
       if(!queryFile)throw std::runtime_error("combined file information unavailable");
+      if(directoryMode){
+        createRelative=reinterpret_cast<CreateRelative>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtCreateFile"));
+        if(!createRelative)throw std::runtime_error("relative file open unavailable");
+      }
     }
     auto root=extended(argv[1]);
     auto dir=openPath(root);
@@ -181,12 +290,34 @@ int wmain(int argc,wchar_t** argv){
       start=end+1;
     }
     std::vector<Record> records(paths.size());
+    std::vector<std::pair<std::wstring,Members>> directories;
+    if(directoryMode){
+      std::map<std::wstring,Members> grouped;
+      for(size_t i=0;i<paths.size();++i){
+        auto full=child(root,paths[i]);
+        const auto pos=full.find_last_of(L'\\');
+        grouped[full.substr(0,pos)].emplace_back(i,full.substr(pos+1));
+      }
+      directories.reserve(grouped.size());
+      for(auto& [parent,members]:grouped)directories.emplace_back(parent,std::move(members));
+    }
     std::atomic<size_t> next{0};
     std::atomic<bool> stop{false};
     std::mutex mutex;
     std::string error;
     auto worker=[&]{
       while(!stop.load(std::memory_order_relaxed)){
+        if(directoryMode){
+          const auto index=next.fetch_add(1,std::memory_order_relaxed);
+          if(index>=directories.size())return;
+          try{inspectDirectory(directories[index].first,directories[index].second,records);}
+          catch(const std::exception& e){
+            std::lock_guard<std::mutex> guard(mutex);
+            if(error.empty())error=e.what();
+            stop.store(true,std::memory_order_relaxed);
+          }
+          continue;
+        }
         auto first=next.fetch_add(32,std::memory_order_relaxed);
         if(first>=paths.size())return;
         auto last=std::min(first+32,paths.size());

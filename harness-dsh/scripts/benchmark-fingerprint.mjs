@@ -7,7 +7,7 @@ const iterations=Number(process.argv[3]??30),budget=Number(process.argv[4]??6000
 assert(Number.isInteger(iterations)&&iterations>=1&&iterations<=1000)
 assert(Number.isInteger(budget)&&budget>=150&&budget<=60000)
 const strategy=process.argv[5]??'auto'
-assert(['auto','legacy','native','combined'].includes(strategy))
+assert(['auto','legacy','native','combined','parallel','directory'].includes(strategy))
 const samples=[]
 let metrics
 const fingerprint=createWorkspaceFingerprint(root,stalegreen,budget,value=>{metrics=value},{strategy})

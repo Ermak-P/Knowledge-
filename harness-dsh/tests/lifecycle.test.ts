@@ -171,3 +171,23 @@ test('batch gate rejects a new evidence receipt during evaluation',async()=>{
   f.book.evaluateAt=async(state,now)=>{const result=await original(state,now);if(state===a)await f.capture(b,'fail');return result}
   assert.deepEqual((await f.book.evaluateMany([a,b])).map(g=>g.status),['blocked','blocked'])
 })
+
+test('missing evidence fast path never accepts and avoids needless fingerprints',async()=>{
+  const f=fixture(core),s=f.add(f.task('a'))
+  let count=0
+  f.book.fingerprint=()=>{count++;return f.fingerprint()}
+  assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
+  assert.equal(count,0)
+  await f.capture(s)
+  assert.equal((await f.book.evaluateInitial(s)).status,'pass')
+  assert.equal(count,2)
+  f.edit()
+  assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
+  assert.equal(count,4)
+  f.book.beginAttempt(s)
+  assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
+  assert.equal(count,4)
+  await f.capture(s,'pass',{isError:true})
+  assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
+  assert.equal(count,6)
+})

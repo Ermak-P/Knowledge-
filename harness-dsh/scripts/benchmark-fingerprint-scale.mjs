@@ -10,7 +10,7 @@ assert(sizes.length&&sizes.every(n=>Number.isInteger(n)&&n>=1&&n<=100000))
 assert(Number.isInteger(iterations)&&iterations>=1&&iterations<=1000)
 assert(Number.isInteger(budget)&&budget>=150&&budget<=60000)
 const strategies=(process.argv[5]??'auto').split(',')
-assert(strategies.every(x=>['auto','legacy','native','combined'].includes(x)))
+assert(strategies.every(x=>['auto','legacy','native','combined','parallel','directory'].includes(x)))
 const script=fileURLToPath(new URL('./benchmark-fingerprint.mjs',import.meta.url))
 console.log(JSON.stringify({node:process.version,os:platform(),release:release(),cpu:cpus()[0]?.model,logicalCpus:cpus().length,memoryBytes:totalmem(),sizes,iterations,budget,strategies}))
 let failed=false
@@ -54,7 +54,7 @@ for(const n of sizes){
         if(result.error||result.status!==0){failed=true;continue}
         results[strategy]=JSON.parse(result.stdout)
       }
-      for(const candidate of ['native','combined'].filter(x=>results.legacy&&results[x])){
+      for(const candidate of ['native','combined','parallel','directory'].filter(x=>results.legacy&&results[x])){
         const before=results.legacy,after=results[candidate]
         const speedup=before.medianMs/after.medianMs
         const comparison={candidate,scenario,trackedFiles:n,legacyMedianMs:before.medianMs,nativeMedianMs:after.medianMs,

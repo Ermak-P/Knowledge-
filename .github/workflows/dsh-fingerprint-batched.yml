@@ -1,7 +1,7 @@
 name: DSH second-stage fingerprint qualification
 on:
   push:
-    branches: ['codex/dsh-fingerprint-batched']
+    branches: ['codex/dsh-fingerprint-batched-v2']
     paths:
       - 'harness-dsh/src/**'
       - 'harness-dsh/tests/**'
@@ -49,10 +49,10 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f $binary src/native/SHA256SUMS
-          git commit -m 'Retain tested experimental combined metadata helper'
+          git commit -m 'Retain tested experimental directory metadata helper'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GH_TOKEN"))
-          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/codex/dsh-fingerprint-batched
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/codex/dsh-fingerprint-batched-v2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Native tests with .NET enabled
         env:
@@ -60,9 +60,9 @@ jobs:
         run: npm run test:native
       - name: Acceptance
         run: npm run test:acceptance
-      - name: Compare legacy native and combined on identical fixtures
+      - name: Compare all seal strategies on identical fixtures
         run: |
-          node scripts/benchmark-fingerprint-scale.mjs 1000,40000 5 60000 legacy,native,combined | Tee-Object -FilePath "$env:RUNNER_TEMP\fingerprint-comparison.txt"
+          node scripts/benchmark-fingerprint-scale.mjs 1000,40000 5 60000 legacy,native,combined,parallel,directory | Tee-Object -FilePath "$env:RUNNER_TEMP\fingerprint-comparison.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: always()
