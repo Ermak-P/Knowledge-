@@ -32,7 +32,8 @@ $Harness = (Resolve-Path .).Path
 $Temp = Join-Path ([System.IO.Path]::GetTempPath()) ("DSH acceptance " + [guid]::NewGuid().ToString())
 $Workspace = Join-Path $Temp 'Projet vérification'
 New-Item -ItemType Directory -Path $Workspace -Force | Out-Null
-Copy-Item -Path "$Harness\fixtures\dotnet\*" -Destination $Workspace -Recurse -Force
+node --input-type=module -e "import {copyOfflineDotnetFixture} from './tests/fixtures/offline-dotnet.ts'; copyOfflineDotnetFixture(process.argv[1])" "$Workspace"
+if ($LASTEXITCODE -ne 0) { throw 'Offline fixture preparation failed' }
 git -C $Workspace init
 git -C $Workspace add .
 git -C $Workspace -c user.name='DSH acceptance' -c user.email='acceptance@example.invalid' commit -m 'Disposable baseline'

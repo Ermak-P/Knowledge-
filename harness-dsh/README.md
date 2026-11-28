@@ -25,7 +25,7 @@ stalegreen supplies fingerprint computation/comparison, not its advisory claim-b
 
 ## Run the validation suites
 
-Run these from `harness-dsh` with Git and a supported Node.js release. The .NET acceptance suite also needs .NET 10 and a native shell. Set `DSH_DOTNET_ACCEPTANCE=1` to include full native .NET repair workflows in `test:native`. Set `DSH_KNOWLEDGE_PYTHON` to the Python executable of an isolated Knowledge MCP installation to add the real MCP test.
+Run these from `harness-dsh` with Git and a supported Node.js release. The .NET acceptance suite also needs .NET 10 and a native shell. Its NuGet packages and lockfiles are checked in; automated fixtures use only the local feed under `vendor/nuget/` and an isolated package cache. Set `DSH_DOTNET_ACCEPTANCE=1` to include full native .NET repair workflows in `test:native`. Set `DSH_KNOWLEDGE_PYTHON` to the Python executable of an isolated Knowledge MCP installation to add the real MCP test.
 
 ```text
 npm ci --include=dev --offline
@@ -49,7 +49,7 @@ Use the standard native-tool executor preset, not PTC/code mode, unrestricted sh
 pnpm dsh web --patch C:/Temp/harness-dsh-overlay.yml
 ```
 
-Copy `fixtures/dotnet` to the disposable Git workspace and commit a baseline. No installer is provided. Open a native DSH session whose cwd is inside that repo, with the local llama.cpp model configured in DSH. Ask for a specific small behavior change and explicitly mention using harness_run. Verify:
+From `harness-dsh`, use `node --input-type=module -e "import {copyOfflineDotnetFixture} from './tests/fixtures/offline-dotnet.ts'; copyOfflineDotnetFixture(process.argv[1])" <workspace>` to populate the disposable Git workspace and its local-only NuGet configuration; then commit a baseline. No installer is provided. Open a native DSH session whose cwd is inside that repo, with the local llama.cpp model configured in DSH. Ask for a specific small behavior change and explicitly mention using harness_run. Verify:
 
 1. Planning produces exact paths and acceptance criteria; no root writes outside harness_run.
 2. Coding and Testing receive separate sessions with their role labels; forbidden shell/PTC/goal/nested delegation, out-of-scope paths, test/production cross-writes and unknown MCP tools are denied.

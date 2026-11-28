@@ -1,0 +1,5 @@
+# Offline .NET test fixture packages
+
+These are the original, unmodified NuGet archives restored from nuget.org for the checked-in .NET 10 acceptance fixtures, including transitive dependencies. Package versions and NuGet content hashes are pinned by the fixture projects' packages.lock.json files. SHA256SUMS records the archive bytes. Original package metadata, license expressions/files, and any notices are retained inside the archives. This is not a new independent license audit of every archive.
+
+The test fixture helper writes a NuGet.Config containing only this feed and uses an isolated package cache. It does not alter global NuGet settings or any production workspace. The installed .NET 10 SDK and native shell remain prerequisites. To update the fixture dependencies, a maintainer with network access must restore into a fresh package directory, retain the exact original .nupkg files, regenerate the lockfiles and checksums, and verify a locked restore from this feed into a second empty cache. No consumer-side download or installer is needed.
