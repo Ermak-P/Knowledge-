@@ -9,3 +9,5 @@ The Harness source includes ReproLab-derived classifiers with their original [li
 The unmodified `stalegreen@0.1.1` archive is copyright 2026 Pavan Gupta and distributed under the MIT License. Its original [license and copyright notice](LICENSE-stalegreen-MIT.txt) accompany the archive.
 
 The remaining production tarballs are distributed under MIT. Their upstream license and copyright notices are inside the archives where supplied. The `@nodable/entities@3.1.0` tarball omits a license file, so its [original MIT license](LICENSE-nodable-entities-MIT.txt) accompanies it. The license is from the [upstream commit recorded for that npm release](https://github.com/nodable/val-parsers/blob/ac48e7ea591da372be023a481875c747535812b3/LICENSE). See [UPSTREAM.md](UPSTREAM.md) for the archive sources.
+
+Development tarballs are retained unchanged and verified against the pinned lockfile SHA-512 digests. See [UPSTREAM.md](UPSTREAM.md) and [the inventory](../DEPENDENCIES.csv) for the archive origins and declared licenses. Original license and notice files supplied in the tarballs are retained; the metadata is not a substitute for individual redistribution review.

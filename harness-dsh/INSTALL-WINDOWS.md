@@ -21,7 +21,7 @@ Move-Item -LiteralPath $Extracted -Destination $Target
 
 The source installation uses the 28 verified production archives under `vendor/` and works with an empty npm cache and no registry access.
 
-Use `npm ci --include=dev --prefer-online` for the full development and acceptance installation with registry access (do not use `--offline` or `--omit=dev`). A production-only install deliberately omits the native DSH testkit, shell test dependencies and c8; `test:native`, `test:acceptance` and `test:coverage` cannot run until the development dependencies are installed. `npm test`, `test:library` and the fingerprint benchmark can be run with the production dependencies. If registry access is unavailable, report native and coverage tests as not run rather than as passed. The branch ZIP includes the lockfile, vendor archives, fixtures and tests. For deployment, copy `overlay.example.yml` to a user-managed location and set the plugin path to `C:/LLM/Plugins/Harness-DSH/src/engineering.ts` and the workspace to a disposable project. Load that overlay through the existing DSH profile procedure. Preserve your current DSH settings and overlay separately from the install directory.
+Use `npm ci --include=dev --offline` for the full development and acceptance installation from the checked-in archives. This works without a registry or pre-populated npm cache; use a compatible Node.js version and keep optional platform packages enabled. A production-only install deliberately omits the native DSH testkit, shell test dependencies and c8; `test:native`, `test:acceptance` and `test:coverage` cannot run until the development dependencies are installed. `npm test`, `test:library` and the fingerprint benchmark can be run with the production dependencies. .NET fixture restore is separate: acceptance may also need the SDK and NuGet packages available locally. The branch ZIP includes the lockfile, vendor archives, fixtures and tests. For deployment, copy `overlay.example.yml` to a user-managed location and set the plugin path to `C:/LLM/Plugins/Harness-DSH/src/engineering.ts` and the workspace to a disposable project. Load that overlay through the existing DSH profile procedure. Preserve your current DSH settings and overlay separately from the install directory.
 
 ## Install the generated npm package
 
@@ -76,6 +76,6 @@ Use the same approach for an npm-project upgrade after installing the replacemen
 
 ## Local acceptance and release
 
-Run `npm ci`, `npm test`, `npm run test:library` and the Windows procedures in [DSH_LOCAL_VALIDATION.md](DSH_LOCAL_VALIDATION.md). Qualify the deployed DSH Desktop profile, PowerShell execution, real read-only Knowledge MCP and Qwen/llama.cpp before production rollout.
+Run `npm ci --include=dev --offline`, `npm test`, `npm run test:library` and the Windows procedures in [DSH_LOCAL_VALIDATION.md](DSH_LOCAL_VALIDATION.md). Qualify the deployed DSH Desktop profile, PowerShell execution, real read-only Knowledge MCP and Qwen/llama.cpp before production rollout.
 
 From the committed Harness directory, developers can run `npm run release -- C:\Temp\HarnessRelease`. The script validates the vendor archives and metadata, performs fresh production and npm-consumer installs with the configured registry, and emits a versioned source ZIP, npm tarball and SHA-256 manifest outside the checkout. It performs no publication.

@@ -9,7 +9,7 @@ Run with a supported Windows DSH distribution, Node.js 24.22.3 or another suppor
 Set-Location C:\LLM\Plugins\Harness-DSH
 node --version
 dotnet --version
-npm ci
+npm ci --include=dev --offline
 if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
 npm run test:acceptance
 if ($LASTEXITCODE -ne 0) { throw 'Windows .NET acceptance failed' }

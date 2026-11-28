@@ -61,23 +61,19 @@ for (const name of companionNames) {
   const spec = manifest.dependencies[name]
   assert.equal(lock.packages['node_modules/' + name].resolved, spec)
 }
-const productionArchives = new Set()
+const lockedArchives = new Set()
 for (const [path, entry] of Object.entries(lock.packages)) {
   if (!path) continue
   assert(entry.integrity, 'Missing integrity: ' + path)
-  if (entry.dev) {
-    assert.equal(entry.resolved, undefined, 'Registry location must be configurable: ' + path)
-    continue
-  }
   const spec = entry.resolved
   assert.match(spec, /^file:vendor\/[\w.-]+\.tgz$/)
   const file = spec.slice('file:vendor/'.length)
-  productionArchives.add(file)
+  lockedArchives.add(file)
   const archive = join(root, 'vendor', file)
   assert.equal(digest(archive), sums.get(file))
   assert.equal('sha512-' + digest(archive, 'sha512', 'base64'), entry.integrity)
 }
-assert.deepEqual(productionArchives, new Set(sums.keys()))
+assert.deepEqual(lockedArchives, new Set(sums.keys()))
 for (const path of ['vendor/LICENSE-APACHE-2.0.txt', 'vendor/LICENSE-stalegreen-MIT.txt',
   'vendor/LICENSE-nodable-entities-MIT.txt', 'vendor/THIRD_PARTY_NOTICES.md',
   'vendor/UPSTREAM.md', 'src/reprolab/LICENSE']) {
@@ -104,7 +100,7 @@ try {
   for (const path of ['src', 'package.json', 'package-lock.json', '.npmrc', 'vendor']) {
     cpSync(join(root, path), join(source, path), { recursive: true })
   }
-  npm(['ci', '--omit=dev', '--cache', join(temp, 'source-cache'), ...installOptions], source)
+  npm(['ci', '--omit=dev', '--offline', '--cache', join(temp, 'source-cache'), ...installOptions], source)
   execFileSync(process.execPath, ['--input-type=module', '-e', smoke, './src/engineering.ts'],
     { cwd: source, stdio: 'inherit' })
 
