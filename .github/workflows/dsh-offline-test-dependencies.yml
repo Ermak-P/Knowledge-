@@ -1,0 +1,60 @@
+name: DSH offline test dependencies
+on:
+  push:
+    branches: ['codex/dsh-offline-test-dependencies']
+    paths:
+      - 'harness-dsh/scripts/vendor-test-dependencies.mjs'
+      - '.github/workflows/dsh-offline-test-dependencies.yml'
+permissions:
+  contents: read
+jobs:
+  vendor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - name: Fetch exact locked archives and verify integrity
+        working-directory: harness-dsh
+        run: node scripts/vendor-test-dependencies.mjs
+      - name: Commit only verified local dependency data
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add harness-dsh/vendor harness-dsh/package-lock.json harness-dsh/DEPENDENCIES.csv
+          git commit -m 'Vendor all locked DSH test dependencies'
+      - name: Verify production and full offline installation with independent empty caches
+        run: |
+          set -euo pipefail
+          for mode in production development; do
+            dir="$(mktemp -d)"
+            cache="$(mktemp -d)"
+            git archive HEAD harness-dsh | tar -x -C "$dir"
+            cd "$dir/harness-dsh"
+            if [ "$mode" = production ]; then
+              npm ci --omit=dev --offline --cache "$cache" --no-audit --no-fund
+            else
+              npm ci --include=dev --offline --cache "$cache" --no-audit --no-fund
+              npm ls @deepseek-ai/dsh-agent-loop-testkit @deepseek-ai/dsh-bash-local c8 --depth=0
+            fi
+            cd "$GITHUB_WORKSPACE"
+            rm -rf "$dir" "$cache"
+          done
+      - name: Push verified offline dependency commit to the working branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push origin HEAD:refs/heads/codex/dsh-offline-test-dependencies
+      - name: Run native and ordinary tests offline
+        working-directory: harness-dsh
+        run: |
+          npm ci --include=dev --offline --cache "$(mktemp -d)" --no-audit --no-fund
+          npm test
+          npm run test:native
+          npm run test:library
