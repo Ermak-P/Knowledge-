@@ -370,7 +370,8 @@ class EvidenceBook {
 }
 
 async function runEngineering(host,book,request,basis,runId,sessionId,signal,maxAttempts=3){
-  const progress=(phase,task,detail='')=>host.progress({phase,taskId:task?.id??null,detail})
+  let stage='setup'
+  const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
     check();progress(role,state?.task)
@@ -500,7 +501,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       for(const [s,why] of affected)await execute(s,why)
     }
     throw Error('final review repair limit reached')
-  }catch(error){const status=signal.aborted?'cancelled':'blocked';progress(status,null,String(error));return {status,reason:String(error)}}
+  }catch(error){const status=signal.aborted?'cancelled':'blocked',failedStage=stage;progress(status,null,String(error));return {status,failedStage,reason:String(error)}}
 }
 
 export { freeze, validatePlan, planSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }

@@ -9,6 +9,7 @@ import { tddController } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import { handoffJournal } from './handoff-state.ts'
 import { continuation } from './planning-boundary.ts'
+import { blockedResult } from './run-failure.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell']
@@ -62,7 +63,7 @@ export function mountEngineering(ctx,config,libs,xml){
   const trustedReads=new Set(config.readOnlyTools??[])
   if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')
   const presets=config.presets??{}
-  const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map()
+  const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const approval=config.planApproval??'on-request'
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
   const computeFresh=createWorkspaceFingerprint(root,s,budgetMs,metrics=>{
@@ -102,6 +103,11 @@ export function mountEngineering(ctx,config,libs,xml){
     const a=assignment(exec.agent)
     if(!scoped(exec.agent))return undefined
     if(!own(exec.agent))return deny('unknown agent')
+    if(isRoot(exec.agent)&&blockedTurns.has(sessionId(exec.agent))){
+      let sameTurn=true
+      try{sameTurn=blockedTurns.get(sessionId(exec.agent))===userBasis(exec.agent).seq}catch{}
+      if(sameTurn&&exec.name!=='ask_user_question')return deny('run blocked in this user turn; report the result and wait for a new request')
+    }
     if((a&&exec.name==='structured_output')||readTools.has(exec.name)||discoveryTools.has(exec.name)||trustedReads.has(exec.name))return undefined
     if(isRoot(exec.agent)&&!runs.size&&['harness_run','ask_user_question'].includes(exec.name))return undefined
     if(a&&a.state&&exec.name===commandTool&&['coding','testing','verification'].includes(a.role))return undefined
@@ -158,14 +164,20 @@ export function mountEngineering(ctx,config,libs,xml){
     const request=pending?(approved?pending.request:pending.request+'\nUser follow-up: '+decision.text):current.request
     const basis=pending?[...pending.basis,...current.basis]:current.basis
     const requireApproval=approval==='always'||(approval==='on-request'&&(pending?.requireApproval||pending?.kind==='approval'||/^PLAN APPROVAL:/i.test(request)||/approve|approval|утвержд|согласован|покажи.*план/i.test(request)))
-    const lock=acquireWorkspaceLock(root)
+    seenTurns.set(sid,seq)
+    const runId=randomUUID()
+    let lock
+    try{lock=acquireWorkspaceLock(root)}catch(error){
+      blockedTurns.set(sid,seq)
+      return JSON.stringify(blockedResult(runId,'workspace-lock',error))
+    }
     if(pending)pendingPlans.delete(sid) // consume the old token before any new work
     let run,displayResult
     try{
     seenTurns.set(sessionId(parent),seq)
     const abort=new AbortController()
     const signal=AbortSignal.any([exec.signal,abort.signal])
-    run={id:randomUUID(),parent,abort,signal,lock,checks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),testProjects:discoverTests(root)}
+    run={id:runId,parent,abort,signal,lock,checks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),testProjects:discoverTests(root)}
     runs.set(run.id,run)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
@@ -217,6 +229,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
         const readOnly=['planning','verification','reviewing'].includes(role)
         const before=readOnly?fresh():null,id=randomUUID()
+        if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
         const a={role,state,run,observed:new Set(),receipts:new Map()}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         let activation
@@ -233,7 +246,8 @@ export function mountEngineering(ctx,config,libs,xml){
           const result=await activation.result
           if(result.stopReason!=='completed'||childSignal.aborted||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const after=readOnly?fresh():null
-          if(readOnly&&s.compareFingerprints(before,after)!=='same')throw Error(role+' workspace changed or freshness unavailable: '+(before.reason??after.reason??'workspace changed'))
+          if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
+          if(readOnly&&s.compareFingerprints(before,after)!=='same')throw Error(role+' workspace changed')
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
           handoffOutcome={status:result.structured.verdict??'completed',detail:result.structured.detail??'Structured plan received'}
           return {structured:result.structured,observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
@@ -249,8 +263,15 @@ export function mountEngineering(ctx,config,libs,xml){
     const result=await runEngineering(host,run.book,request,basis,run.id,sessionId(parent),signal,maxAttempts)
     if(!['awaiting_clarification','awaiting_plan_approval'].includes(result.status))pendingPlans.delete(sid)
     lock.assertOwned()
-    displayResult=result
-    return JSON.stringify(result)
+    if(result.status==='blocked'){
+      blockedTurns.set(sid,seq)
+      displayResult=blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning')
+    }else displayResult=result
+    return JSON.stringify(displayResult)
+    }catch(error){
+      pendingPlans.delete(sid);blockedTurns.set(sid,seq)
+      displayResult=blockedResult(runId,run?.phase??'setup',error)
+      return JSON.stringify(displayResult)
     }finally{
       if(!run){lock.release()}
       else{
@@ -262,6 +283,7 @@ export function mountEngineering(ctx,config,libs,xml){
           lock.release()
           cleaned=true
         }finally{
+          if(!cleaned){pendingPlans.delete(sid);blockedTurns.set(sid,seq)}
           handoffJournal.finish(run.id,cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked',cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete')
           runs.delete(run.id)
           console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',count:run.fingerprintCount,totalMs:run.fingerprintMs}))
@@ -269,8 +291,8 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
   }),{when:({agent})=>isRoot(agent)}))
-  ctx.on('session/disposed',session=>{const sid=String(session.id);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid)})
-  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear()})
+  ctx.on('session/disposed',session=>{const sid=String(session.id);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid)})
+  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear()})
 }
 
 export async function apply(ctx,config){
