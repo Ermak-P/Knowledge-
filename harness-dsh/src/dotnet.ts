@@ -221,7 +221,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics){
     try{stat=lstatSync(file,{bigint:true})}catch(error){
       if(error.code!=='ENOENT')throw error
     }
-    if(stat&&(!stat.isFile()||relative(root,realpathSync(file)).split(sep).join('/')!==path))throw Error('workspace input is not a regular in-tree file: '+path)
+    if(stat&&(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path))throw Error('workspace input is not a regular in-tree file: '+path)
     hash.update(JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])]))
   }
   checkBudget()
@@ -235,7 +235,7 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
     try{
       const seal=timed('sealBeforeMs',()=>workspaceSeal(root,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics))
       const remaining=Math.max(1,Math.floor(budgetMs-(performance.now()-started)))
-      const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(root,{budgetMs:remaining,ignore,maxRehashFiles:10000,maxRehashBytes:128*1024*1024}))
+      const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(root,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
       if(!fp.available||!fp.tree)return fp
       if(seal!==timed('sealAfterMs',()=>workspaceSeal(root,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics)))throw Error('workspace changed during fingerprint')
       metrics.available=true

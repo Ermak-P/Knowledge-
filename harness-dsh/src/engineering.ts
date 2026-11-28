@@ -42,7 +42,7 @@ function diagnostic(value){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes}
 }
 const roleInstructions={
-  planning:'Plan only; no mutations. Return the structured plan. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing .NET project/solution). C# changes need build and test criteria. Use discovered test project paths. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal.',
+  planning:'Plan only; no mutations. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; avoid reading entire large solutions. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing .NET project/solution). C# changes need build and test criteria. Use discovered test project paths. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal.',
   coding:'Implement only this task and only its codingFiles. Use native read/edit/write. Never change tests or build/test controls. You can run harness_run_check with a criterion_id from the contract. Do not approve the task. Return a factual summary.',
   testing:'Independently analyze test design, coverage of acceptance criteria, missing cases and assertion quality. Write only listed testFiles. In RED mode create tests before production changes; identify exact TRX test names and expected failure-message substrings. Never weaken existing assertions to match incorrect behavior. If no test files were approved, analyze read-only. Report coverage as qualitative unless measured evidence is available.',
   verification:'Read the actual files for each review criterion and independently compare expected and actual. Native read results are required for every cited path. Return one criterion verdict per review criterion with exact repo-relative paths and a specific reason. Use harness_run_check only for checks explicitly missing or stale. Do not modify files or approve the task yourself.',
@@ -54,14 +54,16 @@ export function mountEngineering(ctx,config,libs,xml){
   const root=projectRoot(config.workspace),s=libs.s
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
-  const budgetMs=config.fingerprintBudgetMs??5000
+  const budgetMs=config.fingerprintBudgetMs??60000
   if(!Number.isInteger(budgetMs)||budgetMs<150||budgetMs>60000)throw Error('invalid fingerprintBudgetMs')
   const timeoutMs=config.checkTimeoutMs??300000
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>3600000)throw Error('invalid checkTimeoutMs')
   const trustedReads=new Set(config.readOnlyTools??[])
   if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')
   const presets=config.presets??{}
-  const runs=new Map(),assignments=new Map(),seenTurns=new Map()
+  const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map()
+  const approval=config.planApproval??'on-request'
+  if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
   const computeFresh=createWorkspaceFingerprint(root,s,budgetMs,metrics=>{
     const run=runs.values().next().value
     if(!run)return
@@ -100,7 +102,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!scoped(exec.agent))return undefined
     if(!own(exec.agent))return deny('unknown agent')
     if((a&&exec.name==='structured_output')||readTools.has(exec.name)||discoveryTools.has(exec.name)||trustedReads.has(exec.name))return undefined
-    if(exec.name==='harness_run'&&isRoot(exec.agent)&&!runs.size)return undefined
+    if(isRoot(exec.agent)&&!runs.size&&['harness_run','ask_user_question'].includes(exec.name))return undefined
     if(a&&a.state&&exec.name===commandTool&&['coding','testing','verification'].includes(a.role))return undefined
     if(a&&['write','edit'].includes(exec.name)){
       try{if(allowedWrite(a,exec.agent,exec.arguments))return undefined}catch{}
@@ -135,10 +137,18 @@ export function mountEngineering(ctx,config,libs,xml){
     a.receipts.set(exec.token??exec.callId,{rendered,value})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return !!a?.state&&['coding','testing','verification'].includes(a.role)}}))
-  ctx.effect(()=>ctx.tools.register(tool('harness_run','Execute a software change through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. Uses the actual current user request. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
+  ctx.effect(()=>ctx.tools.register(tool('harness_run','Execute a software change through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. Uses the actual current user request. Call immediately for software changes; Planning performs repository discovery. For awaiting_clarification or awaiting_plan_approval, present the result and end the turn; call again after user reply. For blocked, report the reason and end the turn; never retry or search for plugin internals. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
     const parent=exec.agent
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
-    const {request,seq,basis}=userBasis(parent)
+    const current=userBasis(parent)
+    const sid=sessionId(parent), pending=pendingPlans.get(sid)
+    const reply=current.request.trim()
+    const approved=!!pending&&pending.kind==='approval'&&reply===('APPROVE '+pending.token)
+    const cancelled=!!pending&&reply==='CANCEL'
+    if(cancelled){pendingPlans.delete(sid);return JSON.stringify({status:'cancelled',reason:'User cancelled pending plan'})}
+    const request=pending?pending.request+'\nUser follow-up: '+reply:current.request
+    const basis=pending?[...pending.basis,...current.basis]:current.basis
+    const seq=current.seq
     if(seenTurns.get(sessionId(parent))===seq)throw Error('this user request already started a Harness run; a new user request is required')
     const lock=acquireWorkspaceLock(root)
     let run,displayResult
@@ -159,6 +169,22 @@ export function mountEngineering(ctx,config,libs,xml){
     const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints)
     const host={
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
+      async planningDecision(raw,plan){
+        const questions=raw.questions??[]
+        if(!Array.isArray(questions)||questions.length>10||questions.some(q=>typeof q!=='string'||!q.trim()||q.length>2000))throw Error('invalid planning questions')
+        if(questions.length){pendingPlans.set(sid,{kind:'clarification',request,basis});return {status:'awaiting_clarification',questions}}
+        if(approved)return null
+        if(approval==='always'||(approval==='on-request'&&/approve|approval|утвержд|согласован|покажи.*план/i.test(request))){
+          const token=randomUUID();const snapshot=fresh();if(!snapshot.available)throw Error('cannot snapshot proposed plan: '+snapshot.reason)
+          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot});return {status:'awaiting_plan_approval',plan,approvalCommand:'APPROVE '+token,revisionInstructions:'Reply with changes or CANCEL'}
+        }
+        return null
+      },
+      async resumePlan(){
+        if(!approved)return null
+        const now=fresh();if(s.compareFingerprints(pending.snapshot,now)!=='same')throw Error('approved plan workspace changed; revise plan before implementation')
+        return pending.plan
+      },
       async validate(plan){
         validateTaskPaths(root,plan,run.testProjects)
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles))))baseline.set(p,hashFiles(root,[p]))
@@ -206,6 +232,7 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
     const result=await runEngineering(host,run.book,request,basis,run.id,sessionId(parent),signal,maxAttempts)
+    if(!['awaiting_clarification','awaiting_plan_approval'].includes(result.status))pendingPlans.delete(sid)
     lock.assertOwned()
     displayResult=result
     return JSON.stringify(result)
@@ -227,8 +254,8 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
   }),{when:({agent})=>isRoot(agent)}))
-  ctx.on('session/disposed',session=>{seenTurns.delete(String(session.id))})
-  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear()})
+  ctx.on('session/disposed',session=>{{seenTurns.delete(String(session.id));pendingPlans.delete(String(session.id))}})
+  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear()})
 }
 
 export async function apply(ctx,config){

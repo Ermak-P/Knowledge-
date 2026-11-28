@@ -30,6 +30,7 @@ function validatePlan(raw){
 const planSchema = {
   "type": "object",
   "properties": {
+    "questions": {"type":"array","items":{"type":"string"}},
     "tasks": {
       "type": "array",
       "items": {
@@ -458,9 +459,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   try{
     check()
-    const planned=await child('planning',null,{request},planSchema)
-    const plan=validatePlan(planned.structured)
-    await host.validate(plan)
+    const resumed=await host.resumePlan?.()
+    let plan=resumed
+    if(!plan){
+      const planned=await child('planning',null,{request},planSchema)
+      if(planned.structured.questions?.length){
+        if(!host.planningDecision)throw Error('planning clarification unavailable')
+        return await host.planningDecision(planned.structured,null)
+      }
+      plan=validatePlan(planned.structured)
+      await host.validate(plan)
+      const decision=await host.planningDecision?.(planned.structured,plan)
+      if(decision)return decision
+    }else await host.validate(plan)
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
     for(let round=0;round<=maxAttempts*states.length;round++){
