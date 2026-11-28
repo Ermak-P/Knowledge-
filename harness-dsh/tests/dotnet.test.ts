@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { summarizeTrx, classifyTest, safePath, discoverTests, validateTaskPaths, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { summarizeTrx, classifyTest, safePath, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { tddController } from '../src/tdd.ts'
 import { verifyRed } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
@@ -181,4 +182,42 @@ test('directory batching preserves native handle metadata and rejects case and s
   assert.deepEqual(directory.stdout,native.stdout)
   const alias=run(['source folder/LONG FILENAME.CS'],'directory')
   assert.notEqual(alias.status,0,'existing case alias must fail closed')
+})
+
+test('new project paths are allowed only when planned, and control files require exact approval',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-new-project-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'App.sln'),'solution')
+  const task={id:'calculator',codingFiles:['Calculator/Calculator.csproj','Calculator/Program.cs','App.sln'],testFiles:['Calculator.UnitTests/Calculator.UnitTests.csproj','Calculator.UnitTests/CalculatorTests.cs'],criteria:[{kind:'build',target:'Calculator/Calculator.csproj'},{kind:'test',target:'Calculator.UnitTests/Calculator.UnitTests.csproj'}]}
+  assert.deepEqual(controlFiles([task]),['App.sln'])
+  assert.deepEqual(plannedTestProjects([task]),['Calculator.UnitTests/Calculator.UnitTests.csproj'])
+  assert.throws(()=>validateTaskPaths(root,[task],[]),/separate approval/)
+  assert.throws(()=>validateTaskPaths(root,[task],[],['Other.sln']),/separate approval/)
+  assert.doesNotThrow(()=>validateTaskPaths(root,[task],[],['App.sln']))
+  assert.throws(()=>validateTaskPaths(root,[{...task,testFiles:[]}],[],['App.sln']),/not a discovered or planned/)
+  assert.throws(()=>validateTaskPaths(root,[{...task,codingFiles:['App.sln']}],[],['App.sln']),/build target/)
+})
+
+test('new declared test project has no historical baseline, but must produce real RED and GREEN',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-new-tdd-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const target='CalcTests.csproj',testFiles=[target,'CalcTests/Test.cs']
+  const state={task:{testFiles,criteria:[{kind:'test',target}]}}
+  const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
+  let checks=0,pass=false
+  const controller=tddController(root,[target],async()=>{
+    checks++
+    return pass?{classifier:'test_pass',results:[{name:'T'}],failures:[],summary:'pass'}:{classifier:'test_failure',results:[{name:'T'}],failures:[{name:'T',message:'expected'}],summary:'fail'}
+  },fp,compare)
+  const signal=new AbortController().signal
+  const baseline=await controller.baseline(state,signal)
+  assert.equal(baseline.newProject,true);assert.equal(checks,0)
+  mkdirSync(join(root,'CalcTests'));writeFileSync(join(root,target),'<Project/>');writeFileSync(join(root,'CalcTests','Test.cs'),'test')
+  const red=await controller.red(state,baseline,[{name:'T',message:'expected'}],signal)
+  assert.equal(red.valid,true,red.reason);assert.equal(red.newProject,true);assert.equal(checks,1)
+  pass=true
+  const green=await controller.green(state,red,signal)
+  assert.equal(green.status,'pass',green.reason);assert.equal(checks,2);assert.match(green.reason,/no historical/)
+  writeFileSync(join(root,'CalcTests','Test.cs'),'changed')
+  assert.equal((await controller.green(state,red,signal)).status,'blocked')
 })

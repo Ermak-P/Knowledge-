@@ -43,7 +43,20 @@ export function isTestPath(path: string, projects: string[]) {
   const p=path.toLowerCase()
   return /(?:^|\/)[^/]*tests?(?:\/|\.csproj$)/i.test(p)||projects.some(x=>{const d=dirname(x).replaceAll('\\','/').toLowerCase();return d==='.'?p.endsWith('.cs')||p===x.toLowerCase():p.startsWith(d+'/')})
 }
-export function validateTaskPaths(root: string, plan, testProjects: string[]) {
+export function isControlFile(p: string) {
+  return /(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
+}
+export function controlFiles(plan): string[] {
+  return [...new Set(plan.flatMap(t=>[...t.codingFiles,...t.testFiles]).filter(isControlFile))].sort() as string[]
+}
+export function plannedTestProjects(plan): string[] {
+  return [...new Set(plan.flatMap(t=>t.testFiles).filter(p=>/Tests\.csproj$/i.test(p)))].sort() as string[]
+}
+export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = []) {
+  const authorized=new Set(approvedControls)
+  const discovered=new Set(testProjects)
+  const availableBuilds=new Set<string>(),availableTests=new Set<string>()
+  const allTests=[...new Set([...testProjects,...plannedTestProjects(plan)])]
   const paths=[...new Set(plan.flatMap(task=>[
     ...task.codingFiles,...task.testFiles,...task.criteria.map(c=>c.target)
   ]))]
@@ -60,17 +73,20 @@ export function validateTaskPaths(root: string, plan, testProjects: string[]) {
     const key=p=>process.platform==='win32'?p.toLowerCase():p
     if(new Set(paths.map(key)).size!==paths.length)throw Error('overlapping file scopes')
     for(const p of paths){
-      if(/(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p))throw Error('build/test control file requires separate approval: '+p)
-      if(task.codingFiles.includes(p)&&isTestPath(p,testProjects))throw Error('Coding scope contains tests: '+p)
-      if(task.testFiles.includes(p)&&!isTestPath(p,testProjects))throw Error('Testing scope contains production file: '+p)
+      if(isControlFile(p)&&!authorized.has(p))throw Error('build/test control file requires separate approval: '+p)
+      if(task.codingFiles.includes(p)&&isTestPath(p,allTests))throw Error('Coding scope contains tests: '+p)
+      if(task.testFiles.includes(p)&&!isTestPath(p,allTests))throw Error('Testing scope contains production file: '+p)
+      if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))throw Error('tracked project is missing: '+p)
     }
+    for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
+    for(const p of task.testFiles)if(/Tests\.csproj$/i.test(p))availableTests.add(p)
     for(const c of task.criteria){
-      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||!existsSync(resolve(root,c.target))))throw Error('build target must exist')
-      if(c.kind==='test'&&!testProjects.includes(c.target))throw Error('test target is not a discovered *Tests.csproj')
+      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))throw Error('build target must exist or be created in the current or earlier task')
+      if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))throw Error('test target is not a discovered or planned *Tests.csproj')
     }
     if(paths.some(p=>/\.(cs|csproj)$/i.test(p))){
       if(!task.criteria.some(c=>c.kind==='build'))throw Error('C# changes require a build criterion')
-      if(!task.criteria.some(c=>c.kind==='test'))throw Error('C# changes require an actual discovered test project; no-test success is not supported')
+      if(!task.criteria.some(c=>c.kind==='test'))throw Error('C# changes require an actual discovered or planned test project; no-test success is not supported')
     }
   }
 }

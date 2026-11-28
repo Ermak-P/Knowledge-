@@ -1,14 +1,14 @@
 // Production composition. No mock fallback is imported by this module.
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { realpathSync, existsSync, statSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering } from './lifecycle.ts'
-import { projectRoot, safePath, discoverTests, validateTaskPaths, hashFiles, runCheck, isTestPath, createWorkspaceFingerprint, createTrxParser } from './dotnet.ts'
+import { projectRoot, safePath, discoverTests, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser } from './dotnet.ts'
 import { tddController } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import { handoffJournal } from './handoff-state.ts'
-import { continuation } from './planning-boundary.ts'
+import { continuation, planningReadKey, planningReadDenial, planningTestHints } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 
 export const name='harness-dsh-engineering'
@@ -44,9 +44,9 @@ function diagnostic(value){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes}
 }
 const roleInstructions={
-  planning:'Plan only; no mutations. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; avoid reading entire large solutions. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing .NET project/solution). C# changes need build and test criteria. Use discovered test project paths. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal.',
-  coding:'Implement only this task and only its codingFiles. Use native read/edit/write. Never change tests or build/test controls. You can run harness_run_check with a criterion_id from the contract. Do not approve the task. Return a factual summary.',
-  testing:'Independently analyze test design, coverage of acceptance criteria, missing cases and assertion quality. Write only listed testFiles. In RED mode create tests before production changes; identify exact TRX test names and expected failure-message substrings. Never weaken existing assertions to match incorrect behavior. If no test files were approved, analyze read-only. Report coverage as qualitative unless measured evidence is available.',
+  planning:'Plan only; no mutations. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; use targeted glob/grep and at most one or two representative projects. Do not repeat successful searches, enumerate large solutions, or read entire central package lists. Use project/props files for framework and package conventions. A short list of test project hints is provided; search narrowly if no hint matches. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing or explicitly planned .NET project/solution). C# changes need build and test criteria. New test projects must be listed in testFiles; new build projects in codingFiles. Include protected control files only if necessary; they require explicit user approval. For a new TDD project, the host creates a compile-only scaffold stage before RED; do not require full implementation before tests. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal.',
+  coding:'Implement only this task and only its codingFiles. Use native read/edit/write. Never change tests. Change build/test control files only when explicitly approved and included in your current writable scope. In scaffold mode create minimal compilable project/entry point/API stubs, not requested behavior; failing assertions must be demonstrated before implementation. After RED, do not change frozen control files. You can run harness_run_check with a criterion_id from the contract. Do not approve the task. Return a factual summary.',
+  testing:'Independently analyze test design, coverage of acceptance criteria, missing cases and assertion quality. Write only listed testFiles. In RED mode create the planned test project if missing and create tests before implementing behavior; use assertion failures, not compiler or infrastructure failures; identify exact TRX test names and expected failure-message substrings. Never weaken existing assertions to match incorrect behavior. If no test files were approved, analyze read-only. Report coverage as qualitative unless measured evidence is available.',
   verification:'Read the actual files for each review criterion and independently compare expected and actual. Native read results are required for every cited path. Return one criterion verdict per review criterion with exact repo-relative paths and a specific reason. Use harness_run_check only for checks explicitly missing or stale. Do not modify files or approve the task yourself.',
   reviewing:'Review final implementation against the original request and entire plan. Read every changed planned file; inspect the provided actual Git diff and test/gate context. Check omissions, business logic, architecture, regressions, test manipulation and unnecessary changes. Return pass with no issues or rework with concrete findings assigned to task ids. Do not modify files.'
 }
@@ -98,7 +98,8 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!a.state||!['coding','testing'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
-    const paths=a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles
+    const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles)
+    if(isControlFile(path)&&!a.run.approvedControls.has(path))return false
     return paths.includes(path)&&(a.role==='testing'?isTestPath(path,a.run.testProjects):!isTestPath(path,a.run.testProjects))
   }
   ctx.effect(()=>ctx.tools.guard(exec=>{
@@ -109,6 +110,15 @@ export function mountEngineering(ctx,config,libs,xml){
       let sameTurn=true
       try{sameTurn=blockedTurns.get(sessionId(exec.agent))===userBasis(exec.agent).seq}catch{}
       if(sameTurn&&exec.name!=='ask_user_question')return deny('run blocked in this user turn; report the result and wait for a new request')
+    }
+    if(a?.role==='planning'&&['read','glob','grep'].includes(exec.name)){
+      const args=exec.arguments??{}
+      let size=0
+      if(exec.name==='read'&&typeof args.file_path==='string'){
+        try{const p=safePath(root,resolve(cwdOf(exec.agent),args.file_path));size=statSync(resolve(root,p)).size}catch{}
+      }
+      const reason=planningReadDenial(exec.name,args,size,a.discovery)
+      if(reason)return deny(reason)
     }
     if((a&&exec.name==='structured_output')||readTools.has(exec.name)||discoveryTools.has(exec.name)||trustedReads.has(exec.name))return undefined
     if(isRoot(exec.agent)&&!runs.size&&['harness_run','ask_user_question'].includes(exec.name))return undefined
@@ -122,6 +132,7 @@ export function mountEngineering(ctx,config,libs,xml){
   ctx.on('tools/result',(exec,result)=>{
     const a=assignment(exec.agent)
     if(!a)return
+    if(a.role==='planning'&&!result.isError&&['read','glob','grep'].includes(exec.name))a.discovery.add(planningReadKey(exec.name,exec.arguments??{}))
     if(exec.name==='read'&&!result.isError){
       try{a.observed.add(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)))}catch{}
     }
@@ -179,7 +190,7 @@ export function mountEngineering(ctx,config,libs,xml){
     seenTurns.set(sessionId(parent),seq)
     const abort=new AbortController()
     const signal=AbortSignal.any([exec.signal,abort.signal])
-    run={id:runId,parent,abort,signal,lock,checks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),testProjects:discoverTests(root)}
+    run={id:runId,parent,abort,signal,lock,checks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),testProjects:discoverTests(root),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
     runs.set(run.id,run)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
@@ -201,11 +212,12 @@ export function mountEngineering(ctx,config,libs,xml){
           return {status:'awaiting_clarification',questions,answerCommand:'ANSWER '+token+' <answers>',cancelCommand:'CANCEL '+token}
         }
         if(approved)return null
-        if(requireApproval){
+        const protectedFiles=controlFiles(plan)
+        if(requireApproval||protectedFiles.length){
           const token=randomUUID(),snapshot=plannedFingerprint
           if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
-          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true})
-          return {status:'awaiting_plan_approval',plan,approvalCommand:'APPROVE '+token,revisionInstructions:'REVISE '+token+' <changes>',cancelCommand:'CANCEL '+token,rejectCommand:'REJECT '+token}
+          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true,controlFiles:protectedFiles})
+          return {status:'awaiting_plan_approval',plan,protectedFiles,approvalRequiredFor:protectedFiles.length?'Explicit approval of the listed protected files and frozen plan':'Plan review',approvalCommand:'APPROVE '+token,revisionInstructions:'REVISE '+token+' <changes>',cancelCommand:'CANCEL '+token,rejectCommand:'REJECT '+token}
         }
         return null
       },
@@ -215,10 +227,19 @@ export function mountEngineering(ctx,config,libs,xml){
         return pending.plan
       },
       async validate(plan){
-        validateTaskPaths(root,plan,run.testProjects)
+        // Preflight validates the proposed scope, without granting writes. Only
+        // a matching direct-user approval of the frozen plan enables controls.
+        validateTaskPaths(root,plan,run.testProjects,approved?[...run.approvedControls]:controlFiles(plan))
+        run.testProjects.push(...plannedTestProjects(plan).filter(p=>!run.testProjects.includes(p)))
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles))))baseline.set(p,hashFiles(root,[p]))
       },
       async check(state,c,checkSignal){return captureTrusted(state,c,await checkRaw(state,c,checkSignal))},
+      scaffoldPaths(state){
+        const task=state.task
+        if(!task.tdd)return []
+        const needsProject=task.codingFiles.some(p=>/\.csproj$/i.test(p)&&!existsSync(resolve(root,p)))||task.criteria.some(c=>c.kind==='build'&&!existsSync(resolve(root,c.target)))
+        return task.codingFiles.filter(p=>isControlFile(p)||(needsProject&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)))
+      },
       baseline:tdd.baseline,red:tdd.red,checkTdd:tdd.checkTdd,
       async green(state,red,checkSignal){const g=await tdd.green(state,red,checkSignal);if(g.run)await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.run);return g},
       async changes(){
@@ -232,7 +253,8 @@ export function mountEngineering(ctx,config,libs,xml){
         const readOnly=['planning','verification','reviewing'].includes(role)
         const before=readOnly?fresh():null,id=randomUUID()
         if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
-        const a={role,state,run,observed:new Set(),receipts:new Map()}
+        const writablePaths=role==='coding'&&state?.task.tdd?(extra.mode==='scaffold'?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
+        const a={role,state,run,observed:new Set(),receipts:new Map(),discovery:new Set(),writablePaths}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         let activation
         let disposal
@@ -240,7 +262,7 @@ export function mountEngineering(ctx,config,libs,xml){
         handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,reason:extra.repair??extra.mode??''})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
-          const prompt=roleInstructions[role]+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:run.testProjects}:{} )})
+          const prompt=roleInstructions[role]+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:childSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard'})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           childSignal.addEventListener('abort',cancel,{once:true})

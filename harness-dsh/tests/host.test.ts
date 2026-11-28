@@ -156,7 +156,7 @@ test('handoff terminal states follow actual cancellation and failed native clean
   })
 })
 
-test('interactive pending plan is session-bound and unrelated requests cannot authorize coding',async t=>{
+for(const protectedFile of [false,true])test('interactive pending plan is session-bound and unrelated requests cannot authorize coding (protected='+protectedFile+')',async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-interactive-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'))
@@ -170,14 +170,21 @@ test('interactive pending plan is session-bound and unrelated requests cannot au
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
-      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src/value.txt'],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
-      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){}}
+      const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
+      if(protectedFile){
+        const denied=guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'App.sln'}}))
+        assert.equal(denied,role==='planning')
+        assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
+      }
+      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src/value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
+      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
-  mountEngineering(ctx,{workspace:root,planApproval:'always'},libs,()=>{throw Error('XML not needed')})
+  mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
   const exec=()=>({agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal})
   const invoke=async text=>{seq+=2;request=text;return JSON.parse(await tools.get('harness_run').execute({},exec()))}
   const proposed=await invoke('Create value')
   assert.equal(proposed.status,'awaiting_plan_approval')
+  assert.deepEqual(proposed.protectedFiles,protectedFile?['App.sln']:[])
   assert.equal(handoffJournal.snapshot().runs[0].status,'awaiting_plan_approval')
   assert.deepEqual(roles,['planning'])
   assert.equal((await invoke('Unrelated user request')).status,'awaiting_plan_approval')

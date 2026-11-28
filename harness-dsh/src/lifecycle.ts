@@ -453,6 +453,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       if(s.task.tdd&&!s.red){
+        const scaffoldPaths=host.scaffoldPaths?.(s)??[]
+        if(scaffoldPaths.length){
+          const scaffold=await child('coding',s,{...taskPrompt(s),mode:'scaffold',writablePaths:scaffoldPaths,repair:'Create only compile-ready project/API stubs and approved controls. Do not implement requested behavior.'},resultSchema)
+          if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
+        }
         const baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable')
         const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline},testingSchema)

@@ -81,10 +81,11 @@ async function lifecycleCases(core,check){
     const f=fixture(core),events=[],calls=[],signal={aborted:false},counts=new Map()
     const tasks=opts.tasks??[f.task('a'),f.task('b')]
     const host={
-      progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),
+      progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host'})},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
+        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);check.deepEqual(extra.writablePaths,['a.cs'])}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
         if(role==='planning')return {structured:{tasks}}
         if(role==='coding'){if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}f.edit()}
@@ -130,6 +131,16 @@ async function lifecycleCases(core,check){
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const invalid=scenario({tasks,red:false});check.equal((await invalid.execute()).status,'blocked');check.equal(invalid.counts.get('coding:a'),undefined)
     const valid=scenario({tasks});check.equal((await valid.execute()).status,'completed');check.equal(valid.calls.indexOf('testing:a')<valid.calls.indexOf('coding:a'),true)
+  })
+  await run('greenfield scaffold happens once before RED, never replaces actual RED',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,scaffold:true});check.equal((await x.execute()).status,'completed')
+    check.equal(x.counts.get('coding:a'),2)
+    check.equal(x.calls.indexOf('scaffold:a')<x.calls.indexOf('testing:a'),true)
+    check.equal(x.calls.indexOf('testing:a')<x.calls.lastIndexOf('coding:a'),true)
+    const invalid=scenario({tasks,scaffold:true,red:false})
+    check.equal((await invalid.execute()).status,'blocked');check.equal(invalid.counts.get('coding:a'),1)
+    check.equal(invalid.calls.includes('green:a'),false)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
