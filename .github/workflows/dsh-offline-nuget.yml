@@ -1,0 +1,79 @@
+name: DSH offline NuGet fixtures
+on:
+  push:
+    branches: ['codex/dsh-offline-nuget-fixtures']
+    paths:
+      - '.github/workflows/dsh-offline-nuget.yml'
+permissions:
+  contents: read
+jobs:
+  vendor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore exact fixture dependencies into a fresh folder
+        run: |
+          set -euo pipefail
+          mkdir -p harness-dsh/vendor/nuget
+          cache="$(mktemp -d)"
+          dotnet restore harness-dsh/fixtures/dotnet/Acceptance.sln --source https://api.nuget.org/v3/index.json --no-http-cache --use-lock-file --force-evaluate -p:RestoreLockedMode=false -p:RestorePackagesPath="$cache"
+          find "$cache" -type f -name '*.nupkg' -exec cp '{}' harness-dsh/vendor/nuget/ ';'
+          (cd harness-dsh/vendor/nuget && sha256sum *.nupkg > SHA256SUMS)
+          rm -rf "$cache"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add harness-dsh/vendor/nuget harness-dsh/fixtures/dotnet/*/packages.lock.json
+          git commit -m 'Vendor locked NuGet packages for offline DSH test fixtures'
+      - name: Verify locked restore from the local feed with a fresh cache
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          git archive HEAD harness-dsh | tar -x -C "$dir"
+          dotnet restore "$dir/harness-dsh/fixtures/dotnet/Acceptance.sln" --source "$dir/harness-dsh/vendor/nuget" --no-http-cache --locked-mode
+          rm -rf "$dir"
+      - name: Push verified fixture packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push origin HEAD:refs/heads/codex/dsh-offline-nuget-fixtures
+  windows:
+    needs: vendor
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: harness-dsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: codex/dsh-offline-nuget-fixtures
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install npm packages offline
+        run: npm ci --include=dev --offline --cache (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())) --no-audit --no-fund
+      - name: Acceptance with local NuGet feed only
+        run: npm run test:acceptance
+      - name: Native lifecycle including build, test and TDD repair
+        if: always()
+        env:
+          DSH_DOTNET_ACCEPTANCE: '1'
+        run: npm run test:native
+      - name: Coverage
+        if: always()
+        env:
+          DSH_DOTNET_ACCEPTANCE: '1'
+        run: npm run test:coverage

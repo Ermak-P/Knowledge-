@@ -1,6 +1,7 @@
+import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +18,7 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   const root=realpathSync(mkdtempSync(join(tmpdir(),'DSH vérification ')))
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(root,{recursive:true,force:true})}})
-  cpSync(new URL('../fixtures/dotnet/',import.meta.url),root,{recursive:true,filter:path=>!/[\\/](bin|obj|TestResults)$/.test(path)})
+  copyOfflineDotnetFixture(root)
   execFileSync('git',['init','-q'],{cwd:root})
   const projects=discoverTests(root)
   assert.deepEqual(projects,['ArithmeticTests/ArithmeticTests.csproj','BehaviorTests/BehaviorTests.csproj'])

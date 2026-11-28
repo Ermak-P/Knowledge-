@@ -1,6 +1,7 @@
+import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -89,7 +90,7 @@ for(const scenario of ['first-attempt acceptance','review repair','read-only Kno
   const tmp=realpathSync(mkdtempSync(join(tmpdir(),'dsh-runtime-')))
   const root=join(tmp,'workspace')
   execFileSync('git',['init','-q',root])
-  if(dotnet||tdd||unavailable)cpSync(new URL('../fixtures/dotnet/',import.meta.url),root,{recursive:true,filter:path=>!/[\\/](bin|obj|TestResults)$/.test(path)})
+  if(dotnet||tdd||unavailable)copyOfflineDotnetFixture(root)
   else writeFileSync(join(root,'.gitignore'),'bin/\nobj/\n')
   const good=dotnet||tdd?readFileSync(join(root,source),'utf8'):''
   const bad=scenario==='build repair'?'not valid C#':good.replace('left + right','left - right')

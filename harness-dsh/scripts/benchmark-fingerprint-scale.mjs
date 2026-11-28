@@ -14,7 +14,7 @@ console.log(JSON.stringify({node:process.version,os:platform(),release:release()
 let failed=false
 for(const n of sizes){
   const root=mkdtempSync(join(tmpdir(),'dsh-fingerprint-scale-'))
-  const git=args=>execFileSync('git',args,{cwd:root,timeout:120000,maxBuffer:64*1024*1024,windowsHide:true,stdio:['ignore','pipe','pipe']})
+  const git=args=>execFileSync('git',args,{cwd:root,timeout:600000,maxBuffer:64*1024*1024,windowsHide:true,stdio:['ignore','pipe','pipe']})
   try{
     git(['init','-q'])
     // Keep synthetic LF fixtures identical across platforms and avoid a warning per file.
@@ -26,7 +26,9 @@ for(const n of sizes){
       if(i%100===0)mkdirSync(dir,{recursive:true})
       writeFileSync(join(dir,'file'+i+'.cs'),'// synthetic tracked C# input '+i+'\n')
     }
+    const setupStarted=performance.now()
     git(['add','--all']);git(['-c','user.name=Benchmark','-c','user.email=benchmark@example.invalid','commit','-qm','Synthetic baseline'])
+    console.log(JSON.stringify({phase:'git-fixture-setup',trackedFiles:n,elapsedMs:performance.now()-setupStarted}))
     for(const scenario of ['clean','dirty']){
       if(scenario==='dirty'){
         writeFileSync(join(root,'src','0','file0.cs'),'// synthetic changed C# input 0\n')
@@ -36,6 +38,9 @@ for(const n of sizes){
       const result=spawnSync(process.execPath,['--experimental-strip-types',script,root,String(iterations),String(budget)],{stdio:'inherit',windowsHide:true})
       if(result.error||result.status!==0)failed=true
     }
+  }catch(error){
+    failed=true
+    console.error(JSON.stringify({phase:'fixture-setup-or-run',trackedFiles:n,error:String(error),code:error.code??null}))
   }finally{rmSync(root,{recursive:true,force:true})}
 }
 if(failed)process.exitCode=1
