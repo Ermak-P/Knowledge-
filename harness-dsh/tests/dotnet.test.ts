@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -129,7 +129,7 @@ test('fingerprint resolves a root alias without allowing descendant path escapes
 })
 
 for(const strategy of ['native','combined','parallel','directory'])test(strategy+' NTFS seal rejects hidden changes, aliases, hardlink writes and concurrent edits', {
-  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64.exe',import.meta.url))
+  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
 },t=>{
   const root=mkdtempSync(join(tmpdir(),'dsh native seal '));t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
@@ -163,14 +163,15 @@ for(const strategy of ['native','combined','parallel','directory'])test(strategy
 })
 
 test('directory batching preserves native handle metadata and rejects case and short-name aliases',{
-  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64.exe',import.meta.url))
+  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
 },t=>{
-  const root=mkdtempSync(join(tmpdir(),'dsh native differential '));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh native differential ')));t.after(()=>rmSync(root,{recursive:true,force:true}))
   mkdirSync(join(root,'source folder'))
   const a=join(root,'source folder','Long filename.cs'),b=join(root,'source folder','hard.cs')
   writeFileSync(a,'initial');linkSync(a,b)
-  const helper=fileURLToPath(new URL('../src/native/workspace-seal-win-x64.exe',import.meta.url))
+  const helper=fileURLToPath(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
   const run=(paths,mode)=>spawnSync(helper,[root,...(mode?[mode]:[])],{input:Buffer.from(paths.join('\0')+'\0'),timeout:30000,windowsHide:true})
+  assert.equal(execFileSync(helper,['--version'],{encoding:'utf8',windowsHide:true}).trim(),'dsh-workspace-seal-v2')
   const paths=['source folder/Long filename.cs','source folder/hard.cs','source folder/missing.cs']
   const native=run(paths,undefined),combined=run(paths,'combined'),directory=run(paths,'directory')
   assert.equal(native.status,0,String(native.stderr))
@@ -179,7 +180,5 @@ test('directory batching preserves native handle metadata and rejects case and s
   assert.deepEqual(combined.stdout,native.stdout)
   assert.deepEqual(directory.stdout,native.stdout)
   const alias=run(['source folder/LONG FILENAME.CS'],'directory')
-  // Depending on the NTFS case mode, a case alias is either rejected or
-  // absent. It must never yield an existing file record.
-  assert.ok(alias.status!==0||alias.stdout.equals(Buffer.alloc(64)))
+  assert.notEqual(alias.status,0,'existing case alias must fail closed')
 })

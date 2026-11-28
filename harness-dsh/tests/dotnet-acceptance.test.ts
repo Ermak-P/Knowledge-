@@ -100,17 +100,34 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   const {result,pid}=await whileTestRuns('cancel',(_marker,controller)=>controller.abort())
   expect(result,'unverified')
   assert.ok(Number.isInteger(pid)&&pid>0)
-  let state='exited'
-  try{
-    process.kill(pid,0)
-    state=process.platform==='linux'
-      ?readFileSync('/proc/'+pid+'/stat','utf8').split(') ').at(-1).split(' ')[0]
-      :'running'
-  }catch(error){
-    if(!['ESRCH','ENOENT'].includes(error.code))throw error
+  const processState=()=>{
+    try{
+      process.kill(pid,0)
+      return process.platform==='linux'
+        ?readFileSync('/proc/'+pid+'/stat','utf8').split(') ').at(-1).split(' ')[0]
+        :'running'
+    }catch(error){
+      if(!['ESRCH','ENOENT'].includes(error.code))throw error
+      return 'exited'
+    }
   }
-  // This container's PID 1 can retain a zombie after the DSH process group exits.
-  if(state==='Z')t.diagnostic('test host exited; PID 1 retained its zombie record')
-  else assert.equal(state,'exited','test host remained live after cancellation')
+  // A Windows process-tree termination may complete asynchronously after the
+  // shell result. Observe the actual PID for at most 3 seconds, never until
+  // the fixture's own 30-second timeout. A surviving process still fails.
+  const started=performance.now()
+  let state=processState()
+  try{
+    while(state!=='exited'&&state!=='Z'&&performance.now()-started<3000){
+      await setTimeout(50)
+      state=processState()
+    }
+    t.diagnostic('cancellation PID '+pid+' state='+state+' observationMs='+Math.round(performance.now()-started))
+    if(state==='Z')t.diagnostic('test host exited; PID 1 retained its zombie record')
+    else assert.equal(state,'exited','test host remained live after cancellation')
+  }finally{
+    // Release only the disposable fixture on failure, after recording the
+    // assertion. Never silently turn a surviving test host into a pass.
+    if(state!=='exited'&&state!=='Z')writeFileSync(join(markerDir,'cancel.release'),'')
+  }
 
 })

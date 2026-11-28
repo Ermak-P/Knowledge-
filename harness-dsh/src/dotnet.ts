@@ -243,10 +243,10 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
   }
   const sorted=[...paths].sort()
-  const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64.exe',import.meta.url))
+  const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64-v2.exe',import.meta.url))
   const useNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&
     (['native','combined','parallel','directory'].includes(strategy)||sorted.length>=1000)&&existsSync(helper)
-  if(['native','combined','parallel','directory'].includes(strategy)&&!useNative)throw Error('native workspace seal helper unavailable')
+  if(['native','combined','parallel','directory'].includes(strategy)&&!useNative)throw Error('native workspace seal helper v2 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v2.exe')
   if(useNative){
     const start=performance.now()
     const input=Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')

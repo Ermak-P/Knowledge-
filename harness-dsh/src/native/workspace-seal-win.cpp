@@ -198,6 +198,7 @@ static Handle openRelative(HANDLE dir,const std::wstring& name){
   str.MaximumLength=str.Length;
   OBJECT_ATTRIBUTES oa{};
   oa.Length=sizeof(oa);oa.RootDirectory=dir;oa.ObjectName=&str;
+  oa.Attributes=0x40; // OBJ_CASE_INSENSITIVE: reject aliases via exact enumeration match
   // A single enumerated long filename relative to an already validated parent.
   // Do not follow a leaf reparse point; never use a short-name alias as evidence.
   IO_STATUS_BLOCK io{};HANDLE h=INVALID_HANDLE_VALUE;
@@ -246,7 +247,10 @@ static void inspectDirectory(const std::wstring& parent,const Members& members,s
 }
 int wmain(int argc,wchar_t** argv){
   try{
-    if(argc<2||argc>3)throw std::runtime_error("expected workspace root");
+    if(argc==2&&std::wstring_view(argv[1])==L"--version"){
+      std::puts("dsh-workspace-seal-v2");return 0;
+    }
+    if(argc<2||argc>3)throw std::runtime_error("expected workspace root and optional mode (native helper v2)");
     directoryMode=argc==3&&std::wstring_view(argv[2])==L"directory";
     combined=directoryMode||(argc==3&&std::wstring_view(argv[2])==L"combined");
     if(argc==3&&!combined)throw std::runtime_error("unknown mode");
