@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 
@@ -316,3 +316,5 @@ test('child reasoning off uses advertised capability on the exact live parent ro
   ctx.llm.resolveModelInfo=async()=>{throw Error('metadata unavailable')}
   await assert.rejects(()=>childReasoningOptions(ctx,parent,'off',signal),/metadata unavailable/)
 })
+
+test('engineering declares Cordis LLM service used for route capability resolution',()=>{assert.ok(inject.includes('llm'))})

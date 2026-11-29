@@ -13,7 +13,7 @@ import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 
 export const name='harness-dsh-engineering'
-export const inject=['agents','subagents','tools','shell']
+export const inject=['agents','subagents','tools','shell','llm']
 const readTools=new Set(['read','read_image','glob','grep'])
 // Read-only discovery must work before a task, even with an empty MCP allowlist.
 const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])

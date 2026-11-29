@@ -35,10 +35,11 @@ const output=(args)=>['structured_output',args]
 
 class Script extends LlmAdapter {
   requests=0
-  constructor(steps){super();this.steps=steps}
-  async resolveModel(provider,id){return {provider,id,name:id,reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}}
+  constructor(steps,supportsReasoning=true){super();this.steps=steps;this.supportsReasoning=supportsReasoning}
+  async resolveModel(provider,id){return {provider,id,name:id,...(this.supportsReasoning?{reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}:{})}}
   async *stream(options){
     this.requests++
+    if(!this.supportsReasoning)assert.equal(options.reasoningEffort,undefined,'undeclared effort must not be sent to local routes')
     const step=this.steps.shift()
     if(!step)throw Error('Unexpected generation after scripted turn')
     const [name,args]=step
@@ -68,7 +69,7 @@ async function mountRuntime(ctx,tmp){
   return harness
 }
 
-for(const scenario of ['first-attempt acceptance','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor'])test(
+for(const scenario of ['first-attempt acceptance','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor'])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
     ['build repair','test repair','TDD RED GREEN and refactor'].includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
@@ -162,7 +163,7 @@ for(const scenario of ['first-attempt acceptance','review repair','read-only Kno
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     output({tasks:tdd?[tddTask]:dotnet||unavailable?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
     ...workflow,...cancel?[]:[[]],
-  ])
+  ],scenario!=='local route without reasoning capability')
   ctx.llm.registerAdapter(['script'],script)
 
   if(replaced){
