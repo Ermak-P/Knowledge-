@@ -10,6 +10,7 @@ import { acquireWorkspaceLock } from './workspace-lock.ts'
 import { handoffJournal } from './handoff-state.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, directChangeRequest, planApprovalResponse } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
+import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell']
@@ -60,6 +61,8 @@ export function mountEngineering(ctx,config,libs,xml){
   if(!['auto','legacy','native','combined','parallel','directory'].includes(fingerprintStrategy))throw Error('invalid fingerprintStrategy')
   const budgetMs=config.fingerprintBudgetMs??60000
   if(!Number.isInteger(budgetMs)||budgetMs<150||budgetMs>60000)throw Error('invalid fingerprintBudgetMs')
+  const recoveryBudgetMs=config.fingerprintRecoveryBudgetMs??Math.max(30000,budgetMs)
+  if(!Number.isInteger(recoveryBudgetMs)||recoveryBudgetMs<0||recoveryBudgetMs>60000||(recoveryBudgetMs!==0&&recoveryBudgetMs<budgetMs))throw Error('invalid fingerprintRecoveryBudgetMs')
   const timeoutMs=config.checkTimeoutMs??300000
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>3600000)throw Error('invalid checkTimeoutMs')
   const trustedReads=new Set(config.readOnlyTools??[])
@@ -68,17 +71,21 @@ export function mountEngineering(ctx,config,libs,xml){
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const approval=config.planApproval??'on-request'
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
-  const computeFresh=createWorkspaceFingerprint(root,s,budgetMs,metrics=>{
+  const computeFresh=budget=>createWorkspaceFingerprint(root,s,budget,metrics=>{
     const run=runs.values().next().value
     if(!run)return
     run.fingerprintCount++;run.fingerprintMs+=metrics.totalMs
-    if(config.fingerprintMetrics===true)console.log('[harness-dsh-fingerprint] '+JSON.stringify({runId:run.id,phase:run.phase,...metrics}))
+    run.lastFingerprint={phase:run.phase,attempt:run.fingerprintCount,...metrics}
+    if(!metrics.available)run.lastFingerprintFailure=run.lastFingerprint
+    if(config.fingerprintMetrics===true||!metrics.available)console.log('[harness-dsh-fingerprint] '+JSON.stringify({runId:run.id,...run.lastFingerprint}))
   },{strategy:fingerprintStrategy})
+  const primary=computeFresh(budgetMs),recovery=recoveryBudgetMs===budgetMs?primary:computeFresh(recoveryBudgetMs)
   const fresh=(ignore=[])=>{
-    try{runs.values().next().value?.lock.assertOwned()}
-    catch(error){return {available:false,tree:null,reason:String(error)}}
-    return computeFresh(ignore)
+    const run=runs.values().next().value
+    if(!run)return {available:false,tree:null,reason:'no active workspace lock'}
+    return run.fingerprintRecovery.fresh(ignore)
   }
+  const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
   const own=(agent)=>!!agent&&ctx.agents.get(agent.id)===agent
   const cwdOf=agent=>agent?.session&&(ctx.get?.('workingDirectory')?.get(agent.session)??agent.session.header?.cwd)
   const inProject=(agent)=>{
@@ -168,7 +175,7 @@ export function mountEngineering(ctx,config,libs,xml){
     a.receipts.set(exec.token??exec.callId,{rendered,value})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return !!a?.state&&['coding','testing','verification'].includes(a.role)}}))
-  ctx.effect(()=>ctx.tools.register(tool('harness_run','Execute a software change through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. Uses the actual current user request. Call immediately for software changes; Planning performs repository discovery. For awaiting_plan_approval present the exact returned plan: objectives, TDD flags, coding/test files, all criteria, protected files and continuation commands; do not substitute your own summary or omit tests. For awaiting_clarification present the questions and answer command. End the turn and call again only after a direct user reply. For completed or blocked report the actual returned status, task evidence and validated plan if present; distinguish planned work from completed work. For blocked end the turn; retrySafe means a new user turn only, never retry or search for plugin internals. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
+  ctx.effect(()=>ctx.tools.register(tool('harness_run','FIRST TOOL for a direct software-change request (create, implement, fix, add, refactor, update). Call harness_run immediately with {} BEFORE glob, grep, read, shell, edits, or your own analysis of the repository. Planning performs repository discovery. Execute the actual user request through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. For awaiting_plan_approval present the exact returned plan: objectives, TDD flags, coding/test files, all criteria, protected files and continuation commands; do not substitute your own summary or omit tests. For awaiting_clarification present the questions and answer command. End the turn and call again only after a direct user reply. For completed or blocked report the actual returned status, task evidence and validated plan if present; distinguish planned work from completed work. For blocked end the turn; retrySafe means a new user turn only, never retry or search for plugin internals. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
     const parent=exec.agent
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
     const current=userBasis(parent)
@@ -202,6 +209,10 @@ export function mountEngineering(ctx,config,libs,xml){
     const abort=new AbortController()
     const signal=AbortSignal.any([exec.signal,abort.signal])
     run={id:runId,parent,abort,signal,lock,checks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),testProjects:discoverTests(root),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
+    run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
+      run.lock.assertOwned()
+      if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
+    },budgetMs,recoveryBudgetMs)
     runs.set(run.id,run)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
@@ -300,12 +311,12 @@ export function mountEngineering(ctx,config,libs,xml){
     lock.assertOwned()
     if(result.status==='blocked'){
       blockedTurns.set(sid,seq)
-      displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),...(result.plan?{plan:result.plan}: {})}
+      displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {})}
     }else displayResult=result
     return JSON.stringify(displayResult)
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)
-      displayResult=blockedResult(runId,run?.phase??'setup',error)
+      displayResult={...blockedResult(runId,run?.phase??'setup',error),...(run?{fingerprint:fingerprintDiagnostic(run)}:{})}
       return JSON.stringify(displayResult)
     }finally{
       if(!run){lock.release()}
@@ -321,7 +332,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(!cleaned){pendingPlans.delete(sid);blockedTurns.set(sid,seq)}
           handoffJournal.finish(run.id,run.teardownFailed?'blocked':cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked',run.teardownReason??(cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete'))
           runs.delete(run.id)
-          console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',count:run.fingerprintCount,totalMs:run.fingerprintMs}))
+          console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',...fingerprintDiagnostic(run)}))
         }
       }
     }

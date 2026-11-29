@@ -249,7 +249,9 @@ test('Windows Calculator plan reaches approval in one Planning activation',async
       {id:'console',desc:'review console parsing and output',kind:'review',target:'IPM\\Src\\Tools\\Calculator\\Program.cs'}
     ]
   }
-  const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false;libs.s.computeFingerprint=()=>({available:true,tree:'constant'})
+  const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false
+  let fingerprintCalls=0
+  libs.s.computeFingerprint=()=>++fingerprintCalls===1?{available:false,tree:null,reason:'budget'}:{available:true,tree:'constant'}
   const roles=[],tools=new Map(),guards=[]
   const request='Create a new C# console application named Calculator. Support decimal and negative numbers and handle invalid input.'
   const parent={id:'root',session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:request}]}}]}}
@@ -271,6 +273,7 @@ test('Windows Calculator plan reaches approval in one Planning activation',async
   const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
   assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
   assert.deepEqual(roles,['planning'])
+  assert.equal(fingerprintCalls,3,'one failed full snapshot, one recovery and one post-Planning snapshot')
   assert.deepEqual(outcome.protectedFiles,['IPM/Src/Ipm.sln'])
   assert.equal(outcome.plan[0].tdd,true)
   assert.equal(outcome.plan[0].testFiles.length,2)

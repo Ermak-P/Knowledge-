@@ -13,6 +13,9 @@
         # Use directory only after benchmarking the actual workspace on NTFS.
         fingerprintStrategy: auto
         fingerprintBudgetMs: 60000
+        # One full retry per run, only after a confirmed timeout. 0 disables it.
+        # This is an additional per-attempt budget, not part of the first attempt.
+        fingerprintRecoveryBudgetMs: 60000
         fingerprintMetrics: false
         checkTimeoutMs: 300000
         presets:

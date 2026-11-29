@@ -13,7 +13,7 @@ try{
     const end=result.indexOf(0)
     message='Git-ignored .NET input: '+result.subarray(0,end<0?result.length:end).toString('utf8')
   }
-}catch(error){status=3;message='hidden input Git scan failed: '+String(error)}
+}catch(error){status=error?.code==='ETIMEDOUT'?4:3;message='hidden input Git scan failed: '+String(error)}
 finally{
   const data=Buffer.from(message,'utf8').subarray(0,bytes.length)
   bytes.set(data)

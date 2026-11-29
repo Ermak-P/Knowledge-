@@ -221,3 +221,17 @@ test('new declared test project has no historical baseline, but must produce rea
   writeFileSync(join(root,'CalcTests','Test.cs'),'changed')
   assert.equal((await controller.green(state,red,signal)).status,'blocked')
 })
+
+test('fingerprint metrics identify failed content phase and preserve fail-closed outcome',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh fingerprint diagnostics '));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'tracked.cs'),'value');execFileSync('git',['add','.'],{cwd:root})
+  let metrics
+  const stub={pathIgnorer:()=>()=>false,computeFingerprint:()=>({available:false,tree:null,reason:'budget'})}
+  const result=createWorkspaceFingerprint(root,stub,5000,m=>{metrics=m},{strategy:'legacy'})()
+  assert.equal(result.available,false);assert.equal(result.retryableTimeout,true)
+  assert.equal(metrics.stage,'content');assert.equal(metrics.operation,'stalegreen')
+  assert.equal(metrics.requestedStrategy,'legacy');assert.equal(metrics.sealStrategy,'legacy');assert.equal(metrics.budgetMs,5000)
+  assert.equal(metrics.reason,'budget');assert.equal(metrics.available,false)
+  assert(metrics.totalMs>=0);assert(metrics.remainingMs>=0)
+})

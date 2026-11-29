@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
 import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -228,10 +229,11 @@ export function createTrxParser(xml) {
 function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy){
   const checkBudget=()=>{
     const remaining=budgetMs-(performance.now()-started)
-    if(remaining<1)throw Error('workspace fingerprint budget exhausted')
+    if(remaining<1)throw budgetError()
     return Math.ceil(remaining)
   }
   const git=args=>{
+    metrics.operation=args.includes('--ignored')?'git-ignored':'git-index'
     metrics.sealGitCommands++
     const start=performance.now()
     try{return execFileSync('git',args,{cwd:root,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true}).toString('utf8').split('\0').filter(Boolean)}
@@ -258,12 +260,13 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   const finishHidden=()=>{
     if(!parallel)return
     const state=new Int32Array(control)
+    metrics.operation='hidden-input-wait'
     if(Atomics.load(state,0)===0)Atomics.wait(state,0,0,checkBudget())
     const status=Atomics.load(state,0)
     metrics.sealHiddenGitMs+=Atomics.load(state,2)
     metrics.sealHiddenWallMs+=performance.now()-hiddenStarted
     if(status!==1){
-      if(!status)throw Error('hidden input Git scan unavailable or timed out')
+      if(!status||status===4)throw budgetError('hidden input Git scan unavailable or timed out')
       throw Error(Buffer.from(output,0,Atomics.load(state,1)).toString('utf8'))
     }
   }
@@ -286,14 +289,17 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     (['native','combined','parallel','directory'].includes(strategy)||sorted.length>=1000)&&existsSync(helper)
   if(['native','combined','parallel','directory'].includes(strategy)&&!useNative)throw Error('native workspace seal helper v2 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v2.exe')
   if(useNative){
+    metrics.operation='native-seal'
+    metrics.sealStrategy=strategy==='auto'?'native':strategy
     const start=performance.now()
     const input=Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
     const mode=strategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
-    const result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})
-    metrics.sealNativeMs+=performance.now()-start
+    let result
+    try{result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})}
+    finally{metrics.sealNativeMs+=performance.now()-start}
     // Unsupported local filesystem: keep the original conservative implementation.
     // Never fall back after a metadata/read/path/canonicalization error.
-    if(result.error)throw Error('native workspace seal failed: '+String(result.error))
+    if(result.error)throw Object.assign(new Error('native workspace seal failed: '+String(result.error)),{code:result.error.code})
     if(result.status===0){
       if(result.stdout.length!==sorted.length*64)throw Error('invalid native workspace seal response')
       metrics.sealPathsInspected+=sorted.length
@@ -305,6 +311,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     if(result.status!==3||['native','combined','parallel','directory'].includes(strategy))throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
   metrics.sealStrategy='legacy'
+  metrics.operation='legacy-seal'
   const hash=createHash('sha256')
   for(const path of sorted){
     checkBudget()
@@ -325,20 +332,34 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
 
 export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
   return (ignore=[])=>{
-    const started=performance.now(),metrics={sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false}
+    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
       // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
       // Resolve the root before comparing native real paths of its descendants.
       const canonicalRoot=realpathSync.native(root)
-      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,options.strategy??'auto'))
-      const remaining=Math.max(1,Math.floor(budgetMs-(performance.now()-started)))
+      metrics.stage='seal-before'
+      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy))
+      metrics.stage='content';metrics.operation='stalegreen'
+      const remaining=Math.floor(budgetMs-(performance.now()-started))
+      if(remaining<1)throw budgetError()
       const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(canonicalRoot,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
-      if(!fp.available||!fp.tree)return fp
-      if(seal!==timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,options.strategy??'auto')))throw Error('workspace changed during fingerprint')
-      metrics.available=true
+      if(!fp?.available||!fp.tree){
+        metrics.reason=String(fp?.reason??'fingerprint content unavailable').slice(0,2000)
+        metrics.retryableTimeout=contentTimeout(fp?.reason)
+        return {...fp,available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
+      }
+      metrics.stage='seal-after'
+      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy))
+      metrics.stage='compare';metrics.operation='compare-seals'
+      if(seal!==after)throw Error('workspace changed during fingerprint')
+      if(performance.now()-started>=budgetMs)throw budgetError()
+      metrics.stage='complete';metrics.available=true
       return {...fp,tree:fp.tree+':'+seal}
-    }catch(error){return {available:false,tree:null,reason:String(error)}}
-    finally{try{onMetrics?.({...metrics,totalMs:performance.now()-started})}catch{}}
+    }catch(error){
+      metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)
+      return {available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
+    }
+    finally{const totalMs=performance.now()-started;try{onMetrics?.({...metrics,totalMs,remainingMs:Math.max(0,budgetMs-totalMs)})}catch{}}
   }
 }
