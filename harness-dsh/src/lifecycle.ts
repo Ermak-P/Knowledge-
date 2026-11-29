@@ -1,5 +1,6 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask } from './planning-boundary.ts'
+import { redExpectationError } from './reprolab/red-verifier.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -481,12 +482,22 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         const baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let compileRepair
+        let compileRepair,contractCorrectionUsed=false
         for(let attempt=0;attempt<2;attempt++){
           const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline,...(compileRepair?{compileRepair}:{})},testingSchema)
           if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
+          let expected=tested.structured.expectedFailures
+          let invalid=redExpectationError(expected,baseline.failures)
+          if(invalid&&!contractCorrectionUsed){
+            contractCorrectionUsed=true
+            const corrected=await child('testing',s,{...taskPrompt(s),mode:'RED-contract',reason:invalid,baselineFailures:baseline.failures??[]},testingSchema)
+            if(corrected.structured.verdict!=='pass')throw Error('invalid RED contract: '+corrected.structured.detail)
+            expected=corrected.structured.expectedFailures
+            invalid=redExpectationError(expected,baseline.failures)
+          }
+          if(invalid)throw Error('invalid RED contract: '+invalid)
           progress('red-verification',s.task)
-          const red=await host.red(s,baseline,tested.structured.expectedFailures,signal)
+          const red=await host.red(s,baseline,expected,signal)
           if(red.valid){s.red=red;break}
           if(attempt!==0||!red.compileErrors?.length)throw Error('invalid RED: '+red.reason)
           compileRepair={errors:red.compileErrors,instruction:'Repair only the reported compilation defects in the assigned test files. Preserve every assertion, test intention and data value; never weaken tests, change production, or remove coverage. Return only the expected genuinely failing tests.'}

@@ -103,9 +103,9 @@ async function lifecycleCases(core,check){
         if(role==='coding'){if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}f.edit()}
         if(role==='verification')return {structured:{verdict:'pass',detail:'reviewed',criteria:s.task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))},observedPaths:s.task.criteria.map(c=>c.target),fingerprint:f.fingerprint(),producer:{agentId:'verifier'}}
         if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint()}}
-        return {structured:{verdict:'pass',detail:'ok',expectedFailures:[{name:'T',message:'expected'}]}}
+        return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T',message:'expected'}]}}
       },
-      baseline:async()=>({comparable:true}),red:async()=>{redChecks++;return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED'}},green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
+      baseline:async()=>({comparable:true}),red:async()=>{redChecks++;calls.push('actual-red');return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED'}},green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
     }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,execute}
@@ -162,6 +162,11 @@ async function lifecycleCases(core,check){
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const x=scenario({tasks,scaffold:true,scaffoldCompile:true,testCompile:true});check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('coding:a'),3);check.equal(x.counts.get('testing:a'),2)
     const bad=scenario({tasks,testCompile:true,persistentCompile:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('testing:a'),2);check.equal(bad.counts.get('coding:a'),undefined)
+  })
+  await run('empty RED contract has one read-only correction; no test execution until valid',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,missingContract:true,testCompile:true});check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('testing:a'),3);check.equal(x.calls.filter(c=>c==='actual-red').length,2);check.equal(x.counts.get('coding:a'),1)
+    const bad=scenario({tasks,missingContract:true,persistentContract:true});const r=await bad.execute();check.equal(r.status,'blocked');check.match(r.reason,/invalid RED contract/);check.equal(bad.counts.get('testing:a'),2);check.equal(bad.calls.includes('actual-red'),false);check.equal(bad.counts.get('coding:a'),undefined)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)

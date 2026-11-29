@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController } from '../src/tdd.ts'
-import { verifyRed } from '../src/reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
 
@@ -325,4 +325,11 @@ test('archive regression: reject shared SDK project directories and missing test
   assert.equal(newTestLayoutIssues([{...task,testFiles:['IPM/Tools/Calculator/Tests/Calculator.Tests.csproj','IPM/Tools/Calculator/Tests/T.cs']}],()=>true).length,1)
   assert.equal(newTestLayoutIssues([{...task,testFiles:['IPM/Tools/Calculator.Tests.csproj','IPM/Tools/T.cs']}],()=>true).length,1)
   assert.equal(newTestLayoutIssues([task],()=>false).length,0)
+})
+
+test('RED contract rejects empty, malformed, duplicate and pre-existing expectations',()=>{
+  const good=[{name:'T',message:'expected'}]
+  for(const bad of [[],null,[null],[{name:' ',message:'expected'}],[{name:'T',message:' '}],[...good,...good]])assert.ok(redExpectationError(bad))
+  assert.ok(redExpectationError(good,['T']))
+  assert.equal(redExpectationError(good,[]),null)
 })

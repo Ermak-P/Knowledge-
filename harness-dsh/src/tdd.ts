@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { verifyRed } from './reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync } from 'node:fs'
@@ -24,7 +24,8 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     },
     async red(s,base,expected,signal){
       if(!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'production changed before RED'}
-      if(!Array.isArray(expected)||!expected.length||expected.some(x=>typeof x.name!=='string'||!x.name||typeof x.message!=='string'||!x.message||base.failures.includes(x.name)))return {valid:false,reason:'expected new failing tests must be named with failure reason'}
+      const invalid=redExpectationError(expected,base.failures)
+      if(invalid)return {valid:false,reason:'invalid RED contract: '+invalid}
       const testPatchHash=testDigest(s),commandHash=hash(testCriterion(s)),run=await check(s,testCriterion(s),signal)
       if(testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
       if(run.classifier!=='test_failure'){

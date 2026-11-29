@@ -254,6 +254,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
   assert.equal(script.steps.length,0)
+  for(const names of childTools)for(const name of ['bash','pwsh','shell','apply_patch'])assert.ok(!names.includes(name),'managed role must not advertise '+name)
   for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced?[childTools.at(-1)]:[])]){
     assert.ok(names.includes('structured_output'),'read-only child retains structured output')
     assert.ok(names.includes('read'),'read-only child must retain native read')
@@ -305,5 +306,9 @@ test('read-only mask retains inherited preset reads and scoped structured output
   const actual=ctx.tools.definitions(agent).map(t=>t.name).sort()
   assert.deepEqual(actual,['glob','grep','harness_run_check','mcp__knowledge__knowledge_context','read','read_image','structured_output'])
   assert.ok(ctx.tools.definitions(preset).some(t=>t.name==='write'),'must not restrict the preset or another child')
-  await childScope.dispose();await parentScope.dispose()
+  const writer={},writerScope=createScope(scopedCtx,writer,{parent:preset});writer.ctx=writerScope.ctx
+  writerScope.ctx.tools.register(tool('structured_output'))
+  restrictReadOnlyTools(ctx,writer,new Set(),false,true)
+  assert.deepEqual(ctx.tools.definitions(writer).map(t=>t.name).sort(),['edit','glob','grep','read','structured_output','write'])
+  await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
 })
