@@ -24,7 +24,8 @@ function validatePlan(raw){
       return {id:c.id,desc:c.desc,kind:c.kind,target:normalizePlanPath(c.target)}
     })
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))throw Error('TDD requires test files and exactly one frozen test criterion')
-    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria}
+    if(t.context!==undefined&&(typeof t.context!=='string'||t.context.length>2000))throw Error('invalid bounded planning context')
+    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(t.context?.trim()?{context:t.context.trim()}:{})}
   }))
 }
 
@@ -59,6 +60,7 @@ const planSchema = {
             "type": "boolean"
           },
             "refactor": {"type":"boolean"},
+          "context": {"type":"string","maxLength":2000},
           "criteria": {
             "type": "array",
             "items": {
@@ -409,7 +411,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
     return result
   }
-  const taskPrompt=(s)=>({task:s.task,contract:s.contract})
+  // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
+  const taskPrompt=(s)=>({task:s.task})
   const verify=async(s,initialGate=undefined)=>{
     progress('verification',s.task)
     const evaluate=async(initial=false)=>{
@@ -458,10 +461,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           const scaffold=await child('coding',s,{...taskPrompt(s),mode:'scaffold',writablePaths:scaffoldPaths,repair:'Create only compile-ready project/API stubs and approved controls. Do not implement requested behavior.'},resultSchema)
           if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
         }
+        progress('tdd-baseline',s.task)
         const baseline=await host.baseline(s,signal)
-        if(!baseline.comparable)throw Error('TDD baseline unavailable')
+        if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
         const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline},testingSchema)
         if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
+        progress('red-verification',s.task)
         s.red=await host.red(s,baseline,tested.structured.expectedFailures,signal)
         if(!s.red.valid)throw Error('invalid RED: '+s.red.reason)
       }
@@ -473,6 +478,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
       }
       if(s.red){
+        progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
         if(g.status==='blocked')throw Error(g.reason)
         if(g.status==='fail'){reason=g.reason;continue}

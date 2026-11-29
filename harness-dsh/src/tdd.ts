@@ -20,13 +20,14 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       // not confuse a deleted/ignored or failing existing project with this case.
       if(!signal.aborted&&s.task.testFiles.includes(target)&&!existsSync(resolve(root,target))&&!gitContainsPath(root,target))return {comparable:true,newProject:true,failures:[],productionFingerprint:production(s)}
       const run=await check(s,testCriterion(s),signal)
-      return {comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s)}
+      return {comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
     },
     async red(s,base,expected,signal){
       if(!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'production changed before RED'}
       if(!Array.isArray(expected)||!expected.length||expected.some(x=>typeof x.name!=='string'||!x.name||typeof x.message!=='string'||!x.message||base.failures.includes(x.name)))return {valid:false,reason:'expected new failing tests must be named with failure reason'}
       const testPatchHash=testDigest(s),commandHash=hash(testCriterion(s)),run=await check(s,testCriterion(s),signal)
       if(testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
+      if(run.classifier!=='test_failure')return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1000)}
       const failures=run.failures??[]
       if(!expected.every(e=>failures.some(f=>f.name===e.name&&f.message.includes(e.message)))||failures.some(f=>!base.failures.includes(f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))))return {valid:false,reason:'RED failed for an unexpected reason'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})

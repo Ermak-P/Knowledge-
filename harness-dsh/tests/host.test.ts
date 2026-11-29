@@ -27,6 +27,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
+      if(role!=='planning'&&role!=='reviewing')assert.match(spec.prompt[0].text,/Work directly on the assigned files/)
       const shown=handoffJournal.snapshot().runs[0]
       assert.equal(shown.steps.at(-1).role,role)
       assert.equal(shown.steps.at(-1).id,spec.childId)
@@ -45,6 +46,10 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         for(const p of ['Tests/probe.txt','../escape.txt','Src/other.txt'])assert.equal(deny(child,'edit',{file_path:p}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt',sandbox_permissions:'require_escalated'}),true)
         files.write('Src/value.txt','implemented');version++
+        const read=exec(child,'read',{file_path:'Src/value.txt'});emit(read,files.read('Src/value.txt'))
+        assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
+        emit(exec(child,'edit',{file_path:'Src/value.txt'}),'edited')
+        assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),false)
         const call=exec(child,'harness_run_check',{criterion_id:'exists'})
         emit(call,await tools.get(call.name).execute(call.arguments,call));checks++
         structured={verdict:'pass',detail:'coded'}
@@ -199,7 +204,8 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert.deepEqual(roles,['planning'])
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
   assert.deepEqual(roles,['planning','coding'])
-  assert(guards.some(g=>g({...exec(),name:'grep'})))
+  assert(guards.every(g=>!g({...exec(),name:'grep'})))
+  assert(guards.some(g=>g({...exec(),name:'harness_run'})))
   assert(guards.every(g=>!g({...exec(),name:'ask_user_question'})))
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
   assert.deepEqual(roles,['planning','coding'])

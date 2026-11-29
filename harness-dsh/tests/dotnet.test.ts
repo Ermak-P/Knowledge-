@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { summarizeTrx, classifyTest, safePath, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { summarizeTrx, classifyTest, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController } from '../src/tdd.ts'
 import { verifyRed } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
@@ -234,4 +234,30 @@ test('fingerprint metrics identify failed content phase and preserve fail-closed
   assert.equal(metrics.requestedStrategy,'legacy');assert.equal(metrics.sealStrategy,'legacy');assert.equal(metrics.budgetMs,5000)
   assert.equal(metrics.reason,'budget');assert.equal(metrics.available,false)
   assert(metrics.totalMs>=0);assert(metrics.remainingMs>=0)
+})
+
+test('TDD hashing permits legal shell-sensitive Git names without relaxing command or escape policy',t=>{
+  const root=mkdtempSync(join(tmpdir(),'harness-dsh-hash-names-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  mkdirSync(join(root,'Tests'))
+  const p="Tests/Rate 100% & O'Brien.cs"
+  writeFileSync(join(root,p),'first')
+  assert.throws(()=>safePath(root,p),/unsafe path/)
+  const before=hashFiles(root,[p]);writeFileSync(join(root,p),'second')
+  assert.notEqual(hashFiles(root,[p]),before)
+  assert.throws(()=>hashFiles(root,['../outside']),/cannot hash workspace input/)
+  assert.throws(()=>hashFiles(root,['.git/config']),/protected path/)
+  if(process.platform!=='win32'){symlinkSync(tmpdir(),join(root,'link'),'dir');assert.throws(()=>hashFiles(root,['link/outside.cs']),/symlink/)}
+})
+
+test('RED infrastructure diagnostics never authorize implementation',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-red-infra-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const target='CalcTests.csproj',state={task:{testFiles:[target],criteria:[{kind:'test',target}]}}
+  const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
+  const controller=tddController(root,[target],async()=>({outcome:'unverified',summary:'native sandbox grant unavailable',exitCode:null}),fp,compare)
+  const signal=new AbortController().signal
+  const baseline=await controller.baseline(state,signal)
+  writeFileSync(join(root,target),'<Project/>')
+  const red=await controller.red(state,baseline,[{name:'T',message:'expected'}],signal)
+  assert.equal(red.valid,false);assert.match(red.reason,/native sandbox grant unavailable/)
 })

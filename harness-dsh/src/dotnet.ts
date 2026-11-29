@@ -10,8 +10,9 @@ import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-r
 import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
-export function safePath(root: string, value: string) {
-  if(typeof value !== 'string'||!value.trim()||/[\0\r\n*?<>|"'$&;!%^\x60]/.test(value))throw Error('unsafe path')
+export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
+  // Hashing existing Git paths uses filesystem APIs, never a shell. Legal names containing apostrophes, %, & etc must not block the entire TDD seal. Command/write paths retain the stricter policy.
+  if(typeof value !== 'string'||!value.trim()||/[\0\r\n]/.test(value)||(purpose!=='hash'&&/[*?<>|"'$&;!%^\x60]/.test(value)))throw Error('unsafe path ('+purpose+'): '+String(JSON.stringify(value)).slice(0,500))
   const target=resolve(root,value), rel=relative(root,target)
   if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('path outside workspace')
   const parts=rel.split(sep)
@@ -139,7 +140,7 @@ function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:t
 export function hashFiles(root: string, paths: string[]) {
   const hash=createHash('sha256')
   for(const p of [...new Set(paths)].sort()){
-    safePath(root,p);hash.update(JSON.stringify(p))
+    try{safePath(root,p,'hash')}catch(error){throw Error('cannot hash workspace input '+String(JSON.stringify(p)).slice(0,500)+': '+String(error))}hash.update(JSON.stringify(p))
     const path=resolve(root,p)
     if(existsSync(path)){const st=lstatSync(path);if(!st.isFile())throw Error('not a file: '+p);hash.update(createHash('sha256').update(readFileSync(path)).digest())}
     else hash.update('missing')
