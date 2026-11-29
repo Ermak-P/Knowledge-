@@ -333,3 +333,28 @@ test('RED contract rejects empty, malformed, duplicate and pre-existing expectat
   assert.ok(redExpectationError(good,['T']))
   assert.equal(redExpectationError(good,[]),null)
 })
+
+
+test('RED diagnostic prioritizes actual SDK errors over long NuGet audit warnings',()=>{
+  const warnings=Array.from({length:20},(_,i)=>`App.csproj : warning NU1900: Error occurred while getting package vulnerability data: feed ${i} ${'x'.repeat(200)}`)
+  const error='Tests/CalcTests.cs(4,8): error CS0182: invalid attribute argument [Tests/CalcTests.csproj]'
+  for(const output of [[...warnings,error],[error,...warnings]]){
+    const summary=testDiagnosticSummary('Error: no fresh TRX results','infra_failure',undefined,1,output.join('\n'))
+    assert.match(summary,/CS0182/);assert.match(summary,/NU1900=20/);assert.match(summary,/TRX=unavailable/);assert(summary.length<=1500)
+  }
+  const onlyWarnings=testDiagnosticSummary('','infra_failure',undefined,1,warnings.join('\n'),{stdout:{truncated:true},sandbox:{runnerFailed:true}})
+  assert.match(onlyWarnings,/No fatal diagnostic captured/);assert.match(onlyWarnings,/stdout truncated/);assert.match(onlyWarnings,/sandbox runner failed/);assert.match(onlyWarnings,/Example warning/)
+})
+
+test('trusted check keeps actual compiler error despite noisy warnings and never repairs from truncated output',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-sdk-diagnostic-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'AppTests.csproj'),'<Project/>');writeFileSync(join(root,'Tests.cs'),'// fixture')
+  const output=Array.from({length:20},(_,i)=>`AppTests.csproj : warning NU1900: Error occurred while getting package vulnerability data ${i} ${'x'.repeat(200)}`).join('\n')+'\n'+join(root,'Tests.cs')+'(2,1): error CS0182: invalid attribute'
+  let truncated=false
+  const ctx={shell:{resolve:x=>x,async execute(spec){assert.equal(spec.stdoutMaxBytes,256*1024);if(process.platform==='win32'){const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}return {result:async()=>({exitCode:1,timedOut:false,aborted:false,signal:null,stdout:{text:output,truncated},stderr:{text:''}})}}}}
+  const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const check=()=>runCheck(ctx,{session:{}},root,{kind:'test',target:'AppTests.csproj'},fp,compare,()=>{throw Error('unexpected TRX')},signal)
+  const result=await check();assert.equal(result.outcome,'unverified');assert.match(result.summary,/CS0182/);assert.equal(result.compileErrors[0].path,'Tests.cs')
+  truncated=true;const incomplete=await check();assert.equal(incomplete.outcome,'unverified');assert.match(incomplete.summary,/stdout truncated/);assert.equal(incomplete.compileErrors,undefined)
+})

@@ -38,3 +38,12 @@ test('missing TRX and C# compiler errors remain distinct',()=>{
 })
 
 test('project layout and role scope are classified as correctable plan defects',()=>{for(const reason of ['invalid new test project layout: overlapping projects','Coding scope contains tests: App.csproj','Testing scope contains production file: Program.cs','C# changes require a build criterion'])assert.equal(failureClass(reason),'invalid-plan-scope')})
+
+
+test('SDK warnings alone are not classified as NuGet restore errors',()=>{
+  const prefix='invalid RED: RED requires actual failing tests; infra_failure: exitCode=1; '
+  assert.equal(failureClass(prefix+'warning NU1900: Error occurred while getting package vulnerability data'),'test-execution-unverified')
+  assert.equal(failureClass(prefix+'error NU1301: Unable to load the service index'),'nuget-restore-failed')
+  assert.equal(failureClass(prefix+'error CS0182: invalid attribute'),'csharp-compilation-failed')
+  assert.equal(failureClass(prefix+'error NETSDK1045: Unsupported target framework'),'dotnet-build-failed')
+})

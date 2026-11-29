@@ -14,6 +14,9 @@ export function failureClass(reason) {
   if(/freshness unavailable|fingerprint unavailable|establish proposed plan freshness/i.test(text))return 'fingerprint-unavailable'
   if(/invalid RED contract/i.test(text))return 'invalid-red-contract'
   if(/\berror\s+CS\d+\s*:/i.test(text))return 'csharp-compilation-failed'
+  if(/\berror\s+NU\d+\s*:/i.test(text))return 'nuget-restore-failed'
+  if(/\berror\s+(?:MSB|NETSDK)\d+\s*:/i.test(text))return 'dotnet-build-failed'
+  if(/\binvalid RED: RED requires actual failing tests; (?:infra_failure|not_discovered)/i.test(text))return 'test-execution-unverified'
   if(/no fresh TRX results/i.test(text))return 'test-results-unavailable'
   return 'engineering-stage-failed'
 }

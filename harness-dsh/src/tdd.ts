@@ -45,7 +45,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       // but do not manufacture a historical regression run.
       const r=red.newProject?{verdict:'not_applicable_new_project'}:verifyRegression({baseline:{ran:true,failures:red.baseline},candidate:{comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name)}})
       if(g.verdict==='valid_green'&&(r.verdict==='pass'||(red.newProject&&run.classifier==='test_pass')))return {status:'pass',reason:red.newProject?'GREEN; no historical test project':'GREEN, no regression',run}
-      return {status:run.classifier==='test_failure'&&testDigest(s)===red.testPatchHash?'fail':'blocked',reason:[...g.reasons,r.verdict].join(', '),run}
+      return {status:run.classifier==='test_failure'&&testDigest(s)===red.testPatchHash?'fail':'blocked',reason:[...g.reasons,r.verdict,run.classifier==='test_failure'?'':String(run.summary??'').slice(0,1200)].filter(Boolean).join(', '),run}
     }
   }
 }

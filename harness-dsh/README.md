@@ -207,3 +207,7 @@ The role instruction table is validated when engineering mounts. A child role re
 ### RED intent and authoring tool visibility
 
 A RED pass must name at least one new expected failure with an exact runner name and a distinctive message. Invalid intent receives at most one read-only RED-contract correction before the host runs tests. It does not consume the separate single compile-repair allowance, does not modify tests, and does not infer expectations from observed failures. If the corrected contract is still invalid, execution stops before RED and Coding. Actual fresh TRX matching and frozen inputs remain mandatory. All managed child roles use scoped capability visibility, including Coding and Testing; authoring keeps read/edit/write and eligible frozen checks, but hides unrestricted shell and unassigned tools. Exact successful Planning reference paths are passed to authoring roles to avoid guessing locations.
+
+### SDK diagnostic priority
+
+Failed trusted test checks report TRX availability, process flags, distinct warning counts and actual SDK errors before warning samples. NU1900 warnings alone do not establish a restore failure. The native check requests a bounded 256 KiB stdout capture and does not auto-repair from truncated compiler output. No NuGet audit, package source, sandbox or TDD evidence policy is relaxed. Testing must independently recompute expected values before declaring RED.

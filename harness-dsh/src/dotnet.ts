@@ -174,12 +174,21 @@ export function compilerDiagnostics(text,normalize){
 export function scopedCompileRepair(errors,paths){
   return Array.isArray(errors)&&errors.length>0&&errors.every(e=>typeof e.path==='string'&&paths.includes(e.path))?errors:[]
 }
-export function testDiagnosticSummary(parseError,classifier,trx,exitCode,text){
-  const counts='exitCode='+exitCode+'; '+classifier+'; passed='+(trx?.passed??0)+' failed='+(trx?.failed??0)+' skipped='+(trx?.skipped??0)
+// Real errors take precedence over warnings even when SDK output is very noisy.
+// Keep the diagnostic useful through the tighter RED and blocked-result limits.
+export function testDiagnosticSummary(parseError,classifier,trx,exitCode,text,shell={}){
+  const counts='exitCode='+exitCode+'; '+classifier+'; TRX='+(trx?'parsed':parseError?'unavailable':'unknown')+'; passed='+(trx?.passed??0)+' failed='+(trx?.failed??0)+' skipped='+(trx?.skipped??0)
   if(!parseError&&classifier!=='infra_failure'&&classifier!=='not_discovered')return counts
-  const lines=String(text).split(/\r?\n/).filter(line=>/\berror\b|exception|denied|failed|not found|no test/i.test(line))
-  const diagnostic=(lines.length?lines.join('\n'):String(text)).slice(0,3000)
-  return [parseError,counts,diagnostic].filter(Boolean).join('\n').slice(0,4000)
+  const lines=[...new Set(String(text).split(/\r?\n/).map(l=>l.trim()).filter(Boolean))]
+  const warnings=lines.filter(l=>/\bwarning\b/i.test(l)&&!/\berror\s+(?:[A-Z]+\d+\s*:|:)/i.test(l))
+  const warningSet=new Set(warnings)
+  const rest=lines.filter(l=>!warningSet.has(l))
+  const fatal=rest.filter(l=>/\berror\b|exception|denied|failed|not found|no test|abort|crash/i.test(l)&&!/\b0\s+Error\(s\)/i.test(l))
+  const flags=[shell.sandbox?.denied?'sandbox denied':'',shell.sandbox?.runnerFailed?'sandbox runner failed':'',shell.signal?'signal='+shell.signal:'',shell.stdout?.truncated?'stdout truncated':'',shell.stderr?.truncated?'stderr truncated':''].filter(Boolean)
+  const auditCount=warnings.filter(l=>/\bNU1900\b/.test(l)).length
+  const notes=[...flags, ...(warnings.length?['distinct warnings='+warnings.length+(auditCount?' (NU1900='+auditCount+')':'')]:[])]
+  const detail=(fatal.length?fatal:rest.slice(-8)).map(l=>l.slice(0,550)).join('\n').slice(0,950)
+  return [counts,parseError&&String(parseError).slice(0,180),...notes,detail||(!fatal.length?'No fatal diagnostic captured in SDK output.':''),!fatal.length&&warnings.length?'Example warning: '+warnings.at(-1).slice(0,240):''].filter(Boolean).join('\n').slice(0,1500)
 }
 function infrastructureFailure(shell){
   return shell.aborted||shell.timedOut||shell.signal||shell.sandbox?.denied||shell.sandbox?.runnerFailed||
@@ -246,7 +255,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     else if(criterion.kind==='test')command+=' --logger trx --results-directory '+quote(temp)
     const policy=sandboxPolicy?.resolve({session:agent.session})
     if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
-    const request={command,workdir:root,timeoutMs,signal,...(policy?{sandboxPolicy:policy}:{})}
+    const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     if(shell.jobFailure)return unknown('Windows .NET job infrastructure failure: '+String(shell.stderr?.text??''))
     // No evidence can be accepted after cancellation or expiry. On Windows
@@ -258,7 +267,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
-      const compileErrors=outcome==='fail'?compilerDiagnostics(text,p=>safePath(root,p)):[]
+      const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       return {kind:'build',outcome,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
     }
     let trx,parseError=''
@@ -269,8 +278,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }catch(e){parseError=String(e)}
     const classifier=classifyTest(shell,trx)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
-    const compileErrors=classifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)?compilerDiagnostics(text,p=>safePath(root,p)):[]
-    return {kind:'test',outcome,exitCode:shell.exitCode,classifier,...(trx??{}),summary:testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
+    const compileErrors=classifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
+    return {kind:'test',outcome,exitCode:shell.exitCode,classifier,...(trx??{}),summary:testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
   }catch(e){
     if(e instanceof WindowsJobCleanupError){
       retainTemp=true
