@@ -36,3 +36,5 @@ test('missing TRX and C# compiler errors remain distinct',()=>{
   assert.equal(failureClass('invalid RED: Error: no fresh TRX results; a.cs(1,1): error CS0182: invalid'),'csharp-compilation-failed')
   assert.equal(failureClass('invalid RED: Error: no fresh TRX results'),'test-results-unavailable')
 })
+
+test('project layout and role scope are classified as correctable plan defects',()=>{for(const reason of ['invalid new test project layout: overlapping projects','Coding scope contains tests: App.csproj','Testing scope contains production file: Program.cs','C# changes require a build criterion'])assert.equal(failureClass(reason),'invalid-plan-scope')})

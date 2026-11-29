@@ -191,3 +191,7 @@ A new, explicitly planned `*Tests.csproj` in `testFiles` is also a legal build c
 ### Pre-RED compiler diagnostics
 
 New production scaffold projects receive one trusted compile check before baseline/test authoring. Located C# compiler errors exclusively within scaffold scope may receive one compile-only repair. RED without fresh TRX preserves bounded SDK output and exit code. Located C# compilation defects exclusively within planned test files may receive one pre-RED repair; restore failures, missing metadata with no source location, external errors, cancellation, unverified cleanup and unexpected real test failures remain blocked. The successful RED gate still requires real TRX and expected failing tests; no changes to production or frozen tests are permitted by the RED repair. Exact observed mismatch details are reported rather than silently accepting a different failure. No extra LLM calls on the successful path; new scaffold projects incur one actual build before test authoring.
+
+### Greenfield project layout
+
+Before any writes, new test projects must have planned C# test source files and must not share or nest planned production project directories. SDK default recursive Compile items and the role-based write guard make these layouts unsafe without an explicit alternative project structure. The validator reports both layout defects together and uses the existing single bounded Planning correction. Existing test project classification and write boundaries are unchanged. Bare `*` glob is denied because DSH basename glob searches recursively.

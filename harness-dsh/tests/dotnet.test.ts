@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { summarizeTrx, classifyTest, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController } from '../src/tdd.ts'
 import { verifyRed } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
@@ -309,4 +309,20 @@ test('no TRX keeps compiler diagnostics; only in-scope source errors permit repa
   assert.deepEqual(compilerDiagnostics('CSC : error CS0006: missing metadata',p=>p),[])
   assert.match(testDiagnosticSummary('Error: no fresh TRX results','infra_failure',undefined,1,text),/CS0182/)
   assert.match(testDiagnosticSummary('Error: no fresh TRX results','infra_failure',undefined,1,text),/exitCode=1/)
+})
+
+test('archive regression: reject shared SDK project directories and missing test source before writes',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-layout-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const app='IPM/Tools/Calculator/Calculator.csproj',source='IPM/Tools/Calculator/Program.cs',shared='IPM/Tools/Calculator/Calculator.Tests.csproj'
+  const task={id:'calc',codingFiles:[app,source],testFiles:[shared],tdd:true,criteria:[{id:'build',kind:'build',target:app},{id:'test',kind:'test',target:shared}]}
+  assert.throws(()=>validateTaskPaths(root,[task],[]),e=>e.message.includes('overlaps production project directory')&&e.message.includes('no planned test source file'))
+  const tests='IPM/Tools/Calculator.Tests/Calculator.Tests.csproj'
+  const good={...task,testFiles:[tests,'IPM/Tools/Calculator.Tests/CalculatorTests.cs'],criteria:[task.criteria[0],{id:'test',kind:'test',target:tests}]}
+  assert.doesNotThrow(()=>validateTaskPaths(root,[good],[]))
+  assert.throws(()=>validateTaskPaths(root,[{...good,testFiles:[tests]}],[]),/no planned test source file/)
+  assert.deepEqual(newTestLayoutIssues([good],()=>true),[])
+  assert.equal(newTestLayoutIssues([{...task,testFiles:['IPM/Tools/Calculator/Tests/Calculator.Tests.csproj','IPM/Tools/Calculator/Tests/T.cs']}],()=>true).length,1)
+  assert.equal(newTestLayoutIssues([{...task,testFiles:['IPM/Tools/Calculator.Tests.csproj','IPM/Tools/T.cs']}],()=>true).length,1)
+  assert.equal(newTestLayoutIssues([task],()=>false).length,0)
 })

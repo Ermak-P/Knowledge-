@@ -57,6 +57,24 @@ export function controlFiles(plan): string[] {
 export function plannedTestProjects(plan): string[] {
   return [...new Set(plan.flatMap(t=>t.testFiles).filter(p=>/Tests\.csproj$/i.test(p)))].sort() as string[]
 }
+// SDK projects normally recursively include *.cs under their own directory.
+// Do not infer safe custom Compile exclusions or change the write guard to
+// accommodate overlapping new production/test trees.
+export function newTestLayoutIssues(plan,isNew){
+  const production=plan.flatMap(t=>t.codingFiles.filter(p=>/\.csproj$/i.test(p)))
+  const dir=p=>p.split('/').slice(0,-1).join('/').toLowerCase()
+  const contains=(a,b)=>a===''||a===b||b.startsWith(a+'/')
+  const issues=[]
+  for(const task of plan){
+    for(const test of task.testFiles.filter(p=>/Tests\.csproj$/i.test(p)&&isNew(p))){
+      const testDir=dir(test)
+      const collisions=production.filter(app=>contains(dir(app),testDir)||contains(testDir,dir(app)))
+      if(collisions.length)issues.push('task '+task.id+': new test project '+test+' overlaps production project directory '+collisions.join(', ')+'; use separate non-nested sibling project directories')
+      if(!task.testFiles.some(p=>/\.cs$/i.test(p)&&contains(testDir,dir(p))))issues.push('task '+task.id+': new test project '+test+' has no planned test source file; list exact .cs test files in testFiles')
+    }
+  }
+  return issues
+}
 export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = []) {
   const authorized=new Set(approvedControls)
   const discovered=new Set(testProjects)
@@ -73,14 +91,16 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   })
   if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
   if(ignored.status===0)throw Error('plan path is Git-ignored: '+ignored.stdout.split('\0')[0])
+  const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p))
+  if(layoutIssues.length)throw new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '))
   for(const task of plan){
     const paths=[...task.codingFiles,...task.testFiles]
     const key=p=>process.platform==='win32'?p.toLowerCase():p
     if(new Set(paths.map(key)).size!==paths.length)throw Error('overlapping file scopes')
     for(const p of paths){
       if(isControlFile(p)&&!authorized.has(p))throw Error('build/test control file requires separate approval: '+p)
-      if(task.codingFiles.includes(p)&&isTestPath(p,allTests))throw Error('Coding scope contains tests: '+p)
-      if(task.testFiles.includes(p)&&!isTestPath(p,allTests))throw Error('Testing scope contains production file: '+p)
+      if(task.codingFiles.includes(p)&&isTestPath(p,allTests))throw new PlanScopeError('Coding scope contains tests: '+p+' (task '+task.id+'); separate production and test paths without weakening role restrictions')
+      if(task.testFiles.includes(p)&&!isTestPath(p,allTests))throw new PlanScopeError('Testing scope contains production file: '+p+' (task '+task.id+'); declare exact test paths in a separate test project')
       if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))throw Error('tracked project is missing: '+p)
     }
     for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
@@ -93,8 +113,8 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
       if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))throw new PlanScopeError('test target is not a discovered or planned *Tests.csproj: '+c.target+' (task '+task.id+', criterion '+c.id+')')
     }
     if(paths.some(p=>/\.(cs|csproj)$/i.test(p))){
-      if(!task.criteria.some(c=>c.kind==='build'))throw Error('C# changes require a build criterion')
-      if(!task.criteria.some(c=>c.kind==='test'))throw Error('C# changes require an actual discovered or planned test project; no-test success is not supported')
+      if(!task.criteria.some(c=>c.kind==='build'))throw new PlanScopeError('C# changes require a build criterion (task '+task.id+')')
+      if(!task.criteria.some(c=>c.kind==='test'))throw new PlanScopeError('C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
     }
   }
 }

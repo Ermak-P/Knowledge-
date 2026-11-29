@@ -75,3 +75,5 @@ test('scaffold projection and targeted solution guard preserve final contract',(
   assert.match(scaffoldDiscoveryDenial('glob',{pattern:'IPM/Src/**/Directory.Packages.props'},[],normalize),/scaffold/)
   assert.equal(scaffoldDiscoveryDenial('glob',{pattern:'IPM/Src/Calculator/*.csproj'},[],normalize),null)
 })
+
+test('basename wildcard cannot enumerate all generated files',()=>{assert.match(planningReadDenial('glob',{pattern:'*'},0,new Set()),/unfiltered recursive glob/);assert.equal(planningReadDenial('glob',{pattern:'*.csproj'},0,new Set()),null)})

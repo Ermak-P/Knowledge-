@@ -2,7 +2,7 @@
 export function failureClass(reason) {
   const text=String(reason)
   if(/invalid plan path|plan paths must be canonical|duplicate normalized file scope|overlapping (?:coding\/testing scope|file scopes)/i.test(text))return 'invalid-plan-path'
-  if(/build target must exist or be created|test target is not a discovered or planned|reviews protected file .* outside its writable scope/i.test(text))return 'invalid-plan-scope'
+  if(/build target must exist or be created|test target is not a discovered or planned|reviews protected file .* outside its writable scope|invalid new test project layout|Coding scope contains tests|Testing scope contains production file|C# changes require/i.test(text))return 'invalid-plan-scope'
   if(/workspace already locked|lock ownership|record Harness lock ownership|workspace lock retained/i.test(text))return 'workspace-lock'
   if(/workspace changed during fingerprint/i.test(text))return 'concurrent-workspace-change'
   if(/unsupported Git index state|Git-ignored .NET input|not a regular in-tree file/i.test(text))return 'unsupported-workspace-state'
