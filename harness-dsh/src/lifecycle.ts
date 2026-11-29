@@ -60,7 +60,7 @@ const planSchema = {
             "type": "boolean"
           },
             "refactor": {"type":"boolean"},
-          "context": {"type":"string","maxLength":2000},
+          "context": {"type":"string","description":"Concise repository context, at most 2000 characters; validated by host."},
           "criteria": {
             "type": "array",
             "items": {
