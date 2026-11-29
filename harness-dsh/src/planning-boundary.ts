@@ -40,6 +40,7 @@ export function planningTestHints(request,projects,limit=8) {
 }
 export function planningReadDenial(name,args,byteSize,seen) {
   if(seen.has(planningReadKey(name,args)))return 'identical discovery already succeeded; reuse its result or narrow the query'
+  if(name==='glob'&&typeof args.pattern==='string'&&/(?:^|\/)\*\*(?:\/\*)?\/?$/.test(args.pattern.replaceAll('\\','/')))return 'unfiltered recursive glob includes generated binaries; use a specific name or extension such as *.csproj, *.cs or *.sln'
   if(name==='read'&&byteSize>32768&&(!Number.isInteger(args.limit)||args.limit<1||args.limit>200))return 'large file: use grep for relevant entries or read with limit <= 200'
   if(name==='grep'&&/\.slnx?$/i.test(args.path??'')&&(/TargetFramework|LangVersion|OutputType|PackageReference/i.test(args.pattern??'')||args.pattern==='Project\\("'))return 'search a specific project name in a solution; read project properties from .csproj or .props'
   return null

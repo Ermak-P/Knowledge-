@@ -33,7 +33,7 @@ export function windowsDotnetCommand(quote,helper,controlDir,kind,target,results
   const controlArg=quote(controlDir).replaceAll('/','\\')
   // Diagnose only a supervisor infrastructure exit using the same native shell/token.
   // The healthy path has no probe or additional process. Never retry the supervisor.
-  const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().ToString()) }; '
+  const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().Message) }; '
   return '$dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
     quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+' --disable-build-servers'+
     (kind==='test'?' --logger trx --results-directory '+quote(resultsDir):'')+'; $dshJobExit=$LASTEXITCODE; if ($dshJobExit -eq 125) { '+probe+' }; exit $dshJobExit'

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
 import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
+import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
@@ -172,7 +173,12 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(createHash('sha256').update(readFileSync(helper)).digest('hex')!=='62030ba65b359192515f835469667b4e5c8960a5ab0137aa05749de65fad95e3')return unknown('Windows .NET job supervisor checksum mismatch')
     }
     if(criterion.kind==='test'||windows){
-      temp=mkdtempSync(join(tmpdir(),windows?'harness-dsh-job-':'harness-dsh-trx-'))
+      // Native Windows Desktop workspace-write can deny writes to %TEMP% even
+      // when a temporary writable root was registered. Use only an already
+      // Git-ignored in-workspace scratch location; never expand sandbox rights.
+      const workspaceTemp=windows?createWorkspaceCheckTemp(root,target):null
+      if(windows&&ctx.shell.sandboxMode!==undefined&&!workspaceTemp)return unknown('no safe Git-ignored workspace check directory (TestResults or obj); native Windows sandbox requires in-workspace scratch')
+      temp=workspaceTemp??mkdtempSync(join(tmpdir(),windows?'harness-dsh-job-':'harness-dsh-trx-'))
       if(windows){
         // Canonical paths and exact grant roots must refer to the same directory as the native helper.
         temp=realpathSync.native(temp)
@@ -180,7 +186,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         controlDir=realpathSync.native(controlDir)
       }
       // Respect the live native sandbox; never ask for wider privileges.
-      if(ctx.shell.sandboxMode!==undefined){
+      if(ctx.shell.sandboxMode!==undefined&&!workspaceTemp){
         if(!sandboxPolicy?.registerWritableRoot)return unknown('native sandbox grant unavailable')
         releases.push(sandboxPolicy.registerWritableRoot(agent.session,temp))
         if(windows)releases.push(sandboxPolicy.registerWritableRoot(agent.session,controlDir))

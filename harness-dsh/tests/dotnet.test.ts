@@ -261,3 +261,26 @@ test('RED infrastructure diagnostics never authorize implementation',async t=>{
   const red=await controller.red(state,baseline,[{name:'T',message:'expected'}],signal)
   assert.equal(red.valid,false);assert.match(red.reason,/native sandbox grant unavailable/)
 })
+
+test('Windows workspace-write check uses ignored workspace scratch and unchanged policy',{skip:process.platform!=='win32'},async t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-sandbox-workspace-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root});writeFileSync(join(root,'.gitignore'),'TestResults/\n')
+  writeFileSync(join(root,'AppTests.csproj'),'<Project/>')
+  const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different',policy={mode:'workspace-write'}
+  let scratch
+  const ctx={sandboxPolicy:{resolve:()=>policy,registerWritableRoot(){throw Error('must not expand the native sandbox')}},
+    shell:{sandboxMode:'workspace-write',resolve:spec=>spec,async execute(spec){
+      assert.equal(spec.sandboxPolicy,policy)
+      const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1]
+      const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
+      scratch=realpathSync.native(resultDir)
+      assert.equal(scratch.startsWith(join(root,'TestResults')+'\\'),true)
+      writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
+      writeFileSync(join(resultDir,'result.trx'),'fixture')
+      return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}
+    }}}
+  const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const result=await runCheck(ctx,{session:{}},root,{kind:'test',target:'AppTests.csproj'},fp,compare,()=>doc,new AbortController().signal)
+  assert.equal(result.outcome,'pass',result.summary);assert.ok(scratch);assert.equal(existsSync(scratch),false)
+})
