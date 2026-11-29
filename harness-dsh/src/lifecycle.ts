@@ -530,14 +530,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       let correction
       for(let attempt=0;attempt<2;attempt++){
         const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
-        if(validateQuestions(planned.structured).length){
-          if(!host.planningDecision)throw Error('planning clarification unavailable')
-          return await host.planningDecision(planned.structured,null,planned.fingerprint)
-        }
-        plan=validatePlan(planned.structured)
-        try{await host.validate(plan)}catch(error){
+        plan=undefined
+        try{
+          if(validateQuestions(planned.structured).length){
+            if(!host.planningDecision)throw Error('planning clarification unavailable')
+            return await host.planningDecision(planned.structured,null,planned.fingerprint)
+          }
+          plan=validatePlan(planned.structured)
+          await host.validate(plan)
+        }catch(error){
           if(!(error instanceof PlanScopeError)||attempt!==0)throw error
-          correction={reason:error.message,previousPlan:plan,instruction:'Correct only the scope contradiction. Keep user requirements and verified context; do not add unrequested work. If a protected file must change, declare it explicitly for user approval. Do not repeat discovery.'}
+          // Never execute tentative tasks accompanied by unresolved questions.
+          if(!plan){try{plan=validatePlan(planned.structured)}catch{}}
+          correction={reason:error.message,...(plan?{previousPlan:plan}:{}),instruction:'Correct only the reported contradiction. Return either a complete plan or questions, never both. Keep user requirements and verified context; do not add unrequested work. If a protected file must change, declare it explicitly for user approval. Do not repeat discovery.'}
           continue
         }
         acceptedPlan=plan

@@ -21,6 +21,9 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import * as mcp from '@deepseek-ai/dsh-mcp-client'
 import * as stalegreen from 'stalegreen'
 import { createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { createScope } from '@deepseek-ai/dsh-scope'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { restrictReadOnlyTools } from '../src/engineering.ts'
 
 const criterion={id:'file',desc:'The task creates value.txt',kind:'file',target:'value.txt'}
 const task={id:'value',objective:'Write value.txt',codingFiles:['value.txt'],testFiles:[],tdd:false,criteria:[criterion]}
@@ -70,15 +73,16 @@ async function mountRuntime(ctx,tmp){
   return harness
 }
 
-for(const scenario of ['first-attempt acceptance','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor'])test(
+for(const scenario of ['first-attempt acceptance','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor'])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
     ['build repair','test repair','TDD RED GREEN and refactor'].includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
   async t=>{
   const repair=scenario==='review repair'
   const knowledge=scenario==='read-only Knowledge MCP'
-  const knowledgeFaults=scenario==='Knowledge MCP protocol faults'
-  const faultTools=['timeout','malformed','denied','disconnect'].map(name=>'mcp__knowledge__'+name)
+  const knowledgeFaults=scenario==='Knowledge MCP protocol faults'||scenario==='Knowledge MCP disconnect'
+  const disconnect=scenario==='Knowledge MCP disconnect'
+  const faultTools=(disconnect?['disconnect']:['malformed','denied','timeout','timeout','disconnect']).map(name=>'mcp__knowledge__'+name)
   const dotnet=['build repair','test repair'].includes(scenario)
   const tdd=scenario==='TDD RED GREEN and refactor'
   const testFile='ArithmeticTests/SumTests.cs'
@@ -118,7 +122,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   if(knowledgeFaults){
     await ctx.plugin(mcp,{transport:'stdio',serverName:'knowledge',command:process.execPath,
       args:[fileURLToPath(new URL('./fixtures/mcp-fault-server.mjs',import.meta.url))],
-      cwd:tmp,failOnStartupError:true,startupTimeoutMs:5000,toolCallTimeoutMs:350,reconnect:{enabled:false}})
+      cwd:tmp,failOnStartupError:true,startupTimeoutMs:5000,toolCallTimeoutMs:60000,reconnect:{enabled:false}})
   }
   const before=databaseStatus?.()
   const alternate={...task,id:'other',codingFiles:['other.txt'],criteria:[{...criterion,target:'other.txt'}]}
@@ -160,7 +164,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   ]
   const script=new Script([
     ['harness_run',{}],
-    ...knowledgeFaults?faultTools.map(name=>[name,{}]):[],
+    ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     output({tasks:tdd?[tddTask]:dotnet||unavailable?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
     ...workflow,...cancel?[]:[[]],
@@ -178,7 +182,8 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     })
   }
   if(unavailable)ctx.shell.execute=async()=>{throw Error('fixture shell infrastructure unavailable')}
-  const result=[],knowledgeResults=[]
+  const result=[],knowledgeResults=[],knowledgeDispatches=[]
+  ctx.on('tools/execute',async(exec,next)=>{if(exec.name.startsWith('mcp__knowledge__'))knowledgeDispatches.push(exec.name);return next()})
   const verifiedChildren=[],childTools=[]
   ctx.on('subagent/start',info=>{verifiedChildren.push(info.id);childTools.push(ctx.tools.definitions(ctx.agents.get(info.id)).map(t=>t.name))})
   const children=new Set()
@@ -188,7 +193,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
@@ -251,6 +256,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   assert.equal(script.steps.length,0)
   for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced?[childTools.at(-1)]:[])]){
     assert.ok(names.includes('structured_output'),'read-only child retains structured output')
+    assert.ok(names.includes('read'),'read-only child must retain native read')
     for(const name of ['write','edit','bash','pwsh','harness_run'])assert.ok(!names.includes(name),'read-only child must not advertise '+name)
   }
   if(knowledge){
@@ -262,14 +268,42 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     assert.deepEqual(databaseStatus(),before)
   }
   if(knowledgeFaults){
-    assert.deepEqual(knowledgeResults.map(result=>result.isError),[true,true,true,true])
+    assert.deepEqual(knowledgeResults.map(result=>result.isError),faultTools.map(()=>true))
     const messages=knowledgeResults.map(result=>JSON.stringify(result.content))
-    assert.match(messages[0],/timed out|timeout/i)
-    assert.match(messages[2],/access denied/i)
+    if(disconnect){assert.equal(knowledgeDispatches.length,1)}else{
+      assert.match(messages[1],/access denied/i)
+      assert.match(messages[2],/timed out|timeout/i)
+      assert.match(messages[3],/unavailable for this run/i)
+      assert.match(messages[4],/unavailable for this run/i)
+      assert.deepEqual(knowledgeDispatches,faultTools.slice(0,3),'retries and other Knowledge calls must never dispatch after timeout')
+    }
   }
   assert.equal(children.size,replaced?2:unavailable?3:tdd?5:dotnet?6:repair?5:two?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
   assert.equal(ctx.tools.definitions().some(tool=>tool.name==='harness_run'),false)
+})
+
+// Desktop presets contribute native tools in an enclosing scope, not necessarily
+// the global catalogue. Reproduce that exact registration shape in real DSH.
+test('read-only mask retains inherited preset reads and scoped structured output',async t=>{
+  const ctx=new Context();t.after(()=>ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  let scopedCtx
+  await ctx.plugin({inject:['tools'],apply(c){scopedCtx=c}})
+  const preset={},agent={}
+  const parentScope=createScope(scopedCtx,preset),childScope=createScope(scopedCtx,agent,{parent:preset})
+  agent.ctx=childScope.ctx
+  const tool=name=>defineTool({name,description:'fixture '+name,parameters:{},output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:value}]},async execute(){return 'ok'}})
+  ctx.tools.register(tool('mcp__knowledge__knowledge_context'))
+  for(const name of ['read','grep','glob','write','edit','pwsh','harness_run_check'])parentScope.ctx.tools.register(tool(name))
+  childScope.ctx.tools.register(tool('structured_output'))
+  childScope.ctx.tools.register(tool('read_image'))
+  assert.ok(!ctx.tools.definitions().some(t=>t.name==='read'))
+  restrictReadOnlyTools(ctx,agent,new Set(['mcp__knowledge__knowledge_context']),true)
+  const actual=ctx.tools.definitions(agent).map(t=>t.name).sort()
+  assert.deepEqual(actual,['glob','grep','harness_run_check','mcp__knowledge__knowledge_context','read','read_image','structured_output'])
+  assert.ok(ctx.tools.definitions(preset).some(t=>t.name==='write'),'must not restrict the preset or another child')
+  await childScope.dispose();await parentScope.dispose()
 })

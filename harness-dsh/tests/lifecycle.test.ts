@@ -99,7 +99,7 @@ async function lifecycleCases(core,check){
         calls.push(role+':'+(s?.task.id??'root'))
         if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);check.deepEqual(extra.writablePaths,['a.cs']);check.deepEqual(extra.task.codingFiles,['a.cs']);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false)}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
-        if(role==='planning')return {structured:{tasks}}
+        if(role==='planning')return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||counts.get(key)===1)?{questions:['Missing requirement?']}: {})}}
         if(role==='coding'){if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}f.edit()}
         if(role==='verification')return {structured:{verdict:'pass',detail:'reviewed',criteria:s.task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))},observedPaths:s.task.criteria.map(c=>c.target),fingerprint:f.fingerprint(),producer:{agentId:'verifier'}}
         if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint()}}
@@ -110,6 +110,10 @@ async function lifecycleCases(core,check){
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,execute}
   }
+  await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
+    const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
+    const bad=scenario({mixedPlan:true,persistentMixed:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),2);check.equal(bad.counts.get('coding:a'),undefined)
+  })
   await run('two tasks, deterministic checks, stale earlier task refreshed, no redundant verifier LLM',async()=>{
     const x=scenario();const r=await x.execute();check.equal(r.status,'completed')
     check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('coding:b'),1)

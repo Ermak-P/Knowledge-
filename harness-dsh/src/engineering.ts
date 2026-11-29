@@ -21,7 +21,33 @@ const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
 const roles=['planning','coding','testing','verification','reviewing']
 const commandTool='harness_run_check'
 const readOnlyRole=role=>['planning','verification','reviewing'].includes(role)
-export function readOnlyToolNames(definitions,trustedReads){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||discoveryTools.has(n)||trustedReads.has(n)||n==='structured_output')}
+export function readOnlyToolNames(definitions,trustedReads,allowCheck=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||discoveryTools.has(n)||trustedReads.has(n)||(allowCheck&&n===commandTool))}
+// Use the actual child view, not the global catalogue. Preset contributions
+// are inherited by the child, while structured_output is registered locally.
+export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false){
+  const before=ctx.tools.definitions(agent)
+  const allow=readOnlyToolNames(before,trustedReads,allowCheck)
+  const scope=agent.ctx.tools
+  try{scope.restrict({allow})}catch(error){
+    if(!String(error).includes('tools.restrict() names unknown global tool'))throw error
+    // Locally registered tools are exempt from the inherited mask. Only on
+    // this compatibility path identify them using reversible public restrictions.
+    const inherited=allow.filter(name=>{
+      try{const undo=scope.restrict({deny:[name]});undo();return true}
+      catch(e){if(String(e).includes('tools.restrict() names unknown global tool'))return false;throw e}
+    })
+    scope.restrict({allow:inherited})
+  }
+  const after=new Set(ctx.tools.definitions(agent).map(t=>t.name))
+  for(const name of [...allow,...before.filter(t=>t.name==='structured_output').map(t=>t.name)]){
+    if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
+  }
+  for(const name of ['write','edit','apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('read-only preset exposes a scope-local mutation tool that cannot be masked: '+name)
+}
+const knowledgeTool=n=>typeof n==='string'&&n.startsWith('mcp__knowledge__')
+export function knowledgeTimeout(result){return result?.isError===true&&/timeout|timed out/i.test([result.error?.info?.code,result.error?.message,...(result.content??[]).filter(b=>b.type==='text').map(b=>b.text)].join(' ').slice(0,3000))}
+const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob. Do not retry Knowledge or guess repository facts.'
+function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP read timed out. ':'')+knowledgeUnavailable;return {isError:true,error:{message,info:{name:'HarnessKnowledgeUnavailable',code:'HARNESS_KNOWLEDGE_UNAVAILABLE'}},content:[{type:'text',text:'Error: '+message}]}}
 // The trusted host performs RED and GREEN. Do not invite speculative or duplicate checks during test authoring or scaffold creation.
 const canCheck=a=>!!a?.state&&['coding','testing','verification'].includes(a.role)&&!(a.role==='testing'&&a.mode==='RED')&&!(a.role==='coding'&&a.mode==='scaffold')
 const conciseWork='Work directly on the assigned files and acceptance criteria (Planning: discover only what is needed for the request). The workspace and writable paths are already provided; do not call working_directory, list_agents, todo_write, shell, or other unassigned tools. Reuse the planning context and use targeted grep or bounded reads only when necessary. Do not repeat successful or denied discovery or reread a large solution to infer project settings. For assigned paths use provided fileStatus rather than globbing for those same files. Never grep a solution for TargetFramework; it is in project/props files. When the next action is clear, act immediately rather than exploring alternatives. Return the required structured output promptly; do not produce a separate narrative report. Planning context is informational, never additional authorization.'
@@ -61,15 +87,22 @@ function diagnostic(value){
     :undefined
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
-const roleInstructions={
-  planning:'Plan only; no mutations. Scope every requirement to the actual user request. Existing solution conventions and target framework do not automatically require registering projects, creating solution folders or modifying shared controls. Prefer a project build over a whole-solution build for a small standalone project. If registration/control edits are explicitly requested or essential, list the exact protected file in the writable scope and let the host request approval. Every review of a protected file must name an owner in that task; reference-only conventions belong in context. Never promise a modification outside codingFiles/testFiles. On a correction, reuse previousPlan and correct only the reported contradiction. Include optional context with only new repository facts: framework, test conventions and relevant reference paths. Aim for 600 characters or less; omit it if redundant. Do not restate the objective, scope, acceptance criteria or full test cases in context. The host bounds it to 2000 characters. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; use targeted glob/grep and at most one or two representative projects. Do not repeat successful or denied searches, enumerate large solutions, or read entire central package lists. Do not use glob '*'; it can recursively enumerate generated binaries. For known package names grep the exact Directory.Packages.props file instead of reading long ranges. Use project/props files for framework and package conventions. Use the supplied test project hints first if they match the requested project. Search narrowly only if needed. Never glob all files in a subtree or enumerate generated binaries. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing or explicitly planned .NET project/solution). C# changes need build and test criteria. For new SDK-style projects use separate, non-nested sibling production and test project directories. Never put an app and its test .csproj in the same directory. List both the new test .csproj AND every planned test .cs source file in testFiles; list production files in codingFiles. Preserve exact observed directory prefixes (including Src or other intermediate components); derive placement from the actual nearby project path, not guessed paths. New build projects belong in codingFiles. Include protected control files only if necessary; they require explicit user approval. For a new TDD project, the host creates a compile-only scaffold stage before RED; do not require full implementation before tests. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal. Emit forward-slash repo-relative paths in every scope and criterion target. Plan tests for every executable behavioral requirement, including public entry points and error paths, not only internal helpers. For console applications exercise input, output, invalid input, unsupported operations, end-of-input and requested numeric formats through a testable entry point (e.g. injected TextReader/TextWriter) or process integration tests. Do not prescribe an unverified parsing API or flags; if decimal/negative numbers are required, test both together (e.g. -12.5) using the declared culture. File criteria prove existence only; use review for file contents, project registrations and other semantic requirements. Test criteria target a *Tests.csproj, never a test source file. Put new projects where the required inherited build/package/NuGet conventions actually apply; do not arbitrarily choose the repository root. Do not substitute review for executable behavioral tests.',
+const roleInstructions=Object.freeze({
+  planning:'Plan only; no mutations. Scope every requirement to the actual user request. Existing solution conventions and target framework do not automatically require registering projects, creating solution folders or modifying shared controls. Prefer a project build over a whole-solution build for a small standalone project. If registration/control edits are explicitly requested or essential, list the exact protected file in the writable scope and let the host request approval. Every review of a protected file must name an owner in that task; reference-only conventions belong in context. Never promise a modification outside codingFiles/testFiles. On a correction, reuse previousPlan and correct only the reported contradiction. Include optional context with only new repository facts: framework, test conventions and relevant reference paths. Aim for 600 characters or less; omit it if redundant. Do not restate the objective, scope, acceptance criteria or full test cases in context. The host bounds it to 2000 characters. If material requirements cannot be resolved from repository evidence, return tasks: [] and questions containing concise questions and recommended defaults. Otherwise return the structured plan. Limit discovery to relevant files; use targeted glob/grep and at most one or two representative projects. Do not repeat successful or denied searches, enumerate large solutions, or read entire central package lists. Do not use a bare wildcard glob; it can recursively enumerate generated binaries. For known package names grep the exact Directory.Packages.props file instead of reading long ranges. Use project/props files for framework and package conventions. Use the supplied test project hints first if they match the requested project. Local read, grep and glob are the primary source for solution conventions and framework. Knowledge MCP is optional and must not replace local discovery. If Knowledge fails or times out, immediately continue locally; do not retry or substitute another Knowledge call. Search narrowly only if needed. Never glob all files in a subtree or enumerate generated binaries. Each task has exact repo-relative codingFiles and testFiles, an objective, tdd boolean, optional refactor boolean for a necessary TDD refactor, and criteria. Each criterion has id, desc, kind (build/test/file/review), target (repo-relative file or existing or explicitly planned .NET project/solution). C# changes need build and test criteria. For new SDK-style projects use separate, non-nested sibling production and test project directories. Never put an app and its test .csproj in the same directory. List both the new test .csproj AND every planned test .cs source file in testFiles; list production files in codingFiles. Preserve exact observed directory prefixes (including Src or other intermediate components); derive placement from the actual nearby project path, not guessed paths. New build projects belong in codingFiles. Include protected control files only if necessary; they require explicit user approval. For a new TDD project, the host creates a compile-only scaffold stage before RED; do not require full implementation before tests. Use review criteria for semantic behavior that commands cannot prove. TDD requires exactly one test criterion and explicit test files. Keep scopes minimal. Emit forward-slash repo-relative paths in every scope and criterion target. Plan tests for every executable behavioral requirement, including public entry points and error paths, not only internal helpers. For console applications exercise input, output, invalid input, unsupported operations, end-of-input and requested numeric formats through a testable entry point (e.g. injected TextReader/TextWriter) or process integration tests. Do not prescribe an unverified parsing API or flags; if decimal/negative numbers are required, test both together (e.g. -12.5) using the declared culture. File criteria prove existence only; use review for file contents, project registrations and other semantic requirements. Test criteria target a *Tests.csproj, never a test source file. Put new projects where the required inherited build/package/NuGet conventions actually apply; do not arbitrarily choose the repository root. Do not substitute review for executable behavioral tests.',
   coding:'Implement only this task and only its codingFiles. Use native read/edit/write. Never change tests. Change build/test control files only when explicitly approved and included in your current writable scope. In scaffold mode create minimal compilable project/entry point/API stubs only in writablePaths, and only explicitly approved assigned controls; failing assertions must be demonstrated before implementation. The task is a stage-specific projection: build/test criteria are future requirements for API shape, not checks or completion criteria for scaffold. Do not attempt final review or solution registration outside writablePaths. Reuse framework, package and reference paths from planning context; read only exact additional references if essential. Return pass once the scaffold is created, even though final behavior is not implemented. Ensure required using directives or enable implicit usings in new SDK-style projects; do not assume they are inherited. Keep stubs minimal, omit verbose XML comments and unrequested behavior. After RED, do not change frozen control files. In normal implementation you may run harness_run_check with a criterion_id from task.criteria only when needed to diagnose a concrete problem; the host performs final checks. In scaffold mode do not run checks; the host establishes the baseline. Do not approve the task. Return a factual summary.',
   testing:'Independently analyze test design, coverage of acceptance criteria, missing cases and assertion quality. Write only listed testFiles. In RED mode create the planned test project if missing and create tests before implementing behavior; use assertion failures, not compiler or infrastructure failures; identify only genuinely expected failing tests, never tests predicted to pass. Use the exact runner display name and stable distinctive failure substring from the stub/test, not a fabricated assertion message. For parameterized tests prefer simple stable names; C# attribute arguments cannot be decimal (CS0182); use string data and parse with an explicit culture or use ordinary test methods. On compileRepair fix the reported compile errors only, preserving assertions and data. In RED mode do not run harness_run_check: the trusted host executes the tests and validates actual TRX results after your response. Do not claim RED was executed or completed. Never weaken existing assertions to match incorrect behavior. If no test files were approved, analyze read-only. Before freezing RED, map every executable requirement to concrete assertions; exercise the public entry point as well as core logic, valid and invalid input, boundary cases and observable errors. For requested decimal/negative input test signed fractional values, invalid text and the declared culture through the actual parsing path. Do not rely on manual review for behavior that can be tested automatically. Report coverage as qualitative unless measured evidence is available.',
   verification:'Read the actual files for each review criterion and independently compare expected and actual. Native read results are required for every cited path. Return one criterion verdict per review criterion with exact repo-relative paths and a specific reason. Use harness_run_check only for checks explicitly missing or stale. Do not modify files or approve the task yourself.',
   reviewing:'Review final implementation against the original request and entire plan. Read every changed planned file; inspect the provided actual Git diff and test/gate context. Check omissions, business logic, architecture, regressions, test manipulation and unnecessary changes. Independently trace the original requirements through actual entry points and tests, including parsing flags/culture for signed fractional numbers when applicable, invalid input, and observable output/errors. Reject helper-only tests when an executable user-facing requirement is untested. A file-exists check is not evidence of file contents or solution registration. If frozen RED tests lack required behavior, report blocked with the concrete missing tests instead of asking Coding to bypass or alter frozen tests. Return pass with no issues or rework with concrete findings assigned to task ids. Do not modify files.'
+})
+
+export function rolePrompt(role){
+  const instructions=roleInstructions[role]
+  if(!roles.includes(role)||typeof instructions!=='string'||!instructions.trim())throw Error('invalid Harness role instructions: '+role)
+  return instructions+'\n'+conciseWork
 }
 
 export function mountEngineering(ctx,config,libs,xml){
+  for(const role of roles)rolePrompt(role)
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace),s=libs.s
   const maxAttempts=config.maxAttempts??3
@@ -82,6 +115,8 @@ export function mountEngineering(ctx,config,libs,xml){
   if(!Number.isInteger(recoveryBudgetMs)||recoveryBudgetMs<0||recoveryBudgetMs>60000||(recoveryBudgetMs!==0&&recoveryBudgetMs<budgetMs))throw Error('invalid fingerprintRecoveryBudgetMs')
   const timeoutMs=config.checkTimeoutMs??300000
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>3600000)throw Error('invalid checkTimeoutMs')
+  const knowledgeReadTimeoutMs=config.knowledgeReadTimeoutMs??8000
+  if(!Number.isInteger(knowledgeReadTimeoutMs)||knowledgeReadTimeoutMs<1000||knowledgeReadTimeoutMs>60000)throw Error('invalid knowledgeReadTimeoutMs')
   const trustedReads=new Set(config.readOnlyTools??[])
   if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')
   const presets=config.presets??{}
@@ -139,8 +174,7 @@ export function mountEngineering(ctx,config,libs,xml){
   ctx.on('agent/created',({agent})=>{
     const a=assignment(agent)
     if(!a||!readOnlyRole(a.role))return
-    const allow=readOnlyToolNames(ctx.tools.definitions(),trustedReads)
-    agent.ctx.tools.restrict({allow})
+    restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a))
     a.visibilityRestricted=true
   })
   ctx.effect(()=>ctx.tools.guard(exec=>{
@@ -153,6 +187,7 @@ export function mountEngineering(ctx,config,libs,xml){
       try{sameTurn=blockedTurns.get(sessionId(exec.agent))===userBasis(exec.agent).seq}catch{}
       if(sameTurn)return deny('run blocked; end this turn and report only the returned failureClass, exact reason and recommendedAction. A new direct user request is required; no additional tools or questions are needed.')
     }
+    if(a&&knowledgeTool(exec.name)&&a.run.knowledgeUnavailable)return deny(knowledgeUnavailable)
     if(a&&['read','glob','grep'].includes(exec.name)){
       const args=exec.arguments??{}
       let size=0
@@ -181,13 +216,34 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     return deny('operation is outside the assigned role or frozen task scope: '+exec.name)
   }))
+  // Bound only the optional Knowledge read path. DSH fuses the original
+  // caller cancellation and waits for delegated execution to settle.
+  ctx.on('tools/execute',async(exec,next)=>{
+    const a=assignment(exec.agent)
+    if(!a||!knowledgeTool(exec.name))return next()
+    if(a.run.knowledgeUnavailable||a.run.knowledgeReadActive)return knowledgeFailure()
+    a.run.knowledgeReadActive=true
+    const original=exec.signal,deadline=AbortSignal.timeout(knowledgeReadTimeoutMs)
+    const open=()=>{
+      if(!a.run.knowledgeUnavailable){a.run.knowledgeUnavailable=true;log(a.run,{taskId:a.state?.task.id??null,phase:'knowledge-circuit-open',detail:'Knowledge MCP read timed out; use local discovery for the remainder of this run'})}
+    }
+    exec.signal=AbortSignal.any([original,deadline])
+    try{
+      const result=await next()
+      if(!original.aborted&&(deadline.aborted||knowledgeTimeout(result))){open();return knowledgeFailure(true)}
+      return result
+    }catch(error){
+      if(!original.aborted&&(deadline.aborted||/timeout|timed out/i.test(String(error)))){open();return knowledgeFailure(true)}
+      throw error
+    }finally{exec.signal=original;a.run.knowledgeReadActive=false}
+  })
   // DSH's final immutable outcome, not the model's summary or an intermediate result.
   ctx.on('tools/result',(exec,result)=>{
     const a=assignment(exec.agent)
     if(!a)return
     a.toolResults++
     if(['read','glob','grep'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
-    if(!result.isError&&['write','edit'].includes(exec.name))a.discovery.clear() // mutations may invalidate prior reads
+    if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
     if(!result.isError&&['read','glob','grep'].includes(exec.name)){
       a.discovery.add(planningReadKey(exec.name,exec.arguments??{}))
       if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result.value)
@@ -342,7 +398,7 @@ export function mountEngineering(ctx,config,libs,xml){
         handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,reason:extra.repair??extra.mode??''})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
-          const prompt=roleInstructions[role]+'\n'+conciseWork+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
+          const prompt=rolePrompt(role)+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:childSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',...await childReasoningOptions(ctx,parent,subagentReasoningEffort,childSignal)})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           childSignal.addEventListener('abort',cancel,{once:true})

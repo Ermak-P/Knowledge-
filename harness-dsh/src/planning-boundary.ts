@@ -20,7 +20,7 @@ export function validateQuestions(raw) {
   if(!raw||!Array.isArray(raw.tasks))throw Error('planning must return tasks array')
   const questions=raw.questions===undefined?[]:raw.questions
   if(!Array.isArray(questions)||questions.length>10||questions.some(q=>typeof q!=='string'||!q.trim()||q.length>2000))throw Error('invalid planning questions')
-  if(questions.length&&raw.tasks.length)throw Error('planning cannot return both tasks and clarification')
+  if(questions.length&&raw.tasks.length)throw new PlanScopeError('planning cannot return both tasks and clarification; return either tasks with no questions or questions with an empty tasks array')
   return questions
 }
 

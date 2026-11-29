@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject, rolePrompt } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 
@@ -211,7 +211,7 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert(guards.every(g=>!g({...exec(),name:'grep'})))
   seq-=2;request=proposed.approvalCommand
   assert(guards.some(g=>g({...exec(),name:'harness_run'})))
-  assert(guards.every(g=>!g({...exec(),name:'ask_user_question'})))
+  assert(guards.some(g=>g({...exec(),name:'ask_user_question'})))
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
   assert.deepEqual(roles,['planning','coding'])
   const proposed2=await invoke('Create value again')
@@ -320,3 +320,9 @@ test('child reasoning off uses advertised capability on the exact live parent ro
 })
 
 test('engineering declares Cordis LLM service used for route capability resolution',()=>{assert.ok(inject.includes('llm'))})
+
+test('every role has a real instruction string, including the wildcard guidance',()=>{
+  for(const role of ['planning','coding','testing','verification','reviewing'])assert.doesNotMatch(rolePrompt(role),/^NaN|^undefined/)
+  assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/C# changes need build and test criteria/);assert.match(rolePrompt('planning'),/bare wildcard glob/)
+  assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
+})
