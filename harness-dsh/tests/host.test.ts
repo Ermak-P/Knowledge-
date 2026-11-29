@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 
 async function exerciseHost(mount,root,libs,files,signal,config={}){
   let version=1,seq=0,disposed=0,checks=0
   const guards=[],listeners=new Map(),tools=new Map(),roles=[]
-  const parent={id:'root',session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:'Implement value'}]}}]}}
+  const parent={id:'root',options:{provider:'fixture',model:'model'},session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:'Implement value'}]}}]}}
   const agents=new Map([[parent.id,parent]])
   libs.s.pathIgnorer=()=>()=>false
   libs.s.computeFingerprint=()=>({available:true,tree:'tree-'+version})
@@ -22,6 +22,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const emit=(call,value)=>{for(const l of listeners.get('tools/result')??[])l(call,{isError:false,value})}
   const ctx={
     agents:{get:id=>agents.get(id)},shell:{},
+    llm:{async resolveModelInfo(provider,id){assert.equal(provider,'fixture');assert.equal(id,'model');return {provider,id,name:id,...(config.fixtureNoReasoning?{}:{reasoning:{efforts:[{id:'off',name:'Off'}]}})}}},
     on(name,listener){if(!listeners.has(name))listeners.set(name,[]);listeners.get(name).push(listener)},
     effect:register=>register(),
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
@@ -33,7 +34,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(shown.steps.at(-1).id,spec.childId)
       assert.equal(shown.steps.at(-1).status,'running')
       assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller');assert.equal(spec.parent,parent)
-      assert.deepEqual(spec.agentOptions,config.subagentReasoningEffort==='inherit'?undefined:{reasoningEffort:'off'})
+      assert.deepEqual(spec.agentOptions,config.subagentReasoningEffort==='inherit'||config.fixtureNoReasoning?undefined:{reasoningEffort:'off'})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
       assert.equal(deny(child,'mcp__knowledge__knowledge_context'),false)
@@ -292,4 +293,26 @@ test('Windows Calculator plan reaches approval in one Planning activation',async
   assert(outcome.plan[0].testFiles.every(p=>!p.includes('\\')))
   assert(outcome.plan[0].criteria.every(c=>!c.target.includes('\\')))
   assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File')
+})
+
+
+test('child reasoning off uses advertised capability on the exact live parent route',async()=>{
+  const signal=new AbortController().signal
+  const parent={options:{provider:'old',model:'old'},session:{requestHeader:()=>({config:{provider:'llama-local',model:'Qwen.gguf'}})}}
+  let calls=0
+  const ctx={llm:{async resolveModelInfo(provider,model,actualSignal){
+    calls++;assert.equal(provider,'llama-local');assert.equal(model,'Qwen.gguf');assert.equal(actualSignal,signal)
+    return {provider,id:model,name:model}
+  }}}
+  assert.deepEqual(await childReasoningOptions(ctx,parent,'off',signal),{})
+  assert.equal(calls,1)
+  assert.deepEqual(await childReasoningOptions(ctx,parent,'inherit',signal),{})
+  assert.equal(calls,1)
+  ctx.llm.resolveModelInfo=async()=>({reasoning:{efforts:[{id:'low',name:'Low'}]}})
+  assert.deepEqual(await childReasoningOptions(ctx,parent,'off',signal),{})
+  ctx.llm.resolveModelInfo=async()=>({reasoning:{efforts:[{id:'off',name:'Off'}]}})
+  assert.deepEqual(await childReasoningOptions(ctx,parent,'off',signal),{agentOptions:{reasoningEffort:'off'}})
+  assert.deepEqual(await childReasoningOptions({},parent,'off',signal),{})
+  ctx.llm.resolveModelInfo=async()=>{throw Error('metadata unavailable')}
+  await assert.rejects(()=>childReasoningOptions(ctx,parent,'off',signal),/metadata unavailable/)
 })

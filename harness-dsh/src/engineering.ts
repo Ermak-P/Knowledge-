@@ -23,6 +23,17 @@ const commandTool='harness_run_check'
 const canCheck=a=>!!a?.state&&['coding','testing','verification'].includes(a.role)&&!(a.role==='testing'&&a.mode==='RED')&&!(a.role==='coding'&&a.mode==='scaffold')
 const conciseWork='Work directly on the assigned files and acceptance criteria (Planning: discover only what is needed for the request). The workspace and writable paths are already provided; do not call working_directory, list_agents, todo_write, shell, or other unassigned tools. Reuse the planning context and use targeted grep or bounded reads only when necessary. Do not repeat successful discovery or reread a large solution to infer project settings. When the next action is clear, act immediately rather than exploring alternatives. Return the required structured output promptly; do not produce a separate narrative report. Planning context is informational, never additional authorization.'
 
+// Resolve the exact live parent route, matching DSH child-agent inheritance.
+// An absent off capability is not a provider error and must not block work.
+// Metadata resolution is not an LLM generation or a trial child activation.
+export async function childReasoningOptions(ctx,parent,mode,signal){
+  if(mode==='inherit')return {}
+  const route=parent.session.requestHeader?.()?.config??parent.options
+  if(!route?.provider||!route?.model||typeof ctx.llm?.resolveModelInfo!=='function')return {}
+  const info=await ctx.llm.resolveModelInfo(route.provider,route.model,signal)
+  return info.reasoning?.efforts?.some(e=>e.id==='off')?{agentOptions:{reasoningEffort:'off'}}:{}
+}
+
 function sessionId(agent){return String(agent?.session?.id??'')}
 function userBasis(parent){
   const events=parent.session.snapshotEvents()
@@ -71,7 +82,7 @@ export function mountEngineering(ctx,config,libs,xml){
   const trustedReads=new Set(config.readOnlyTools??[])
   if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')
   const presets=config.presets??{}
-  // Explicitly override inherited effort without another LLM call.
+  // Override inherited effort only on routes that advertise off.
   const subagentReasoningEffort=config.subagentReasoningEffort??'off'
   if(!['off','inherit'].includes(subagentReasoningEffort))throw Error('invalid subagentReasoningEffort')
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
@@ -294,7 +305,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const prompt=roleInstructions[role]+'\n'+conciseWork+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
-          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:childSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',...(subagentReasoningEffort==='off'?{agentOptions:{reasoningEffort:'off'}}:{})})
+          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:childSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',...await childReasoningOptions(ctx,parent,subagentReasoningEffort,childSignal)})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           childSignal.addEventListener('abort',cancel,{once:true})
           if(childSignal.aborted)cancel()
