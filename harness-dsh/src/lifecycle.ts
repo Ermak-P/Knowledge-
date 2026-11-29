@@ -1,5 +1,5 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask } from './planning-boundary.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -467,7 +467,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.task.tdd&&!s.red){
         const scaffoldPaths=host.scaffoldPaths?.(s)??[]
         if(scaffoldPaths.length){
-          const scaffold=await child('coding',s,{...taskPrompt(s),mode:'scaffold',writablePaths:scaffoldPaths,repair:'Create only compile-ready project/API stubs and approved controls. Do not implement requested behavior.'},resultSchema)
+          const scaffold=await child('coding',s,{task:scaffoldTask(s.task,scaffoldPaths),mode:'scaffold',writablePaths:scaffoldPaths,repair:'Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'},resultSchema)
           if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
         }
         progress('tdd-baseline',s.task)
@@ -513,16 +513,25 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){
-      const planned=await child('planning',null,{request},planSchema)
-      if(validateQuestions(planned.structured).length){
-        if(!host.planningDecision)throw Error('planning clarification unavailable')
-        return await host.planningDecision(planned.structured,null,planned.fingerprint)
+      // At most one read-only correction for a contradictory, unapproved plan.
+      let correction
+      for(let attempt=0;attempt<2;attempt++){
+        const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
+        if(validateQuestions(planned.structured).length){
+          if(!host.planningDecision)throw Error('planning clarification unavailable')
+          return await host.planningDecision(planned.structured,null,planned.fingerprint)
+        }
+        plan=validatePlan(planned.structured)
+        try{await host.validate(plan)}catch(error){
+          if(!(error instanceof PlanScopeError)||attempt!==0)throw error
+          correction={reason:error.message,previousPlan:plan,instruction:'Correct only the scope contradiction. Keep user requirements and verified context; do not add unrequested work. If a protected file must change, declare it explicitly for user approval. Do not repeat discovery.'}
+          continue
+        }
+        acceptedPlan=plan
+        const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
+        if(decision)return decision
+        break
       }
-      plan=validatePlan(planned.structured)
-      await host.validate(plan)
-      acceptedPlan=plan
-      const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
-      if(decision)return decision
     }else {await host.validate(plan);acceptedPlan=plan}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')

@@ -95,7 +95,7 @@ async function lifecycleCases(core,check){
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host'})},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
-        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);check.deepEqual(extra.writablePaths,['a.cs'])}
+        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);check.deepEqual(extra.writablePaths,['a.cs']);check.deepEqual(extra.task.codingFiles,['a.cs']);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false)}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
         if(role==='planning')return {structured:{tasks}}
         if(role==='coding'){if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}f.edit()}

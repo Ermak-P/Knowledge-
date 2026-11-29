@@ -76,3 +76,21 @@ export function planApprovalResponse(pending) {
     approvalCommand:'APPROVE '+token,revisionInstructions:'REVISE '+token+' <changes>',
     cancelCommand:'CANCEL '+token,rejectCommand:'REJECT '+token}
 }
+
+// Recoverable plan contract defects, never an authorization grant.
+export class PlanScopeError extends Error {}
+
+export function scaffoldTask(task,writablePaths){
+  return {...task,codingFiles:[...writablePaths],criteria:task.criteria.filter(c=>c.kind==='build'||c.kind==='test')}
+}
+
+export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize){
+  if(name!=='glob'&&name!=='grep'&&name!=='read')return null
+  const raw=name==='read'?args.file_path:args.path
+  if(typeof raw==='string'&&/\.slnx?$/i.test(raw)){
+    let path;try{path=normalize(raw)}catch{return null}
+    if(!writablePaths.includes(path))return 'scaffold does not own this solution; reuse planning context and read the relevant project/props instead. Do not register projects or satisfy final solution criteria here.'
+  }
+  if(name==='glob'&&typeof args.pattern==='string'&&/(?:^|[\\/])\*\*(?:[\\/]).*(?:Directory\.(?:Build|Packages)|\.slnx?)/i.test(args.pattern))return 'scaffold: use exact project/props paths in planning context or a targeted basename; do not scan unrelated repository trees'
+  return null
+}

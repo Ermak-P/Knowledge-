@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
 import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
+import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
@@ -85,6 +86,8 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
     for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
     for(const p of task.testFiles)if(/Tests\.csproj$/i.test(p))availableTests.add(p)
     for(const c of task.criteria){
+      // A build may use an existing solution without modifying it; a protected-file review needs an explicit owner.
+      if(c.kind==='review'&&isControlFile(c.target)&&!paths.includes(c.target))throw new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval')
       if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))throw Error('build target must exist or be created in the current or earlier task')
       if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))throw Error('test target is not a discovered or planned *Tests.csproj')
     }

@@ -242,7 +242,7 @@ test('explicit legacy fingerprint strategy works through the host lifecycle',asy
 
 // Regression for the path shape and protected solution entry observed in the
 // greenfield Calculator Planning failure. No live SDK is needed before approval.
-test('Windows Calculator plan reaches approval in one Planning activation',async t=>{
+test('Windows Calculator contradictory plan is corrected before approval',async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-calculator-plan-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
@@ -276,15 +276,17 @@ test('Windows Calculator plan reaches approval in one Planning activation',async
       assert.match(prompt,/signed|decimal\/negative/)
       assert.match(prompt,/input, output, invalid input/)
       assert.match(prompt,/File criteria prove existence only/)
-      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[rootPlan]}}),async dispose(){}}
+      const proposed=roles.length===1?{...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln'))}:rootPlan
+      if(roles.length===2)assert.match(prompt,/outside its writable scope/)
+      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[proposed]}}),async dispose(){}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:'auto'},libs,()=>{throw Error('XML not needed')})
   const exec={agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal}
   assert(guards.some(g=>g({...exec,name:'glob'})))
   const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
   assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
-  assert.deepEqual(roles,['planning'])
-  assert.equal(fingerprintCalls,3,'one failed full snapshot, one recovery and one post-Planning snapshot')
+  assert.deepEqual(roles,['planning','planning'])
+  assert.equal(fingerprintCalls,5,'one failed full snapshot, one recovery and both read-only Planning snapshots')
   assert.deepEqual(outcome.protectedFiles,['IPM/Src/Ipm.sln'])
   assert.equal(outcome.plan[0].tdd,true)
   assert.equal(outcome.plan[0].testFiles.length,2)

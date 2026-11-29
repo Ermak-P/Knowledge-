@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,normalizePlanPath,directChangeRequest,planApprovalResponse} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -63,4 +63,15 @@ test('approval response preserves the frozen plan and exact continuation command
   assert.equal(result.plan,plan)
   assert.deepEqual(result.protectedFiles,['App.sln'])
   assert.equal(result.approvalCommand,'APPROVE '+token)
+})
+
+test('scaffold projection and targeted solution guard preserve final contract',()=>{
+  const task={id:'app',codingFiles:['App.cs','App.sln'],testFiles:['Tests/Tests.cs'],criteria:[{kind:'build',target:'App.csproj'},{kind:'test',target:'Tests/Tests.csproj'},{kind:'review',target:'App.sln'}]}
+  const projected=scaffoldTask(task,['App.cs']);assert.deepEqual(projected.codingFiles,['App.cs']);assert.deepEqual(projected.criteria.map(c=>c.kind),['build','test']);assert.equal(task.criteria.length,3)
+  const normalize=x=>x
+  assert.match(scaffoldDiscoveryDenial('read',{file_path:'App.sln'},['App.cs'],normalize),/does not own/)
+  assert.equal(scaffoldDiscoveryDenial('read',{file_path:'App.sln'},['App.sln'],normalize),null)
+  assert.equal(scaffoldDiscoveryDenial('read',{file_path:'Directory.Packages.props'},[],normalize),null)
+  assert.match(scaffoldDiscoveryDenial('glob',{pattern:'IPM/Src/**/Directory.Packages.props'},[],normalize),/scaffold/)
+  assert.equal(scaffoldDiscoveryDenial('glob',{pattern:'IPM/Src/Calculator/*.csproj'},[],normalize),null)
 })
