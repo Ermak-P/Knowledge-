@@ -24,8 +24,17 @@ function validatePlan(raw){
       return {id:c.id,desc:c.desc,kind:c.kind,target:normalizePlanPath(c.target)}
     })
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))throw Error('TDD requires test files and exactly one frozen test criterion')
-    if(t.context!==undefined&&(typeof t.context!=='string'||t.context.length>2000))throw Error('invalid bounded planning context')
-    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(t.context?.trim()?{context:t.context.trim()}:{})}
+    // Context is optional advisory discovery, not a scope/acceptance authority.
+    // A long model response must not discard a valid plan or trigger another LLM call.
+    if(t.context!==undefined&&typeof t.context!=='string')throw Error('invalid planning context type')
+    let context=t.context?.trim()
+    if(context&&context.length>2000){
+      const marker='\n[advisory context truncated]\n'
+      const prefix=context.slice(0,1400).replace(/[\uD800-\uDBFF]$/,'').trimEnd()
+      const suffix=context.slice(-(2000-1400-marker.length)).replace(/^[\uDC00-\uDFFF]/,'').trimStart()
+      context=prefix+marker+suffix
+    }
+    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(context?{context}:{})}
   }))
 }
 
@@ -60,7 +69,7 @@ const planSchema = {
             "type": "boolean"
           },
             "refactor": {"type":"boolean"},
-          "context": {"type":"string","description":"Concise repository context, at most 2000 characters; validated by host."},
+          "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters. The host bounds advisory context without rejecting an otherwise valid plan."},
           "criteria": {
             "type": "array",
             "items": {

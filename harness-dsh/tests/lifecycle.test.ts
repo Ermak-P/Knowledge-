@@ -227,5 +227,24 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   for(const name of ['planSchema','resultSchema','verificationSchema','testingSchema','reviewSchema'])walk(core[name],name)
   const task=fixture(core).task('context')
   assert.equal(core.validatePlan({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
-  assert.throws(()=>core.validatePlan({tasks:[{...task,context:'x'.repeat(2001)}]}),/invalid bounded planning context/)
+  const prefix='framework: net10.0; '
+  const suffix='; test conventions: MSTest'
+  const raw={...task,context:prefix+'x'.repeat(2226-prefix.length-suffix.length)+suffix}
+  const bounded=core.validatePlan({tasks:[raw]})[0]
+  assert.equal(raw.context.length,2226)
+  assert.ok(bounded.context.length<=2000)
+  assert.ok(bounded.context.startsWith(prefix))
+  assert.ok(bounded.context.endsWith(suffix))
+  assert.match(bounded.context,/advisory context truncated/)
+  assert.equal(bounded.objective,task.objective)
+  assert.deepEqual(bounded.codingFiles,task.codingFiles)
+  assert.deepEqual(bounded.criteria,task.criteria)
+  assert.equal(Object.isFrozen(bounded),true)
+  assert.throws(()=>core.validatePlan({tasks:[{...task,context:42}]}),/invalid planning context type/)
+  assert.throws(()=>core.validatePlan({tasks:[{...raw,criteria:[]}]}),/invalid task criteria/)
+  assert.equal(core.validatePlan({tasks:[{...task,context:'  '} ]})[0].context,undefined)
+  assert.equal(core.validatePlan({tasks:[{...task,context:'  net10.0  '} ]})[0].context,'net10.0')
+  const unicode=core.validatePlan({tasks:[{...task,context:'a'.repeat(1399)+'😀'+'b'.repeat(3000)}]})[0].context
+  assert.ok(unicode.length<=2000)
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(unicode))
 })
