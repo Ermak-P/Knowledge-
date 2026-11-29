@@ -94,3 +94,22 @@ export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize){
   if(name==='glob'&&typeof args.pattern==='string'&&/(?:^|[\\/])\*\*(?:[\\/]).*(?:Directory\.(?:Build|Packages)|\.slnx?)/i.test(args.pattern))return 'scaffold: use exact project/props paths in planning context or a targeted basename; do not scan unrelated repository trees'
   return null
 }
+
+// Only complete, small successful read results are shared across a correction.
+// Denied/error outputs are never captured. No session-log rewriting.
+export function rememberPlanningRead(entries,name,args,value){
+  if(!['read','glob','grep'].includes(name)||typeof value!=='string'||!value.trim()||value.length>1800)return
+  const key=planningReadKey(name,args)
+  if(entries.some(e=>e.key===key)||entries.length>=6)return
+  const item={key,name,args:{...args},value}
+  if(JSON.stringify([...entries,item]).length>6000)return
+  entries.push(item)
+}
+export function cleanPlanningContext(raw){
+  if(!raw||!Array.isArray(raw.tasks))return raw
+  return {...raw,tasks:raw.tasks.map(task=>{
+    if(typeof task.context!=='string')return task
+    const context=task.context.split(/\r?\n/).filter(line=>!/harness-dsh:.*(?:denied|outside the assigned role|frozen task scope|already succeeded|unfiltered recursive glob)|\b(?:UNKNOWN_TOOL|PERMISSION_DENIED|sandbox_permissions|danger-full-access)\b/i.test(line)).join('\n').trim()
+    return {...task,context}
+  })}
+}

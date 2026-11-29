@@ -45,7 +45,8 @@ class Script extends LlmAdapter {
     const [name,args]=step
     if(typeof name==='function'){await name(options);return}
     if(name){
-      assert.ok(options.tools.some(tool=>tool.name===name),'missing advertised tool '+name)
+      if(name==='mcp__knowledge__knowledge_get_claim')assert.ok(!options.tools.some(tool=>tool.name===name),'unapproved MCP tool must be hidden')
+      else assert.ok(options.tools.some(tool=>tool.name===name),'missing advertised tool '+name)
       yield {type:'block-start',index:0,blockType:'tool-call'}
       yield {type:'block-end',index:0,block:{type:'tool-call',id:'call-'+this.requests,name,arguments:JSON.stringify(args)}}
       yield {type:'finish',reason:{kind:'tool-calls'}}
@@ -178,8 +179,8 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   }
   if(unavailable)ctx.shell.execute=async()=>{throw Error('fixture shell infrastructure unavailable')}
   const result=[],knowledgeResults=[]
-  const verifiedChildren=[]
-  ctx.on('subagent/start',info=>verifiedChildren.push(info.id))
+  const verifiedChildren=[],childTools=[]
+  ctx.on('subagent/start',info=>{verifiedChildren.push(info.id);childTools.push(ctx.tools.definitions(ctx.agents.get(info.id)).map(t=>t.name))})
   const children=new Set()
   ctx.on('tools/result',(exec,final)=>{
     if(exec.agent?.session.id!=='acceptance-root')children.add(exec.agent?.session.id)
@@ -248,12 +249,16 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
   assert.equal(script.steps.length,0)
+  for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced?[childTools.at(-1)]:[])]){
+    assert.ok(names.includes('structured_output'),'read-only child retains structured output')
+    for(const name of ['write','edit','bash','pwsh','harness_run'])assert.ok(!names.includes(name),'read-only child must not advertise '+name)
+  }
   if(knowledge){
     assert.equal(knowledgeResults.length,2)
     assert.equal(knowledgeResults[0].isError,false)
     assert.equal(JSON.parse(knowledgeResults[0].value.content[0].text).ok,true)
     assert.equal(knowledgeResults[1].isError,true)
-    assert.match(knowledgeResults[1].content[0].text,/outside the assigned role/)
+    assert.match(knowledgeResults[1].content[0].text,/outside the assigned role|unknown tool|not available|not found/i)
     assert.deepEqual(databaseStatus(),before)
   }
   if(knowledgeFaults){

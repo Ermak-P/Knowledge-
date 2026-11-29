@@ -8,9 +8,10 @@ import { projectRoot, safePath, discoverTests, validateTaskPaths, hashFiles, run
 import { tddController } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import { handoffJournal } from './handoff-state.ts'
-import { continuation, planningReadKey, planningReadDenial, planningTestHints, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial } from './planning-boundary.ts'
+import { continuation, planningReadKey, planningReadDenial, planningTestHints, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
+import { probeNativeSandbox } from './sandbox-preflight.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -19,6 +20,8 @@ const readTools=new Set(['read','read_image','glob','grep'])
 const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
 const roles=['planning','coding','testing','verification','reviewing']
 const commandTool='harness_run_check'
+const readOnlyRole=role=>['planning','verification','reviewing'].includes(role)
+export function readOnlyToolNames(definitions,trustedReads){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||discoveryTools.has(n)||trustedReads.has(n)||n==='structured_output')}
 // The trusted host performs RED and GREEN. Do not invite speculative or duplicate checks during test authoring or scaffold creation.
 const canCheck=a=>!!a?.state&&['coding','testing','verification'].includes(a.role)&&!(a.role==='testing'&&a.mode==='RED')&&!(a.role==='coding'&&a.mode==='scaffold')
 const conciseWork='Work directly on the assigned files and acceptance criteria (Planning: discover only what is needed for the request). The workspace and writable paths are already provided; do not call working_directory, list_agents, todo_write, shell, or other unassigned tools. Reuse the planning context and use targeted grep or bounded reads only when necessary. Do not repeat successful or denied discovery or reread a large solution to infer project settings. For assigned paths use provided fileStatus rather than globbing for those same files. Never grep a solution for TargetFramework; it is in project/props files. When the next action is clear, act immediately rather than exploring alternatives. Return the required structured output promptly; do not produce a separate narrative report. Planning context is informational, never additional authorization.'
@@ -130,6 +133,16 @@ export function mountEngineering(ctx,config,libs,xml){
     if(isControlFile(path)&&!a.run.approvedControls.has(path))return false
     return paths.includes(path)&&(a.role==='testing'?isTestPath(path,a.run.testProjects):!isTestPath(path,a.run.testProjects))
   }
+  // DSH serial agent/created runs after scoped setup/structured output and
+  // before first prompt assembly. Restrict only our reserved local children.
+  // The execution guard below remains authoritative even for local tools.
+  ctx.on('agent/created',({agent})=>{
+    const a=assignment(agent)
+    if(!a||!readOnlyRole(a.role))return
+    const allow=readOnlyToolNames(ctx.tools.definitions(),trustedReads)
+    agent.ctx.tools.restrict({allow})
+    a.visibilityRestricted=true
+  })
   ctx.effect(()=>ctx.tools.guard(exec=>{
     const a=assignment(exec.agent)
     if(!scoped(exec.agent))return undefined
@@ -146,8 +159,9 @@ export function mountEngineering(ctx,config,libs,xml){
       if(exec.name==='read'&&typeof args.file_path==='string'){
         try{const p=safePath(root,resolve(cwdOf(exec.agent),args.file_path));size=statSync(resolve(root,p)).size}catch{}
       }
+      if(a.deniedDiscovery.has(planningReadKey(exec.name,args)))return deny('this discovery was already denied; use a different targeted query or return the plan')
       const reason=planningReadDenial(exec.name,args,size,a.discovery)
-      if(reason)return deny(reason)
+      if(reason){a.deniedDiscovery.add(planningReadKey(exec.name,args));return deny(reason)}
       if(a.role==='coding'&&a.mode==='scaffold'){
         const blocked=scaffoldDiscoveryDenial(exec.name,args,a.writablePaths??[],p=>safePath(root,resolve(cwdOf(exec.agent),p)))
         if(blocked)return deny(blocked)
@@ -174,7 +188,10 @@ export function mountEngineering(ctx,config,libs,xml){
     a.toolResults++
     if(['read','glob','grep'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
     if(!result.isError&&['write','edit'].includes(exec.name))a.discovery.clear() // mutations may invalidate prior reads
-    if(!result.isError&&['read','glob','grep'].includes(exec.name))a.discovery.add(planningReadKey(exec.name,exec.arguments??{}))
+    if(!result.isError&&['read','glob','grep'].includes(exec.name)){
+      a.discovery.add(planningReadKey(exec.name,exec.arguments??{}))
+      if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result.value)
+    }
     if(exec.name==='read'&&!result.isError){
       try{a.observed.add(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)))}catch{}
     }
@@ -240,6 +257,9 @@ export function mountEngineering(ctx,config,libs,xml){
     runs.set(run.id,run)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
+    run.phase='sandbox-preflight'
+    const preflight=await probeNativeSandbox(ctx,parent,root,signal)
+    log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
     const checkRaw=(_state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error))
     const captureTrusted=async(state,c,value)=>{
       await run.book.capture({taskId:state.task.id,role:'host',agentId:'harness:'+run.id,sessionId:sessionId(parent)},{callId:randomUUID(),name:commandTool,arguments:{criterion_id:c.id},isError:false,value:resultForCapture(value)})
@@ -279,6 +299,10 @@ export function mountEngineering(ctx,config,libs,xml){
         run.testProjects.push(...plannedTestProjects(plan).filter(p=>!run.testProjects.includes(p)))
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles))))baseline.set(p,hashFiles(root,[p]))
       },
+      async preflightPlan(plan){
+        const result=await probeNativeSandbox(ctx,parent,root,signal,plan)
+        log(run,{phase:'sandbox-plan-preflight',detail:JSON.stringify(result)})
+      },
       async check(state,c,checkSignal){return captureTrusted(state,c,await checkRaw(state,c,checkSignal))},
       scaffoldPaths(state){
         const task=state.task
@@ -305,11 +329,12 @@ export function mountEngineering(ctx,config,libs,xml){
       },
       async spawn(role,state,extra,schema,childSignal){
         if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
-        const readOnly=['planning','verification','reviewing'].includes(role)
+        const readOnly=readOnlyRole(role)
         const before=readOnly?fresh():null,id=randomUUID()
         if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
         const writablePaths=role==='coding'&&state?.task.tdd?(extra.mode==='scaffold'?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
-        const a={role,state,run,mode:extra.mode,observed:new Set(),receipts:new Map(),discovery:new Set(),writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0}
+        const reusable=role==='planning'&&extra.correction&&run.planningSnapshot&&s.compareFingerprints(run.planningSnapshot,before)==='same'?run.planningReads:[]
+        const a={role,state,run,mode:extra.mode,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         let activation
         let disposal
@@ -317,7 +342,7 @@ export function mountEngineering(ctx,config,libs,xml){
         handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,reason:extra.repair??extra.mode??''})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
-          const prompt=roleInstructions[role]+'\n'+conciseWork+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
+          const prompt=roleInstructions[role]+'\n'+conciseWork+'\n'+JSON.stringify({...extra,workspace:root,...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:childSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',...await childReasoningOptions(ctx,parent,subagentReasoningEffort,childSignal)})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           childSignal.addEventListener('abort',cancel,{once:true})
@@ -327,9 +352,11 @@ export function mountEngineering(ctx,config,libs,xml){
           const after=readOnly?fresh():null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
           if(readOnly&&s.compareFingerprints(before,after)!=='same')throw Error(role+' workspace changed')
+          if(role==='planning'){run.planningSnapshot=after;run.planningReads=a.planningReads}
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
           handoffOutcome={status:result.structured.verdict??'completed',detail:result.structured.detail??'Structured plan received'}
-          return {structured:result.structured,observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
+          const structured=role==='planning'?cleanPlanningContext(result.structured):result.structured
+          return {structured,observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
           handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
           throw error

@@ -546,6 +546,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         break
       }
     }else {await host.validate(plan);acceptedPlan=plan}
+    if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
     for(let round=0;round<=maxAttempts*states.length;round++){

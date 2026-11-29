@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -77,3 +77,14 @@ test('scaffold projection and targeted solution guard preserve final contract',(
 })
 
 test('basename wildcard cannot enumerate all generated files',()=>{assert.match(planningReadDenial('glob',{pattern:'*'},0,new Set()),/unfiltered recursive glob/);assert.equal(planningReadDenial('glob',{pattern:'*.csproj'},0,new Set()),null)})
+
+test('correction reuses bounded successful discovery and strips denial text from advisory context',()=>{
+  const entries=[]
+  rememberPlanningRead(entries,'read',{file_path:'App.csproj'},'<Project/>')
+  rememberPlanningRead(entries,'read',{file_path:'App.csproj'},'<Project/>')
+  rememberPlanningRead(entries,'grep',{pattern:'x'},'x'.repeat(1801))
+  assert.equal(entries.length,1)
+  const raw={tasks:[{context:'net10.0\nharness-dsh: operation is outside the assigned role or frozen task scope: write\nsandbox_permissions: danger-full-access\nMSTest'}]}
+  assert.equal(cleanPlanningContext(raw).tasks[0].context,'net10.0\nMSTest')
+  assert.match(raw.tasks[0].context,/danger-full-access/)
+})
