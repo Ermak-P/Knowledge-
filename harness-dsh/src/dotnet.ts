@@ -84,12 +84,13 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
       if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))throw Error('tracked project is missing: '+p)
     }
     for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
-    for(const p of task.testFiles)if(/Tests\.csproj$/i.test(p))availableTests.add(p)
+    // A test project is also a valid build target, even before Testing creates it.
+    for(const p of task.testFiles)if(/Tests\.csproj$/i.test(p)){availableTests.add(p);availableBuilds.add(p)}
     for(const c of task.criteria){
       // A build may use an existing solution without modifying it; a protected-file review needs an explicit owner.
       if(c.kind==='review'&&isControlFile(c.target)&&!paths.includes(c.target))throw new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval')
-      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))throw Error('build target must exist or be created in the current or earlier task')
-      if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))throw Error('test target is not a discovered or planned *Tests.csproj')
+      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))throw new PlanScopeError('build target must exist or be created in the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
+      if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))throw new PlanScopeError('test target is not a discovered or planned *Tests.csproj: '+c.target+' (task '+task.id+', criterion '+c.id+')')
     }
     if(paths.some(p=>/\.(cs|csproj)$/i.test(p))){
       if(!task.criteria.some(c=>c.kind==='build'))throw Error('C# changes require a build criterion')

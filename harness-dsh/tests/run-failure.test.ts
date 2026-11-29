@@ -22,3 +22,12 @@ test('Windows workspace arm-probe denial is an access failure, not an engineerin
   assert.equal(failureClass('System.UnauthorizedAccessException: denied'),'filesystem-access-failed')
   assert.equal(failureClass('Access is denied'),'filesystem-access-failed')
 })
+
+test('invalid planned build or test target is not reported as a fingerprint timeout',()=>{
+  for(const reason of ['Error: build target must exist or be created in the current or earlier task: Calculator.Tests/Calculator.Tests.csproj','Error: test target is not a discovered or planned *Tests.csproj: MissingTests.csproj','Error: task calc criterion c3 reviews protected file App.sln outside its writable scope']){
+    const r=blockedResult('run','planning',reason,true)
+    assert.equal(r.failureClass,'invalid-plan-scope')
+    assert.equal(r.reason,reason)
+    assert.match(r.recommendedAction,/not a timeout/)
+  }
+})

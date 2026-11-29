@@ -194,6 +194,9 @@ test('new project paths are allowed only when planned, and control files require
   assert.throws(()=>validateTaskPaths(root,[task],[]),/separate approval/)
   assert.throws(()=>validateTaskPaths(root,[task],[],['Other.sln']),/separate approval/)
   assert.doesNotThrow(()=>validateTaskPaths(root,[task],[],['App.sln']))
+  const testBuild={kind:'build',target:'Calculator.UnitTests/Calculator.UnitTests.csproj'}
+  assert.doesNotThrow(()=>validateTaskPaths(root,[{...task,criteria:[...task.criteria,testBuild]}],[],['App.sln']))
+  assert.throws(()=>validateTaskPaths(root,[{...task,criteria:[...task.criteria,{kind:'build',target:'Missing.Tests/Missing.Tests.csproj'}]}],[],['App.sln']),/Missing\.Tests\/Missing\.Tests\.csproj/)
   assert.throws(()=>validateTaskPaths(root,[{...task,testFiles:[]}],[],['App.sln']),/not a discovered or planned/)
   assert.throws(()=>validateTaskPaths(root,[{...task,codingFiles:['App.sln']}],[],['App.sln']),/build target/)
 })
@@ -283,4 +286,15 @@ test('Windows workspace-write check uses ignored workspace scratch and unchanged
   const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
   const result=await runCheck(ctx,{session:{}},root,{kind:'test',target:'AppTests.csproj'},fp,compare,()=>doc,new AbortController().signal)
   assert.equal(result.outcome,'pass',result.summary);assert.ok(scratch);assert.equal(existsSync(scratch),false)
+})
+
+test('archive regression: greenfield app and test project each have build criteria',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-calculator-build-scope-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const app='Calculator/Calculator.csproj',tests='Calculator.Tests/Calculator.Tests.csproj'
+  const task={id:'calc-1',codingFiles:[app,'Calculator/Program.cs'],testFiles:[tests,'Calculator.Tests/CalculatorTests.cs'],tdd:true,criteria:[
+    {id:'c1',kind:'build',target:app},{id:'c2',kind:'build',target:tests},{id:'c3',kind:'test',target:tests},{id:'c4',kind:'review',target:'Calculator/Program.cs'}]}
+  assert.doesNotThrow(()=>validateTaskPaths(root,[task],[]))
+  assert.throws(()=>validateTaskPaths(root,[{...task,criteria:[...task.criteria,{id:'missing',kind:'build',target:'Future/Future.csproj'}]},{id:'future',codingFiles:['Future/Future.csproj'],testFiles:[],criteria:[]}],[]),/Future\/Future\.csproj/)
+  assert.throws(()=>validateTaskPaths(root,[{...task,testFiles:[]}],[]),/Calculator\.Tests\/Calculator\.Tests\.csproj/)
 })
