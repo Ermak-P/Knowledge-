@@ -58,7 +58,7 @@ test('native shell interface double: timeout cannot pass; valid TRX succeeds',as
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
   let timedOut=true
   const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
-  const ctx={shell:{resolve:x=>x,async execute(spec){const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1];writeFileSync(join(resultDir,'result.trx'),'mock xml');if(process.platform==='win32'){const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}return {result:async()=>({exitCode:0,timedOut,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}}}}
+  const ctx={shell:{resolve:x=>x,async execute(spec){const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1];writeFileSync(join(resultDir,'result.trx'),'mock xml');if(process.platform==='win32'){assert.match(spec.command,/-- \("RunConfiguration\.DotNetHostPath="\+\$dshDotnet\);/);const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}else{assert.doesNotMatch(spec.command,/DotNetHostPath/)}return {result:async()=>({exitCode:0,timedOut,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}}}}
   const c={kind:'test',target:'AppTests.csproj'},signal=new AbortController().signal
   const check=()=>runCheck(ctx,{session:{}},root,c,fp,compare,()=>doc,signal)
   assert.equal((await check()).outcome,'unverified');timedOut=false;assert.equal((await check()).outcome,'pass')

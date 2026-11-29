@@ -22,7 +22,7 @@ test('Windows native command uses the DSH PowerShell boundary and preserves froz
   const quote=p=>'"'+p+'"'
   const command=windowsDotnetCommand(quote,'C:/Plugin space/job.exe','C:/temp/job','test','C:/Repo name/A.Tests.csproj','C:/temp/trx')
   assert.match(command,/Get-Command dotnet -CommandType Application/)
-  assert.match(command,/& "C:\/Plugin space\/job.exe" "C:\\temp\\job" \$PID \$dshDotnet test "C:\/Repo name\/A.Tests.csproj" --disable-build-servers --logger trx --results-directory "C:\/temp\/trx"; \$dshJobExit=\$LASTEXITCODE; if \(\$dshJobExit -eq 125\)/)
+  assert.match(command,/& "C:\/Plugin space\/job.exe" "C:\\temp\\job" \$PID \$dshDotnet test "C:\/Repo name\/A.Tests.csproj" --disable-build-servers --logger trx --results-directory "C:\/temp\/trx" -- \("RunConfiguration\.DotNetHostPath="\+\$dshDotnet\); \$dshJobExit=\$LASTEXITCODE; if \(\$dshJobExit -eq 125\)/)
   assert.ok(command.includes('[IO.FileMode]::CreateNew'))
   assert.ok(command.includes('[IO.File]::Delete($dshArmProbe)'))
   assert.ok(command.indexOf('arm-probe')>command.indexOf('if ($dshJobExit -eq 125)'))
@@ -84,4 +84,17 @@ test('a failed native control-directory probe exposes its diagnostic and never p
   await assert.rejects(()=>executeWindowsJob(f.shell(async()=>({...f.result,exitCode:125,stderr:{text:'DSH job control directory probe failed: Access is denied'}})),f.request,f.dir,40),/exitCode: 125; DSH job control directory probe failed: Access is denied/)
   assert.equal(f.has('cancel'),true)
   assert.equal(f.has('armed'),false)
+})
+
+
+test('Windows VSTest host override is a single argument using the already resolved dotnet application; builds are unchanged',()=>{
+  const quote=p=>'"'+p+'"'
+  const args=['C:/Plugin space/job.exe','C:/temp/job']
+  const testCommand=windowsDotnetCommand(quote,...args,'test','C:/Repo name/A.Tests.csproj','C:/temp/trx')
+  const buildCommand=windowsDotnetCommand(quote,...args,'build','C:/Repo name/A.csproj','C:/temp/trx')
+  assert.equal(testCommand.split('RunConfiguration.DotNetHostPath=').length,2)
+  assert.match(testCommand,/-- \("RunConfiguration\.DotNetHostPath="\+\$dshDotnet\);/)
+  assert.equal(testCommand.split('Get-Command dotnet').length,2)
+  assert.match(buildCommand,/\$PID \$dshDotnet build "C:\/Repo name\/A.csproj" --disable-build-servers;/)
+  assert.doesNotMatch(buildCommand,/DotNetHostPath|--logger|--results-directory/)
 })

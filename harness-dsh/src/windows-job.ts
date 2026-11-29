@@ -36,7 +36,10 @@ export function windowsDotnetCommand(quote,helper,controlDir,kind,target,results
   const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().Message) }; '
   return '$dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
     quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+' --disable-build-servers'+
-    (kind==='test'?' --logger trx --results-directory '+quote(resultsDir):'')+'; $dshJobExit=$LASTEXITCODE; if ($dshJobExit -eq 125) { '+probe+' }; exit $dshJobExit'
+    // VSTest must use the same dotnet application as its parent, rather than
+    // a generated testhost.exe that may inherit a different integrity label.
+    // A single PowerShell expression preserves spaces in the resolved path.
+    (kind==='test'?' --logger trx --results-directory '+quote(resultsDir)+' -- ("RunConfiguration.DotNetHostPath="+$dshDotnet)':'')+'; $dshJobExit=$LASTEXITCODE; if ($dshJobExit -eq 125) { '+probe+' }; exit $dshJobExit'
 }
 
 export async function executeWindowsJob(shell,request,controlDir,cleanupMs=WINDOWS_JOB_CLEANUP_MS){
