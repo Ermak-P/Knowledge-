@@ -212,3 +212,20 @@ test('missing evidence fast path never accepts and avoids needless fingerprints'
   assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
   assert.equal(count,6)
 })
+
+
+test('all child output schemas use only the supported DSH JSON schema subset',()=>{
+  const supported=new Set(['type','oneOf','properties','required','additionalProperties','items','enum','const','description','title'])
+  function walk(schema,path){
+    for(const [key,value] of Object.entries(schema)){
+      assert.ok(supported.has(key),path+'.'+key+' is not supported by DSH')
+      if(key==='properties')for(const [name,child] of Object.entries(value))walk(child,path+'.properties.'+name)
+      if(key==='items')walk(value,path+'.items')
+      if(key==='oneOf')value.forEach((child,i)=>walk(child,path+'.oneOf.'+i))
+    }
+  }
+  for(const name of ['planSchema','resultSchema','verificationSchema','testingSchema','reviewSchema'])walk(core[name],name)
+  const task=fixture(core).task('context')
+  assert.equal(core.validatePlan({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
+  assert.throws(()=>core.validatePlan({tasks:[{...task,context:'x'.repeat(2001)}]}),/invalid bounded planning context/)
+})
