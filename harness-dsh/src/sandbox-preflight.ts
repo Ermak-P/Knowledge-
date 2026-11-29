@@ -49,21 +49,39 @@ export async function probeNativeSandbox(ctx,agent,root,signal,plan=[],platform=
   signal.throwIfAborted()
   root=realpathSync.native(root)
   const directories=sandboxProbeDirectories(root,plan)
-  const token='DSH-PREFLIGHT-'+randomUUID()
-  const paths=directories.map(dir=>join(dir,'.harness-dsh-probe-'+randomUUID()))
   const policy=(ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy)?.resolve({session:agent.session})
-  if(!policy)throw Error('native sandbox policy missing during preflight')
-  const command=sandboxProbeCommand(paths,token)
-  // Probe a bounded set per invocation; no changes to policy or ACL.
-  const request={command,workdir:root,timeoutMs:15000,signal,sandboxPolicy:policy}
-  let result
-  try{result=await (await ctx.shell.execute(ctx.shell.resolve(request))).result()}
-  catch(error){throw Error('DSH sandbox preflight failed; directories: '+directories.join('; ')+'; '+String(error))}
-  signal.throwIfAborted()
-  const leftovers=paths.filter(p=>existsSync(p))
-  if(result.exitCode!==0||result.aborted||result.timedOut||result.signal||result.sandbox?.denied||result.sandbox?.runnerFailed||!String(result.stdout?.text??'').split(/\r?\n/).some(l=>l.trim()===token)||leftovers.length){
-    const output=String(result.stderr?.text||result.stdout?.text||'no success marker').slice(0,1500)
-    throw Error('DSH sandbox preflight failed; exitCode: '+String(result.exitCode??'unknown')+'; '+output+(leftovers.length?'; remaining probe files: '+leftovers.join('; '):''))
+  if(!policy)throw Error('native sandbox policy missing during preflight; directories: '+directories.join('; ').slice(0,1000))
+  // Keep commands short enough for Windows command-line limits, even in large
+  // plans. Ordinary one-project plans need only one native shell invocation.
+  for(const batch of probeDirectoryBatches(directories)){
+    signal.throwIfAborted()
+    const token='DSH-PREFLIGHT-'+randomUUID()
+    const paths=batch.map(dir=>join(dir,'.harness-dsh-probe-'+randomUUID()))
+    const command=sandboxProbeCommand(paths,token)
+    const request={command,workdir:root,timeoutMs:15000,signal,sandboxPolicy:policy}
+    let result
+    try{result=await (await ctx.shell.execute(ctx.shell.resolve(request))).result()}
+    catch(error){
+      const leftovers=paths.filter(p=>existsSync(p))
+      throw Error('DSH sandbox preflight failed; directories: '+batch.join('; ')+'; '+String(error)+(leftovers.length?'; remaining probe files: '+leftovers.join('; '):''))
+    }
+    const leftovers=paths.filter(p=>existsSync(p))
+    if(signal.aborted||result.exitCode!==0||result.aborted||result.timedOut||result.signal||result.sandbox?.denied||result.sandbox?.runnerFailed||!String(result.stdout?.text??'').split(/\r?\n/).some(l=>l.trim()===token)||leftovers.length){
+      const output=String(result.stderr?.text||result.stdout?.text||'no success marker').slice(0,1000)
+      throw Error('DSH sandbox preflight failed; exitCode: '+String(result.exitCode??'unknown')+'; '+output+'; directories: '+batch.join('; ').slice(0,700)+(leftovers.length?'; remaining probe files: '+leftovers.join('; '):''))
+    }
   }
   return {status:'pass',directories}
+}
+export function probeDirectoryBatches(directories){
+  const batches=[]
+  let batch=[],size=0
+  for(const dir of directories){
+    const cost=dir.length*2+100
+    if(cost>3000)throw Error('sandbox preflight directory path too long: '+dir.slice(0,500))
+    if(batch.length&&(batch.length>=12||size+cost>3000)){batches.push(batch);batch=[];size=0}
+    batch.push(dir);size+=cost
+  }
+  if(batch.length)batches.push(batch)
+  return batches
 }

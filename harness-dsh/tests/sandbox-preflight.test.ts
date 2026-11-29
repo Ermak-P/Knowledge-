@@ -3,7 +3,7 @@ import {test} from 'node:test'
 import {mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {sandboxProbeDirectories,sandboxProbeCommand,probeNativeSandbox} from '../src/sandbox-preflight.ts'
+import {sandboxProbeDirectories,sandboxProbeCommand,probeNativeSandbox,probeDirectoryBatches} from '../src/sandbox-preflight.ts'
 test('native preflight tests existing ancestors, preserves scope, and rejects missing marker',async t=>{
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-preflight-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -26,4 +26,11 @@ test('native preflight tests existing ancestors, preserves scope, and rejects mi
   ctx.shell.execute=async r=>({result:async()=>({exitCode:0,stdout:{text:r.command.match(/DSH-PREFLIGHT-[a-f0-9-]+/)[0]}})})
   assert.equal((await probeNativeSandbox(ctx,agent,root,signal,plan,'win32')).status,'pass')
   assert.equal((await probeNativeSandbox(ctx,agent,root,signal,plan,'linux')).status,'skipped')
+})
+
+test('preflight batches preserve order and bound command inputs',()=>{
+  const dirs=Array.from({length:35},(_,i)=>'C:/workspace/'+i+'/'+('p'.repeat(100)))
+  const batches=probeDirectoryBatches(dirs)
+  assert.deepEqual(batches.flat(),dirs)
+  assert.ok(batches.every(b=>b.length<=12&&b.reduce((n,p)=>n+p.length*2+100,0)<=3000))
 })
