@@ -5,7 +5,7 @@ export function failureClass(reason) {
   if(/workspace already locked|lock ownership|record Harness lock ownership|workspace lock retained/i.test(text))return 'workspace-lock'
   if(/workspace changed during fingerprint/i.test(text))return 'concurrent-workspace-change'
   if(/unsupported Git index state|Git-ignored .NET input|not a regular in-tree file/i.test(text))return 'unsupported-workspace-state'
-  if(/EACCES|EPERM|EIO|filesystem access/i.test(text))return 'filesystem-access-failed'
+  if(/EACCES|EPERM|EIO|filesystem access|UnauthorizedAccessException|Access to the path [^\r\n]+ is denied|Access is denied/i.test(text))return 'filesystem-access-failed'
   if(/fingerprint budget exhausted|fingerprint.*(?:timed? ?out|timeout|unavailable: budget)|ETIMEDOUT/i.test(text))return 'fingerprint-timeout'
   if(/workspace changed/i.test(text)&&!/freshness unavailable/i.test(text))return 'workspace-changed'
   if(/Command failed: git|spawnSync git|git command failed|fingerprint unavailable: (?:git-missing|not-git|ls-files-failed|status-failed)/i.test(text))return 'git-command-failed'
@@ -13,6 +13,10 @@ export function failureClass(reason) {
   return 'engineering-stage-failed'
 }
 export function blockedResult(runId,failedStage,reason,retrySafe=false) {
-  const diagnostic=String(reason).slice(0,2000)
-  return {status:'blocked',runId,failedStage,failureClass:failureClass(reason),reason:diagnostic,retrySafe,retryRequiresNewUserTurn:true,recommendedAction:retrySafe?'Correct the diagnostic cause and submit a NEW direct user request. Do not call harness_run again in this turn.':'Inspect the diagnostic and workspace state before a new user request; do not bypass Harness.'}
+  const diagnostic=String(reason).slice(0,2000),classification=failureClass(reason)
+  const jobAccess=classification==='filesystem-access-failed'&&/Windows \.NET job did not arm|DSH job control directory probe failed/i.test(String(reason))
+  const recommendedAction=jobAccess
+    ?'End this turn. Ask the user to diagnose native Windows workspace sandbox access (including ACL inheritance and the shell token) in a separate diagnostic session; do not run skill, shell, ACL repair or repository reads from this blocked engineering turn. Retry only after the user verifies that the native sandbox can create and delete a file in the control directory.'
+    :retrySafe?'Correct the diagnostic cause and submit a NEW direct user request. Do not call harness_run again in this turn.':'Inspect the diagnostic and workspace state before a new user request; do not bypass Harness.'
+  return {status:'blocked',runId,failedStage,failureClass:classification,reason:diagnostic,retrySafe,retryRequiresNewUserTurn:true,recommendedAction}
 }

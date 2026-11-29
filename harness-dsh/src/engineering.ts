@@ -124,7 +124,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(isRoot(exec.agent)&&blockedTurns.has(sessionId(exec.agent))){
       let sameTurn=true
       try{sameTurn=blockedTurns.get(sessionId(exec.agent))===userBasis(exec.agent).seq}catch{}
-      if(sameTurn&&exec.name!=='ask_user_question'&&!readTools.has(exec.name))return deny('run blocked in this user turn; only native read-only diagnostics are permitted; wait for a new request before changes')
+      if(sameTurn&&exec.name!=='ask_user_question')return deny('run blocked; end this turn and report the returned diagnostic. Read-only diagnostics require a new direct user request. No additional tools are needed.')
     }
     if(a&&['read','glob','grep'].includes(exec.name)){
       const args=exec.arguments??{}

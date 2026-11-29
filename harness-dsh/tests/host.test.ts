@@ -204,7 +204,10 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert.deepEqual(roles,['planning'])
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
   assert.deepEqual(roles,['planning','coding'])
+  for(const name of ['read','grep','glob','pwsh','skill'])assert(guards.some(g=>g({...exec(),name})),name+' must not continue a blocked run')
+  seq+=2;request='Explain the previous failure'
   assert(guards.every(g=>!g({...exec(),name:'grep'})))
+  seq-=2;request=proposed.approvalCommand
   assert(guards.some(g=>g({...exec(),name:'harness_run'})))
   assert(guards.every(g=>!g({...exec(),name:'ask_user_question'})))
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
