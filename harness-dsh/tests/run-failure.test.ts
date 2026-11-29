@@ -31,3 +31,8 @@ test('invalid planned build or test target is not reported as a fingerprint time
     assert.match(r.recommendedAction,/not a timeout/)
   }
 })
+
+test('missing TRX and C# compiler errors remain distinct',()=>{
+  assert.equal(failureClass('invalid RED: Error: no fresh TRX results; a.cs(1,1): error CS0182: invalid'),'csharp-compilation-failed')
+  assert.equal(failureClass('invalid RED: Error: no fresh TRX results'),'test-results-unavailable')
+})

@@ -467,17 +467,30 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.task.tdd&&!s.red){
         const scaffoldPaths=host.scaffoldPaths?.(s)??[]
         if(scaffoldPaths.length){
-          const scaffold=await child('coding',s,{task:scaffoldTask(s.task,scaffoldPaths),mode:'scaffold',writablePaths:scaffoldPaths,repair:'Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'},resultSchema)
-          if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
+          let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'
+          for(let attempt=0;attempt<2;attempt++){
+            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,scaffoldPaths),mode:'scaffold',writablePaths:scaffoldPaths,repair:scaffoldRepair},resultSchema)
+            if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
+            progress('scaffold-build',s.task)
+            const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
+            if(!built||built.outcome==='pass')break
+            if(attempt!==0||!built.compileErrors?.length)throw Error('TDD scaffold build failed: '+built.summary)
+            scaffoldRepair='Fix only the reported C# compilation defects in the assigned stub files; keep all requested behavior unimplemented. '+JSON.stringify(built.compileErrors)
+          }
         }
         progress('tdd-baseline',s.task)
         const baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline},testingSchema)
-        if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
-        progress('red-verification',s.task)
-        s.red=await host.red(s,baseline,tested.structured.expectedFailures,signal)
-        if(!s.red.valid)throw Error('invalid RED: '+s.red.reason)
+        let compileRepair
+        for(let attempt=0;attempt<2;attempt++){
+          const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline,...(compileRepair?{compileRepair}:{})},testingSchema)
+          if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
+          progress('red-verification',s.task)
+          const red=await host.red(s,baseline,tested.structured.expectedFailures,signal)
+          if(red.valid){s.red=red;break}
+          if(attempt!==0||!red.compileErrors?.length)throw Error('invalid RED: '+red.reason)
+          compileRepair={errors:red.compileErrors,instruction:'Repair only the reported compilation defects in the assigned test files. Preserve every assertion, test intention and data value; never weaken tests, change production, or remove coverage. Return only the expected genuinely failing tests.'}
+        }
       }
       const coded=await child('coding',s,{...taskPrompt(s),repair:reason},resultSchema)
       if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}

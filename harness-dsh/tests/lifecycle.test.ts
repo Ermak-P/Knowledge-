@@ -90,7 +90,9 @@ async function lifecycleCases(core,check){
   function scenario(opts={}){
     const f=fixture(core),events=[],calls=[],signal={aborted:false},counts=new Map()
     const tasks=opts.tasks??[f.task('a'),f.task('b')]
+    let redChecks=0,scaffoldChecks=0
     const host={
+      scaffoldCheck:async()=>{scaffoldChecks++;return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',compileErrors:[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
       progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host'})},
       async spawn(role,s,extra){
@@ -103,7 +105,7 @@ async function lifecycleCases(core,check){
         if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint()}}
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:[{name:'T',message:'expected'}]}}
       },
-      baseline:async()=>({comparable:true}),red:async()=>({valid:opts.red!==false,reason:'invalid RED'}),green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
+      baseline:async()=>({comparable:true}),red:async()=>{redChecks++;return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED'}},green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
     }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,execute}
@@ -151,6 +153,11 @@ async function lifecycleCases(core,check){
     const invalid=scenario({tasks,scaffold:true,red:false})
     check.equal((await invalid.execute()).status,'blocked');check.equal(invalid.counts.get('coding:a'),1)
     check.equal(invalid.calls.includes('green:a'),false)
+  })
+  await run('compile-only scaffold and RED repair are bounded before implementation',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,scaffold:true,scaffoldCompile:true,testCompile:true});check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('coding:a'),3);check.equal(x.counts.get('testing:a'),2)
+    const bad=scenario({tasks,testCompile:true,persistentCompile:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('testing:a'),2);check.equal(bad.counts.get('coding:a'),undefined)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)

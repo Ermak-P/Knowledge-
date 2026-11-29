@@ -135,6 +135,32 @@ export function classifyTest(shell, trx){
   if(shell.exitCode!==0&&trx.failed>0)return 'test_failure'
   return 'infra_failure'
 }
+// Repair eligibility requires located C# errors in the assigned scope.
+export function compilerDiagnostics(text,normalize){
+  const found=new Map()
+  for(const line of String(text).split(/\r?\n/)){
+    if(!/\berror\s+[A-Z]+\d+\s*:/i.test(line))continue
+    const match=/^\s*(.+?\.cs)\(\d+(?:,\d+){0,3}\)\s*:\s*error\s+(CS\d+)\s*:\s*(.+)$/i.exec(line)
+    if(!match)return []
+    let path
+    try{path=normalize(match[1].trim())}catch{return []}
+    if(!path)return []
+    const item={path,code:match[2].toUpperCase(),message:match[3].trim().slice(0,400)}
+    found.set(JSON.stringify(item),item)
+    if(found.size>30)return []
+  }
+  return [...found.values()]
+}
+export function scopedCompileRepair(errors,paths){
+  return Array.isArray(errors)&&errors.length>0&&errors.every(e=>typeof e.path==='string'&&paths.includes(e.path))?errors:[]
+}
+export function testDiagnosticSummary(parseError,classifier,trx,exitCode,text){
+  const counts='exitCode='+exitCode+'; '+classifier+'; passed='+(trx?.passed??0)+' failed='+(trx?.failed??0)+' skipped='+(trx?.skipped??0)
+  if(!parseError&&classifier!=='infra_failure'&&classifier!=='not_discovered')return counts
+  const lines=String(text).split(/\r?\n/).filter(line=>/\berror\b|exception|denied|failed|not found|no test/i.test(line))
+  const diagnostic=(lines.length?lines.join('\n'):String(text)).slice(0,3000)
+  return [parseError,counts,diagnostic].filter(Boolean).join('\n').slice(0,4000)
+}
 function infrastructureFailure(shell){
   return shell.aborted||shell.timedOut||shell.signal||shell.sandbox?.denied||shell.sandbox?.runnerFailed||
     !Number.isInteger(shell.exitCode)||[126,127].includes(shell.exitCode)||
@@ -212,7 +238,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
-      return {kind:'build',outcome,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after}
+      const compileErrors=outcome==='fail'?compilerDiagnostics(text,p=>safePath(root,p)):[]
+      return {kind:'build',outcome,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
     }
     let trx,parseError=''
     try{
@@ -222,7 +249,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }catch(e){parseError=String(e)}
     const classifier=classifyTest(shell,trx)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
-    return {kind:'test',outcome,exitCode:shell.exitCode,classifier,...(trx??{}),summary:(parseError||('passed='+ (trx?.passed??0)+' failed='+ (trx?.failed??0)+' skipped='+ (trx?.skipped??0)+'; '+classifier)).slice(0,4000),fingerprint:after}
+    const compileErrors=classifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)?compilerDiagnostics(text,p=>safePath(root,p)):[]
+    return {kind:'test',outcome,exitCode:shell.exitCode,classifier,...(trx??{}),summary:testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
   }catch(e){
     if(e instanceof WindowsJobCleanupError){
       retainTemp=true

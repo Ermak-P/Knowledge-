@@ -11,6 +11,8 @@ export function failureClass(reason) {
   if(/workspace changed/i.test(text)&&!/freshness unavailable/i.test(text))return 'workspace-changed'
   if(/Command failed: git|spawnSync git|git command failed|fingerprint unavailable: (?:git-missing|not-git|ls-files-failed|status-failed)/i.test(text))return 'git-command-failed'
   if(/freshness unavailable|fingerprint unavailable|establish proposed plan freshness/i.test(text))return 'fingerprint-unavailable'
+  if(/\berror\s+CS\d+\s*:/i.test(text))return 'csharp-compilation-failed'
+  if(/no fresh TRX results/i.test(text))return 'test-results-unavailable'
   return 'engineering-stage-failed'
 }
 export function blockedResult(runId,failedStage,reason,retrySafe=false) {

@@ -4,7 +4,7 @@ import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile } from './dotnet.ts'
+import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair } from './dotnet.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?hash(run.failures.map(f=>[f.name,f.message])):null})
@@ -27,9 +27,12 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(!Array.isArray(expected)||!expected.length||expected.some(x=>typeof x.name!=='string'||!x.name||typeof x.message!=='string'||!x.message||base.failures.includes(x.name)))return {valid:false,reason:'expected new failing tests must be named with failure reason'}
       const testPatchHash=testDigest(s),commandHash=hash(testCriterion(s)),run=await check(s,testCriterion(s),signal)
       if(testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
-      if(run.classifier!=='test_failure')return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1000)}
+      if(run.classifier!=='test_failure'){
+        const compileErrors=run.classifier==='infra_failure'?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
+        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors}:{})}
+      }
       const failures=run.failures??[]
-      if(!expected.every(e=>failures.some(f=>f.name===e.name&&f.message.includes(e.message)))||failures.some(f=>!base.failures.includes(f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))))return {valid:false,reason:'RED failed for an unexpected reason'}
+      if(!expected.every(e=>failures.some(f=>f.name===e.name&&f.message.includes(e.message)))||failures.some(f=>!base.failures.includes(f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))))return {valid:false,reason:'RED failed for an unexpected reason; expected='+JSON.stringify(expected).slice(0,500)+'; observed='+JSON.stringify(failures.slice(0,15).map(f=>({name:f.name,message:f.message.slice(0,250)}))).slice(0,1000)}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
       return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true}
     },

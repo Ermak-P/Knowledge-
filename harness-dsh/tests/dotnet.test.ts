@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { summarizeTrx, classifyTest, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { summarizeTrx, classifyTest, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController } from '../src/tdd.ts'
 import { verifyRed } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
@@ -297,4 +297,16 @@ test('archive regression: greenfield app and test project each have build criter
   assert.doesNotThrow(()=>validateTaskPaths(root,[task],[]))
   assert.throws(()=>validateTaskPaths(root,[{...task,criteria:[...task.criteria,{id:'missing',kind:'build',target:'Future/Future.csproj'}]},{id:'future',codingFiles:['Future/Future.csproj'],testFiles:[],criteria:[]}],[]),/Future\/Future\.csproj/)
   assert.throws(()=>validateTaskPaths(root,[{...task,testFiles:[]}],[]),/Calculator\.Tests\/Calculator\.Tests\.csproj/)
+})
+
+test('no TRX keeps compiler diagnostics; only in-scope source errors permit repair',()=>{
+  const text='Tests/CalculatorTests.cs(4,8): error CS0182: invalid attribute argument [Tests/Tests.csproj]\n'
+  const errors=compilerDiagnostics(text,p=>p)
+  assert.equal(errors.length,1);assert.equal(errors[0].code,'CS0182')
+  assert.deepEqual(scopedCompileRepair(errors,['Tests/CalculatorTests.cs']),errors)
+  assert.deepEqual(scopedCompileRepair(errors,['App/Program.cs']),[])
+  assert.deepEqual(compilerDiagnostics(text+'error NU1301: package source unavailable',p=>p),[])
+  assert.deepEqual(compilerDiagnostics('CSC : error CS0006: missing metadata',p=>p),[])
+  assert.match(testDiagnosticSummary('Error: no fresh TRX results','infra_failure',undefined,1,text),/CS0182/)
+  assert.match(testDiagnosticSummary('Error: no fresh TRX results','infra_failure',undefined,1,text),/exitCode=1/)
 })
