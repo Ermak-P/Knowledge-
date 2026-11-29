@@ -211,3 +211,7 @@ A RED pass must name at least one new expected failure with an exact runner name
 ### SDK diagnostic priority
 
 Failed trusted test checks report TRX availability, process flags, distinct warning counts and actual SDK errors before warning samples. NU1900 warnings alone do not establish a restore failure. The native check requests a bounded 256 KiB stdout capture and does not auto-repair from truncated compiler output. No NuGet audit, package source, sandbox or TDD evidence policy is relaxed. Testing must independently recompute expected values before declaring RED.
+
+### Shared scaffold API and bounded pre-RED repair
+
+Scaffold receives semantic criteria for its assigned files as API-shape requirements, without treating them as completed review or permitting behavior implementation. Planning specifies testable signatures and Testing reads actual stubs. A trusted complete CS0117-only compiler failure in planned test files of a genuinely new test project can trigger one narrow Coding scaffold repair before RED, restricted to C# sources scaffolded in that run. The existing expected failures and test patch stay unchanged; a fresh fingerprint proves all other inputs unchanged. An existing test project's historical baseline is never rebased. Actual RED and GREEN remain mandatory. No additional LLM calls on success.

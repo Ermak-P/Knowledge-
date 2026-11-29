@@ -358,3 +358,38 @@ test('trusted check keeps actual compiler error despite noisy warnings and never
   const result=await check();assert.equal(result.outcome,'unverified');assert.match(result.summary,/CS0182/);assert.equal(result.compileErrors[0].path,'Tests.cs')
   truncated=true;const incomplete=await check();assert.equal(incomplete.outcome,'unverified');assert.match(incomplete.summary,/stdout truncated/);assert.equal(incomplete.compileErrors,undefined)
 })
+
+
+test('new scaffold API repair seals tests and unrelated workspace inputs',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-api-repair-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'App'));mkdirSync(join(root,'AppTests'))
+  const app='App/Program.cs',project='AppTests/AppTests.csproj',tests='AppTests/Tests.cs',other='Other.cs'
+  const write=(p,text)=>writeFileSync(join(root,p),text)
+  write(app,'stub');write(other,'untouched')
+  const state={task:{codingFiles:[app],testFiles:[project,tests],criteria:[{kind:'test',target:project}]}}
+  const files=[app,project,tests,other]
+  const fp=(ignore=[])=>({available:true,tree:hashFiles(root,files.filter(p=>!ignore.includes('./'+p)))})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different'
+  const signal=new AbortController().signal
+  let repaired=false,pass=false
+  const controller=tddController(root,[project],async()=>repaired?{classifier:pass?'test_pass':'test_failure',results:[{name:'T'}],failures:pass?[]:[{name:'T',message:'expected'}],summary:'executed'}:{classifier:'infra_failure',summary:'CS0117 missing member',compileErrors:[{path:tests,code:'CS0117'}]},fp,compare)
+  const base=await controller.baseline(state,signal)
+  assert.equal(base.newProject,true)
+  write(project,'<Project/>');write(tests,'original test')
+  const expected=[{name:'T',message:'expected'}]
+  const failed=await controller.red(state,base,expected,signal)
+  assert.equal(failed.valid,false);assert.ok(failed.testPatchHash)
+  await assert.rejects(()=>controller.repairScaffold(state,{...base,newProject:false},failed,[app],()=>{},signal),/not eligible/)
+  await assert.rejects(()=>controller.repairScaffold(state,base,failed,[other],()=>{},signal),/not eligible/)
+  const rebased=await controller.repairScaffold(state,base,failed,[app],async()=>{write(app,'stub with missing API');repaired=true},signal)
+  assert.notEqual(rebased.productionFingerprint.tree,base.productionFingerprint.tree)
+  const red=await controller.red(state,rebased,expected,signal);assert.equal(red.valid,true,red.reason)
+  assert.equal(red.testPatchHash,failed.testPatchHash)
+  pass=true;assert.equal((await controller.green(state,red,signal)).status,'pass')
+  write(app,'stub');repaired=false
+  const failedAgain=await controller.red(state,base,expected,signal)
+  await assert.rejects(()=>controller.repairScaffold(state,base,failedAgain,[app],async()=>{write(tests,'weakened')},signal),/outside scaffold API repair changed/)
+  write(tests,'original test')
+  await assert.rejects(()=>controller.repairScaffold(state,base,failedAgain,[app],async()=>{write(other,'modified')},signal),/outside scaffold API repair changed/)
+})

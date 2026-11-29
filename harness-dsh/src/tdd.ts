@@ -30,12 +30,27 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
       if(run.classifier!=='test_failure'){
         const compileErrors=run.classifier==='infra_failure'?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
-        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors}:{})}
+        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash}:{})}
       }
       const failures=run.failures??[]
       if(!expected.every(e=>failures.some(f=>f.name===e.name&&f.message.includes(e.message)))||failures.some(f=>!base.failures.includes(f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))))return {valid:false,reason:'RED failed for an unexpected reason; expected='+JSON.stringify(expected).slice(0,500)+'; observed='+JSON.stringify(failures.slice(0,15).map(f=>({name:f.name,message:f.message.slice(0,250)}))).slice(0,1000)}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
       return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true}
+    },
+    async repairScaffold(s,base,red,paths,repair,signal){
+      // A pre-RED rebase is permitted only for new-project stubs. Guard the
+      // original test patch and all workspace inputs except those exact files.
+      if(signal.aborted||s.red?.valid||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||!red.compileErrors.every(e=>e.code==='CS0117'&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
+      const same=(a,b)=>a?.available&&b?.available&&compare(a,b)==='same'
+      if(!same(base.productionFingerprint,production(s))||!red.testPatchHash||testDigest(s)!==red.testPatchHash)throw Error('inputs changed before scaffold API repair')
+      const outside=()=>fingerprint(paths.map(p=>'./'+p))
+      const before=outside()
+      if(!before?.available||!before.tree)throw Error('scaffold API repair fingerprint unavailable')
+      await repair()
+      if(signal.aborted||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('inputs outside scaffold API repair changed')
+      const productionFingerprint=production(s)
+      if(!productionFingerprint?.available||!productionFingerprint.tree||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('scaffold API repair baseline unavailable or outside inputs changed')
+      return {...base,productionFingerprint}
     },
     async green(s,red,signal){
       if(testDigest(s)!==red.testPatchHash)return {status:'blocked',reason:'frozen tests changed after RED'}

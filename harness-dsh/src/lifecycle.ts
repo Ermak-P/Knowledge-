@@ -467,10 +467,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       if(s.task.tdd&&!s.red){
         const scaffoldPaths=host.scaffoldPaths?.(s)??[]
+        const apiRequirements=s.task.criteria.filter(c=>c.kind==='review'&&scaffoldPaths.includes(c.target))
         if(scaffoldPaths.length){
           let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'
           for(let attempt=0;attempt<2;attempt++){
-            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,scaffoldPaths),mode:'scaffold',writablePaths:scaffoldPaths,repair:scaffoldRepair},resultSchema)
+            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,scaffoldPaths),apiRequirements,mode:'scaffold',writablePaths:scaffoldPaths,repair:scaffoldRepair},resultSchema)
             if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
             progress('scaffold-build',s.task)
             const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
@@ -480,13 +481,17 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
         }
         progress('tdd-baseline',s.task)
-        const baseline=await host.baseline(s,signal)
+        let baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let compileRepair,contractCorrectionUsed=false
-        for(let attempt=0;attempt<2;attempt++){
-          const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline,...(compileRepair?{compileRepair}:{})},testingSchema)
-          if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
-          let expected=tested.structured.expectedFailures
+        let compileRepair,contractCorrectionUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold
+        for(let attempt=0;attempt<3;attempt++){
+          let expected=expectedAfterScaffold
+          expectedAfterScaffold=undefined
+          if(!expected){
+            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline,...(compileRepair?{compileRepair}:{})},testingSchema)
+            if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
+            expected=tested.structured.expectedFailures
+          }
           let invalid=redExpectationError(expected,baseline.failures)
           if(invalid&&!contractCorrectionUsed){
             contractCorrectionUsed=true
@@ -499,9 +504,25 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           progress('red-verification',s.task)
           const red=await host.red(s,baseline,expected,signal)
           if(red.valid){s.red=red;break}
-          if(attempt!==0||!red.compileErrors?.length)throw Error('invalid RED: '+red.reason)
+          if(!red.compileErrors?.length||attempt===2)throw Error('invalid RED: '+red.reason)
+          // A missing member in a test can be a missing scaffold API, not a bad assertion.
+          // Only a genuinely new test project with source files scaffolded in this run
+          // is eligible. Never rebase an existing regression baseline.
+          const sourcePaths=scaffoldPaths.filter(p=>/\.cs$/i.test(p))
+          if(!scaffoldRecoveryUsed&&baseline.newProject===true&&sourcePaths.length&&host.repairScaffold&&red.compileErrors.every(e=>e.code==='CS0117')){
+            scaffoldRecoveryUsed=true
+            baseline=await host.repairScaffold(s,baseline,red,sourcePaths,async()=>{
+              const repaired=await child('coding',s,{task:scaffoldTask(s.task,sourcePaths),apiRequirements,mode:'scaffold',writablePaths:sourcePaths,repair:'Inspect the existing assigned test sources and scaffold. Resolve only verified missing production API declarations reported by the compiler. If the tests refer to the wrong type/member, return blocked rather than creating an unrelated API. Add only compile-ready signatures and behavior-free stubs; preserve existing behavior, test intentions and all expected RED failures. Never edit tests or implement requested behavior. '+JSON.stringify(red.compileErrors),expectedFailures:expected},resultSchema)
+              if(repaired.structured.verdict!=='pass')throw Error('TDD scaffold API repair failed: '+repaired.structured.detail)
+            },signal)
+            expectedAfterScaffold=expected
+            continue
+          }
+          if(testRepairUsed||scaffoldRecoveryUsed&&red.compileErrors.every(e=>e.code==='CS0117'))throw Error('invalid RED: '+red.reason)
+          testRepairUsed=true
           compileRepair={errors:red.compileErrors,instruction:'Repair only the reported compilation defects in the assigned test files. Preserve every assertion, test intention and data value; never weaken tests, change production, or remove coverage. Return only the expected genuinely failing tests.'}
         }
+        if(!s.red?.valid)throw Error('invalid RED: pre-RED repair limit reached')
       }
       const coded=await child('coding',s,{...taskPrompt(s),repair:reason},resultSchema)
       if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
