@@ -33,6 +33,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(shown.steps.at(-1).id,spec.childId)
       assert.equal(shown.steps.at(-1).status,'running')
       assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller');assert.equal(spec.parent,parent)
+      assert.deepEqual(spec.agentOptions,config.subagentReasoningEffort==='inherit'?undefined:{reasoningEffort:'off'})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
       assert.equal(deny(child,'mcp__knowledge__knowledge_context'),false)
@@ -235,7 +236,7 @@ test('explicit legacy fingerprint strategy works through the host lifecycle',asy
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-legacy-strategy-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
-  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fingerprintStrategy:'legacy'})
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fingerprintStrategy:'legacy',subagentReasoningEffort:'inherit'})
 })
 
 // Regression for the path shape and protected solution entry observed in the

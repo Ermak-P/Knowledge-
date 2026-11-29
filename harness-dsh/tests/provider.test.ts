@@ -68,7 +68,7 @@ test('DSH OpenAI-compatible HTTP transport handles tool calls with reasoning off
     api:'openai-completions',baseURL:'http://127.0.0.1:'+server.address().port+'/v1',
     apiKeyEnv:'DSH_FIXTURE_API_KEY',timeoutMs:2000,streamIdleTimeoutMs:700,
     retryPolicy:{mode:'normal',maxRetries:1,backoff:{initialDelayMs:20,maxDelayMs:20,jitterRatio:0}},
-    models:[{id:'fixture',contextWindow:8192,maxTokens:512,reasoningEfforts:{off:'off',low:'low'}}],
+    models:[{id:'fixture',contextWindow:8192,maxTokens:512,reasoningEfforts:{off:'off',low:'low'},compat:{chatTemplateKwargs:{enable_thinking:false}}}],
   }}})
   let calls=0
   ctx.tools.register(defineTool({
@@ -86,6 +86,7 @@ test('DSH OpenAI-compatible HTTP transport handles tool calls with reasoning off
   assert.deepEqual(outcomes,[false,true])
   assert.equal(requests.length,3)
   assert.ok(requests.every(({url,body})=>url==='/v1/chat/completions'&&[undefined,'off'].includes(body.reasoning_effort)))
+  assert.ok(requests.every(({body})=>body.chat_template_kwargs?.enable_thinking===false),'local template must explicitly disable thinking on the wire')
   assert.ok(requests[2].body.messages.some(message=>message.role==='tool'&&message.tool_call_id==='call_2'))
 
   async function start(prompt){

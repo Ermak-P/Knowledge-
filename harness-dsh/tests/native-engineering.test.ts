@@ -36,7 +36,7 @@ const output=(args)=>['structured_output',args]
 class Script extends LlmAdapter {
   requests=0
   constructor(steps){super();this.steps=steps}
-  async resolveModel(provider,id){return {provider,id,name:id}}
+  async resolveModel(provider,id){return {provider,id,name:id,reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}}
   async *stream(options){
     this.requests++
     const step=this.steps.shift()
