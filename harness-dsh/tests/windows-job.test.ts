@@ -22,7 +22,11 @@ test('Windows native command uses the DSH PowerShell boundary and preserves froz
   const quote=p=>'"'+p+'"'
   const command=windowsDotnetCommand(quote,'C:/Plugin space/job.exe','C:/temp/job','test','C:/Repo name/A.Tests.csproj','C:/temp/trx')
   assert.match(command,/Get-Command dotnet -CommandType Application/)
-  assert.match(command,/& "C:\/Plugin space\/job.exe" "C:\/temp\/job" \$PID \$dshDotnet test "C:\/Repo name\/A.Tests.csproj" --disable-build-servers --logger trx --results-directory "C:\/temp\/trx"; exit \$LASTEXITCODE/)
+  assert.match(command,/& "C:\/Plugin space\/job.exe" "C:\\temp\\job" \$PID \$dshDotnet test "C:\/Repo name\/A.Tests.csproj" --disable-build-servers --logger trx --results-directory "C:\/temp\/trx"; \$dshJobExit=\$LASTEXITCODE; if \(\$dshJobExit -eq 125\)/)
+  assert.ok(command.includes('[IO.FileMode]::CreateNew'))
+  assert.ok(command.includes('[IO.File]::Delete($dshArmProbe)'))
+  assert.ok(command.indexOf('arm-probe')>command.indexOf('if ($dshJobExit -eq 125)'))
+  assert.ok(command.endsWith('exit $dshJobExit'))
   assert.throws(()=>windowsDotnetCommand(quote,'h','d','run','p','r'))
 })
 
@@ -73,4 +77,11 @@ test('explicit supervisor infrastructure failure cannot be a passing check',asyn
   const f=fixture(t)
   const actual=await executeWindowsJob(f.shell(async()=>{f.marker('armed','A');f.marker('done','E');return f.result}),f.request,f.dir,40)
   assert.equal(actual.jobFailure,true)
+})
+
+test('a failed native control-directory probe exposes its diagnostic and never passes',async t=>{
+  const f=fixture(t)
+  await assert.rejects(()=>executeWindowsJob(f.shell(async()=>({...f.result,exitCode:125,stderr:{text:'DSH job control directory probe failed: Access is denied'}})),f.request,f.dir,40),/exitCode: 125; DSH job control directory probe failed: Access is denied/)
+  assert.equal(f.has('cancel'),true)
+  assert.equal(f.has('armed'),false)
 })

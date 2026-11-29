@@ -151,7 +151,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
   const before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
-  let temp,release,retainTemp=false
+  let temp,retainTemp=false
+  const releases=[]
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
     const target=safePath(root,criterion.target)
@@ -172,11 +173,17 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     if(criterion.kind==='test'||windows){
       temp=mkdtempSync(join(tmpdir(),windows?'harness-dsh-job-':'harness-dsh-trx-'))
-      if(windows){controlDir=join(temp,'job');mkdirSync(controlDir)}
+      if(windows){
+        // Canonical paths and exact grant roots must refer to the same directory as the native helper.
+        temp=realpathSync.native(temp)
+        controlDir=join(temp,'job');mkdirSync(controlDir)
+        controlDir=realpathSync.native(controlDir)
+      }
       // Respect the live native sandbox; never ask for wider privileges.
       if(ctx.shell.sandboxMode!==undefined){
         if(!sandboxPolicy?.registerWritableRoot)return unknown('native sandbox grant unavailable')
-        release=sandboxPolicy.registerWritableRoot(agent.session,temp)
+        releases.push(sandboxPolicy.registerWritableRoot(agent.session,temp))
+        if(windows)releases.push(sandboxPolicy.registerWritableRoot(agent.session,controlDir))
       }
     }
     if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp)
@@ -214,7 +221,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     return unknown(e)
   }
-  finally{try{release?.()}finally{if(temp&&!retainTemp)rmSync(temp,{recursive:true,force:true})}}
+  finally{try{for(const release of releases.reverse())release?.()}finally{if(temp&&!retainTemp)rmSync(temp,{recursive:true,force:true})}}
 }
 
 export function createTrxParser(xml) {

@@ -30,9 +30,13 @@ function requestCancellation(dir){
 // PowerShell resolves dotnet as an application, not a workspace executable or alias.
 export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir){
   if(!['build','test'].includes(kind))throw Error('unsupported Windows .NET command')
+  const controlArg=quote(controlDir).replaceAll('/','\\')
+  // Diagnose only a supervisor infrastructure exit using the same native shell/token.
+  // The healthy path has no probe or additional process. Never retry the supervisor.
+  const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().ToString()) }; '
   return '$dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
-    quote(helper)+' '+quote(controlDir)+' $PID $dshDotnet '+kind+' '+quote(target)+' --disable-build-servers'+
-    (kind==='test'?' --logger trx --results-directory '+quote(resultsDir):'')+'; exit $LASTEXITCODE'
+    quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+' --disable-build-servers'+
+    (kind==='test'?' --logger trx --results-directory '+quote(resultsDir):'')+'; $dshJobExit=$LASTEXITCODE; if ($dshJobExit -eq 125) { '+probe+' }; exit $dshJobExit'
 }
 
 export async function executeWindowsJob(shell,request,controlDir,cleanupMs=WINDOWS_JOB_CLEANUP_MS){
@@ -79,7 +83,7 @@ export async function executeWindowsJob(shell,request,controlDir,cleanupMs=WINDO
       }else{
         if(outcome.hard)throw new WindowsJobCleanupError(controlDir,'native shell did not settle after cancellation')
         if(cause==='cancelled'||cause==='timed_out')return normalize(outcome.value)
-        throw Error('Windows .NET job did not arm: '+String(outcome.error??outcome.value?.stderr?.text??'no completion marker'))
+        throw Error('Windows .NET job did not arm; control directory: '+controlDir+'; exitCode: '+String(outcome.value?.exitCode??'unknown')+'; '+String(outcome.error??(outcome.value?.stderr?.text||outcome.value?.stdout?.text||'no completion marker')).slice(0,2000))
       }
     }
     if(outcome.hard)throw new WindowsJobCleanupError(controlDir,'native shell did not settle after cancellation')
