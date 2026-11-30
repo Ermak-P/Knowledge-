@@ -208,6 +208,15 @@ export function hashFiles(root: string, paths: string[]) {
   }
   return hash.digest('hex')
 }
+// The receipt is private, run-local and was created by a trusted SDK call.
+// A missing/stale seal, different criterion/policy or cancellation is a miss.
+export function reusableCheck(receipt,criterion,policyMode,before,compare,signal){
+  if(signal.aborted||!before?.available||!before.tree||receipt?.criterion!==JSON.stringify(criterion)||receipt.policyMode!==policyMode)return undefined
+  const value=receipt.value
+  if(!value||value.kind!==criterion.kind||!['pass','fail'].includes(value.outcome)||!value.fingerprint?.available||!value.fingerprint.tree||compare(value.fingerprint,before)!=='same')return undefined
+  if(criterion.kind==='test'&&!(value.classifier==='test_pass'&&value.outcome==='pass'||value.classifier==='test_failure'&&value.outcome==='fail'))return undefined
+  return {...value,fingerprint:before,reused:true}
+}
 export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined){
   const before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
@@ -231,7 +240,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
     // A private receipt from this run may avoid another SDK process, but
     // only after a fresh full workspace seal and exact criterion/policy match.
-    if(!signal.aborted&&reuse?.criterion===JSON.stringify(criterion)&&reuse.policyMode===(policy?.mode??null)&&reuse.value?.kind===criterion.kind&&['pass','fail'].includes(reuse.value.outcome)&&reuse.value.fingerprint?.available&&compare(reuse.value.fingerprint,before)==='same')return {...reuse.value,fingerprint:before,reused:true}
+    const cached=reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
+    if(cached)return cached
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
     let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers',controlDir,helper
