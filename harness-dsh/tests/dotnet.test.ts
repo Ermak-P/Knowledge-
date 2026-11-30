@@ -744,3 +744,20 @@ test('archive console tuple helpers cannot substitute nonempty output or parse f
   const fixed=source.replaceAll('Assert.IsFalse(string.IsNullOrWhiteSpace(output));','StringAssert.Contains(output, "Error");').replace('999999999999999999999999999999999','79228162514264337593543950335')
   assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',fixed),[])
 })
+
+test('archive CS5001 is repairable only through its unique located CS0028 in the same project',()=>{
+  const file='IPM/Src/Backend/Calculator/Program.cs',project='IPM/Src/Backend/Calculator/Calculator.csproj'
+  const warning=file+"(8,27): warning CS0028: 'Program.Main(string[], TextReader, TextWriter)' has the wrong signature to be an entry point ["+project+"]"
+  const error="CSC : error CS5001: Program does not contain a static 'Main' method suitable for an entry point ["+project+"]"
+  const parse=lines=>compilerDiagnostics(lines.join('\r\n'),p=>p)
+  const rows=parse([warning,error,'Build FAILED.',warning,error])
+  assert.equal(rows.length,1);assert.equal(rows[0].code,'CS5001');assert.equal(rows[0].relatedCode,'CS0028');assert.equal(rows[0].path,file);assert.equal(rows[0].line,8);assert.equal(rows[0].column,27)
+  assert.deepEqual(scopedCompileRepair(rows,[file]),rows)
+  assert.deepEqual(scopedCompileRepair(rows,['Other.cs']),[])
+  assert.deepEqual(parse([error]),[])
+  assert.deepEqual(parse([warning]),[])
+  assert.deepEqual(parse([warning.replace('['+project+']','[Other.csproj]'),error]),[])
+  assert.deepEqual(parse([warning,warning.replace(file,'Other.cs'),error]),[])
+  assert.deepEqual(parse([warning,error,'error NU1301: unavailable']),[])
+  assert.deepEqual(parse(['CSC : error CS0006: missing metadata']),[])
+})
