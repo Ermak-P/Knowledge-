@@ -1,0 +1,50 @@
+// Live DSH assistant-stream frames are presentation data, not evidence.
+// A character budget avoids pretending that deltas are tokenizer tokens.
+export const roleOutputLimits=Object.freeze({planning:4096,coding:8192,testing:8192,verification:4096,reviewing:4096})
+export function createAgentProgress(role,stop,{textLimit=8192,repetitionLimit=24}={}){
+  let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,writes=0,attempts=0,reason=null,tail=''
+  const counts=new Map()
+  const halt=r=>{if(!reason){reason=r;stop(r)}}
+  return {
+    frame(frame){
+      if(frame?.type==='start'){attempts++;continuous=0;tail='';counts.clear();return}
+      if(frame?.type!=='chunk')return
+      const c=frame.chunk
+      if(!c)return
+      frames++
+      if(c.type==='tool-call-delta'){toolArgumentChars+=typeof c.argumentsDelta==='string'?c.argumentsDelta.length:0;return}
+      if(c.type!=='text-delta'&&c.type!=='reasoning-delta'||typeof c.text!=='string')return
+      if(c.type==='text-delta')textChars+=c.text.length
+      else reasoningChars+=c.text.length
+      continuous+=c.text.length;peakContinuous=Math.max(peakContinuous,continuous)
+      // Count repeated deliberation markers even when split across deltas.
+      const combined=tail+c.text
+      const pattern=/\b(?:let me|actually|reconsider|wait|I should|I need to)\b/gi
+      for(const m of combined.matchAll(pattern)){
+        if(m.index+m[0].length<=tail.length)continue
+        const key=m[0].toLowerCase(),n=(counts.get(key)??0)+1;counts.set(key,n)
+        if(n>=repetitionLimit&&continuous>=2048)halt('repetitive deliberation')
+      }
+      tail=combined.slice(-32)
+      if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
+    },
+    tool(name,success){
+      toolResults++;if(success&&['write','edit'].includes(name))writes++
+      // Reset only on completed tools; a stream of tool arguments is not progress.
+      continuous=0;tail='';counts.clear()
+    },
+    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakContinuous,toolResults,writes,stopReason:reason}}
+  }
+}
+export function recoverableAgentStop(reason){return ['max-tokens','agent-no-progress'].includes(reason)}
+export function agentUsage(events){
+  const total={inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0}
+  for(const e of events??[]){
+    if(!['assistant/message','assistant/attempt'].includes(e?.type))continue
+    const u=e.data?.usage
+    if(!u)continue
+    total.settledAttempts++
+    for(const k of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens'])if(Number.isFinite(u[k])&&u[k]>=0)total[k]+=u[k]
+  }
+  return total
+}
