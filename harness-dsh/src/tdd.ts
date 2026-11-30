@@ -80,7 +80,8 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])])
   const sameProject=(a,b)=>hash(a??null)===hash(b??null)
-  const conflict=(s,project)=>project?.inputs?.find(p=>s.task.codingFiles.includes(p))
+  const pathKey=p=>process.platform==='win32'?p.toLowerCase():p
+  const conflict=(s,project)=>{const writable=new Set(s.task.codingFiles.map(pathKey));return project?.inputs?.find(p=>writable.has(pathKey(p)))}
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
