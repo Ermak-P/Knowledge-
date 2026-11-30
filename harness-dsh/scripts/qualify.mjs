@@ -25,7 +25,7 @@ const command=(name,exe,args,options={})=>{
   writeFileSync(join(dir,name+'.stderr.log'),stderr)
   const row={name,exitCode:result.status,signal:result.signal??null,error:result.error?String(result.error):null,elapsedMs:Math.round(performance.now()-started)}
   report.suites.push(row)
-  if(result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS'){row.cleanupUnverified=true;report.cleanupUnverified=true}
+  if(result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS'||result.status===124){row.cleanupUnverified=true;report.cleanupUnverified=true}
   if(result.status!==0||result.error){row.status='failed';save();throw Error(name+' failed: '+(row.error??'exit '+result.status))}
   return {stdout,row}
 }
