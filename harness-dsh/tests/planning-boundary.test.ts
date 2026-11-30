@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,validateConsoleEntryPoints,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,validateConsoleEntryPoints,validateTestableApiContracts,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -121,4 +121,22 @@ test('utility placement hints contain only actual discovered project paths; shor
   assert.deepEqual(planningPlacementHints('Create a console utility',paths.slice(0,1)),[])
   for(const req of ['Исправь','исправь!','доработай','Fix','Implement.'])assert.equal(directChangeRequest(req),true)
   for(const req of ['Объясни','Fix?','How to fix?'])assert.equal(directChangeRequest(req),false)
+})
+
+
+test('archive internal Program and direct Run contract must be corrected before writes',()=>{
+  const program='Tools/Calculator/Program.cs',tests='Tools/Calculator.UnitTests/ProgramTests.cs',project='Tools/Calculator.UnitTests/Calculator.UnitTests.csproj'
+  const task={id:'calculator',tdd:true,codingFiles:[program],testFiles:[tests,project],criteria:[
+    {kind:'review',target:program,desc:'Program.cs declares namespace Calculator with an internal Program class exposing public static void Main(string[] args) that delegates to a testable Run(TextReader, TextWriter) method (or equivalent) reading two numbers.'},
+    {kind:'review',target:tests,desc:'ProgramTests.cs exercises Run(TextReader, TextWriter) with valid input and invalid input, asserting console output.'}]}
+  assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
+  const update=(a,b)=>({...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace(a,b)}))})
+  assert.doesNotThrow(()=>validateTestableApiContracts([update('internal Program','public Program')]))
+  const facade={...task,criteria:[{...task.criteria[0],desc:'internal Program class delegates to public ConsoleRunner.Run(TextReader, TextWriter)'},{...task.criteria[1],desc:'Exercise ConsoleRunner.Run(TextReader, TextWriter)'}]}
+  assert.doesNotThrow(()=>validateTestableApiContracts([facade]))
+  const friend={...task,criteria:[...task.criteria,{kind:'review',target:program,desc:'Declare InternalsVisibleTo("Calculator.UnitTests") in Program.cs.'}]}
+  assert.doesNotThrow(()=>validateTestableApiContracts([friend]))
+  assert.throws(()=>validateTestableApiContracts([{...friend,criteria:friend.criteria.map(c=>({...c,desc:c.desc.replace('Calculator.UnitTests','Other.Tests')}))}]),/invalid cross-assembly/)
+  const privateMember={...task,criteria:[{...task.criteria[0],desc:'public Program class exposes private static void Run(TextReader, TextWriter)'},task.criteria[1]]}
+  assert.throws(()=>validateTestableApiContracts([privateMember]),/invalid cross-assembly/)
 })
