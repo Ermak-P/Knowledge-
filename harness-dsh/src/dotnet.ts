@@ -264,11 +264,12 @@ export function reusableCheck(receipt,criterion,policyMode,before,compare,signal
   if(criterion.kind==='test'&&!(value.classifier==='test_pass'&&value.outcome==='pass'||value.classifier==='test_failure'&&value.outcome==='fail'))return undefined
   return {...value,fingerprint:before,reused:true}
 }
-export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined){
+export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined){
   const before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
-  let temp,retainTemp=false
+  let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles=[],reused=false
+  const retain=()=>{if(!retainEvidence)return;try{retainEvidence({criterion,shell:diagnosticShell,files:diagnosticFiles,phase:diagnosticPhase,summary:diagnosticSummary,reused})}catch(error){console.warn('[harness-dsh] evidence retention failed: '+String(error).slice(0,500))}}
   const releases=[]
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
@@ -288,7 +289,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     // A private receipt from this run may avoid another SDK process, but
     // only after a fresh full workspace seal and exact criterion/policy match.
     const cached=reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
-    if(cached)return cached
+    if(cached){reused=true;diagnosticPhase='reused';diagnosticSummary=cached.summary;return cached}
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
     let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers',controlDir,helper
@@ -327,17 +328,20 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     else if(criterion.kind==='test')command+=' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
+    diagnosticShell=shell
+    if(criterion.kind==='test'&&temp&&retainEvidence){try{diagnosticFiles=trxFiles(temp)}catch{}}
     if(shell.jobFailure)return unknown('Windows .NET job infrastructure failure: '+String(shell.stderr?.text??''))
     // No evidence can be accepted after cancellation or expiry. On Windows
     // this boundary is reached only after the owned job's cleanup protocol.
-    if(shell.timedOut)return {...unknown('check timed out'),classifier:'timed_out'}
-    if(signal.aborted||shell.aborted)return {...unknown('check cancelled'),classifier:'cancelled'}
+    if(shell.timedOut){diagnosticPhase='timed_out';return {...unknown('check timed out'),classifier:'timed_out'}}
+    if(signal.aborted||shell.aborted){diagnosticPhase='cancelled';return {...unknown('check cancelled'),classifier:'cancelled'}}
     const after=fresh()
     if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
+      diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
       return {kind:'build',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
     }
     let trx,parseError=''
@@ -347,9 +351,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       trx=summarizeTrx(files.map(file=>{const st=lstatSync(file);if(st.size>64*1024*1024)throw Error('TRX exceeds size limit');return xml(readFileSync(file,'utf8'))}))
     }catch(e){parseError=String(e)}
     const classifier=classifyTest(shell,trx)
+    diagnosticPhase=classifier;diagnosticSummary=testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
     const compileErrors=classifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
-    return {kind:'test',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,classifier,...(trx??{}),summary:testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
+    return {kind:'test',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,classifier,...(trx??{}),summary:diagnosticSummary,fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
   }catch(e){
     if(e instanceof WindowsJobCleanupError){
       retainTemp=true
@@ -358,7 +363,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     return unknown(e)
   }
-  finally{try{for(const release of releases.reverse())release?.()}finally{if(temp&&!retainTemp)rmSync(temp,{recursive:true,force:true})}}
+  finally{if(criterion.kind!=='file'&&!retainTemp)retain();try{for(const release of releases.reverse())release?.()}finally{if(temp&&!retainTemp)rmSync(temp,{recursive:true,force:true})}}
 }
 
 export function createTrxParser(xml) {
