@@ -130,12 +130,22 @@ export function summarizeTrx(documents){
     const counters=run?.ResultSummary?.Counters
     if(!counters)throw Error('missing TRX counters')
     const rows=arr(run.Results?.UnitTestResult)
+    const definitions=new Map()
+    for(const d of arr(run.TestDefinitions?.UnitTest)){
+      const id=d['@_id'],method=d.TestMethod,cls=method?.['@_className'],name=method?.['@_name']
+      if(typeof id==='string'&&typeof cls==='string'&&typeof name==='string'){
+        const qualified=cls+'.'+name
+        if(definitions.has(id)&&definitions.get(id)!==qualified)throw Error('conflicting TRX test definitions')
+        definitions.set(id,qualified)
+      }
+    }
     const n=integer(counters['@_total']),p=integer(counters['@_passed']),f=integer(counters['@_failed'])
     const local=rows.map(row=>{
       const name=row['@_testName'],outcome=row['@_outcome']
       if(typeof name!=='string'||!name||!['Passed','Failed','NotExecuted','Skipped'].includes(outcome))throw Error('unsupported or incomplete test result')
       const msg=row.Output?.ErrorInfo?.Message
-      return {name,outcome,message:typeof msg==='string'?msg.slice(0,2000):''}
+      const method=definitions.get(row['@_testId'])
+      return {name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(method?{method}:{})}
     })
     for(const k of ['error','timeout','aborted','inconclusive','notRunnable','disconnected','inProgress','pending'])if(counters['@_'+k]!==undefined&&integer(counters['@_'+k])!==0)throw Error('TRX infrastructure/incomplete outcome: '+k)
     const s=local.filter(x=>['NotExecuted','Skipped'].includes(x.outcome)).length
@@ -161,12 +171,12 @@ export function compilerDiagnostics(text,normalize){
   const found=new Map()
   for(const line of String(text).split(/\r?\n/)){
     if(!/\berror\s+[A-Z]+\d+\s*:/i.test(line))continue
-    const match=/^\s*(.+?\.cs)\(\d+(?:,\d+){0,3}\)\s*:\s*error\s+(CS\d+)\s*:\s*(.+)$/i.exec(line)
+    const match=/^\s*(.+?\.cs)\((\d+)(?:,(\d+))?(?:,\d+){0,2}\)\s*:\s*error\s+(CS\d+)\s*:\s*(.+)$/i.exec(line)
     if(!match)return []
     let path
     try{path=normalize(match[1].trim())}catch{return []}
     if(!path)return []
-    const item={path,code:match[2].toUpperCase(),message:match[3].trim().slice(0,400)}
+    const item={path,line:Number(match[2]),column:Number(match[3]??1),code:match[4].toUpperCase(),message:match[5].trim().slice(0,400)}
     found.set(JSON.stringify(item),item)
     if(found.size>30)return []
   }
