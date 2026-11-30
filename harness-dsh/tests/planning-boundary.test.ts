@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,validateConsoleEntryPoints,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -71,7 +71,11 @@ test('scaffold projection and targeted solution guard preserve final contract',(
   const normalize=x=>x
   assert.match(scaffoldDiscoveryDenial('read',{file_path:'App.sln'},['App.cs'],normalize),/does not own/)
   assert.equal(scaffoldDiscoveryDenial('read',{file_path:'App.sln'},['App.sln'],normalize),null)
-  assert.equal(scaffoldDiscoveryDenial('read',{file_path:'Directory.Packages.props'},[],normalize),null)
+  assert.match(scaffoldDiscoveryDenial('read',{file_path:'Directory.Packages.props'},[],normalize),/central package catalogue/)
+  assert.equal(scaffoldDiscoveryDenial('grep',{path:'Directory.Packages.props',pattern:'Newtonsoft.Json'},[],normalize),null)
+  assert.match(scaffoldDiscoveryDenial('grep',{path:'Directory.Packages.props',pattern:'MSTest|Test.Sdk'},[],normalize),/test dependencies/)
+  assert.match(scaffoldDiscoveryDenial('read',{file_path:'Tools/Ref.UnitTests.csproj'},[],normalize),/test project conventions/)
+  assert.equal(scaffoldDiscoveryDenial('read',{file_path:'Tools/Ref.csproj'},[],normalize),null)
   assert.match(scaffoldDiscoveryDenial('glob',{pattern:'IPM/Src/**/Directory.Packages.props'},[],normalize),/scaffold/)
   assert.equal(scaffoldDiscoveryDenial('glob',{pattern:'IPM/Src/Calculator/*.csproj'},[],normalize),null)
 })
@@ -87,4 +91,34 @@ test('correction reuses bounded successful discovery and strips denial text from
   const raw={tasks:[{context:'net10.0\nharness-dsh: operation is outside the assigned role or frozen task scope: write\nsandbox_permissions: danger-full-access\nMSTest'}]}
   assert.equal(cleanPlanningContext(raw).tasks[0].context,'net10.0\nMSTest')
   assert.match(raw.tasks[0].context,/danger-full-access/)
+})
+
+test('archive entry-point contract is rejected before authorization while ordinary legal entry points pass',()=>{
+  const task={id:'calculator-console',objective:'Create a C# console application',codingFiles:['App/Program.cs'],criteria:[{kind:'build',target:'App/App.csproj'},{kind:'review',target:'App/Program.cs',desc:''}]}
+  const check=desc=>validateConsoleEntryPoints([{...task,criteria:[task.criteria[0],{...task.criteria[1],desc}]}])
+  for(const desc of [
+    'Program.Main accepts optional injected TextReader/TextWriter so console I/O is testable',
+    'public static int Main(string[] args, TextReader input = null, TextWriter output = null)',
+    'public static string Main(string[] args)',
+    'public int Main(string[] args)',
+    'public static async void Main()',
+    'public static int Main(int value)'
+  ])assert.throws(()=>check(desc),/invalid C# console entry-point contract/)
+  for(const desc of [
+    'public static int Main(string[] args) delegates to Run(TextReader input, TextWriter output)',
+    'static async Task<int> Main(string[] args)',
+    'static void Main()',
+    'Main(string[] args) delegates to Run which accepts TextReader/TextWriter',
+    'Main() uses TextReader from Console.In',
+    'Use Main(string[] args) as entry point and a separate overload Main(TextReader input, TextWriter output)'
+  ])assert.doesNotThrow(()=>check(desc),desc)
+  assert.doesNotThrow(()=>validateConsoleEntryPoints([{...task,objective:'Modify library API',criteria:[task.criteria[0],{...task.criteria[1],desc:'Main(TextReader input, TextWriter output)'}]}]))
+})
+test('utility placement hints contain only actual discovered project paths; short change requests route to Harness',()=>{
+  const paths=['IPM/Src/Backend/A.UnitTests/A.UnitTests.csproj','IPM/Src/Tools/B.UnitTests/B.UnitTests.csproj','IPM/Src/Utilities/C.Tests/C.Tests.csproj']
+  assert.deepEqual(planningPlacementHints('Create a new console application Calculator',paths),paths.slice(1))
+  assert.deepEqual(planningPlacementHints('Create a backend service console worker',paths),[])
+  assert.deepEqual(planningPlacementHints('Create a console utility',paths.slice(0,1)),[])
+  for(const req of ['Исправь','исправь!','доработай','Fix','Implement.'])assert.equal(directChangeRequest(req),true)
+  for(const req of ['Объясни','Fix?','How to fix?'])assert.equal(directChangeRequest(req),false)
 })
