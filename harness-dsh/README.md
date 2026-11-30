@@ -328,3 +328,9 @@ Use `npm run replay:red -- <red-contract-NNNN.json>` to check a retained failed 
 This diagnostic replay never replaces fresh RED/GREEN checks.
 
 See [qualification/OPEN-QUESTIONS.md](qualification/OPEN-QUESTIONS.md) for the current gate status, outstanding experiments and open implementation decisions.
+
+Additional local reuse experiments: `npm run probe:upstream`, `npm run probe:msbuild`,
+`npm run probe:vstest -- <trusted-offline-fixture-manifest.json>` and
+`npm run benchmark:qualification` (38,000 files). See the open-questions register for
+manifest requirements, evidence and unresolved gates. These probes are diagnostic only;
+no unqualified alternative replaces the production runner or workspace safeguards.
