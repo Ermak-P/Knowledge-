@@ -230,8 +230,7 @@ const testingSchema = {
           },
           "caseCount": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 1024
+            "description": "Optional exact count of failed parameterized TRX rows; integer 1 through 1024, validated by the host."
           }
         },
         "required": [
@@ -292,6 +291,30 @@ const reviewSchema = {
   "additionalProperties": false
 }
 
+// DSH Desktop accepts a deliberately small JSON Schema dialect. Validate
+// every stage before Planning or any write, not only when a child is launched.
+// Numeric bounds and other semantic constraints belong to host validators.
+export function assertDshSchema(schema,path='schema'){
+  const allowed=new Set(['type','oneOf','properties','required','additionalProperties','items','enum','const','description','title'])
+  if(!schema||typeof schema!=='object'||Array.isArray(schema))throw Error('unsupported DSH output schema: '+path+' must be an object')
+  for(const [key,value] of Object.entries(schema)){
+    const at=path+'.'+key
+    if(!allowed.has(key))throw Error('unsupported DSH output schema: '+at+' is not a supported keyword')
+    if(key==='properties'){
+      if(!value||typeof value!=='object'||Array.isArray(value))throw Error('unsupported DSH output schema: '+at+' must be a property map')
+      for(const [name,child] of Object.entries(value))assertDshSchema(child,at+'.'+name)
+    }
+    if(key==='items')assertDshSchema(value,at)
+    if(key==='oneOf'){
+      if(!Array.isArray(value)||!value.length)throw Error('unsupported DSH output schema: '+at+' must be a nonempty array')
+      value.forEach((child,i)=>assertDshSchema(child,at+'['+i+']'))
+    }
+    if(key==='additionalProperties'&&typeof value!=='boolean')assertDshSchema(value,at)
+  }
+}
+export function assertEngineeringSchemas(){
+  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema}))assertDshSchema(schema,name)
+}
 // Validation is atomic: never silently filter extra verdicts or accept a
 // partial response. Every declared review criterion needs observed evidence.
 export function semanticVerdictError(task,review,observedPaths){
@@ -734,6 +757,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   try{
     check()
+    assertEngineeringSchemas()
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){
