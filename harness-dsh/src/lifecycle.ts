@@ -312,8 +312,12 @@ export function assertDshSchema(schema,path='schema'){
     if(key==='additionalProperties'&&typeof value!=='boolean')assertDshSchema(value,at)
   }
 }
-export function assertEngineeringSchemas(){
-  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema}))assertDshSchema(schema,name)
+export function assertEngineeringSchemas(nativeValidator){
+  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema})){
+    if(typeof nativeValidator==='function'){
+      try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
+    }else assertDshSchema(schema,name)
+  }
 }
 // Validation is atomic: never silently filter extra verdicts or accept a
 // partial response. Every declared review criterion needs observed evidence.
@@ -774,7 +778,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   try{
     check()
-    assertEngineeringSchemas()
+    assertEngineeringSchemas(host.assertSupportedJsonSchema)
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){

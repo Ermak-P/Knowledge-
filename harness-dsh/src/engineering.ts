@@ -418,6 +418,7 @@ export function mountEngineering(ctx,config,libs,xml){
       return g
     }
     const host={
+      assertSupportedJsonSchema:libs.schemaValidator,
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
       async planningDecision(raw,plan,plannedFingerprint){
         if(signal.aborted)throw Error('cancelled')
@@ -597,5 +598,13 @@ export function mountEngineering(ctx,config,libs,xml){
 
 export async function apply(ctx,config){
   const [v,e,s,xml]=await Promise.all([import('@bpc-oss/dsh-verification'),import('@bpc-oss/dsh-evidence'),import('stalegreen'),import('fast-xml-parser')])
-  mountEngineering(ctx,config,{v,e,s},createTrxParser(xml))
+  // Prefer the runtime's actual wire-schema validator when exported. Do
+  // not import an additional package or weaken the local fallback on older hosts.
+  let schemaValidator
+  try{
+    const tools=await import('@deepseek-ai/dsh-tools')
+    if(typeof tools.assertSupportedJsonSchema==='function')schemaValidator=tools.assertSupportedJsonSchema
+  }catch(error){console.warn('[harness-dsh] native schema validator unavailable: '+String(error).slice(0,300))}
+  console.log('[harness-dsh] schema preflight: '+(schemaValidator?'native DSH':'local compatibility fallback'))
+  mountEngineering(ctx,config,{v,e,s,schemaValidator},createTrxParser(xml))
 }

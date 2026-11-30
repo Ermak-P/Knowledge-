@@ -129,7 +129,17 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
 }
 function arr(v){return v===undefined||v===null?[]:Array.isArray(v)?v:[v]}
 function integer(v){const n=typeof v==='number'?v:typeof v==='string'&&/^\d+$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n)||n<0)throw Error('invalid TRX counter');return n}
-export function summarizeTrx(documents){
+// TRX method identity comes from TestDefinitions, not adapter-generated GUIDs
+// or a guessed namespace. Preserve the actual binary path (including any
+// TFM-specific output directory). No filesystem lookup or path suffix matching.
+function trxSource(value){
+  if(typeof value!=='string'||!value.trim()||/[\0\r\n]/.test(value))return null
+  if(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(value))return value.replaceAll('\\','/').toLowerCase()
+  if(value.startsWith('/'))return value
+  return null
+}
+export function summarizeTrx(documents,{requireIdentity=false}={}){
+  const executedIdentities=new Set()
   if(!documents.length)throw Error('no fresh TRX results')
   const results=[]
   let total=0,passed=0,failed=0,skipped=0
@@ -142,9 +152,11 @@ export function summarizeTrx(documents){
     for(const d of arr(run.TestDefinitions?.UnitTest)){
       const id=d['@_id'],method=d.TestMethod,cls=method?.['@_className'],name=method?.['@_name']
       if(typeof id==='string'&&typeof cls==='string'&&typeof name==='string'){
-        const qualified=cls+'.'+name
-        if(definitions.has(id)&&definitions.get(id)!==qualified)throw Error('conflicting TRX test definitions')
-        definitions.set(id,qualified)
+        const source=trxSource(method?.['@_codeBase'])??trxSource(d['@_storage'])
+        const adapter=method?.['@_adapterTypeName']
+        const fact={method:cls+'.'+name,...(source?{source}:{}),...(typeof adapter==='string'&&adapter.trim()?{adapter}:{})}
+        if(definitions.has(id)&&JSON.stringify(definitions.get(id))!==JSON.stringify(fact))throw Error('conflicting TRX test definitions')
+        definitions.set(id,fact)
       }
     }
     const n=integer(counters['@_total']),p=integer(counters['@_passed']),f=integer(counters['@_failed'])
@@ -152,10 +164,17 @@ export function summarizeTrx(documents){
       const name=row['@_testName'],outcome=row['@_outcome']
       if(typeof name!=='string'||!name||!['Passed','Failed','NotExecuted','Skipped'].includes(outcome))throw Error('unsupported or incomplete test result')
       const msg=row.Output?.ErrorInfo?.Message
-      const method=definitions.get(row['@_testId'])
-      return {name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(method?{method}:{})}
+      const fact=definitions.get(row['@_testId'])
+      const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...fact}
+      if(requireIdentity&&['Passed','Failed'].includes(outcome)){
+        if(!fact?.method||!fact.source||!fact.adapter)throw Error('TRX executed test lacks exact method, binary source or adapter identity: '+name)
+        const key=JSON.stringify([fact.source,fact.adapter,fact.method,name])
+        if(executedIdentities.has(key))throw Error('ambiguous duplicate TRX executed identity: '+name)
+        executedIdentities.add(key)
+      }
+      return result
     })
-    for(const k of ['error','timeout','aborted','inconclusive','notRunnable','disconnected','inProgress','pending'])if(counters['@_'+k]!==undefined&&integer(counters['@_'+k])!==0)throw Error('TRX infrastructure/incomplete outcome: '+k)
+    for(const k of ['error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','disconnected','inProgress','pending'])if(counters['@_'+k]!==undefined&&integer(counters['@_'+k])!==0)throw Error('TRX infrastructure/incomplete outcome: '+k)
     const s=local.filter(x=>['NotExecuted','Skipped'].includes(x.outcome)).length
     if(n!==local.length||p!==local.filter(x=>x.outcome==='Passed').length||f!==local.filter(x=>x.outcome==='Failed').length||p+f+s!==n)throw Error('TRX counters do not match actual test rows')
     total+=n;passed+=p;failed+=f;skipped+=s;results.push(...local)
@@ -348,7 +367,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     try{
       const files=diagnosticFiles??trxFiles(temp)
       if(files.length>100)throw Error('too many TRX files')
-      trx=summarizeTrx(files.map(file=>{const st=lstatSync(file);if(st.size>64*1024*1024)throw Error('TRX exceeds size limit');return xml(readFileSync(file,'utf8'))}))
+      trx=summarizeTrx(files.map(file=>{const st=lstatSync(file);if(st.size>64*1024*1024)throw Error('TRX exceeds size limit');return xml(readFileSync(file,'utf8'))}),{requireIdentity:true})
     }catch(e){parseError=String(e)}
     const classifier=classifyTest(shell,trx)
     diagnosticPhase=classifier;diagnosticSummary=testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell)

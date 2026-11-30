@@ -28,7 +28,7 @@ try{
     if(sha(data)!==e.sha256)throw Error('TRX checksum mismatch: '+e.name)
     return parser(data.toString('utf8'))
   })
-  const run=summarizeTrx(documents)
+  const run=summarizeTrx(documents,{requireIdentity:true})
   if(run.failed===0||run.skipped!==0)throw Error('Not a complete failed test run')
   const mismatch=redMismatch(contract.expected,contract.baselineFailures??[],run,contract.baselineRows??[])
   const result={diagnosticOnly:true,taskId:contract.taskId,original:contract.result,replayed:{matched:mismatch===null,total:run.total,failed:run.failed,reason:mismatch?.reason??null}}

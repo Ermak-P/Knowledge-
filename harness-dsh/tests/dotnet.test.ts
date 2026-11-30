@@ -59,7 +59,7 @@ test('native shell interface double: timeout cannot pass; valid TRX succeeds',as
   writeFileSync(join(root,'AppTests.csproj'),'<Project/>')
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
   let timedOut=true
-  const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':'/fixture/Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
   const ctx={shell:{resolve:x=>x,async execute(spec){const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1];writeFileSync(join(resultDir,'result.trx'),'mock xml');if(process.platform==='win32'){assert.match(spec.command,/-- \("RunConfiguration\.DotNetHostPath="\+\$dshDotnet\);/);const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}else{assert.doesNotMatch(spec.command,/DotNetHostPath/)}return {result:async()=>({exitCode:0,timedOut,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}}}}
   const c={kind:'test',target:'AppTests.csproj'},signal=new AbortController().signal
   const check=()=>runCheck(ctx,{session:{}},root,c,fp,compare,()=>doc,signal)
@@ -285,7 +285,7 @@ test('Windows workspace-write check uses ignored workspace scratch and unchanged
       writeFileSync(join(resultDir,'result.trx'),'fixture')
       return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}
     }}}
-  const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':'/fixture/Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
   const result=await runCheck(ctx,{session:{}},root,{kind:'test',target:'AppTests.csproj'},fp,compare,()=>doc,new AbortController().signal)
   assert.equal(result.outcome,'pass',result.summary);assert.ok(scratch);assert.equal(existsSync(scratch),false)
 })
@@ -419,7 +419,7 @@ test('user-selected full access uses ordinary temp without grants even when exec
       writeFileSync(join(resultDir,'result.trx'),'fixture')
       return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}
     }}}
-  const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':'/fixture/Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
   const check=()=>runCheck(ctx,agent,root,{kind:'test',target:'AppTests.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>doc,new AbortController().signal)
   const result=await check()
   assert.equal(result.outcome,'pass',result.summary);assert.equal(calls,1);assert.ok(scratch);assert.equal(existsSync(scratch),false)
@@ -853,7 +853,7 @@ test('qualified singleton RED runs once and GREEN rejects a replacement method w
   const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
   writeFileSync(join(root,app),'stub')
   const state={task:{codingFiles:[app],testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
-  const row={name:'Run_DivisionByZero_ReturnsNonZero',method:'Calculator.Tests.CalculatorTests.Run_DivisionByZero_ReturnsNonZero',outcome:'Failed',message:'System.NotImplementedException'}
+  const row={name:'Run_DivisionByZero_ReturnsNonZero',method:'Calculator.Tests.CalculatorTests.Run_DivisionByZero_ReturnsNonZero',source:'/workspace/A/bin/Debug/net8.0/Tests.dll',adapter:'executor://fixture',outcome:'Failed',message:'System.NotImplementedException'}
   let run={classifier:'test_failure',results:[row],failures:[row]},checks=0
   const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,app].filter(p=>!ignore.includes('./'+p)))})
   const compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
@@ -865,6 +865,10 @@ test('qualified singleton RED runs once and GREEN rejects a replacement method w
   assert.deepEqual(red.redExpected,[row.name])
   run={classifier:'test_pass',results:[{...row,method:'Other.Class.Method',outcome:'Passed'}],failures:[]}
   assert.equal((await controller.green(state,red,signal)).status,'blocked')
+  for(const replacement of [{source:'/workspace/B/bin/Debug/net8.0/Tests.dll'},{source:'/workspace/A/bin/Debug/net10.0/Tests.dll'},{adapter:'executor://other'}]){
+    run={classifier:'test_pass',results:[{...row,...replacement,outcome:'Passed'}],failures:[]}
+    assert.equal((await controller.green(state,red,signal)).status,'blocked')
+  }
   run={classifier:'test_pass',results:[{...row,outcome:'Passed'}],failures:[]}
   assert.equal((await controller.green(state,red,signal)).status,'pass')
 })
@@ -878,4 +882,29 @@ test('archive console captured line tuple cannot discard diagnostics and assert 
   assert.equal(inspectTestSource('Tests/CalculatorTests.cs',source).filter(x=>x.kind==='exit-code-only-error').length,2)
   const fixed=source.replace('exitCode, _','exitCode, lines').replaceAll('Assert.AreNotEqual(0, exitCode);','Assert.AreNotEqual(0, exitCode); CollectionAssert.Contains(lines, "Error");')
   assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',fixed),[])
+})
+
+
+test('strict TRX identity distinguishes assembly, target output path and adapter; ambiguity and skips fail closed',()=>{
+  const doc=(source,outcome='Passed',adapter='executor://fixture',id='one')=>({TestRun:{
+    TestDefinitions:{UnitTest:{'@_id':id,'@_storage':source,TestMethod:{'@_className':'Example.Tests','@_name':'Case','@_codeBase':source,'@_adapterTypeName':adapter}}},
+    Results:{UnitTestResult:{'@_testId':id,'@_testName':'Case','@_outcome':outcome,Output:{ErrorInfo:{Message:'NotImplementedException'}}}},
+    ResultSummary:{Counters:{'@_total':1,'@_passed':outcome==='Passed'?1:0,'@_failed':outcome==='Failed'?1:0}}
+  }})
+  const parse=docs=>summarizeTrx(docs,{requireIdentity:true})
+  const a='/workspace/A/bin/Debug/net8.0/Tests.dll',b='/workspace/B/bin/Debug/net10.0/Tests.dll'
+  const first=parse([doc(a,'Failed')]).results[0]
+  assert.equal(first.source,a);assert.equal(first.method,'Example.Tests.Case')
+  assert.equal(parse([doc(b)]).results[0].source,b)
+  assert.equal(parse([doc(a),doc(b)]).results.length,2)
+  assert.throws(()=>parse([doc(a),doc(a,'Passed','executor://fixture','two')]),/ambiguous duplicate/)
+  assert.throws(()=>parse([doc('Tests.dll')]),/binary source/)
+  const windows=parse([doc('C:\\Workspace\\Tests\\BIN\\net8.0\\Tests.dll')]).results[0]
+  assert.equal(windows.source,'c:/workspace/tests/bin/net8.0/tests.dll')
+  const mixed=parse([doc(a),doc(b,'Skipped')])
+  assert.equal(classifyTest({exitCode:0},mixed),'infra_failure')
+  const aborted=doc(a);aborted.TestRun.ResultSummary.Counters['@_passedButRunAborted']=1
+  assert.throws(()=>parse([aborted]),/passedButRunAborted/)
+  const conflict=doc(a);conflict.TestRun.TestDefinitions.UnitTest=[conflict.TestRun.TestDefinitions.UnitTest,doc(b).TestRun.TestDefinitions.UnitTest]
+  assert.throws(()=>parse([conflict]),/conflicting TRX/)
 })

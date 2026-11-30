@@ -44,6 +44,7 @@ try{
   report.sdk=sdk
   const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
   const unitFiles=pkg.scripts.test.split(/\s+/).filter(x=>/^tests\/[\w./-]+\.test\.ts$/.test(x))
+  if(!unitFiles.length)throw Error('No unit files selected from package.json')
   const linuxSkip=line=>process.platform!=='win32'&&/(?:NTFS seal rejects|directory batching preserves|Windows workspace-write check uses)/.test(line)
   suite('unit',unitFiles,linuxSkip)
   suite('native',['tests/native.test.ts','tests/native-evidence.test.ts','tests/native-engineering.test.ts'],line=>!env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line))

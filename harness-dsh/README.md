@@ -308,7 +308,7 @@ Source-attributed `InternalsVisibleTo` candidates are recognized in assigned C# 
 Accessibility repairs reuse relevant confirmed project facts and omit unrelated reference projects. In the managed root session, Harness attempts to hide the already-denied inherited `list_agents` tool using the public visibility restriction mechanism; if the Desktop preset exposes it locally and it cannot be masked, the execution guard remains authoritative. Masks are released on disposal. Actual native DSH visibility, effective compiler accessibility and performance still require a Windows Desktop run.
 
 
-## Architecture qualification (experimental branch)
+## Architecture qualification (development; not yet Windows Desktop qualified)
 
 See [qualification/ARCHITECTURE.md](qualification/ARCHITECTURE.md) for the upstream audit,
 ten-scenario benchmark matrix, current limitations and criteria for replacing lexical analysis
@@ -326,3 +326,5 @@ directory outside the managed workspace. Raw check logs and TRX may contain conf
 retention is off by default, locally bounded per run and never uploaded automatically.
 Use `npm run replay:red -- <red-contract-NNNN.json>` to check a retained failed run offline.
 This diagnostic replay never replaces fresh RED/GREEN checks.
+
+See [qualification/OPEN-QUESTIONS.md](qualification/OPEN-QUESTIONS.md) for the current gate status, outstanding experiments and open implementation decisions.

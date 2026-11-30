@@ -110,3 +110,7 @@ logic. It does not start dotnet or an agent or certify a current workspace.
    environment; capture wall time, process invocations, fingerprint counts/time, token usage,
    recovery count, peak memory and exact success classification. Require zero false green and
    zero weakened tests. Set speed goals from measured baseline, not speculative claims.
+
+## Main integration status
+
+At user direction, the qualification work is integrated in main as development code, not as a qualified production release. The Windows Desktop/native qualification gate remains unfulfilled. Strict live TRX execution now requires source path, method and adapter identity; this distinguishes separate binary output paths but is not proof of exhaustive multi-TFM execution when output paths coincide. The native DSH schema validator is preferred when its public export resolves; the local fallback is retained until target-version parity is established. See OPEN-QUESTIONS.md for outstanding qualification gates.
