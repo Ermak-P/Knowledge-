@@ -86,3 +86,10 @@ test('semantic verdict contract diagnosis reports unexpected IDs without suggest
   assert.equal(blocked.reason,reason)
   assert.match(blocked.recommendedAction,/bounded read-only correction/)
 })
+
+test('agent generation stops are not context overflow or SDK failures',()=>{
+  assert.equal(failureClass('Error: testing failed: max-tokens'),'agent-output-limit')
+  assert.equal(failureClass('Error: testing failed: agent-no-progress: continuous text/reasoning budget exceeded'),'agent-no-progress')
+  const result=blockedResult('run','testing','Error: testing failed: max-tokens')
+  assert.equal(result.status,'blocked');assert.match(result.recommendedAction,/bounded agent recovery was exhausted/)
+})
