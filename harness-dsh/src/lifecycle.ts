@@ -511,34 +511,47 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let compileRepair,contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairUsed=false,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold,requiredInventory=[],requiredExpected=[]
+        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold,requiredInventory=[],requiredExpected=[]
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(e=>e.name)])]}
         const repairTests=extra=>{const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema);return host.repairTests?host.repairTests(s,repair,signal):repair()}
+        // A moved line is not a new defect. Permit one further repair only
+        // if the earlier findings made measurable progress and new findings
+        // remain. Bound the whole pre-RED loop independently.
+        const qualityCounts=issues=>{const counts=new Map();for(const q of issues){const k=JSON.stringify([q.path,q.scope??'',q.kind]);counts.set(k,(counts.get(k)??0)+1)}return counts}
+        const registerQuality=issues=>{
+          const next=qualityCounts(issues)
+          if(qualityRepairCount>=2)throw Error('RED test quality failed: correction limit; '+JSON.stringify(issues.slice(0,8)))
+          if(lastQuality){
+            const persistent=[...next].reduce((n,[k,v])=>n+Math.min(v,lastQuality.get(k)??0),0)
+            const previous=[...lastQuality.values()].reduce((a,b)=>a+b,0)
+            if(persistent>=previous)throw Error('RED test quality failed: previous findings persist; '+JSON.stringify(issues.slice(0,8)))
+          }
+          qualityRepairCount++;lastQuality=next
+        }
         const initialQuality=host.testQuality?.(s)??[]
         // Existing unfinished tests can be repaired directly, without an extra
         // authoring agent or blindly reusing the old failing contract.
         if(initialQuality.length&&baseline.recoveryFailures?.length){
-          qualityRepairUsed=true
+          registerQuality(initialQuality)
           progress('red-test-quality-repair',s.task,JSON.stringify(initialQuality.slice(0,8)))
           const repaired=await repairTests({qualityIssues:initialQuality,expectedFailures:baseline.recoveryFailures,baselineFailures:baseline.failures,recoveryFailures:baseline.recoveryFailures})
           if(repaired.structured.verdict!=='pass')throw Error('RED test quality failed: '+repaired.structured.detail)
           if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
           expectedAfterScaffold=repaired.structured.expectedFailures
         }
-        for(let attempt=0;attempt<6;attempt++){
+        for(let attempt=0;attempt<7;attempt++){
           check()
           let expected=expectedAfterScaffold
           expectedAfterScaffold=undefined
           if(!expected){
-            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},...(compileRepair?{compileRepair}:{})},testingSchema)
+            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},},testingSchema)
             if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
             expected=tested.structured.expectedFailures
           }
           const quality=host.testQuality?.(s)??[]
           if(quality.length){
-            if(qualityRepairUsed)throw Error('RED test quality failed: '+JSON.stringify(quality.slice(0,8)))
-            qualityRepairUsed=true
+            registerQuality(quality)
             preserveExpected(expected)
             progress('red-test-quality-repair',s.task,JSON.stringify(quality.slice(0,8)))
             const repaired=await repairTests({qualityIssues:quality,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
@@ -589,7 +602,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             expectedAfterScaffold=next
             continue
           }
-          if(!red.compileErrors?.length||attempt===5)throw Error('invalid RED: '+red.reason)
+          if(!red.compileErrors?.length||attempt===6)throw Error('invalid RED: '+red.reason)
           // A missing member in a test can be a missing scaffold API, not a bad assertion.
           // Only a genuinely new test project with source files scaffolded in this run
           // is eligible. Never rebase an existing regression baseline.
@@ -605,7 +618,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
           if(testRepairUsed||scaffoldRecoveryUsed&&red.compileErrors.every(e=>e.code==='CS0117'))throw Error('invalid RED: '+red.reason)
           testRepairUsed=true
-          compileRepair={errors:red.compileErrors,instruction:'Repair only the reported compilation defects in the assigned test files. Preserve every assertion, test intention and data value; never weaken tests, change production, or remove coverage. Return only the expected genuinely failing tests.'}
+          const compileRepair={errors:red.compileErrors,instruction:'Repair only the reported compilation defects in the assigned test source files. Read each affected file once, use built-in BCL and established assertion APIs, and consolidate changes into one coherent edit per affected file. Never replace an unresolved member with another guessed extension method. Preserve every test name, assertion intention and data value. Return the expected genuinely failing tests.'}
+          preserveExpected(expected)
+          const repaired=await repairTests({compileRepair,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
+          if(repaired.structured.verdict!=='pass')throw Error('RED compilation repair failed: '+repaired.structured.detail+'; '+red.reason)
+          expectedAfterScaffold=repaired.structured.expectedFailures
         }
         if(!s.red?.valid)throw Error('invalid RED: pre-RED repair limit reached')
       }
