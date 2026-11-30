@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { verifyRed, redExpectationError } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync, readFileSync } from 'node:fs'
+import { publicApiFacts, compileOwner } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
-import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair } from './dotnet.ts'
+import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([f.name,f.message])).sort())
@@ -15,15 +16,23 @@ const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run
 // Compare names separately from messages; never infer missing tests from truncated previews.
 export function redMismatch(expected,baseFailures,run){
   const failures=run.failures??[],results=run.results??[]
-  const names=new Set(failures.map(f=>f.name))
-  const notFailed=expected.filter(e=>!names.has(e.name)).map(e=>e.name)
-  const passed=notFailed.filter(name=>results.some(r=>r.name===name&&r.outcome==='Passed'))
-  const missing=notFailed.filter(name=>!results.some(r=>r.name===name))
-  const messageMismatch=[...new Set([...expected.filter(e=>names.has(e.name)&&!failures.some(f=>f.name===e.name&&f.message.includes(e.message))).map(e=>e.name),...failures.filter(f=>!baseFailures.includes(f.name)&&expected.some(e=>e.name===f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))).map(f=>f.name)])]
-  const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!expected.some(e=>e.name===f.name)).map(f=>f.name)
+  const matches=(e,r)=>e.caseCount!==undefined?r.method===e.name:r.name===e.name
+  // Explicit method selectors are expanded only via TRX test definitions,
+  // never a display-name prefix or stripping parentheses from arbitrary text.
+  for(const e of expected.filter(e=>e.caseCount!==undefined)){
+    const rows=results.filter(r=>matches(e,r))
+    if(rows.length!==e.caseCount)return {reason:'RED parameterized inventory mismatch: '+e.name+' expected='+e.caseCount+' observed='+rows.length+' (exact TRX method identity required)'}
+    if(rows.some(r=>r.outcome!=='Failed'))return {reason:'RED parameterized case unexpectedly did not fail: '+e.name}
+    if(rows.some(r=>expected.filter(x=>matches(x,r)).length!==1))return {reason:'RED overlapping expected test selectors: '+e.name}
+  }
+  const notFailed=expected.filter(e=>!failures.some(f=>matches(e,f))).map(e=>e.name)
+  const passed=expected.filter(e=>notFailed.includes(e.name)&&results.some(r=>matches(e,r)&&r.outcome==='Passed')).map(e=>e.name)
+  const missing=expected.filter(e=>notFailed.includes(e.name)&&!results.some(r=>matches(e,r))).map(e=>e.name)
+  const messageMismatch=[...new Set([...expected.filter(e=>failures.some(f=>matches(e,f))&&failures.some(f=>matches(e,f)&&!f.message.includes(e.message))).map(e=>e.name)])]
+  const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!expected.some(e=>matches(e,f))).map(f=>f.name)
   if(!notFailed.length&&!messageMismatch.length&&!unexpected.length)return null
   const evidenceComplete=failures.length<=256&&results.length>0&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000&&['Passed','Failed'].includes(r.outcome))
-  const evidence={missing,passed,notFailed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome}))}
+  const evidence={missing,passed,notFailed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000),...(f.method?{method:f.method}:{})})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome,...(r.method?{method:r.method}:{})}))}
   const counts='expected='+expected.length+'; failed='+failures.length+'; missing='+missing.length+'; passed-expected='+passed.length+'; message-mismatch='+messageMismatch.length+'; unexpected='+unexpected.length
   const examples=[messageMismatch.length?'message mismatches: '+messageMismatch.slice(0,4).join(', '):'',missing.length?'not discovered: '+missing.slice(0,4).join(', '):'',passed.length?'unexpectedly passed: '+passed.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
   const repairKind=notFailed.length||unexpected.length?'test':'contract'
@@ -54,8 +63,13 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   const testDigest=s=>hashFiles(root,[...gitFiles(root).filter(p=>isTestPath(p,testProjects)||isControlFile(p)),...s.task.testFiles])
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
+  const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
+  const apiFacts=s=>s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p)))
+  const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1])
   return {
     quality,
+    apiFacts,
+    routeCompile,
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     checkTdd(s,red){return testDigest(s)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     async baseline(s,signal){
@@ -107,7 +121,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       }
       if(run.classifier!=='test_failure'){
         const compileErrors=run.classifier==='infra_failure'?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
-        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash}:{})}
+        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash,compileRoute:routeCompile(s,compileErrors)}:{})}
       }
       const failures=run.failures??[]
       if(!includesResults(resultNames(run),base.baselineResults??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
@@ -117,21 +131,24 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       // An existing baseline failure may not silently change into an unrelated failure.
       if(base.baselineFailureRows?.some(old=>!failures.some(f=>f.name===old.name&&f.message===old.message)))return {valid:false,reason:'original baseline failure was not preserved during RED'}
 
-      if(!includesResults(resultNames(run),expected.map(e=>e.name)))return {valid:false,reason:'RED did not execute every expected test'}
+      const exactExpected=expected.flatMap(e=>e.caseCount!==undefined?(run.results??[]).filter(r=>r.method===e.name).map(r=>r.name):[e.name])
+      if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:expected.map(e=>e.name),redDiagnostic:greenFailure(run)}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:exactExpected,redDiagnostic:greenFailure(run)}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
       // original test patch and all workspace inputs except those exact files.
-      if(signal.aborted||s.red?.valid||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||!red.compileErrors.every(e=>e.code==='CS0117'&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
+      if(signal.aborted||s.red?.valid||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||red.compileRoute?.owner!=='coding'||paths.some(p=>!red.compileRoute.paths?.includes(p))||!red.compileErrors.every(e=>e.code==='CS0117'&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
       const same=(a,b)=>a?.available&&b?.available&&compare(a,b)==='same'
       if(!same(base.productionFingerprint,production(s))||!red.testPatchHash||testDigest(s)!==red.testPatchHash)throw Error('inputs changed before scaffold API repair')
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside()
       if(!before?.available||!before.tree)throw Error('scaffold API repair fingerprint unavailable')
+      const beforeFiles=hashFiles(root,paths)
       await repair()
       if(signal.aborted||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('inputs outside scaffold API repair changed')
+      if(beforeFiles===hashFiles(root,paths))throw Error('scaffold API repair made no changes; compilation not repeated')
       const productionFingerprint=production(s)
       if(!productionFingerprint?.available||!productionFingerprint.tree||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('scaffold API repair baseline unavailable or outside inputs changed')
       return {...base,productionFingerprint}
