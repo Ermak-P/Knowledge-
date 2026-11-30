@@ -1,3 +1,5 @@
+import {isTestPath,createTestPathMatcher} from './test-inventory.ts'
+export {isTestPath} from './test-inventory.ts'
 import { redRowKey } from './reprolab/red-verifier.ts'
 // Trusted .NET verification. No agent-supplied shell fragments.
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -49,10 +51,6 @@ export function discoverProjects(root: string) {
 export function discoverTests(root: string) {
   return discoverProjects(root).filter(p=>/Tests\.csproj$/i.test(p))
 }
-export function isTestPath(path: string, projects: string[]) {
-  const p=path.toLowerCase()
-  return /(?:^|\/)[^/]*tests?(?:\/|\.csproj$)/i.test(p)||projects.some(x=>{const d=dirname(x).replaceAll('\\','/').toLowerCase();return d==='.'?p.endsWith('.cs')||p===x.toLowerCase():p.startsWith(d+'/')})
-}
 export function isControlFile(p: string) {
   return /(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
 }
@@ -60,7 +58,8 @@ export function isControlFile(p: string) {
 // Preserve tracked/deleted and untracked nonignored paths, then apply the
 // original authoritative predicates. Fall back for unsupported pathspecs.
 export function testInputFiles(root,projects,{full=false}={}){
-  const filter=paths=>paths.filter(p=>isTestPath(p,projects)||isControlFile(p))
+  const matchesTestPath=createTestPathMatcher(projects)
+  const filter=paths=>paths.filter(p=>matchesTestPath(p)||isControlFile(p))
   const all=()=>filter(gitFiles(root))
   if(full)return all()
   const patterns=['test/**','tests/**','test.csproj','tests.csproj','.props','.targets','.runsettings','.sln','.slnx'].map(s=>':(glob,icase)**/*'+s)
