@@ -490,11 +490,62 @@ test('RED mismatch identifies messages separately from names and passing tests',
   assert.equal(mismatch.repairKind,'contract');assert.deepEqual(mismatch.evidence.missing,[]);assert.deepEqual(mismatch.evidence.messageMismatch,[rows[0].name]);assert.match(mismatch.reason,/missing=0; passed-expected=0; message-mismatch=1/)
   assert.equal(redMismatch([{name:rows[0].name,message:'NotImplementedException'}],[],run),null)
   const outcome=redMismatch([...expected,{name:rows[1].name,message:'NotImplementedException'}],[],run)
-  assert.equal(outcome.repairKind,'test');assert.deepEqual(outcome.evidence.passed,[rows[1].name])
+  assert.equal(outcome.repairKind,'test');assert.deepEqual(outcome.evidence.passed,[rows[1].name]);assert.deepEqual(outcome.evidence.missing,[])
   const unknown=redMismatch([{name:'Missing',message:'failure'}],[],run)
   assert.equal(unknown.repairKind,'test');assert.deepEqual(unknown.evidence.missing,['Missing']);assert.deepEqual(unknown.evidence.unexpected,[rows[0].name])
   const long={...run,failures:[{...rows[0],message:'x'.repeat(1001)}]}
   assert.equal(redMismatch(expected,[],long).evidence,undefined)
   const duplicate={...run,failures:[rows[0],{...rows[0],message:'unrelated exception'}]}
   assert.ok(redMismatch([{name:rows[0].name,message:'NotImplementedException'}],[],duplicate))
+})
+
+
+test('actual RED mismatch is repairable only on trusted executed test rows and a corrected rerun',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-red-correct-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
+  mkdirSync(join(root,'Tests'));mkdirSync(join(root,'App'))
+  writeFileSync(join(root,app),'stub')
+  const state={task:{testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const row={name:'Calculate_Addition',outcome:'Failed',message:'System.NotImplementedException : The method or operation is not implemented.'}
+  let run={classifier:'test_failure',results:[row],failures:[row]},checks=0
+  const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,app].filter(p=>!ignore.includes('./'+p)))})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const controller=tddController(root,[project],async()=>{checks++;return run},fp,compare)
+  const baseline=await controller.baseline(state,signal)
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,source),'engine.Calculate(0.1, 0.2, \'+\').Should().Be(0.3);')
+  const bad=[{name:row.name,message:'Method not implemented.'}]
+  const quality=await controller.red(state,baseline,bad,signal)
+  assert.equal(quality.valid,false);assert.equal(quality.qualityIssues[0].kind,'floating-equality');assert.equal(checks,0)
+  await controller.repairTests(state,()=>writeFileSync(join(root,source),'engine.Calculate(0.1, 0.2, \'+\').Should().BeApproximately(0.3, 1e-12);'),signal)
+  const mismatch=await controller.red(state,baseline,bad,signal)
+  assert.equal(mismatch.valid,false);assert.equal(mismatch.repairKind,'contract');assert.equal(checks,1)
+  const good=[{name:row.name,message:'NotImplementedException'}]
+  const red=await controller.red(state,baseline,good,signal);assert.equal(red.valid,true,red.reason);assert.equal(checks,2)
+  await assert.rejects(()=>controller.repairTests(state,()=>writeFileSync(join(root,app),'unauthorized change'),signal),/outside assigned test-source repair changed/)
+})
+
+test('quality recovery may rebaseline existing tests only when original failures and inventory survive',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-existing-quality-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'Tests'));mkdirSync(join(root,'App'))
+  const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,source),'act.Should().Throw<Exception>();');writeFileSync(join(root,app),'stub')
+  const state={task:{testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const add={name:'Add',outcome:'Failed',message:'System.NotImplementedException'}
+  const div={name:'Divide',outcome:'Passed',message:''}
+  let run={classifier:'test_failure',results:[add,div],failures:[add]}
+  const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,app].filter(p=>!ignore.includes('./'+p)))})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const controller=tddController(root,[project],async()=>run,fp,compare)
+  const base=await controller.baseline(state,signal)
+  await controller.repairTests(state,()=>writeFileSync(join(root,source),'act.Should().Throw<DivideByZeroException>();'),signal)
+  const newDiv={...div,outcome:'Failed',message:'Expected DivideByZeroException but found NotImplementedException'}
+  run={classifier:'test_failure',results:[add,newDiv],failures:[add,newDiv]}
+  const rebased=await controller.rebaselineAfterQualityRepair(state,base,signal)
+  assert.deepEqual(rebased.failures,['Add','Divide'])
+  const expected=[{name:'Add',message:'NotImplementedException'},{name:'Divide',message:'Expected DivideByZeroException'}]
+  assert.equal((await controller.red(state,rebased,expected,signal)).valid,true)
+  run={classifier:'test_failure',results:[newDiv],failures:[newDiv]}
+  await assert.rejects(()=>controller.rebaselineAfterQualityRepair(state,base,signal),/did not preserve original baseline/)
 })
