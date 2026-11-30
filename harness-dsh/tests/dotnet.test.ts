@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
-import { tddController, redMismatch } from '../src/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
@@ -548,4 +548,69 @@ test('quality recovery may rebaseline existing tests only when original failures
   assert.equal((await controller.red(state,rebased,expected,signal)).valid,true)
   run={classifier:'test_failure',results:[newDiv],failures:[newDiv]}
   await assert.rejects(()=>controller.rebaselineAfterQualityRepair(state,base,signal),/did not preserve original baseline/)
+})
+
+
+test('Calculator error assertions must reject empty console output and empty error strings',()=>{
+  const bad=[
+    '[TestMethod] public void Program_Run_PrintsErrorForInvalidInputAndReturnsNonZero() {',
+    'var output = new StringWriter();',
+    'var exitCode = Program.Run(input, output);',
+    'Assert.AreNotEqual(0, exitCode);',
+    'Assert.IsFalse(output.ToString().Contains("abc + 1", StringComparison.Ordinal));',
+    '}',
+    '[TestMethod] public void Calculate_DivisionByZeroReportsError() {',
+    'Assert.IsFalse(result.IsSuccess); Assert.IsNotNull(result.Error);',
+    '}'
+  ].join('\n')
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',bad).map(x=>x.kind),['missing-observable-error','empty-error-message'])
+  const good=bad.replace('Assert.AreNotEqual(0, exitCode);','Assert.AreNotEqual(0, exitCode); StringAssert.Contains(output.ToString(), "Invalid input");').replace('Assert.IsNotNull(result.Error);','Assert.IsFalse(string.IsNullOrWhiteSpace(result.Error));')
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',good),[])
+  const stillWeak=bad.replace('Assert.AreNotEqual(0, exitCode);','Assert.AreNotEqual(0, exitCode); Assert.IsTrue(string.IsNullOrWhiteSpace(output.ToString()));')
+  assert.ok(inspectTestSource('Tests/CalculatorTests.cs',stillWeak).some(x=>x.kind==='missing-observable-error'))
+})
+
+test('GREEN diagnostic uses actual TRX rows, bounded previews and stable failure signature',()=>{
+  const doc={TestRun:{Results:{UnitTestResult:[
+    {'@_testName':'Calculate_InvalidRightOperandReportsError','@_outcome':'Failed',Output:{ErrorInfo:{Message:'Assert.IsFalse failed. Expected false, actual true'}}},
+    {'@_testName':'Program_Run_PrintsResult','@_outcome':'Passed'}
+  ]},ResultSummary:{Counters:{'@_total':'2','@_passed':'1','@_failed':'1'}}}}
+  const run={...summarizeTrx([doc]),classifier:'test_failure',exitCode:1}
+  const diagnostic=greenFailure(run)
+  assert.equal(diagnostic.failed,1);assert.equal(diagnostic.passed,1)
+  assert.deepEqual(diagnostic.failures,[{name:'Calculate_InvalidRightOperandReportsError',message:'Assert.IsFalse failed. Expected false, actual true'}])
+  assert.match(greenFailureReason(diagnostic),/Calculate_InvalidRightOperandReportsError.*Expected false, actual true/)
+  assert.equal(greenFailure({...run,failures:run.failures.slice().reverse()}).signature,diagnostic.signature)
+  const many=Array.from({length:50},(_,i)=>({name:'Test'+i,message:'failure '+i}))
+  const bounded=greenFailure({classifier:'test_failure',failed:50,failures:many})
+  assert.equal(bounded.failures.length,40);assert.equal(bounded.omitted,10)
+  assert.notEqual(greenFailure({classifier:'test_failure',failed:50,failures:many.map((f,i)=>i===49?{...f,message:'changed outside preview'}:f)}).signature,bounded.signature)
+})
+
+test('GREEN failed assertions carry observed messages, but altered frozen input cannot authorize a repair',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-green-repair-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'Tests'));mkdirSync(join(root,'App'))
+  const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
+  writeFileSync(join(root,app),'stub')
+  const state={task:{codingFiles:[app],testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const row={name:'Calculate_InvalidRightOperandReportsError',outcome:'Failed',message:'System.NotImplementedException'}
+  let run={classifier:'test_failure',results:[row],failures:[row],failed:1,passed:0}
+  const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,app].filter(p=>!ignore.includes('./'+p)))})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const controller=tddController(root,[project],async()=>run,fp,compare)
+  const base=await controller.baseline(state,signal)
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,source),'frozen tests')
+  const red=await controller.red(state,base,[{name:row.name,message:'NotImplementedException'}],signal)
+  assert.equal(red.valid,true,red.reason)
+  const before=controller.codingInputDigest(state)
+  writeFileSync(join(root,app),'partial implementation')
+  assert.notEqual(controller.codingInputDigest(state),before)
+  const failed={...row,message:'Expected false, actual true'}
+  run={classifier:'test_failure',results:[failed],failures:[failed],passed:0,failed:1}
+  const green=await controller.green(state,red,signal)
+  assert.equal(green.status,'fail');assert.deepEqual(green.failure.failures,[{name:failed.name,message:failed.message}])
+  assert.match(green.reason,/Expected false, actual true/)
+  writeFileSync(join(root,source),'changed tests')
+  assert.equal((await controller.green(state,red,signal)).status,'blocked')
 })
