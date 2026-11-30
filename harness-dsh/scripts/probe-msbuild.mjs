@@ -13,9 +13,13 @@ const source=fileURLToPath(new URL('../qualification/MsbuildProbe/',import.meta.
 cpSync(source,probe,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
 const config=join(probe,'NuGet.Config'),project=join(work,'Fixture.csproj')
 const environment={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1'}
+const deadline=performance.now()+20*60*1000
 const report={status:'unverified',directory:base,commands:[]}
 function command(name,args,expected=0){
-  const start=performance.now(),r=spawnSync('dotnet',args,{cwd:base,env:environment,encoding:'utf8',maxBuffer:8*1024*1024,windowsHide:true})
+  const start=performance.now(),remaining=Math.floor(deadline-start)
+  if(remaining<=0)throw Error('MSBuild probe time budget exhausted')
+  const r=spawnSync('dotnet',args,{cwd:base,env:environment,encoding:'utf8',maxBuffer:8*1024*1024,windowsHide:true,timeout:Math.min(remaining,5*60*1000),killSignal:'SIGKILL'})
+  if(r.error?.code==='ETIMEDOUT'||r.error?.code==='ENOBUFS')report.cleanupUnverified=true
   const stdout=r.stdout??'',stderr=r.stderr??''
   writeFileSync(join(base,name+'.stdout.log'),stdout);writeFileSync(join(base,name+'.stderr.log'),stderr)
   report.commands.push({name,exitCode:r.status,elapsedMs:Math.round(performance.now()-start)})
@@ -56,5 +60,5 @@ try{
   report.msbuild=live.msbuild;report.compactBytes=statSync(compact).size;report.binlogBytes=statSync(binary).size
   report.textCorrelation=text;report.structured=live.diagnostics.filter(x=>['CS0028','CS5001'].includes(x.Code))
   report.limitation='Synthetic .NET 10 SDK fixture, both loggers on one failed build. No production logger adoption or enterprise/sandbox parity asserted.'
-}catch(error){report.status='failed';report.reason=String(error);process.exitCode=1}
+}catch(error){report.status='failed';report.reason=String(error);process.exitCode=report.cleanupUnverified?124:1}
 finally{writeFileSync(join(base,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2))}
