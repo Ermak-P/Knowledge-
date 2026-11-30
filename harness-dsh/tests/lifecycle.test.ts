@@ -108,7 +108,7 @@ async function lifecycleCases(core,check){
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T',message:'expected'}]}}
       },
       testQuality:()=>opts.quality&&!qualityFixed?[{path:'Tests/aTests.cs',line:1,kind:'broad-exception',detail:'specific exception required'}]:[],
-      baseline:async()=>({comparable:true,newProject:opts.apiCompile&&!opts.existingBaseline}),repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.observedMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED message mismatch; missing=0; message-mismatch=1',repairKind:opts.outcomeMismatch?'test':'contract',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){check.equal(expected[0].message,'actual exception');return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest']}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}]};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED'}},green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
+      baseline:async()=>({comparable:true,newProject:opts.apiCompile&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}),rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.observedMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED message mismatch; missing=0; message-mismatch=1',repairKind:opts.outcomeMismatch?'test':'contract',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){check.equal(expected[0].message,'actual exception');return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest']}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}]};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED'}},green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
     }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,execute}
@@ -211,6 +211,14 @@ async function lifecycleCases(core,check){
     check.equal(x.calls.indexOf('red-repair:a')<x.calls.indexOf('actual-red'),true)
     const bad=scenario({tasks,quality:true,persistentQuality:true})
     check.equal((await bad.execute()).status,'blocked');check.equal(bad.calls.includes('actual-red'),false);check.equal(bad.counts.get('coding:a'),undefined)
+  })
+  await run('unfinished existing tests with quality defects go directly to scoped repair',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,quality:true,existingQuality:true})
+    check.equal((await x.execute()).status,'completed')
+    check.equal(x.counts.get('testing:a'),1)
+    check.equal(x.calls.filter(c=>c==='quality-rebaseline:a').length,1)
+    check.equal(x.calls.indexOf('quality-rebaseline:a')<x.calls.indexOf('actual-red'),true)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
