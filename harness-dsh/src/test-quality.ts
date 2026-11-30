@@ -46,7 +46,7 @@ export function inspectTestSource(path,source){
     if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(!tests.length)continue
-    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero)\w*\s*\(/i.test(scenarioBody)
+    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow)\w*\s*\(/i.test(scenarioBody)
     if(!errorIntent)continue
     // Recognize writer/alias output assertions. Mere nonemptiness, a nonzero
     // exit code or absence of a success value also accept a prompt-only output.
@@ -74,6 +74,21 @@ export function inspectTestSource(path,source){
       // Only recognized weak assertions are hard findings; unknown helper
       // or custom assertions are left to the semantic review.
       if(observed&&weak&&!exprs.some(meaningful))add({index:start},'missing-observable-error','Assert the documented error content, not only nonempty output, absence of a result or an exit code; prompts alone must not pass.')
+    }
+    // Recognize the console helper tuple idiom without treating arbitrary
+    // tuple outputs as text. A helper must visibly return writer.ToString().
+    const helper=/\b(?:private|public|internal)\s+(?:static\s+)?\(\s*int\s+\w+\s*,\s*string\s+\w+\s*\)\s+(\w+)\s*\([^)]*\)\s*\{[^{}]*\breturn\s*\([^;]*\.ToString\s*\(\s*\)\s*\)\s*;/g
+    const textHelpers=[...code.matchAll(helper)].map(m=>m[1])
+    for(const m of scenarioBody.matchAll(/\bvar\s*\(\s*\w+\s*,\s*(\w+)\s*\)\s*=\s*(\w+)\s*\(/g)){
+      if(!textHelpers.includes(m[2]))continue
+      const output=m[1],weak=new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\s*\\)|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\s*\\)|'+output+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*NotBe(?:Empty|NullOrWhiteSpace)\\s*\\()','i')
+      if(weak.test(scenarioBody)&&!meaningful(output))add({index:start+m.index},'missing-observable-error','Console helper returns captured text; assert the specific error content rather than nonempty output alone.')
+      if(/\b(?:void|Task)\s+\w*Overflow\w*\s*\(/i.test(scenarioBody)){
+        // Obvious out-of-range decimal literals in arithmetic scenarios are
+        // parsing failures, not overflow of two representable operands.
+        const input=new RegExp('\\b'+m[2]+'\\s*\\(\\s*"\\s*([+-]?\\d+)\\s*([+*/-])\\s*([+-]?\\d+)\\s*"').exec(scenarioBody)
+        if(input&&[input[1],input[3]].some(n=>{const x=BigInt(n);return x>79228162514264337593543950335n||x< -79228162514264337593543950335n}))add({index:start+m.index},'overflow-tests-parsing','Operand exceeds decimal range before calculation. Use two representable operands and an operation that overflows; keep input-range rejection as a separate scenario if required.')
+      }
     }
     const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(scenarioBody)
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
