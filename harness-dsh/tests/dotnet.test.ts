@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
@@ -676,4 +676,21 @@ test('archive console errors cannot be validated by nonempty prompts and unrelat
   const collection=fixed.replace('text.Should().Contain("Invalid number");','var lines = output.ToString().Split(\'\\n\'); Assert.That(lines, Does.Contain("Invalid number"));')
   assert.deepEqual(inspectTestSource('Tests/CalculatorServiceTests.cs',collection),[])
   assert.deepEqual(inspectTestSource('Tests/CalculatorServiceTests.cs','\n\n'+source).map(x=>[x.kind,x.scope]),issues.map(x=>[x.kind,x.scope]))
+})
+
+test('trusted SDK receipt reuse rejects stale, different, cancelled and inconsistent evidence',()=>{
+  const criterion={id:'test',kind:'test',target:'Tests/UnitTests.csproj'},fp={available:true,tree:'one'}
+  const compare=(a,b)=>a.tree===b.tree?'same':'different',signal={aborted:false}
+  const value={kind:'test',outcome:'pass',classifier:'test_pass',fingerprint:fp,results:[{name:'Add',outcome:'Passed'}]}
+  const receipt={criterion:JSON.stringify(criterion),policyMode:'danger-full-access',value}
+  const reuse=(r=receipt,c=criterion,mode='danger-full-access',before=fp,s=signal)=>reusableCheck(r,c,mode,before,compare,s)
+  assert.equal(reuse().reused,true);assert.deepEqual(reuse().results,value.results)
+  assert.equal(reuse(receipt,criterion,'workspace-write'),undefined)
+  assert.equal(reuse(receipt,{...criterion,target:'Other.csproj'}),undefined)
+  assert.equal(reuse(receipt,criterion,'danger-full-access',{...fp,tree:'changed'}),undefined)
+  assert.equal(reuse(receipt,criterion,'danger-full-access',{available:false,tree:null}),undefined)
+  assert.equal(reuse(receipt,criterion,'danger-full-access',fp,{aborted:true}),undefined)
+  assert.equal(reuse({...receipt,value:{...value,classifier:'infra_failure'}}),undefined)
+  assert.equal(reuse({...receipt,value:{...value,outcome:'unverified'}}),undefined)
+  assert.equal(reuse({...receipt,value:{...value,outcome:'fail',classifier:'test_failure'}}).reused,true)
 })
