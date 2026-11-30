@@ -110,7 +110,8 @@ export function validateConsoleEntryPoints(tasks){
         if(/\bstatic\s+async\s+void\s+(?:[\w.]+\.)?$/.test(preceding))fail('async void Main is not a supported entry point')
         if(/\b(?:public|private|internal|protected)\s+(?:async\s+)?(?:void|int|(?:System\.Threading\.Tasks\.)?Task(?:\s*<\s*int\s*>)?)\s+(?:[\w.]+\.)?$/.test(preceding))fail('the entry point must be static')
       }
-      if(/\bMain\b(?:\s*\([^()\r\n]*\))?\s+(?:method\s+)?(?:(?:must|should|will|can)\s+)?(?:accepts?|takes?|receives?|has|uses)\b[^.;\r\n]{0,100}\b(?:TextReader|TextWriter|StreamReader|StreamWriter)\b/i.test(text)&&! /\b(?:does not|must not|should not|no injected|without|delegates?)\b/i.test(text.match(/\bMain\b(?:\s*\([^()\r\n]*\))?\s+(?:method\s+)?(?:(?:must|should|will|can)\s+)?(?:accepts?|takes?|receives?|has|uses)\b[^.;\r\n]{0,100}\b(?:TextReader|TextWriter|StreamReader|StreamWriter)\b/i)?.[0]??''))fail('Main is required to accept injected I/O parameters')
+      const injected=/\bMain\b(?:\s*\([^()\r\n]*\))?\s+(?:method\s+)?(?:(?:must|should|will|can)\s+)?(?:accepts?|takes?|receives?)\b[^.;\r\n]{0,100}\b(?:TextReader|TextWriter|StreamReader|StreamWriter)\b/i.exec(text)
+      if(injected&&!/\b(?:does not|must not|should not|no injected|without|delegates?)\b/i.test(injected[0]))fail('Main is required to accept injected I/O parameters')
     }
   }
 }
