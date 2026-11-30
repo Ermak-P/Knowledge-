@@ -22,13 +22,13 @@ The following figures are **Node V8 coverage of the specific modules**, not whol
 
 | Module | Lines before | Lines after | Branches before | Branches after | Functions after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| agent-progress.ts | 44.30% | 100% | 88.89% | 98.77% | 100% |
+| agent-progress.ts | 44.30% | 100% | 88.89% | 100% | 100% |
 | fingerprint-recovery.ts | 100% | 100% | 95.45% | 100% | 100% |
 | reprolab/red-verifier.ts | not measured | 100% | not measured | 100% | 100% |
 | reprolab/green-verifier.ts | not measured | 100% | not measured | 100% | 100% |
 | reprolab/regression-verifier.ts | not measured | 100% | not measured | 100% | 100% |
 
-Combined critical Node coverage gate: 97/97 tests (6 pre-existing, 91 new); 100% lines, 99.48% branches, 100% functions, no skips. The isolated filesystem suite also passed 7/7 tests on real Linux filesystems and Git worktrees. Its Windows shell/Job and sandbox interfaces are doubles, not real native execution. Filesystem suite-only coverage (not full suite): check-evidence 87.72% lines / 74.19% branches; sandbox-preflight 85.56% / 76.00%; windows-job 76.07% / 68.42%; workspace-lock 89.66% / 77.78%.
+Combined critical Node coverage gate: 97/97 tests (6 pre-existing, 91 new); 100% lines, 100% branches, 100% functions, no skips. The isolated filesystem suite also passed 7/7 tests on real Linux filesystems and Git worktrees. Its Windows shell/Job and sandbox interfaces are doubles, not real native execution. Filesystem suite-only coverage (not full suite): check-evidence 87.72% lines / 74.19% branches; sandbox-preflight 85.56% / 76.00%; windows-job 76.07% / 68.42%; workspace-lock 89.66% / 77.78%.
 
 Thus 98 new test cases were executed as actual Node tests (104 with the six old tests). Separately 22 of the 23 safety-contract cases passed an isolated JavaScript evaluation of the corresponding unchanged source functions with a small assertion adapter. This is supplementary evidence, not an actual Node module test run or a coverage measurement. The actual fast-xml-parser XML test was not executed, and the complete safety-contract suite must be run with installed dependencies. The global c8 baseline and after-change coverage remain unmeasured.
 
@@ -56,7 +56,7 @@ npm run test:coverage:acceptance
 npm run test:qualification -- --testkit-only
 ```
 
-The general c8 reports are separate (coverage/unit, coverage/library, coverage/native, coverage/acceptance); do not average their percentages. To establish a project-wide delta, use the same supported Node, SDK, dependencies and test selection on the base commit and this branch; report per-file and branch-level gaps. The critical Node gate measures the five explicitly imported critical files, requiring 100% lines/functions and at least 95% branches in aggregate. The additional c8 gate targets the same five modules and enforces per-file thresholds (100% lines/functions, 95% branches/statements); its exact c8 results must still be validated on the supported environment.
+The general c8 reports are separate (coverage/unit, coverage/library, coverage/native, coverage/acceptance); do not average their percentages. To establish a project-wide delta, use the same supported Node, SDK, dependencies and test selection on the base commit and this branch; report per-file and branch-level gaps. The critical Node gate measures the five explicitly imported critical files, requiring 100% lines/functions and 100% branches in aggregate. The additional c8 gate targets the same five modules and enforces per-file thresholds (100% lines/functions, 95% branches/statements); its exact c8 results must still be validated on the supported environment.
 
 ## Open gates
 
