@@ -97,12 +97,14 @@ async function lifecycleCases(core,check){
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       ...(opts.trackTestRepair?{testSourceDigest:()=>String(testVersion)}:{}),
+      scaffoldApiIssues:()=>opts.accessIssues?.(scaffoldChecks)??[],
+      friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
       scaffoldCheck:async(s,paths)=>{scaffoldChecks++;calls.push('scaffold-check');check.deepEqual(paths,opts.scaffoldPaths??['a.cs']);return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',summary:'compiler error',compileErrors:opts.scaffoldErrors??[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
       progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome:opts.checkOutcome?.(s)??'pass',fingerprint:f.fingerprint()}},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
-        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);const original=opts.scaffoldPaths??['a.cs'];const expected=opts.scaffoldCompile&&scaffoldChecks===1?[...new Set((opts.scaffoldErrors??[{path:'a.cs'}]).map(e=>e.path))]:original;check.deepEqual(extra.writablePaths,expected);check.deepEqual(extra.task.codingFiles,expected);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>c.kind==='review'&&original.includes(c.target)))}
+        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);const original=opts.scaffoldPaths??['a.cs'];const expected=opts.scaffoldCompile&&scaffoldChecks===1?[...new Set((opts.scaffoldErrors??[{path:'a.cs'}]).map(e=>e.path))]:opts.accessIssues&&scaffoldChecks===1?[...new Set(opts.accessIssues(1).map(i=>i.path))]:original;check.deepEqual(extra.writablePaths,expected);check.deepEqual(extra.task.codingFiles,expected);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>c.kind==='review'&&original.includes(c.target)))}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
         if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.observedRed){calls.push('observed-correction:'+s.task.id);check.equal(extra.observedRed.failures[0].message,'actual exception');return {structured:{verdict:'pass',detail:'corrected',expectedFailures:[{name:opts.renameOnCorrection?'Other':'T',message:opts.inventMessage?'fabricated':'actual exception'}]}}}
@@ -118,7 +120,7 @@ async function lifecycleCases(core,check){
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T',message:'expected'}]}}
       },
       testQuality:()=>opts.qualitySequence?opts.qualitySequence(qualityRepairs,compileRepairs):opts.quality&&!qualityFixed?[{path:'Tests/aTests.cs',line:1,kind:'broad-exception',detail:'specific exception required'}]:[],
-      baseline:async()=>({comparable:true,newProject:opts.apiCompile&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}),rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.observedMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED message mismatch; missing=0; message-mismatch=1',repairKind:opts.outcomeMismatch?'test':'contract',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){check.equal(expected[0].message,'actual exception');return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest']}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}],compileRoute:opts.testBinding||opts.existingBaseline?{owner:'testing',reason:'existing API or test binding unresolved'}:{owner:'coding',reason:'planned qualified API absent',paths:['a.cs']}};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED',recovered:opts.recovered===true,redDiagnostic:opts.redDiagnostic}},green:async(s)=>{calls.push('green:'+s.task.id);if(opts.greenResult)return opts.greenResult(s);if(opts.captureGreen)await f.capture(s,'pass',{role:'host'});return {status:opts.green?.(s)??'pass',reason:'green',...(opts.exposeSnapshot?{run:{fingerprint:f.fingerprint()}}:{})}},checkTdd:()=>opts.tddCurrent!==false
+      baseline:async()=>({comparable:true,newProject:!!(opts.apiCompile||opts.compileRoutes)&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}),rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.observedMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED message mismatch; missing=0; message-mismatch=1',repairKind:opts.outcomeMismatch?'test':'contract',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){check.equal(expected[0].message,'actual exception');return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest']}};if(opts.compileRoutes&&redChecks<=opts.compileRoutes.length){const owner=opts.compileRoutes[redChecks-1];return {valid:false,reason:'compiler accessibility diagnostic',compileErrors:[{path:'Tests/aTests.cs',code:'CS0122'}],compileRoute:{owner,reason:'fresh diagnostic owner '+owner,...(owner==='coding'?{paths:['a.cs']}: {})}}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}],compileRoute:opts.testBinding||opts.existingBaseline?{owner:'testing',reason:'existing API or test binding unresolved'}:{owner:'coding',reason:'planned qualified API absent',paths:['a.cs']}};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED',recovered:opts.recovered===true,redDiagnostic:opts.redDiagnostic}},green:async(s)=>{calls.push('green:'+s.task.id);if(opts.greenResult)return opts.greenResult(s);if(opts.captureGreen)await f.capture(s,'pass',{role:'host'});return {status:opts.green?.(s)??'pass',reason:'green',...(opts.exposeSnapshot?{run:{fingerprint:f.fingerprint()}}:{})}},checkTdd:()=>opts.tddCurrent!==false
     }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,codingCalls,fingerprintCalls:()=>fingerprintCalls,execute}
@@ -142,6 +144,33 @@ async function lifecycleCases(core,check){
     for(const path of ['Outside.cs','App.csproj']){
       const bad=scenario({...opts,scaffoldErrors:[{path,code:'CS5001'}]});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('coding:a'),1);check.equal(bad.calls.includes('testing:a'),false)
     }
+  })
+  await run('cross-assembly API is corrected before Testing or blocked if frozen',async()=>{
+    const f=fixture(core),task={...f.task('a','test',true),codingFiles:['a.cs','Other.cs','App.csproj']}
+    const issue={path:'a.cs',type:'Calculator.Program',member:'Run',typeAccess:'internal',memberAccess:'public',repairable:true}
+    const opts={tasks:[task],scaffold:true,scaffoldPaths:task.codingFiles,trackCoding:true,accessIssues:n=>n===1?[issue]:[]}
+    const good=scenario(opts),r=await good.execute()
+    check.equal(r.status,'completed');check.deepEqual(good.codingCalls.slice(0,2).map(c=>c.writablePaths),[task.codingFiles,['a.cs']])
+    check.equal(good.calls.filter(c=>c==='scaffold-check').length,2);check.ok(good.calls.lastIndexOf('scaffold-check')<good.calls.indexOf('testing:a'))
+    for(const extra of [{accessIssues:()=>[{...issue,repairable:false}]},{accessIssues:()=>[{...issue,path:'outside.cs'}]},{accessIssues:()=>[issue]},{changedFriend:true},{noChange:e=>e.mode==='scaffold'&&e.writablePaths.length===1}]){
+      const bad=scenario({...opts,...extra});const blocked=await bad.execute()
+      check.equal(blocked.status,'blocked');check.equal(bad.calls.includes('testing:a'),false)
+    }
+  })
+  await run('new compiler evidence can change repair owner once each, without weakening frozen tests',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    for(const routes of [['testing','coding'],['coding','testing']]){
+      const x=scenario({tasks,scaffold:true,compileRoutes:routes,trackTestRepair:true})
+      check.equal((await x.execute()).status,'completed')
+      check.equal(x.calls.filter(c=>c==='api-repair').length,1);check.equal(x.calls.filter(c=>c==='compile-repair:a').length,1)
+      check.equal(x.calls.filter(c=>c==='actual-red').length,3)
+      check.ok(x.events.some(e=>e.phase==='red-compile-owner-change'))
+    }
+    const x=scenario({tasks,scaffold:true,compileRoutes:['testing','coding','testing'],trackTestRepair:true})
+    check.equal((await x.execute()).status,'blocked')
+    check.equal(x.calls.filter(c=>c==='compile-repair:a').length,1)
+    const blocked=scenario({tasks,scaffold:true,compileRoutes:['blocked']})
+    check.equal((await blocked.execute()).status,'blocked');check.equal(blocked.calls.includes('compile-repair:a'),false);check.equal(blocked.calls.includes('api-repair'),false)
   })
   await run('two tasks, deterministic checks, stale earlier task refreshed, no redundant verifier LLM',async()=>{
     const x=scenario();const r=await x.execute();check.equal(r.status,'completed')
