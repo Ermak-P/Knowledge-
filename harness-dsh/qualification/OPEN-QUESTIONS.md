@@ -103,3 +103,33 @@ A complete matrix must supply independently known counts for ordinary, parameter
 | E10 | Installed Desktop acceptance outstanding. |
 
 The full SDK probe builds in a temporary directory, not in the checked-out source tree. No new required npm/NuGet package was introduced. This environment ran isolated JavaScript TRX regressions and script syntax checks, not the C# probes or full native suite. ARCH-04/06/09/10/11/13/14 remain gated on measured equivalence; do not delete supervisor, freshness protections, CompletionGate, independent Reviewing, scratch isolation or workspace lock on the basis of API availability alone. Keep this register current when the actual Windows measurements and fixture evidence are available.
+
+
+## REV-01–REV-09 follow-up: implementation in main
+
+Baseline reviewed: 80b28e929cd702a3ae8ddca55f113f4b9145ebb7.
+
+| Review | Implementation | Remaining qualification |
+|---|---|---|
+| REV-01 / REV-02 | For a settled genuine pass/fail, evaluate the actual test project with the installed SDK, under the same native DSH session policy and owned Windows job. Resolve every declared inner TFM and its TargetPath, reject missing, foreign, ambiguous or shared outputs, and require executed rows per evaluated framework. | Real multi-TFM/adapter parity; nonstandard output configuration, MTP and classic framework projects. Post-run evaluation establishes configured project facts, not an attestation of arbitrary custom MSBuild target execution. |
+| REV-03 | Freeze evaluated Compile, EmbeddedResource, AdditionalFiles and AnalyzerConfigFiles along with the prior test/control inventory; retain the exact evaluated input/target contract between RED and GREEN; reject Coding overlap, including Windows path aliases. | Real enterprise linked-file acceptance, generated sources, imported/dynamic targets, test helper project references and linked Content/None copy items. The latter can include package assets; don't silently trust arbitrary outside-workspace files or claim a full dependency closure. |
+| REV-04 | Reject a Passed run summary that contradicts Failed rows; genuine skipped rows still classify unverified. | Actual adapter TRX summary conventions. |
+| REV-05 | Resolve actual binary paths via native realpath; reject duplicate canonical identity and contradictory storage/codeBase; add evaluated framework to identity. | Windows ordinary-case, case-sensitive directories, hardlink/junction/custom-output cases. |
+| REV-06 | Full qualification returns 2 if the testkit succeeds but E1–E10 remain unverified; 0 only for explicit --testkit-only with all applicable stages passing. | Independent actual E1–E10 evidence is still mandatory; no production-qualified status is produced by this runner. |
+| REV-07 | VSTest diagnostic probe checks actual compiled TargetFrameworkAttribute via SDK PEReader and actual executor URI/source callbacks, checks discovery completeness, and reports adapter-issued ID stability separately from normalized identities. | Compile and execute the C# probe with real MSTest/NUnit/xUnit; exact adapter version/URI and platform-specific TFMs need qualification. |
+| REV-08 | Bounded stage/overall time budgets, same checked-in native Windows Job Object supervisor for local qualification commands, no new process after unconfirmed cleanup; probe timeout propagated to parent. | Run Windows supervisor/testkit under nested jobs; non-Windows timeout only confirms direct child outcome, not the entire process tree. |
+| REV-09 | Collect independent failed and blocked stages in one report; only skip dependent stages or stop execution when prior process cleanup is unconfirmed. | Native run with multiple independent failures. |
+
+The SDK evaluation runs only for real test pass/failure, not for build/compile failure, skipped, cancelled or incomplete runs. Successful run-local check reuse retains the previously verified facts. Single-target checks normally incur one additional SDK evaluation; multi-target checks may require one outer plus one per inner target. Measure the actual Windows overhead before optimizing it. No extra LLM calls and no new mandatory packages.
+
+Diagnostic retention now includes bounded checksum-verified test-project.json with canonical source aliases; replay uses recorded facts for diagnosis only. The new host-private inventory is not serialized into LLM check output or upstream acceptance receipt payload. The existing actual SDK acceptance scenario now asserts evaluated TFM and linked Compile source coverage.
+
+Validation in this environment: 18 isolated scenario groups (TRX and fixed Windows command arguments: 4; TDD controller with filesystem doubles: 5; runCheck with native-shell/filesystem doubles: 4; qualification runner with subprocess doubles: 5). Two local Node subprocess/verdict tests passed on Linux Node 22.16 using the exact qualification-process.mjs Git blob. C# probes, actual MSBuild project evaluation, full supported-Node npm test, native DSH and Windows Desktop were not executed here. The real multi-target runner is not yet qualified. Re-evaluate the implementation after actual Windows evidence; do not treat these isolated results as full release approval.
+
+Commands:
+
+- `npm run test:qualification` — full gate; currently returns 2 even if all development stages pass because architecture evidence is not certified.
+- `npm run test:qualification -- --testkit-only` — development testkit gate; zero only when all required stages pass.
+- `npm run test:acceptance` — actual SDK/DSH test acceptance, including linked source and target identity.
+
+Remaining decisions: exact real fixture outputs and external/generated test input closure; MSBuild evaluation performance and caching under unchanged actual build configuration; legacy/multi-target, MTP and all adapter compatibility; Windows process-tree settlement; Roslyn integration and removal of replaced infrastructure only after parity. These are technical blockers, not requests for user decisions.
