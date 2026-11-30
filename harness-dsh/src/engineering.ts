@@ -45,6 +45,20 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
   }
   for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
 }
+// Only already-denied inherited root tools are hidden. Local-tool mask
+// failures must not interfere with the other tool or with the execution guard.
+export function maskRootAgentTools(ctx,agent){
+  const undos=[]
+  for(const name of ['list_agents','todo_write']){
+    try{
+      if(!ctx.tools.definitions(agent).some(d=>d.name===name))continue
+      const undo=agent.ctx.tools.restrict({deny:[name]})
+      if(!ctx.tools.definitions(agent).some(d=>d.name===name)){if(typeof undo==='function')undos.push(undo)}
+      else if(typeof undo==='function')undo()
+    }catch{}
+  }
+  return undos.length?()=>{for(const undo of undos.reverse())try{undo()}catch{}}:undefined
+}
 const knowledgeTool=n=>typeof n==='string'&&n.startsWith('mcp__knowledge__')
 export function knowledgeTimeout(result){return result?.isError===true&&/timeout|timed out/i.test([result.error?.info?.code,result.error?.message,...(result.content??[]).filter(b=>b.type==='text').map(b=>b.text)].join(' ').slice(0,3000))}
 const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob. Do not retry Knowledge or guess repository facts.'
@@ -182,18 +196,8 @@ export function mountEngineering(ctx,config,libs,xml){
   const hiddenRootAgentTools=new Map()
   const hideRootAgentTools=agent=>{
     if(!isRoot(agent)||hiddenRootAgentTools.has(sessionId(agent)))return
-    // Both tools are already denied. Mask inherited tools independently;
-    // a scope-local tool must not prevent hiding the other inherited one.
-    const undos=[]
-    for(const name of ['list_agents','todo_write']){
-      try{
-        if(!ctx.tools.definitions(agent).some(d=>d.name===name))continue
-        const undo=agent.ctx.tools.restrict({deny:[name]})
-        if(!ctx.tools.definitions(agent).some(d=>d.name===name)){if(typeof undo==='function')undos.push(undo)}
-        else if(typeof undo==='function')undo()
-      }catch{} // Execution guard is authoritative when masking is unavailable.
-    }
-    if(undos.length)hiddenRootAgentTools.set(sessionId(agent),()=>{for(const undo of undos.reverse())try{undo()}catch{}})
+    const undo=maskRootAgentTools(ctx,agent)
+    if(undo)hiddenRootAgentTools.set(sessionId(agent),undo)
   }
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
   const log=(run,p)=>console.log('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
