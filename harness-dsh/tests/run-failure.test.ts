@@ -58,3 +58,14 @@ test('Windows testhost monitoring and process-start denials are not filesystem f
   assert.equal(failureClass('Access is denied'),'access-denied-unclassified')
   assert.equal(failureClass('Access to the path TestResults is denied'),'filesystem-access-failed')
 })
+
+test('RED diagnostic classifications preserve actual mismatch type and do not infer missing tests',()=>{
+  const messages='Error: invalid RED: RED message mismatch; expected=21; failed=19; missing=0; passed-expected=2; message-mismatch=19; unexpected=0'
+  assert.equal(failureClass(messages),'red-message-mismatch')
+  assert.equal(blockedResult('run','red-verification',messages).reason,messages)
+  assert.match(blockedResult('run','red-verification',messages).recommendedAction,/Quote the exact RED diagnostic/)
+  assert.equal(failureClass('Error: invalid RED: RED test outcome mismatch; missing=0; passed-expected=2'),'red-test-outcome-mismatch')
+  assert.equal(failureClass('Error: RED test quality failed: broad-exception'),'red-test-quality-failed')
+  assert.equal(failureClass('Error: invalid RED: RED requires actual failing tests; test_pass'),'red-not-demonstrated')
+  assert.equal(failureClass('Error: RED repair removed previously executed tests'),'red-test-inventory-changed')
+})
