@@ -50,12 +50,13 @@ async function lifecycleCases(core,check){
     const f=fixture(core),a=f.add(f.task('a'))
     await f.capture(a,'pass',{args:{criterion_id:'ac',extra:'different'}});await status(f,a,'blocked')
     await f.capture(a,'pass',{role:'planning'});await status(f,a,'blocked')
+    await f.capture(a,'pass',{role:'verification'});await status(f,a,'blocked')
     await f.capture(a);await status(f,a,'pass')
   })
   await run('later failed result in another session supersedes older pass',async()=>{
     const f=fixture(core),a=f.add(f.task('a'))
     await f.capture(a,'pass',{session:'one',agent:'coder'});await status(f,a,'pass')
-    await f.capture(a,'fail',{session:'two',agent:'verifier',role:'verification'});await status(f,a,'fail')
+    await f.capture(a,'fail',{session:'two',agent:'host',role:'host'});await status(f,a,'fail')
     check.equal(a.refs.at(-1).producerSessionId,'two')
     await f.capture(a,'pass',{session:'three'});await status(f,a,'pass')
   })
@@ -82,7 +83,7 @@ async function lifecycleCases(core,check){
   await run('semantic judgement requires independent observed target and freshness',async()=>{
     const f=fixture(core),a=f.add(f.task('a','review'))
     await status(f,a,'blocked')
-    const r={criteria:[{id:'ac',verdict:'pass',detail:'actual behavior meets expected',paths:['a.cs']}]}
+    const r={verdict:'pass',criteria:[{id:'ac',verdict:'pass',detail:'actual behavior meets expected',paths:['a.cs']}]}
     check.throws(()=>f.book.recordSemantic(a,r,[],f.fingerprint(),{agentId:'v'}))
     f.book.recordSemantic(a,r,['a.cs'],f.fingerprint(),{agentId:'v'});await status(f,a,'pass')
     f.edit();await status(f,a,'blocked')
@@ -97,7 +98,7 @@ async function lifecycleCases(core,check){
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       scaffoldCheck:async()=>{scaffoldChecks++;return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',compileErrors:[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
       progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?['a.cs']:[],
-      async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host'})},
+      async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome:opts.checkOutcome?.(s)??'pass',fingerprint:f.fingerprint()}},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
         if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);check.deepEqual(extra.writablePaths,['a.cs']);check.deepEqual(extra.task.codingFiles,['a.cs']);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>c.kind==='review'&&extra.writablePaths.includes(c.target)))}
@@ -106,7 +107,12 @@ async function lifecycleCases(core,check){
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.observedRed){calls.push('observed-correction:'+s.task.id);check.equal(extra.observedRed.failures[0].message,'actual exception');return {structured:{verdict:'pass',detail:'corrected',expectedFailures:[{name:opts.renameOnCorrection?'Other':'T',message:opts.inventMessage?'fabricated':'actual exception'}]}}}
         if(role==='planning')return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||counts.get(key)===1)?{questions:['Missing requirement?']}: {})}}
         if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit()}
-        if(role==='verification')return {structured:{verdict:'pass',detail:'reviewed',criteria:s.task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))},observedPaths:s.task.criteria.map(c=>c.target),fingerprint:f.fingerprint(),producer:{agentId:'verifier'}}
+        if(role==='verification'){
+          check.deepEqual(extra.expectedCriterionIds,s.task.criteria.filter(c=>c.kind==='review').map(c=>c.id));check.ok(extra.task.criteria.every(c=>c.kind==='review'));check.ok(extra.missing.every(c=>extra.expectedCriterionIds.includes(c.id)))
+          const criteria=extra.task.criteria.map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))
+          const normal={verdict:'pass',detail:'reviewed',criteria}
+          return {structured:opts.semanticResponse?.(normal,counts.get(key),extra)??normal,observedPaths:opts.semanticPaths?.(extra)??extra.task.criteria.map(c=>c.target),fingerprint:f.fingerprint(),producer:{agentId:'verifier'}}
+        }
         if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint()}}
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T',message:'expected'}]}}
       },
@@ -308,6 +314,31 @@ async function lifecycleCases(core,check){
     const capped=await endless.execute()
     check.equal(capped.status,'blocked');check.match(capped.reason,/correction limit/)
     check.equal(endless.calls.filter(c=>c==='red-repair:a').length,2)
+  })
+  await run('semantic projection excludes deterministic criteria and corrects extra verdicts once',async()=>{
+    const f=fixture(core),task=f.task('a'),tasks=[{...task,criteria:[...task.criteria,{id:'review-api',kind:'review',target:'a.cs',desc:'actual API'},{id:'review-behavior',kind:'review',target:'a.cs',desc:'actual behavior'}]}]
+    const extra=(normal,n,prompt)=>{if(n===1)return {...normal,criteria:[...normal.criteria,{id:'ac',verdict:'pass',detail:'build passed',paths:['a.cs']}]};check.equal(prompt.mode,'semantic-correction');check.match(prompt.correction.reason,/unexpected=\["ac"\]/);return normal}
+    const x=scenario({tasks,semanticResponse:extra})
+    check.equal((await x.execute()).status,'completed')
+    check.equal(x.counts.get('verification:a'),2);check.equal(x.counts.get('coding:a'),1);check.equal(x.calls.filter(c=>c==='check:a').length,1)
+    for(const [kind,mutate] of [
+      ['unexpected',n=>({...n,criteria:[...n.criteria,{...n.criteria[0],id:'ac'}]})],
+      ['missing',n=>({...n,criteria:n.criteria.slice(0,1)})],
+      ['duplicate',n=>({...n,criteria:[n.criteria[0],n.criteria[0]]})],
+      ['conflicts',n=>({...n,verdict:'rework'})]
+    ]){
+      const bad=scenario({tasks,semanticResponse:mutate}),r=await bad.execute()
+      check.equal(r.status,'blocked');check.match(r.reason,new RegExp(kind));check.equal(bad.counts.get('verification:a'),2);check.equal(bad.counts.get('reviewing:root'),undefined)
+    }
+    const unseen=scenario({tasks,semanticPaths:()=>[]}),r=await unseen.execute()
+    check.equal(r.status,'blocked');check.match(r.reason,/observed file evidence/);check.equal(unseen.counts.get('verification:a'),2)
+  })
+  await run('fresh deterministic check snapshot schedules semantic work without weakening final gate',async()=>{
+    const f=fixture(core),task=f.task('a'),tasks=[{...task,criteria:[...task.criteria,{id:'review-api',kind:'review',target:'a.cs',desc:'actual API'}]}]
+    const slow=scenario({tasks}),fast=scenario({tasks,checkSnapshot:true})
+    check.equal((await slow.execute()).status,'completed');check.equal((await fast.execute()).status,'completed')
+    check.equal(slow.fingerprintCalls()-fast.fingerprintCalls(),2)
+    check.equal(fast.calls.filter(c=>c==='check:a').length,1)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
