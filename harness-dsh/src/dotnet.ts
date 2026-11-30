@@ -1,3 +1,4 @@
+import { redRowKey } from './reprolab/red-verifier.ts'
 // Trusted .NET verification. No agent-supplied shell fragments.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -134,7 +135,7 @@ function integer(v){const n=typeof v==='number'?v:typeof v==='string'&&/^\d+$/.t
 // TFM-specific output directory). No filesystem lookup or path suffix matching.
 function trxSource(value){
   if(typeof value!=='string'||!value.trim()||/[\0\r\n]/.test(value))return null
-  if(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(value))return value.replaceAll('\\','/').toLowerCase()
+  if(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(value))return value.replaceAll('\\','/').replace(/^[A-Z]:/,drive=>drive.toLowerCase())
   if(value.startsWith('/'))return value
   return null
 }
@@ -147,14 +148,17 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     const run=doc.TestRun
     const counters=run?.ResultSummary?.Counters
     if(!counters)throw Error('missing TRX counters')
+    const summaryOutcome=run.ResultSummary['@_outcome']
+    if(summaryOutcome!==undefined&&!['Completed','Passed','Failed'].includes(summaryOutcome))throw Error('TRX incomplete run summary: '+summaryOutcome)
+    if(arr(run.ResultSummary.RunInfos?.RunInfo).some(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome'])))throw Error('TRX run-level infrastructure error')
     const rows=arr(run.Results?.UnitTestResult)
     const definitions=new Map()
     for(const d of arr(run.TestDefinitions?.UnitTest)){
       const id=d['@_id'],method=d.TestMethod,cls=method?.['@_className'],name=method?.['@_name']
-      if(typeof id==='string'&&typeof cls==='string'&&typeof name==='string'){
-        const source=trxSource(method?.['@_codeBase'])??trxSource(d['@_storage'])
+      if(typeof id==='string'&&id.trim()&&typeof cls==='string'&&cls.trim()&&typeof name==='string'&&name.trim()){
+        const storage=trxSource(d['@_storage']),source=trxSource(method?.['@_codeBase'])??storage
         const adapter=method?.['@_adapterTypeName']
-        const fact={method:cls+'.'+name,...(source?{source}:{}),...(typeof adapter==='string'&&adapter.trim()?{adapter}:{})}
+        const fact={method:cls+'.'+name,...(source?{source}:{}),...(storage&&storage!==source?{storage}:{}),...(typeof adapter==='string'&&adapter.trim()?{adapter}:{})}
         if(definitions.has(id)&&JSON.stringify(definitions.get(id))!==JSON.stringify(fact))throw Error('conflicting TRX test definitions')
         definitions.set(id,fact)
       }
@@ -168,7 +172,7 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
       const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...fact}
       if(requireIdentity&&['Passed','Failed'].includes(outcome)){
         if(!fact?.method||!fact.source||!fact.adapter)throw Error('TRX executed test lacks exact method, binary source or adapter identity: '+name)
-        const key=JSON.stringify([fact.source,fact.adapter,fact.method,name])
+        const key=redRowKey(result)
         if(executedIdentities.has(key))throw Error('ambiguous duplicate TRX executed identity: '+name)
         executedIdentities.add(key)
       }
@@ -177,6 +181,12 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     for(const k of ['error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','disconnected','inProgress','pending'])if(counters['@_'+k]!==undefined&&integer(counters['@_'+k])!==0)throw Error('TRX infrastructure/incomplete outcome: '+k)
     const s=local.filter(x=>['NotExecuted','Skipped'].includes(x.outcome)).length
     if(n!==local.length||p!==local.filter(x=>x.outcome==='Passed').length||f!==local.filter(x=>x.outcome==='Failed').length||p+f+s!==n)throw Error('TRX counters do not match actual test rows')
+    // Do not allow a successful constituent report to hide an empty target,
+    // a failed summary with no test failure, or inconsistent counters.
+    if(requireIdentity&&documents.length>1&&n===0)throw Error('empty TRX constituent run')
+    if(requireIdentity&&summaryOutcome==='Failed'&&f===0)throw Error('TRX failed summary without an executed test failure')
+    if(requireIdentity&&counters['@_executed']!==undefined&&s===0&&integer(counters['@_executed'])!==p+f)throw Error('TRX executed counter mismatch')
+    if(requireIdentity&&counters['@_notExecuted']!==undefined&&integer(counters['@_notExecuted'])>0&&s===0)throw Error('TRX notExecuted counter mismatch')
     total+=n;passed+=p;failed+=f;skipped+=s;results.push(...local)
   }
   return {total,passed,failed,skipped,failures:results.filter(x=>x.outcome==='Failed'),results}
