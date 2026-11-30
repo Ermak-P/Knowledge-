@@ -13,9 +13,10 @@ test('actual upstream exports: independent contracts, exact selectors, latest fa
   const add=id=>book.add({id,objective:'build '+id,codingFiles:[],testFiles:[],tdd:false,criteria:[{id:'build',desc:'dotnet build succeeds',kind:'build',target:'App.csproj'}]},'run','root',[{kind:'user-message',eventRef:'root:1',seq:1,text:'build'}])
   const a=add('a'),b=add('b')
   let call=0
-  const capture=(state,outcome,args={criterion_id:'build'})=>book.capture({taskId:state.task.id,role:'verification',agentId:'agent-'+call,sessionId:'session-'+call},{callId:'call-'+(++call),name:'harness_run_check',arguments:args,isError:false,value:{kind:'build',outcome,exitCode:outcome==='pass'?0:1,summary:'actual result',fingerprint:fresh()}})
+  const capture=(state,outcome,args={criterion_id:'build'},role='host')=>book.capture({taskId:state.task.id,role,agentId:'agent-'+call,sessionId:'session-'+call},{callId:'call-'+(++call),name:'harness_run_check',arguments:args,isError:false,value:{kind:'build',outcome,exitCode:outcome==='pass'?0:1,summary:'actual result',fingerprint:fresh()}})
   assert.notEqual(a.identity.contractId,b.identity.contractId)
   assert.equal((await book.evaluate(a)).status,'blocked')
+  await capture(a,'pass',{criterion_id:'build'},'verification');assert.equal((await book.evaluate(a)).status,'blocked')
   await capture(a,'pass',{criterion_id:'build',different:true});assert.equal((await book.evaluate(a)).status,'blocked')
   await capture(a,'pass');assert.equal((await book.evaluate(a)).status,'pass')
   assert.equal((await book.evaluate(b)).status,'blocked')
