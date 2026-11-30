@@ -1,4 +1,10 @@
 // Keep errors compact and do not infer successful verification from diagnostics.
+export function windowsProcessFailure(reason){
+  const text=String(reason)
+  if(/\bprocess-monitoring-failed\b/i.test(text)||/Win32Exception|Access is denied/i.test(text)&&/SetParentProcessExitCallback|SetExitCallback|EnsureWatchingForExit|GetOrOpenProcessHandle/i.test(text)||/DSH job: (?:could not observe shell parent|process wait failed|exit-code query failed)/i.test(text))return 'process-monitoring-failed'
+  if(/\bprocess-start-failed\b/i.test(text)||/Win32Exception|Access is denied/i.test(text)&&/Process\.StartCore|Process\.StartWithCreateProcess/i.test(text)||/DSH job: atomic nested-job process creation failed/i.test(text))return 'process-start-failed'
+  return null
+}
 export function failureClass(reason) {
   const text=String(reason)
   if(/invalid plan path|plan paths must be canonical|duplicate normalized file scope|overlapping (?:coding\/testing scope|file scopes)/i.test(text))return 'invalid-plan-path'
@@ -6,7 +12,10 @@ export function failureClass(reason) {
   if(/workspace already locked|lock ownership|record Harness lock ownership|workspace lock retained/i.test(text))return 'workspace-lock'
   if(/workspace changed during fingerprint/i.test(text))return 'concurrent-workspace-change'
   if(/unsupported Git index state|Git-ignored .NET input|not a regular in-tree file/i.test(text))return 'unsupported-workspace-state'
-  if(/EACCES|EPERM|EIO|filesystem access|UnauthorizedAccessException|Access to the path [^\r\n]+ is denied|Access is denied/i.test(text))return 'filesystem-access-failed'
+  const processFailure=windowsProcessFailure(text)
+  if(processFailure)return processFailure
+  if(/EACCES|EPERM|EIO|filesystem access|UnauthorizedAccessException|Access to the path [^\r\n]+ is denied|DSH job control directory probe failed/i.test(text))return 'filesystem-access-failed'
+  if(/Access is denied|Win32Exception\s*\(5\)|\baccess-denied-unclassified\b/i.test(text))return 'access-denied-unclassified'
   if(/DSH sandbox preflight failed|native sandbox policy missing during preflight/i.test(text))return 'sandbox-preflight-failed'
   if(/fingerprint budget exhausted|fingerprint.*(?:timed? ?out|timeout|unavailable: budget)|ETIMEDOUT/i.test(text))return 'fingerprint-timeout'
   if(/workspace changed/i.test(text)&&!/freshness unavailable/i.test(text))return 'workspace-changed'
@@ -25,6 +34,6 @@ export function blockedResult(runId,failedStage,reason,retrySafe=false) {
   const jobAccess=classification==='filesystem-access-failed'&&/Windows \.NET job did not arm|DSH job control directory probe failed|DSH sandbox preflight/i.test(String(reason))
   const recommendedAction=jobAccess
     ?'End this turn. Ask the user to diagnose native Windows workspace sandbox access (including ACL inheritance and the shell token) in a separate diagnostic session; do not run skill, shell, ACL repair or repository reads from this blocked engineering turn. Retry only after the user verifies that the native sandbox can create and delete a file in the control directory.'
-    :classification==='sandbox-preflight-failed'?'End this turn. Report the exact native sandbox preflight failure. Check the native shell/session policy and listed directories in a separate diagnostic session; do not change ACLs or bypass the sandbox.':classification==='invalid-plan-scope'?'End this turn. Report the invalid plan target or scope as a Harness planning/validation issue, not a timeout or missing user requirement. Do not ask the user to repeat known requirements, discover files, or retry in this turn. Submit a new request after the plan defect is corrected.':retrySafe?'Correct the diagnostic cause and submit a NEW direct user request. Do not call harness_run again in this turn.':'Inspect the diagnostic and workspace state before a new user request; do not bypass Harness.'
+    :classification==='process-monitoring-failed'?'End this turn. Report that process monitoring failed. Inspect the actual testhost stack in a separate diagnostic session; do not infer filesystem ACL problems or change the sandbox.':classification==='access-denied-unclassified'?'End this turn. Access was denied, but the failing operation is not established. Inspect diagnostic evidence; do not assume a filesystem ACL problem.':classification==='sandbox-preflight-failed'?'End this turn. Report the exact native sandbox preflight failure. Check the native shell/session policy and listed directories in a separate diagnostic session; do not change ACLs or bypass the sandbox.':classification==='invalid-plan-scope'?'End this turn. Report the invalid plan target or scope as a Harness planning/validation issue, not a timeout or missing user requirement. Do not ask the user to repeat known requirements, discover files, or retry in this turn. Submit a new request after the plan defect is corrected.':retrySafe?'Correct the diagnostic cause and submit a NEW direct user request. Do not call harness_run again in this turn.':'Inspect the diagnostic and workspace state before a new user request; do not bypass Harness.'
   return {status:'blocked',runId,failedStage,failureClass:classification,reason:diagnostic,retrySafe,retryRequiresNewUserTurn:true,recommendedAction}
 }
