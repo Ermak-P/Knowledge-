@@ -44,6 +44,20 @@ export function planningPlacementHints(request,projects,limit=6){
   if(/\b(?:backend|service|server|worker)\b|сервис/iu.test(request))return []
   return [...new Set(projects)].filter(p=>/(?:^|\/)(?:Tools|Utilities|Cli|ConsoleApps)(?:\/|$)/i.test(p)).sort().slice(0,limit)
 }
+// Derive actual source roots from observed project path components; do not
+// assume Src or Tools is a direct child of the repository root.
+export function planningSourceRoots(request,projects,limit=6){
+  if(!/\b(?:console|command.line|cli|utility|standalone|tool)\b|консоль|утилит/iu.test(request))return []
+  const roots=new Map()
+  for(const p of projects){
+    const parts=p.split('/')
+    for(let i=0;i<parts.length-1;i++)if(/^(?:src|source|sources)$/i.test(parts[i])){
+      const prefix=parts.slice(0,i+1).join('/')
+      roots.set(prefix,(roots.get(prefix)??0)+1)
+    }
+  }
+  return [...roots].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,limit).map(([p])=>p)
+}
 export function planningReadDenial(name,args,byteSize,seen) {
   if(seen.has(planningReadKey(name,args)))return 'identical discovery already succeeded; reuse its result or narrow the query'
   if(name==='glob'&&typeof args.pattern==='string'&&(args.pattern.replaceAll('\\','/').trim()==='*'||/(?:^|\/)\*\*(?:\/\*)?\/?$/.test(args.pattern.replaceAll('\\','/'))))return 'unfiltered recursive glob includes generated binaries; use a specific name or extension such as *.csproj, *.cs or *.sln'
