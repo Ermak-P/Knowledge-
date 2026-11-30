@@ -166,3 +166,42 @@ npm run test:mutation:safety
 npm run benchmark:inventories
 npm run benchmark:qualification
 ```
+
+
+## Conditional refactoring follow-up
+
+Reused the existing optional TDD refactor mode rather than introducing an agent,
+state machine, or package. Triggered after trusted GREEN by an explicit plan
+flag, at least two eligible production C# sources, or the third implementation
+attempt. A single ordinary source without a plan flag or two repairs does not
+activate the stage. Only one refactor activation per task, including no recovery
+retry of a stopped activation. No test/build tools are exposed to that activation.
+
+The host seals the current GREEN, exact allowed existing C# source paths,
+frozen test inputs (including evaluated linked sources), friend grants and the
+workspace outside the allowed paths. On a real edit it discards prior check
+receipts and task acceptance evidence, requires a fresh GREEN, then refreshes
+build and semantic criteria before final independent Reviewing. A no-op skips a
+duplicate GREEN but still requires the live final gate. A failure blocks
+completion instead of performing an unsafe automatic rollback.
+
+Added five lifecycle scenarios and 15 filesystem/guard subcases; expanded the
+scripted native Calculator qualification to require actual raw GREEN evidence
+both before and after the edit. The repository test files are included in the
+existing npm test and qualification inventories.
+
+Validation in this session: 50/50 lifecycle scenarios and 15/15 refactor guard
+subcases passed in isolated JavaScript execution of fetched production logic
+with mock libraries, filesystem/fingerprint doubles, and assertion/clone
+compatibility shims. The checked-in guard subcases use actual Git/filesystem
+operations when run normally. That complete Node test-file run, actual .NET SDK,
+native DSH, Windows permissions and Job Objects were not executed here. No
+project-wide coverage percentage or end-to-end speed improvement is inferred.
+Automatic triggers are heuristics, not Roslyn findings; public API/semantic
+equivalence remains the responsibility of frozen tests and independent review.
+
+Run:
+```powershell
+npm test
+npm run test:qualification -- --testkit-only
+```
