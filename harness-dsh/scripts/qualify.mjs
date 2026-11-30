@@ -1,5 +1,5 @@
 // Strict, repeatable local qualification. No package installation or live LLM.
-import { spawnSync } from 'node:child_process'
+import { runQualificationProcess } from './qualification-process.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,13 +19,13 @@ const command=(name,exe,args,options={})=>{
   const remaining=Math.floor(deadline-started)
   if(remaining<=0)throw Error('qualification overall time budget exhausted')
   const timeout=Math.min(remaining,options.timeout??20*60*1000)
-  const result=spawnSync(exe,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false,...options,timeout,killSignal:'SIGKILL'})
+  const result=runQualificationProcess(exe,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false,...options,timeout,killSignal:'SIGKILL'})
   const stdout=result.stdout??'',stderr=result.stderr??''
   writeFileSync(join(dir,name+'.stdout.log'),stdout)
   writeFileSync(join(dir,name+'.stderr.log'),stderr)
-  const row={name,exitCode:result.status,signal:result.signal??null,error:result.error?String(result.error):null,elapsedMs:Math.round(performance.now()-started)}
+  const row={name,exitCode:result.status,signal:result.signal??null,error:result.error?String(result.error):null,elapsedMs:Math.round(performance.now()-started),...(result.controlDirectory?{controlDirectory:result.controlDirectory}:{})}
   report.suites.push(row)
-  if(result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS'||result.status===124){row.cleanupUnverified=true;report.cleanupUnverified=true}
+  if(result.cleanupUnverified||result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS'||result.status===124){row.cleanupUnverified=true;report.cleanupUnverified=true}
   if(result.status!==0||result.error){row.status='failed';save();throw Error(name+' failed: '+(row.error??'exit '+result.status))}
   return {stdout,row}
 }
