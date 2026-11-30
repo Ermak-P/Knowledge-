@@ -1,16 +1,20 @@
 import type { ClassifierKind, ClassifierVerdict } from './types.ts'
 
 // Model-declared intent is necessary but never sufficient for a trusted RED.
-export function redExpectationError(expected,baselineFailures=[]){
+export function redExpectationError(expected,baselineFailures=[],recoveryFailures=[]){
   if(!Array.isArray(expected)||expected.length===0)return 'expectedFailures must contain at least one genuinely failing test with its exact name and distinctive failure message'
   if(expected.length>256)return 'expectedFailures exceeds 256 entries'
   const keys=new Set()
   for(const e of expected){
     if(!e||typeof e.name!=='string'||!e.name.trim()||e.name.length>1000||typeof e.message!=='string'||!e.message.trim()||e.message.length>1000)return 'expectedFailures entries require nonblank exact names and messages'
-    if(baselineFailures.includes(e.name))return 'expectedFailures must name new failures, not pre-existing baseline failures'
+    if(baselineFailures.includes(e.name)&&!recoveryFailures.some(f=>f.name===e.name&&f.message.includes(e.message)))return 'pre-existing baseline failure requires matching trusted failure evidence: '+e.name
     const key=JSON.stringify([e.name,e.message])
     if(keys.has(key))return 'duplicate expectedFailures entry'
     keys.add(key)
+  }
+  if(expected.some(e=>baselineFailures.includes(e.name))){
+    if(expected.some(e=>!baselineFailures.includes(e.name)))return 'recovery and new RED failures must be verified in separate tasks'
+    if(new Set(baselineFailures).size!==baselineFailures.length||new Set(expected.map(e=>e.name)).size!==expected.length||!baselineFailures.every(name=>expected.some(e=>e.name===name)))return 'recovery must account for every unique baseline failure'
   }
   return null
 }
