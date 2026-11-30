@@ -1,5 +1,5 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 
 
@@ -577,7 +577,16 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(beforeRepair!==undefined&&beforeRepair===(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)))throw Error('scaffold compilation repair made no changes; compilation not repeated; '+scaffoldRepair)
             progress('scaffold-build',s.task)
             const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
-            if(!built||built.outcome==='pass')break
+            if(!built||built.outcome==='pass'){
+              const issues=host.scaffoldApiIssues?.(s)??[]
+              if(!issues.length)break
+              progress('scaffold-api-validation',s.task,JSON.stringify(issues))
+              const paths=[...new Set(issues.map(i=>i.path))]
+              if(attempt!==0||issues.some(i=>!i.repairable)||paths.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('inaccessible scaffold test API: '+JSON.stringify(issues))
+              writable=paths
+              scaffoldRepair='Repair only the proven accessibility defects in these assigned scaffold files. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
+              continue
+            }
             if(attempt!==0||!built.compileErrors?.length)throw Error('TDD scaffold build failed: '+built.summary)
             writable=[...new Set(built.compileErrors.map(e=>e.path))]
             if(!writable.length||writable.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('TDD scaffold build failed: unlocated or out-of-scope compilation repair; '+built.summary)
@@ -587,7 +596,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold,requiredInventory=[],requiredExpected=[]
+        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[]
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
@@ -683,11 +692,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           // A missing member in a test can be a missing scaffold API, not a bad assertion.
           // Only a genuinely new test project with source files scaffolded in this run
           // is eligible. Never rebase an existing regression baseline.
+          if(red.compileRoute?.owner==='blocked')throw Error('inaccessible scaffold test API: '+red.compileRoute.reason+'; '+red.reason)
           const sourcePaths=scaffoldPaths.filter(p=>/\.cs$/i.test(p)&&red.compileRoute?.paths?.includes(p))
+          const owner=red.compileRoute?.owner??'testing'
+          if(lastCompileOwner&&lastCompileOwner!==owner)progress('red-compile-owner-change',s.task,lastCompileOwner+' -> '+owner+': '+(red.compileRoute?.reason??'located test diagnostic'))
+          lastCompileOwner=owner
           if(!scaffoldRecoveryUsed&&baseline.newProject===true&&sourcePaths.length&&host.repairScaffold&&red.compileRoute?.owner==='coding'){
             scaffoldRecoveryUsed=true
             baseline=await host.repairScaffold(s,baseline,red,sourcePaths,async()=>{
-              const repaired=await child('coding',s,{task:scaffoldTask(s.task,sourcePaths),apiRequirements,mode:'scaffold',writablePaths:sourcePaths,repair:'Inspect the existing assigned test sources and scaffold. Resolve only verified missing production API declarations reported by the compiler. If the tests refer to the wrong type/member, return blocked rather than creating an unrelated API. Add only compile-ready signatures and behavior-free stubs; preserve existing behavior, test intentions and all expected RED failures. Never edit tests or implement requested behavior. '+JSON.stringify(red.compileErrors),expectedFailures:expected},resultSchema)
+              const repaired=await child('coding',s,{task:scaffoldTask(s.task,sourcePaths),apiRequirements,mode:'scaffold',writablePaths:sourcePaths,repair:'Inspect the existing assigned test sources and scaffold. Resolve only verified missing or inaccessible planned production API declarations reported by the compiler and compileRoute. Do not change a frozen explicit access modifier, add friend grants, or expand write scope. If the tests refer to the wrong type/member, return blocked rather than creating an unrelated API. Add only compile-ready signatures and behavior-free stubs; preserve existing behavior, test intentions and all expected RED failures. Never edit tests or implement requested behavior. '+JSON.stringify({errors:red.compileErrors,route:red.compileRoute}),expectedFailures:expected},resultSchema)
               if(repaired.structured.verdict!=='pass')throw Error('TDD scaffold API repair failed: '+repaired.structured.detail)
             },signal)
             expectedAfterScaffold=expected
@@ -695,7 +708,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
           if(testRepairUsed||red.compileRoute?.owner==='coding')throw Error('invalid RED: '+red.reason+'; '+(red.compileRoute?.reason??'test compilation repair exhausted'))
           testRepairUsed=true
-          const compileRepair={errors:red.compileErrors,routeReason:red.compileRoute?.reason??'Inspect test binding; missing production API is not established.',instruction:'Repair only the reported compilation defects in the assigned test source files. Read each affected file once, use built-in BCL and established assertion APIs, and consolidate changes into one coherent edit per affected file. Never replace an unresolved member with another guessed extension method. For namespace/type shadowing use the actual declared global::Namespace.Type.Member. Preserve every test name, assertion intention and data value. Return the expected genuinely failing tests.'}
+          const compileRepair={errors:red.compileErrors,routeReason:red.compileRoute?.reason??'Inspect test binding; missing production API is not established.',instruction:'Repair only the reported compilation defects in the assigned test source files. Read each affected file once, use built-in BCL and established assertion APIs, and consolidate changes into one coherent edit per affected file. Never replace an unresolved member with another guessed extension method. For namespace/type shadowing use the actual declared global::Namespace.Type.Member. For CS0122, global:: never changes accessibility; inspect actual declarations and only source-attributed friend candidates. Never assume InternalsVisibleTo, alter production or use reflection to bypass a required direct API. Preserve every test name, assertion intention and data value. Return the expected genuinely failing tests.'}
           preserveExpected(expected)
           const beforeCompileRepair=host.testSourceDigest?.(s)
           const repaired=await repairTests({compileRepair,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
@@ -773,6 +786,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
           plan=validatePlan(planned.structured)
           validateConsoleEntryPoints(plan)
+          validateTestableApiContracts(plan)
           await host.validate(plan)
         }catch(error){
           if(!(error instanceof PlanScopeError)||attempt!==0)throw error
@@ -786,7 +800,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(decision)return decision
         break
       }
-    }else {validateConsoleEntryPoints(plan);await host.validate(plan);acceptedPlan=plan}
+    }else {validateConsoleEntryPoints(plan);validateTestableApiContracts(plan);await host.validate(plan);acceptedPlan=plan}
     if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
