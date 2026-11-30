@@ -820,3 +820,62 @@ test('CS0122 archive identifies containing type accessibility and never fixes ac
   assert.deepEqual(friendAssemblyFacts([{path:'Calculator/Calculator.csproj',source:'<Project><ItemGroup Condition="false"><InternalsVisibleTo Include="Calculator.UnitTests"/></ItemGroup></Project>'}],'Calculator.UnitTests'),[])
   assert.equal(friendAssemblyFacts([{path:'Calculator/Calculator.csproj',source:'<Project><ItemGroup><InternalsVisibleTo Include="Calculator.UnitTests"/></ItemGroup></Project>'}],'Calculator.UnitTests').length,1)
 })
+
+
+test('archive 4eabebf1: five qualified singleton selectors and eight parameterized rows all match one actual RED',()=>{
+  const prefix='KasperskyLab.Ipm.Backend.Calculator.UnitTests.CalculatorTests.'
+  const groups=[
+    ['Run_FourOperations_WithIntegerOperands',[' (4 * 6,24,0)',' (5 - 3,2,0)',' (10 / 4,2.5,0)',' (1 + 2,3,0)']],
+    ['Run_DecimalAndNegativeOperands_ParsedInvariantly',[' (-12.5 * 2,-25,0)',' (-12.5 + 1,-11.5,0)',' (3.14 + 0.86,4,0)',' (1 - -2,3,0)']],
+    ...['Run_NonNumericToken_ReturnsNonZero','Run_UnsupportedOperator_ReturnsNonZero','Run_DivisionByZero_ReturnsNonZero','Run_EndOfInput_ReturnsNonZero','Run_DecimalOperands_UnderContrastingCulture_ParseInvariantly'].map(n=>[n,['']])
+  ]
+  const rows=groups.flatMap(([method,cases])=>cases.map(suffix=>({name:method+suffix,method:prefix+method,outcome:'Failed',message:'Test method '+prefix+method+' threw exception: System.NotImplementedException: The method or operation is not implemented.'})))
+  const expected=groups.map(([method,cases])=>({name:prefix+method,...(cases.length>1?{caseCount:cases.length}:{}),message:'NotImplementedException'}))
+  const run={classifier:'test_failure',results:rows,failures:rows}
+  assert.equal(rows.length,13);assert.equal(redMismatch(expected,[],run),null)
+  const single=rows.at(-1)
+  assert.equal(redMismatch([{name:single.name,message:'NotImplementedException'}],[],{results:[single],failures:[single]}),null)
+  assert.match(redMismatch([...expected,{name:single.name,message:'NotImplementedException'}],[],run).reason,/overlapping/)
+  const sameShort={...single,method:'Another.Class.'+single.name}
+  assert.match(redMismatch([{name:single.name,message:'NotImplementedException'}],[],{results:[single,sameShort],failures:[single,sameShort]}).reason,/ambiguous/)
+  assert.equal(redMismatch([{name:single.method,message:'NotImplementedException'},{name:sameShort.method,message:'NotImplementedException'}],[],{results:[single,sameShort],failures:[single,sameShort]}),null)
+  const collision={...sameShort,name:single.method}
+  assert.match(redMismatch([{name:single.method,message:'NotImplementedException'}],[],{results:[single,collision],failures:[single,collision]}).reason,/ambiguous/)
+  assert.match(redMismatch([{name:expected[0].name,message:'NotImplementedException'}],[],run).reason,/ambiguous/)
+  assert.ok(redMismatch(expected,[],{...run,results:rows.map(({method,...r})=>r)}))
+  assert.match(redMismatch([{name:single.method,message:'NotImplementedException'}],[single.name],{results:[single],failures:[single]}).reason,/exact observed display names/)
+})
+
+test('qualified singleton RED runs once and GREEN rejects a replacement method with the same display name',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-singleton-identity-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'Tests'));mkdirSync(join(root,'App'))
+  const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
+  writeFileSync(join(root,app),'stub')
+  const state={task:{codingFiles:[app],testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const row={name:'Run_DivisionByZero_ReturnsNonZero',method:'Calculator.Tests.CalculatorTests.Run_DivisionByZero_ReturnsNonZero',outcome:'Failed',message:'System.NotImplementedException'}
+  let run={classifier:'test_failure',results:[row],failures:[row]},checks=0
+  const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,app].filter(p=>!ignore.includes('./'+p)))})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const controller=tddController(root,[project],async()=>{checks++;return run},fp,compare)
+  const base=await controller.baseline(state,signal)
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,source),'// test')
+  const red=await controller.red(state,base,[{name:row.method,message:'NotImplementedException'}],signal)
+  assert.equal(red.valid,true,red.reason);assert.equal(checks,1)
+  assert.deepEqual(red.redExpected,[row.name])
+  run={classifier:'test_pass',results:[{...row,method:'Other.Class.Method',outcome:'Passed'}],failures:[]}
+  assert.equal((await controller.green(state,red,signal)).status,'blocked')
+  run={classifier:'test_pass',results:[{...row,outcome:'Passed'}],failures:[]}
+  assert.equal((await controller.green(state,red,signal)).status,'pass')
+})
+
+test('archive console captured line tuple cannot discard diagnostics and assert only an exit code',()=>{
+  const source=[
+    '[TestMethod] public void Run_NonNumericToken_ReturnsNonZero() { var (exitCode, _) = RunAndCapture("abc + 2"); Assert.AreNotEqual(0, exitCode); }',
+    '[TestMethod] public void Run_EndOfInput_ReturnsNonZero() { var (exitCode, lines) = RunAndCapture("1 +"); Assert.AreNotEqual(0, exitCode); }',
+    'private static (int ExitCode, string[] Lines) RunAndCapture(string input) { var writer = new StringWriter(); var exitCode = Calculator.Run(new StringReader(input), writer); var lines = writer.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None); return (exitCode, lines); }'
+  ].join('\n')
+  assert.equal(inspectTestSource('Tests/CalculatorTests.cs',source).filter(x=>x.kind==='exit-code-only-error').length,2)
+  const fixed=source.replace('exitCode, _','exitCode, lines').replaceAll('Assert.AreNotEqual(0, exitCode);','Assert.AreNotEqual(0, exitCode); CollectionAssert.Contains(lines, "Error");')
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',fixed),[])
+})
