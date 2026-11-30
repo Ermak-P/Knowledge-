@@ -31,6 +31,24 @@ export function redMismatch(expected,baseFailures,run){
   // Do not send an incomplete or excessive evidence set to a correction agent.
   return {reason, ...(evidenceComplete&&JSON.stringify(evidence).length<=64000?{repairKind,evidence}:{})}
 }
+// Trusted TRX data, not an agent's prediction or a console-output guess.
+export function greenFailure(run){
+  const rows=Array.isArray(run?.failures)?run.failures:[]
+  const failures=[]
+  let bytes=0
+  for(const f of rows){
+    if(failures.length>=40)break
+    const row={name:String(f.name??'').slice(0,1000),message:String(f.message??'').slice(0,1500)}
+    if(bytes+JSON.stringify(row).length>24000)break
+    failures.push(row);bytes+=JSON.stringify(row).length
+  }
+  const total=Number.isInteger(run?.failed)?run.failed:rows.length
+  return {classifier:run?.classifier??'infra_failure',exitCode:run?.exitCode??null,passed:run?.passed??null,failed:total,skipped:run?.skipped??null,failures,omitted:Math.max(0,total-failures.length),signature:rows.length?failureDigest(rows):null}
+}
+export function greenFailureReason(detail){
+  const first=detail.failures.slice(0,3).map(f=>f.name.slice(0,220)+': '+f.message.slice(0,300)).join('; ')
+  return 'GREEN '+detail.classifier+'; passed='+String(detail.passed??'unknown')+'; failed='+detail.failed+(first?'; '+first:'')+(detail.omitted?'; omitted failures='+detail.omitted:'')
+}
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=s=>hashFiles(root,[...gitFiles(root).filter(p=>isTestPath(p,testProjects)||isControlFile(p)),...s.task.testFiles])
@@ -100,7 +118,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
 
       if(!includesResults(resultNames(run),expected.map(e=>e.name)))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:expected.map(e=>e.name)}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:expected.map(e=>e.name),...(recovering?{recoveryDiagnostic:greenFailure(run)}:{})}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
@@ -122,12 +140,15 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const run=await check(s,testCriterion(s),signal)
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
-      const g=verifyGreen({red,green:{testPatchHash:testDigest(s),commandHash:hash(testCriterion(s)),classifier:classifier(run)}})
+      const afterTestHash=testDigest(s),afterCommandHash=hash(testCriterion(s))
+      const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
       // No historical tests existed for a new project. Require actual GREEN,
       // but do not manufacture a historical regression run.
       const r=red.newProject?{verdict:'not_applicable_new_project'}:verifyRegression({baseline:{ran:true,failures:red.baseline},candidate:{comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name)}})
       if(g.verdict==='valid_green'&&(r.verdict==='pass'||(red.newProject&&run.classifier==='test_pass')))return {status:'pass',reason:red.newProject?'GREEN; no historical test project':'GREEN, no regression',run}
-      return {status:run.classifier==='test_failure'&&testDigest(s)===red.testPatchHash?'fail':'blocked',reason:[...g.reasons,r.verdict,run.classifier==='test_failure'?'':String(run.summary??'').slice(0,1200)].filter(Boolean).join(', '),run}
+      const trustedFailure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&Array.isArray(run.failures)&&run.failures.length>0&&includesResults(resultNames(run),red.redResults??[])&&includesResults(resultNames(run),red.redExpected??[])
+      const detail=run.classifier==='test_failure'?greenFailure(run):undefined
+      return {status:trustedFailure?'fail':'blocked',reason:[detail?greenFailureReason(detail):String(run.summary??'').slice(0,1200),...g.reasons,r.verdict,...(run.classifier==='test_failure'&&!trustedFailure?['GREEN evidence or frozen inputs inconsistent']:[])].filter(Boolean).join(', '),...(detail?{failure:detail}:{}),run}
     }
   }
 }
