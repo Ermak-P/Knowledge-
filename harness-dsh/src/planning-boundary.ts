@@ -128,7 +128,7 @@ export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize,testPr
   }
   if(name==='read'&&typeof raw==='string'&&/\.csproj$/i.test(raw)){
     let path;try{path=normalize(raw)}catch{return null}
-    if(!writablePaths.includes(path)&&(testProjects.includes(path)||/(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(path)))return 'scaffold: test project conventions are for Testing; reuse confirmed production project facts instead'
+    if(!writablePaths.includes(path)&&(testProjects.includes(path)||/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(path)))return 'scaffold: test project conventions are for Testing; reuse confirmed production project facts instead'
   }
   if(typeof raw==='string'&&/(?:^|[\\/])Directory\.Packages\.props$/i.test(raw)){
     let path;try{path=normalize(raw)}catch{return null}
