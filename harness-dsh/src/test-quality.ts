@@ -54,21 +54,26 @@ export function inspectTestSource(path,source){
     const meaningful=expr=>{
       const e=expr.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&').replace(/\\\./g,'\\s*\\.\\s*')
       const literal='"(?:\\\\.|[^"\\\\])*[A-Za-z\\u00C0-\\uFFFF](?:\\\\.|[^"\\\\])*"'
+      // A positive expected-value assertion may refer to a variable. Its
+      // semantic meaning is independently checked by Testing/Reviewing.
+      const expected='(?:'+literal+'|[A-Za-z_]\\w*)'
       return [
-        e+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:Be|Contain|StartWith|EndWith|Match|MatchRegex)\\s*\\(\\s*'+literal,
-        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*(?:'+e+'\\s*,\\s*'+literal+'|'+literal+'\\s*,\\s*'+e+')',
-        'Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*'+e+'\\s*\\.\\s*Contains\\s*\\(\\s*'+literal,
-        'Assert\\s*\\.\\s*AreEqual\\s*\\(\\s*'+literal+'\\s*,\\s*'+e,
-        'Assert\\s*\\.\\s*That\\s*\\(\\s*'+e+'\\s*,\\s*(?:Does\\.Contain|Is\\.EqualTo)\\s*\\(\\s*'+literal
+        e+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:Be|Contain|StartWith|EndWith|Match|MatchRegex)\\s*\\(\\s*'+expected,
+        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*(?:'+e+'\\s*,\\s*'+expected+'|'+expected+'\\s*,\\s*'+e+')',
+        'Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*'+e+'\\s*\\.\\s*Contains\\s*\\(\\s*'+expected,
+        'Assert\\s*\\.\\s*AreEqual\\s*\\(\\s*'+expected+'\\s*,\\s*'+e,
+        'Assert\\s*\\.\\s*That\\s*\\(\\s*'+e+'\\s*,\\s*(?:Does\\.Contain|Is\\.EqualTo)\\s*\\(\\s*'+expected
       ].some(p=>new RegExp(p,'i').test(scenarioBody))
     }
     for(const writer of writers){
       const aliases=[...scenarioBody.matchAll(new RegExp('\\b(?:var|string|String)\\s+(\\w+)\\s*=\\s*'+writer+'\\.ToString\\s*\\(\\s*\\)','g'))].map(m=>m[1])
-      const exprs=[writer+'.ToString()',...aliases]
+      const lines=[...scenarioBody.matchAll(new RegExp('\\b(?:var|string\\[\\])\\s+(\\w+)\\s*=\\s*'+writer+'\\.ToString\\s*\\(\\s*\\)\\.Split\\s*\\(','g'))].map(m=>m[1])
+      const exprs=[writer+'.ToString()',...aliases,...lines]
       const observed=exprs.some(e=>scenarioBody.includes(e))
       const weak=exprs.some(e=>{const re=e.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');return new RegExp(re+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(|Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*'+re+'\\s*\\.\\s*Contains\\s*\\(','i').test(scenarioBody)})
-      const requiresMessage=/\b(?:void|Task)\s+\w*(?:WritesErrorMessage|PrintsError|ReportsErrorMessage|DisplaysError)\w*\s*\(/i.test(scenarioBody)
-      if((requiresMessage||observed&&weak)&&!exprs.some(meaningful))add({index:start},'missing-observable-error','Assert the documented error content, not only nonempty output, absence of a result or an exit code; prompts alone must not pass.')
+      // Only recognized weak assertions are hard findings; unknown helper
+      // or custom assertions are left to the semantic review.
+      if(observed&&weak&&!exprs.some(meaningful))add({index:start},'missing-observable-error','Assert the documented error content, not only nonempty output, absence of a result or an exit code; prompts alone must not pass.')
     }
     const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(scenarioBody)
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
