@@ -14,7 +14,7 @@ export function evidenceBase(workspace,base){
 export function createCheckEvidence(base,{maxBytes=64*1024*1024,maxChecks=128}={}){
   if(!base)return null
   const directory=mkdtempSync(join(base,'dsh-check-evidence-'))
-  let count=0,bytes=0
+  let count=0,bytes=0,contracts=0
   const capture=({criterion,shell,files=[],phase='settled',summary='',reused=false})=>{
     if(count>=maxChecks||bytes>=maxBytes)return {status:'limit',directory}
     const id=String(++count).padStart(4,'0'),target=join(directory,id)
@@ -44,5 +44,13 @@ export function createCheckEvidence(base,{maxBytes=64*1024*1024,maxChecks=128}={
     writeFileSync(join(target,'manifest.json'),JSON.stringify(manifest,null,2),{flag:'wx',mode:0o600})
     return {status:omitted.length?'partial':'saved',directory:target}
   }
-  return {directory,capture,stats:()=>({checks:count,bytes})}
+  const contract=({firstCheck,lastCheck,taskId,expected,baselineFailures,baselineRows,result})=>{
+    if(firstCheck===lastCheck||contracts>=maxChecks)return
+    const value=JSON.stringify({version:1,firstCheck,lastCheck,taskId,expected,baselineFailures,baselineRows,result:{valid:result.valid,reason:result.reason}},null,2)
+    const data=Buffer.from(value)
+    if(data.length>Math.min(1024*1024,maxBytes-bytes))return
+    writeFileSync(join(directory,'red-contract-'+String(++contracts).padStart(4,'0')+'.json'),data,{flag:'wx',mode:0o600})
+    bytes+=data.length
+  }
+  return {directory,capture,contract,stats:()=>({checks:count,bytes})}
 }
