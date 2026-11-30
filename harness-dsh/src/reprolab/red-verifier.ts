@@ -7,8 +7,10 @@ export function redExpectationError(expected,baselineFailures=[],recoveryFailure
   const keys=new Set()
   for(const e of expected){
     if(!e||typeof e.name!=='string'||!e.name.trim()||e.name.length>1000||typeof e.message!=='string'||!e.message.trim()||e.message.length>1000)return 'expectedFailures entries require nonblank exact names and messages'
+    if(e.caseCount!==undefined&&(!Number.isInteger(e.caseCount)||e.caseCount<1||e.caseCount>1024||!/^\w+(?:\.\w+)+$/.test(e.name)))return 'parameterized expectedFailures require a fully qualified TRX method name and caseCount from 1 to 1024'
+    if(e.caseCount!==undefined&&baselineFailures.length)return 'parameterized method selectors require a clean baseline; use exact observed display names for recovery'
     if(baselineFailures.includes(e.name)&&!recoveryFailures.some(f=>f.name===e.name&&f.message.includes(e.message)))return 'pre-existing baseline failure requires matching trusted failure evidence: '+e.name
-    const key=JSON.stringify([e.name,e.message])
+    const key=JSON.stringify([e.name,e.caseCount!==undefined?'method':'display'])
     if(keys.has(key))return 'duplicate expectedFailures entry'
     keys.add(key)
   }
