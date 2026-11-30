@@ -483,14 +483,26 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let compileRepair,contractCorrectionUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold
-        for(let attempt=0;attempt<3;attempt++){
+        let compileRepair,contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairUsed=false,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold,requiredInventory=[]
+        for(let attempt=0;attempt<6;attempt++){
+          check()
           let expected=expectedAfterScaffold
           expectedAfterScaffold=undefined
           if(!expected){
             const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},...(compileRepair?{compileRepair}:{})},testingSchema)
             if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
             expected=tested.structured.expectedFailures
+          }
+          const quality=host.testQuality?.(s)??[]
+          if(quality.length){
+            if(qualityRepairUsed)throw Error('RED test quality failed: '+JSON.stringify(quality.slice(0,8)))
+            qualityRepairUsed=true
+            progress('red-test-quality-repair',s.task,JSON.stringify(quality.slice(0,8)))
+            const repaired=await child('testing',s,{...taskPrompt(s),mode:'RED-repair',qualityIssues:quality,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},testingSchema)
+            if(repaired.structured.verdict!=='pass')throw Error('RED test quality failed: '+repaired.structured.detail)
+            if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
+            expectedAfterScaffold=repaired.structured.expectedFailures
+            continue
           }
           let invalid=redExpectationError(expected,baseline.failures,baseline.recoveryFailures)
           if(invalid&&!contractCorrectionUsed){
@@ -503,8 +515,36 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(invalid)throw Error('invalid RED contract: '+invalid)
           progress('red-verification',s.task)
           const red=await host.red(s,baseline,expected,signal)
-          if(red.valid){s.red=red;break}
-          if(!red.compileErrors?.length||attempt===2)throw Error('invalid RED: '+red.reason)
+          if(red.valid){
+            if(requiredInventory.length&&(!Array.isArray(red.redResults)||!requiredInventory.every((name,i)=>red.redResults.filter(n=>n===name).length>=requiredInventory.slice(0,i+1).filter(n=>n===name).length)))throw Error('RED repair removed previously executed tests')
+            s.red=red;break
+          }
+          // Only real complete execution evidence can drive a correction.
+          // A message-only mismatch needs no write permissions. Outcome defects
+          // need scoped test repair, never automatic acceptance of observed errors.
+          if(red.repairKind==='contract'&&red.evidence&&!observedCorrectionUsed){
+            observedCorrectionUsed=true
+            progress('red-contract-correction',s.task,red.reason)
+            const corrected=await child('testing',s,{...taskPrompt(s),mode:'RED-contract',reason:red.reason,expectedFailures:expected,observedRed:red.evidence,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},testingSchema)
+            if(corrected.structured.verdict!=='pass')throw Error('invalid RED contract: '+red.reason+'; '+corrected.structured.detail)
+            const next=corrected.structured.expectedFailures
+            if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||JSON.stringify(next.map(e=>e.name).sort())!==JSON.stringify(expected.map(e=>e.name).sort())||!next.every(e=>red.evidence.failures.some(f=>f.name===e.name&&f.message.includes(e.message))))throw Error('invalid RED contract: correction must preserve test names and use observed failure messages; '+red.reason)
+            requiredInventory=red.evidence.results.map(r=>r.name).sort()
+            expectedAfterScaffold=next
+            continue
+          }
+          if(red.repairKind==='test'&&red.evidence&&!outcomeRepairUsed&&!baseline.recoveryFailures?.length){
+            outcomeRepairUsed=true
+            progress('red-test-outcome-repair',s.task,red.reason)
+            const repaired=await child('testing',s,{...taskPrompt(s),mode:'RED-repair',reason:red.reason,expectedFailures:expected,observedRed:red.evidence,baselineFailures:baseline.failures??[]},testingSchema)
+            if(repaired.structured.verdict!=='pass')throw Error('RED test outcome mismatch: '+red.reason+'; '+repaired.structured.detail)
+            const next=repaired.structured.expectedFailures
+            if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||!expected.every(e=>next.some(n=>n.name===e.name)))throw Error('invalid RED contract: test repair must preserve every expected failing test; '+red.reason)
+            requiredInventory=red.evidence.results.map(r=>r.name).sort()
+            expectedAfterScaffold=next
+            continue
+          }
+          if(!red.compileErrors?.length||attempt===5)throw Error('invalid RED: '+red.reason)
           // A missing member in a test can be a missing scaffold API, not a bad assertion.
           // Only a genuinely new test project with source files scaffolded in this run
           // is eligible. Never rebase an existing regression baseline.
