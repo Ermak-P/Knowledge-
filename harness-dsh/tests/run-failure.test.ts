@@ -20,7 +20,7 @@ test('Windows workspace arm-probe denial is an access failure, not an engineerin
   assert.match(result.recommendedAction,/separate diagnostic session/)
   assert.match(result.recommendedAction,/shell token/)
   assert.equal(failureClass('System.UnauthorizedAccessException: denied'),'filesystem-access-failed')
-  assert.equal(failureClass('Access is denied'),'filesystem-access-failed')
+  assert.equal(failureClass('Access is denied'),'access-denied-unclassified')
 })
 
 test('invalid planned build or test target is not reported as a fingerprint timeout',()=>{
@@ -46,4 +46,15 @@ test('SDK warnings alone are not classified as NuGet restore errors',()=>{
   assert.equal(failureClass(prefix+'error NU1301: Unable to load the service index'),'nuget-restore-failed')
   assert.equal(failureClass(prefix+'error CS0182: invalid attribute'),'csharp-compilation-failed')
   assert.equal(failureClass(prefix+'error NETSDK1045: Unsupported target framework'),'dotnet-build-failed')
+})
+
+
+test('Windows testhost monitoring and process-start denials are not filesystem failures',()=>{
+  const stack='Win32Exception (5): Access is denied\n at System.Diagnostics.Process.GetOrOpenProcessHandle()\n at ProcessHelper.SetExitCallback(Int32 pid)'
+  assert.equal(failureClass(stack),'process-monitoring-failed')
+  assert.match(blockedResult('run','tdd-baseline',stack).recommendedAction,/do not infer filesystem ACL/)
+  assert.equal(failureClass('process-monitoring-failed: truncated output'),'process-monitoring-failed')
+  assert.equal(failureClass('Win32Exception (5): Access is denied\n at System.Diagnostics.Process.StartCore()'),'process-start-failed')
+  assert.equal(failureClass('Access is denied'),'access-denied-unclassified')
+  assert.equal(failureClass('Access to the path TestResults is denied'),'filesystem-access-failed')
 })
