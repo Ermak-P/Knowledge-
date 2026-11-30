@@ -48,3 +48,24 @@ export function agentUsage(events){
   }
   return total
 }
+
+// Extract literal, source-attributed settings, never evaluated MSBuild values.
+// No package source URLs, credentials or unrelated XML are handed to agents.
+export function projectConventionFacts(path,source){
+  if(!/\.(?:csproj|props|targets)$/i.test(path)||typeof source!=='string'||source.length>65536)return null
+  const xml=source.replace(/<!--[\s\S]*?-->/g,'')
+  const facts=[]
+  for(const m of xml.matchAll(/<(TargetFrameworks?|ImplicitUsings|Nullable|LangVersion|IsTestProject|ManagePackageVersionsCentrally|OutputType)\b[^>]*>\s*([^<]{1,120})\s*<\/\1>/gi)){
+    facts.push({property:m[1],literal:m[2].trim()})
+    if(facts.length>=12)break
+  }
+  const packages=[]
+  for(const m of xml.matchAll(/<(PackageReference|PackageVersion)\b[^>]*\b(?:Include|Update)\s*=\s*["']([^"']{1,100})["'][^>]*>/gi)){
+    if(/(?:NUnit|MSTest|xunit|FluentAssertions|Microsoft\.NET\.Test\.Sdk)/i.test(m[2])){
+      const v=/\bVersion\s*=\s*["']([^"']{1,80})["']/i.exec(m[0])
+      packages.push({kind:m[1],name:m[2],...(v?{versionLiteral:v[1]}:{})})
+      if(packages.length>=12)break
+    }
+  }
+  return facts.length||packages.length?{path,properties:facts,packages,qualification:'Literal source facts only; conditional/inherited MSBuild values and applicability must be checked when necessary.'}:null
+}
