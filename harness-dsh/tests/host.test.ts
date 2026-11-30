@@ -335,3 +335,18 @@ test('Coding prompts distinguish scaffold, implementation, repair and refactor',
   assert.match(rolePrompt('coding','refactor'),/REFACTOR ONLY/)
   assert.throws(()=>rolePrompt('coding','unknown'),/invalid Harness role instructions/)
 })
+
+test('Testing uses established exact-line assertion recipes and scaffold uses explicit imports',()=>{
+  for(const mode of ['RED','RED-repair']){
+    const prompt=rolePrompt('testing',mode)
+    assert.ok(prompt.includes('Split(new[] { "\\r\\n", "\\n" }, System.StringSplitOptions.None)'))
+    assert.match(prompt,/Assert\.That\(lines, Does\.Contain\(expected\)\)/)
+    assert.match(prompt,/CollectionAssert\.Contains\(lines, expected\)/)
+    assert.match(prompt,/lines\.Should\(\)\.Contain\(expected\)/)
+    assert.match(prompt,/Do not invent ContainLine, SplitLines/)
+    assert.match(prompt,/single coherent edit per file/)
+  }
+  assert.match(rolePrompt('testing','RED-repair'),/CS1061/)
+  assert.match(rolePrompt('coding','scaffold'),/TextReader\/TextWriter\/StringReader\/StringWriter require System\.IO/)
+  assert.match(rolePrompt('coding','scaffold'),/ImplicitUsings/)
+})
