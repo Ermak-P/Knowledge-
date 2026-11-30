@@ -46,7 +46,7 @@ export function inspectTestSource(path,source){
     if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(!tests.length)continue
-    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow)\w*\s*\(/i.test(scenarioBody)
+    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow|NonNumeric|EndOfInput|ReturnsNonZero)\w*\s*\(/i.test(scenarioBody)
     if(!errorIntent)continue
     // Recognize writer/alias output assertions. Mere nonemptiness, a nonzero
     // exit code or absence of a success value also accept a prompt-only output.
@@ -89,6 +89,18 @@ export function inspectTestSource(path,source){
         const input=new RegExp('\\b'+m[2]+'\\s*\\(\\s*"\\s*([+-]?\\d+)\\s*([+*/-])\\s*([+-]?\\d+)\\s*"').exec(scenarioBody)
         if(input&&[input[1],input[3]].some(n=>{const x=BigInt(n);return x>79228162514264337593543950335n||x< -79228162514264337593543950335n}))add({index:start+m.index},'overflow-tests-parsing','Operand exceeds decimal range before calculation. Use two representable operands and an operation that overflows; keep input-range rejection as a separate scenario if required.')
       }
+    }
+    // A common console helper returns (exit code, captured text/lines).
+    // Detect discarded output or exit-code-only tests, but only for helpers
+    // whose actual source establishes output capture.
+    const captureHelpers=[...code.matchAll(/\b(?:private|public|internal)\s+(?:static\s+)?\(\s*int\s+\w+\s*,\s*string(?:\[\])?\s+\w+\s*\)\s+(\w+)\s*\([^)]*\)\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g)]
+      .filter(m=>/\bnew\s+(?:System\.IO\.)?StringWriter\s*\(/.test(m[2])&&/\.ToString\s*\(\s*\)/.test(m[2])&&/\breturn\s*\(/.test(m[2])).map(m=>m[1])
+    for(const m of scenarioBody.matchAll(/\bvar\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*=\s*(\w+)\s*\(/g)){
+      if(!captureHelpers.includes(m[3]))continue
+      const exit=m[1],output=m[2]
+      const exitAssert=new RegExp('\\bAssert\\s*\\.\\s*(?:AreNotEqual|NotEqual)\\s*\\(\\s*0\\s*,\\s*'+exit+'\\b|\\b'+exit+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*NotBe\\s*\\(\\s*0\\b').test(scenarioBody)
+      const outputAssertion=output!=='_'&&(meaningful(output)||new RegExp('\\bCollectionAssert\\s*\\.\\s*Contains\\s*\\(\\s*'+output+'\\s*,\\s*(?:"[^"]*[A-Za-z\\u00C0-\\uFFFF][^"]*"|[A-Za-z_]\\w*)').test(scenarioBody))
+      if(exitAssert&&!outputAssertion)add({index:start+m.index},'exit-code-only-error','Assert the actual diagnostic content as well as the failure exit code. Captured output must not be discarded or checked only for nonemptiness.')
     }
     const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(scenarioBody)
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
