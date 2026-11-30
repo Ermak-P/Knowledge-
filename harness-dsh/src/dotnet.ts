@@ -79,7 +79,7 @@ export function newTestLayoutIssues(plan,isNew){
 export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = []) {
   const authorized=new Set(approvedControls)
   const discovered=new Set(testProjects)
-  const availableBuilds=new Set<string>(),availableTests=new Set<string>()
+  const availableBuilds=new Set<string>(),availableTests=new Set<string>(),availableFiles=new Set<string>()
   const allTests=[...new Set([...testProjects,...plannedTestProjects(plan)])]
   const paths=[...new Set(plan.flatMap(task=>[
     ...task.codingFiles,...task.testFiles,...task.criteria.map(c=>c.target)
@@ -107,7 +107,12 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
     for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
     // A test project is also a valid build target, even before Testing creates it.
     for(const p of task.testFiles)if(/Tests\.csproj$/i.test(p)){availableTests.add(p);availableBuilds.add(p)}
+    for(const p of paths)availableFiles.add(p)
     for(const c of task.criteria){
+      // A target that must exist cannot refer to an unowned future file.
+      // An existing read-only reference is valid; current/earlier tasks can
+      // create new targets. Never grant new write scope automatically.
+      if((c.kind==='review'||c.kind==='file')&&!availableFiles.has(c.target)&&!existsSync(resolve(root,c.target)))throw new PlanScopeError('criterion target does not exist or belong to the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+'); add the required source to the correct approved scope or correct the target')
       // A build may use an existing solution without modifying it; a protected-file review needs an explicit owner.
       if(c.kind==='review'&&isControlFile(c.target)&&!paths.includes(c.target))throw new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval')
       if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))throw new PlanScopeError('build target must exist or be created in the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
