@@ -306,3 +306,23 @@ For newly scaffolded projects, the pre-Testing gate checks actual bounded source
 Source-attributed `InternalsVisibleTo` candidates are recognized in assigned C# and project files, matched against the declared test assembly name or conventional project basename. Candidates are not proof of effective compiler binding. A namespace qualification is not an access fix; a friend attribute must not be presumed from convention or added during an unapproved repair. Literal friend-declaration mentions are sealed across the accessibility correction. CS0122 is routed from actual source facts and the reported call; only a proven and authorized production accessibility defect can select Coding. A fresh compiler diagnostic may change the owner from Testing to Coding or vice versa, with at most one repair per owner and the existing frozen-test and workspace guards intact.
 
 Accessibility repairs reuse relevant confirmed project facts and omit unrelated reference projects. In the managed root session, Harness attempts to hide the already-denied inherited `list_agents` tool using the public visibility restriction mechanism; if the Desktop preset exposes it locally and it cannot be masked, the execution guard remains authoritative. Masks are released on disposal. Actual native DSH visibility, effective compiler accessibility and performance still require a Windows Desktop run.
+
+
+## Architecture qualification (experimental branch)
+
+See [qualification/ARCHITECTURE.md](qualification/ARCHITECTURE.md) for the upstream audit,
+ten-scenario benchmark matrix, current limitations and criteria for replacing lexical analysis
+with official SDK APIs.
+
+Run `npm run test:qualification` from the complete checkout with supported Node, .NET 10,
+the already installed DSH testkit packages and the checked-in offline fixture feed. This runs
+the actual Loader, scripted provider, .NET build/test and SDK probes; required skips/failures
+cannot count as qualification. Results and raw qualification evidence are retained in a private
+OS temp directory; no installer, new mandatory dependency, registry access or live LLM is needed.
+A testkit pass is not the same as installed Windows Desktop qualification.
+
+Optional engineering-plugin config `checkEvidenceDirectory` accepts an existing absolute
+directory outside the managed workspace. Raw check logs and TRX may contain confidential data;
+retention is off by default, locally bounded per run and never uploaded automatically.
+Use `npm run replay:red -- <red-contract-NNNN.json>` to check a retained failed run offline.
+This diagnostic replay never replaces fresh RED/GREEN checks.
