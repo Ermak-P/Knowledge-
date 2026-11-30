@@ -1,7 +1,7 @@
 import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -73,10 +73,10 @@ async function mountRuntime(ctx,tmp){
   return harness
 }
 
-for(const scenario of ['first-attempt acceptance','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor'])test(
+for(const scenario of ['first-attempt acceptance','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor','existing RED recovery','repeated tool errors','out-of-scope write'])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
-    ['build repair','test repair','TDD RED GREEN and refactor'].includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
+    ['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery'].includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
   async t=>{
   const repair=scenario==='review repair'
   const knowledge=scenario==='read-only Knowledge MCP'
@@ -84,7 +84,9 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   const disconnect=scenario==='Knowledge MCP disconnect'
   const faultTools=(disconnect?['disconnect']:['malformed','denied','timeout','timeout','disconnect']).map(name=>'mcp__knowledge__'+name)
   const dotnet=['build repair','test repair'].includes(scenario)
-  const tdd=scenario==='TDD RED GREEN and refactor'
+  const recovery=scenario==='existing RED recovery'
+  const repeatedErrors=scenario==='repeated tool errors',scopeViolation=scenario==='out-of-scope write'
+  const tdd=scenario==='TDD RED GREEN and refactor'||recovery
   const testFile='ArithmeticTests/SumTests.cs'
   const limit=scenario==='repair limit'
   const refusal=scenario==='review refusal'
@@ -99,6 +101,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   if(dotnet||tdd||unavailable)copyOfflineDotnetFixture(root)
   else writeFileSync(join(root,'.gitignore'),'bin/\nobj/\n')
   const good=dotnet||tdd?readFileSync(join(root,source),'utf8'):''
+  if(recovery)writeFileSync(join(root,source),good.replace('left + right','throw new System.NotImplementedException()'))
   const bad=scenario==='build repair'?'not valid C#':good.replace('left + right','left - right')
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
@@ -132,13 +135,17 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     codeFile('value.txt','first'),['harness_run_check',{criterion_id:'file'}],output(pass),
   ]
   const semanticTask={...task,criteria:[{...criterion,kind:'review'}]}
-  const tddTask={...buildTask,tdd:true,refactor:true,testFiles:[testFile]}
+  const tddTask={...buildTask,tdd:true,refactor:!recovery,testFiles:[testFile]}
   const updatedTest=tdd?readFileSync(join(root,testFile),'utf8').replace(
     '\n}', '\n    [Fact] public void AppliesSpecialCase() => Assert.Equal(16, Calculator.Sum(10, 5));\n}'
   ):''
   const updatedCode=good.replace('left + right','left == 10 && right == 5 ? 16 : left + right')
   const refactored=updatedCode.replace('left == 10 && right == 5','(left, right) == (10, 5)')
-  const workflow=tdd?[
+  const workflow=recovery?[
+    readFile(testFile),output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers',message:'NotImplementedException'}]}),
+    readFile(source),codeFile(source,good),output(pass),
+    readFile(source),readFile(testFile),output({...pass,issues:[]}),
+  ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
     output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase',message:'Expected: 16'}]}),
     readFile(source),codeFile(source,updatedCode),output(pass),
@@ -154,6 +161,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     readFile(source),codeFile(source,good),output(pass),output(testsPass),
     readFile(source),output({...pass,issues:[]}),
   ]:limit?[output(pass),output(pass)]:[
+    ...scopeViolation?[codeFile('outside.txt','not allowed')]:[],
     ...original,
     ...two?[codeFile('other.txt','second'),output(pass)]:[],
     readFile('value.txt'),
@@ -164,6 +172,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   ]
   const script=new Script([
     ['harness_run',{}],
+    ...repeatedErrors?Array.from({length:3},()=>readFile('missing.txt')):[],
     ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     output({tasks:tdd?[tddTask]:dotnet||unavailable?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
@@ -182,7 +191,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     })
   }
   if(unavailable)ctx.shell.execute=async()=>{throw Error('fixture shell infrastructure unavailable')}
-  const result=[],knowledgeResults=[],knowledgeDispatches=[]
+  const result=[],knowledgeResults=[],knowledgeDispatches=[],deniedWrites=[]
   ctx.on('tools/execute',async(exec,next)=>{if(exec.name.startsWith('mcp__knowledge__'))knowledgeDispatches.push(exec.name);return next()})
   const verifiedChildren=[],childTools=[]
   ctx.on('subagent/start',info=>{verifiedChildren.push(info.id);childTools.push(ctx.tools.definitions(ctx.agents.get(info.id)).map(t=>t.name))})
@@ -190,6 +199,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   ctx.on('tools/result',(exec,final)=>{
     if(exec.agent?.session.id!=='acceptance-root')children.add(exec.agent?.session.id)
     if(exec.name==='harness_run')result.push(final)
+    if(exec.name==='write'&&exec.arguments?.file_path==='outside.txt')deniedWrites.push(final)
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
@@ -251,7 +261,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     assert.deepEqual(outcome.tasks,tasks.map(task=>({...task,tdd,redVerified:tdd?true:null,verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map(task=>task.id))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
-    assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),tdd?refactored:dotnet?good:repair?'repaired':'first')
+    assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
   assert.equal(script.steps.length,0)
   for(const names of childTools)for(const name of ['bash','pwsh','shell','apply_patch'])assert.ok(!names.includes(name),'managed role must not advertise '+name)
@@ -279,7 +289,8 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
       assert.deepEqual(knowledgeDispatches,faultTools.slice(0,3),'retries and other Knowledge calls must never dispatch after timeout')
     }
   }
-  assert.equal(children.size,replaced?2:unavailable?3:tdd?5:dotnet?6:repair?5:two?4:3)
+  if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
+  assert.equal(children.size,replaced?2:unavailable?3:recovery?4:tdd?5:dotnet?6:repair?5:two||repeatedErrors?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
@@ -314,7 +325,7 @@ test('read-only mask retains inherited preset reads and scoped structured output
 })
 
 
-test('qualification: greenfield Calculator, mixed TRX identities, plan correction and full lifecycle', {timeout:300000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'},async t=>{
+for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-class Calculator, mixed TRX identities, plan correction and full lifecycle'+(scaffoldBroken?' with scaffold compile repair':''), {timeout:300000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'},async t=>{
   const tmp=realpathSync(mkdtempSync(join(tmpdir(),'dsh-qualify-calculator-')))
   const root=join(tmp,'workspace'),evidence=process.env.DSH_QUALIFICATION_EVIDENCE?mkdtempSync(join(process.env.DSH_QUALIFICATION_EVIDENCE,'calculator-')):join(tmp,'evidence')
   mkdirSync(root);if(!process.env.DSH_QUALIFICATION_EVIDENCE)mkdirSync(evidence)
@@ -323,38 +334,43 @@ test('qualification: greenfield Calculator, mixed TRX identities, plan correctio
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
   const harness=await mountRuntime(ctx,tmp)
-  const app='Calculator/Calculator.csproj',source='Calculator/Program.cs',project='CalculatorTests/CalculatorTests.csproj',testSource='CalculatorTests/CalculatorTests.cs'
+  const app='Calculator/Calculator.csproj',source='Calculator/Program.cs',engine='Calculator/Engine.cs',project='CalculatorTests/CalculatorTests.csproj',testSource='CalculatorTests/CalculatorTests.cs'
   mkdirSync(join(root,'Calculator'));mkdirSync(join(root,'CalculatorTests'))
   const fixtureProject=readFileSync(join(root,'ArithmeticTests','ArithmeticTests.csproj'),'utf8').replace('../App/App.csproj','../Calculator/Calculator.csproj')
   const appXml='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>'
   const stub='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) => throw new System.NotImplementedException(); }'
-  const implementation='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) { var a=input.ReadLine(); var op=input.ReadLine(); var b=input.ReadLine(); if(!decimal.TryParse(a,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var left)||!decimal.TryParse(b,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var right)){output.WriteLine("Invalid number");return 1;} if(op=="/"&&right==0){output.WriteLine("Division by zero");return 1;} decimal result; try {result=op switch {"+"=>left+right,"-"=>left-right,"*"=>left*right,"/"=>left/right,_=>throw new System.ArgumentException()};} catch(System.ArgumentException){output.WriteLine("Unsupported operation");return 1;} output.WriteLine(result.ToString(System.Globalization.CultureInfo.InvariantCulture)); return 0; } }'
+  const implementation='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) { var a=input.ReadLine(); var op=input.ReadLine(); var b=input.ReadLine(); if(!decimal.TryParse(a,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var left)||!decimal.TryParse(b,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var right)){output.WriteLine("Invalid number");return 1;} if(op=="/"&&right==0){output.WriteLine("Division by zero");return 1;} decimal result; try {result=op switch {"+"=>Engine.Add(left,right),"-"=>left-right,"*"=>left*right,"/"=>left/right,_=>throw new System.ArgumentException()};} catch(System.ArgumentException){output.WriteLine("Unsupported operation");return 1;} output.WriteLine(result.ToString(System.Globalization.CultureInfo.InvariantCulture)); return 0; } }'
+  const engineStub='namespace Qualification; public static class Engine { public static decimal Add(decimal left, decimal right) => throw new System.NotImplementedException(); }'
+  const engineImpl='namespace Qualification; public static class Engine { public static decimal Add(decimal left, decimal right) => left + right; }'
   const tests=[
     'using Xunit; using System.IO; namespace Qualification.Tests;',
     'public class CalculatorTests {',
     '[Theory] [InlineData("2","+","3","5")] [InlineData("5","-","2","3")] [InlineData("3","*","4","12")] [InlineData("8","/","2","4")]',
     'public void Operations(string left,string op,string right,string expected) { var writer=new StringWriter(); Assert.Equal(0,global::Qualification.Program.Run(new StringReader(left+"\\n"+op+"\\n"+right+"\\n"),writer)); Assert.Equal(expected,writer.ToString().Trim()); }',
+    '[Fact] public void EngineAdds() { Assert.Equal(5m,global::Qualification.Engine.Add(2m,3m)); }',
     '[Fact] public void InvalidInput() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("abc\\n+\\n2\\n"),writer)); Assert.Equal("Invalid number",writer.ToString().Trim()); }',
     '[Fact] public void DivisionByZero() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n/\\n0\\n"),writer)); Assert.Equal("Division by zero",writer.ToString().Trim()); }',
     '[Fact] public void UnsupportedOperation() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n?\\n2\\n"),writer)); Assert.Equal("Unsupported operation",writer.ToString().Trim()); }','}'
   ].join('\n')
-  const plan={id:'calculator',objective:'Create a C# console calculator',codingFiles:[app,source],testFiles:[project,testSource],tdd:true,criteria:[
+  const plan={id:'calculator',objective:'Create a C# console calculator',codingFiles:[app,source,engine],testFiles:[project,testSource],tdd:true,criteria:[
     {id:'build',kind:'build',target:app,desc:'Build the console app'},
     {id:'test',kind:'test',target:project,desc:'Execute all calculator tests'},
     {id:'api',kind:'review',target:source,desc:'public static int Main(string[] args) delegates to public static int Qualification.Program.Run(TextReader input, TextWriter output)'},
+    {id:'engine-api',kind:'review',target:engine,desc:'public static decimal Qualification.Engine.Add(decimal left, decimal right)'},
     {id:'coverage',kind:'review',target:testSource,desc:'Directly test Qualification.Program.Run(TextReader, TextWriter) for all four operations and specified errors'}
   ]}
   const bad={...plan,criteria:plan.criteria.map(c=>c.id==='api'?{...c,desc:'public static int Main(string[] args, TextReader input, TextWriter output)'}:c)}
   const write=(file_path,content)=>['write',{file_path,content}]
   const read=file_path=>['read',{file_path}]
-  const expectedFailures=['Operations','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{}),message:'NotImplementedException'}))
+  const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{}),message:'NotImplementedException'}))
   const script=new Script([
     ['harness_run',{}],output({tasks:[bad]}),output({tasks:[plan]}),
-    write(app,appXml),write(source,stub),output(pass),
+    write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
+    ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
-    read(source),write(source,implementation),output(pass),
-    read(source),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
-    read(source),read(testSource),output({...pass,issues:[]}),[]
+    read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
+    read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
+    read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
   ])
   ctx.llm.registerAdapter(['script'],script)
   const results=[]
@@ -372,6 +388,7 @@ test('qualification: greenfield Calculator, mixed TRX identities, plan correctio
   assert.deepEqual(result.tasks,[{id:'calculator',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
+  assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl)
   assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
   const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
   assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
