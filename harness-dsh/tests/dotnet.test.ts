@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
+import { publicApiFacts, compileOwner } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
@@ -367,20 +368,22 @@ test('new scaffold API repair seals tests and unrelated workspace inputs',async 
   mkdirSync(join(root,'App'));mkdirSync(join(root,'AppTests'))
   const app='App/Program.cs',project='AppTests/AppTests.csproj',tests='AppTests/Tests.cs',other='Other.cs'
   const write=(p,text)=>writeFileSync(join(root,p),text)
-  write(app,'stub');write(other,'untouched')
-  const state={task:{codingFiles:[app],testFiles:[project,tests],criteria:[{kind:'test',target:project}]}}
+  const stub='namespace App; public static class Api { public static int Existing() => 0; }'
+  write(app,stub);write(other,'untouched')
+  const state={task:{codingFiles:[app],testFiles:[project,tests],criteria:[{kind:'test',target:project},{kind:'review',target:app,desc:'public static int App.Api.Missing()'}]}}
   const files=[app,project,tests,other]
   const fp=(ignore=[])=>({available:true,tree:hashFiles(root,files.filter(p=>!ignore.includes('./'+p)))})
   const compare=(a,b)=>a.tree===b.tree?'same':'different'
   const signal=new AbortController().signal
   let repaired=false,pass=false
-  const controller=tddController(root,[project],async()=>repaired?{classifier:pass?'test_pass':'test_failure',results:[{name:'T'}],failures:pass?[]:[{name:'T',message:'expected'}],summary:'executed'}:{classifier:'infra_failure',summary:'CS0117 missing member',compileErrors:[{path:tests,code:'CS0117'}]},fp,compare)
+  const controller=tddController(root,[project],async()=>repaired?{classifier:pass?'test_pass':'test_failure',results:[{name:'T'}],failures:pass?[]:[{name:'T',message:'expected'}],summary:'executed'}:{classifier:'infra_failure',summary:'CS0117 missing member',compileErrors:[{path:tests,line:1,column:1,code:'CS0117',message:"'Api' does not contain a definition for 'Missing'"}]},fp,compare)
   const base=await controller.baseline(state,signal)
   assert.equal(base.newProject,true)
-  write(project,'<Project/>');write(tests,'original test')
+  write(project,'<Project/>');write(tests,'global::App.Api.Missing();')
   const expected=[{name:'T',message:'expected'}]
   const failed=await controller.red(state,base,expected,signal)
-  assert.equal(failed.valid,false);assert.ok(failed.testPatchHash)
+  assert.equal(failed.valid,false);assert.ok(failed.testPatchHash);assert.equal(failed.compileRoute.owner,'coding')
+  await assert.rejects(()=>controller.repairScaffold(state,base,failed,[app],()=>{},signal),/made no changes/)
   await assert.rejects(()=>controller.repairScaffold(state,{...base,newProject:false},failed,[app],()=>{},signal),/not eligible/)
   await assert.rejects(()=>controller.repairScaffold(state,base,failed,[other],()=>{},signal),/not eligible/)
   const rebased=await controller.repairScaffold(state,base,failed,[app],async()=>{write(app,'stub with missing API');repaired=true},signal)
@@ -388,10 +391,10 @@ test('new scaffold API repair seals tests and unrelated workspace inputs',async 
   const red=await controller.red(state,rebased,expected,signal);assert.equal(red.valid,true,red.reason)
   assert.equal(red.testPatchHash,failed.testPatchHash)
   pass=true;assert.equal((await controller.green(state,red,signal)).status,'pass')
-  write(app,'stub');repaired=false
+  write(app,stub);repaired=false
   const failedAgain=await controller.red(state,base,expected,signal)
   await assert.rejects(()=>controller.repairScaffold(state,base,failedAgain,[app],async()=>{write(tests,'weakened')},signal),/outside scaffold API repair changed/)
-  write(tests,'original test')
+  write(tests,'global::App.Api.Missing();')
   await assert.rejects(()=>controller.repairScaffold(state,base,failedAgain,[app],async()=>{write(other,'modified')},signal),/outside scaffold API repair changed/)
 })
 
@@ -693,4 +696,51 @@ test('trusted SDK receipt reuse rejects stale, different, cancelled and inconsis
   assert.equal(reuse({...receipt,value:{...value,classifier:'infra_failure'}}),undefined)
   assert.equal(reuse({...receipt,value:{...value,outcome:'unverified'}}),undefined)
   assert.equal(reuse({...receipt,value:{...value,outcome:'fail',classifier:'test_failure'}}).reused,true)
+})
+
+
+test('archive CS0117 is a test binding defect, not a missing public API',()=>{
+  const source='namespace Calculator; public static class Calculator { public static int Run(TextReader input, TextWriter output) { throw new NotImplementedException(); } } public static class Program { public static void Main() {} }'
+  const facts=publicApiFacts('Calculator/Program.cs',source)
+  assert.equal(facts.length,2)
+  assert.equal(facts[0].qualifiedName,'Calculator.Calculator')
+  assert.deepEqual(facts[0].members,['Run'])
+  const e=compilerDiagnostics("Calculator.UnitTests/CalculatorTests.cs(13,35): error CS0117: 'Calculator' does not contain a definition for 'Calculator'",p=>p)
+  assert.equal(e[0].line,13);assert.equal(e[0].column,35)
+  const route=compileOwner(e,facts,[{desc:'Calculator.Calculator.Run(TextReader, TextWriter)'}],()=> 'var exitCode = Calculator.Calculator.Run(reader, writer);')
+  assert.equal(route.owner,'testing');assert.match(route.reason,/global::/)
+  const absent=[{...e[0],message:"'Calculator' does not contain a definition for 'Missing'"}]
+  assert.equal(compileOwner(absent,facts,[],()=> 'global::Calculator.Calculator.Missing();').owner,'testing')
+  assert.deepEqual(compileOwner(absent,facts,[{desc:'Calculator.Calculator.Missing()'}],()=> 'global::Calculator.Calculator.Missing();').paths,['Calculator/Program.cs'])
+})
+
+test('parameterized RED requires exact TRX identity, all expected rows, and their failure messages',()=>{
+  const method='Calculator.UnitTests.CalculatorTests.Run_ValidOperations'
+  const mk=(names)=>summarizeTrx([{TestRun:{TestDefinitions:{UnitTest:names.map((name,i)=>({'@_id':'id'+i,TestMethod:{'@_className':'Calculator.UnitTests.CalculatorTests','@_name':'Run_ValidOperations'}}))},Results:{UnitTestResult:names.map((name,i)=>({'@_testId':'id'+i,'@_testName':name,'@_outcome':'Failed',Output:{ErrorInfo:{Message:'System.NotImplementedException'}}}))},ResultSummary:{Counters:{'@_total':names.length,'@_passed':0,'@_failed':names.length}}}}])
+  const run=mk(['Run_ValidOperations (+,1,2)','Run_ValidOperations (-,5,2)'])
+  const expected=[{name:method,caseCount:2,message:'NotImplementedException'}]
+  assert.equal(redExpectationError(expected,[]),null)
+  assert.equal(redMismatch(expected,[],run),null)
+  assert.match(redMismatch([{...expected[0],caseCount:3}],[],run).reason,/inventory mismatch/)
+  assert.match(redMismatch(expected,[],{...run,results:run.results.map(({method,...r})=>r)}).reason,/inventory mismatch/)
+  assert.match(redMismatch(expected,[],{...run,results:run.results.map((r,i)=>i===0?{...r,outcome:'Passed'}:r)}).reason,/unexpectedly did not fail/)
+  assert.equal(redMismatch([{...expected[0],message:'wrong message'}],[],run).repairKind,'contract')
+  assert.match(redMismatch([...expected,{name:run.results[0].name,message:'NotImplementedException'}],[],run).reason,/overlapping/)
+  assert.match(redExpectationError([{...expected[0],caseCount:0}],[]),/caseCount/)
+  assert.match(redExpectationError(expected,['existing failure']),/clean baseline/)
+})
+
+test('archive console tuple helpers cannot substitute nonempty output or parse failure for intended behavior',()=>{
+  const source=[
+    'private static (int ExitCode, string Output) RunCalculator(string input) { var writer = new StringWriter(); var code = Run(input, writer); return (code, writer.ToString()); }',
+    '[TestMethod]',
+    'public void Run_InvalidInput_ReturnsError() { var (exitCode, output) = RunCalculator("abc + 2"); Assert.AreNotEqual(0, exitCode); Assert.IsFalse(string.IsNullOrWhiteSpace(output)); }',
+    '[TestMethod]',
+    'public void Run_Overflow_ReturnsError() { var (exitCode, output) = RunCalculator("999999999999999999999999999999999 * 2"); Assert.AreNotEqual(0, exitCode, "Expected decimal overflow"); Assert.IsFalse(string.IsNullOrWhiteSpace(output)); }'
+  ].join('\n')
+  const findings=inspectTestSource('Tests/CalculatorTests.cs',source)
+  assert.equal(findings.filter(x=>x.kind==='missing-observable-error').length,2)
+  assert.equal(findings.filter(x=>x.kind==='overflow-tests-parsing').length,1)
+  const fixed=source.replaceAll('Assert.IsFalse(string.IsNullOrWhiteSpace(output));','StringAssert.Contains(output, "Error");').replace('999999999999999999999999999999999','79228162514264337593543950335')
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',fixed),[])
 })
