@@ -168,9 +168,29 @@ export function classifyTest(shell, trx){
 }
 // Repair eligibility requires located C# errors in the assigned scope.
 export function compilerDiagnostics(text,normalize){
-  const found=new Map()
+  const found=new Map(),warnings=new Map(),entryErrors=new Map()
+  const projectOf=message=>{
+    const project=/\s+\[([^\]\r\n]+\.csproj)\]\s*$/i.exec(message)?.[1]
+    if(!project)return null
+    try{return normalize(project)||undefined}catch{return undefined}
+  }
   for(const line of String(text).split(/\r?\n/)){
+    const warning=/^\s*(.+?\.cs)\((\d+)(?:,(\d+))?(?:,\d+){0,2}\)\s*:\s*warning\s+CS0028\s*:\s*(.+)$/i.exec(line)
+    if(warning){
+      let path;try{path=normalize(warning[1].trim())}catch{continue}
+      const project=projectOf(warning[4])
+      if(!path||project===undefined)continue
+      const row={path,line:Number(warning[2]),column:Number(warning[3]??1),project,message:warning[4].trim().slice(0,400)}
+      warnings.set(JSON.stringify(row),row)
+      continue
+    }
     if(!/\berror\s+[A-Z]+\d+\s*:/i.test(line))continue
+    const unlocated=/^\s*CSC\s*:\s*error\s+CS5001\s*:\s*(.+)$/i.exec(line)
+    if(unlocated){
+      const project=projectOf(unlocated[1]);if(project===undefined)return []
+      const row={project,message:unlocated[1].trim().slice(0,400)}
+      entryErrors.set(JSON.stringify(row),row);continue
+    }
     const match=/^\s*(.+?\.cs)\((\d+)(?:,(\d+))?(?:,\d+){0,2}\)\s*:\s*error\s+(CS\d+)\s*:\s*(.+)$/i.exec(line)
     if(!match)return []
     let path
@@ -178,9 +198,18 @@ export function compilerDiagnostics(text,normalize){
     if(!path)return []
     const item={path,line:Number(match[2]),column:Number(match[3]??1),code:match[4].toUpperCase(),message:match[5].trim().slice(0,400)}
     found.set(JSON.stringify(item),item)
-    if(found.size>30)return []
+    if(found.size+entryErrors.size>30)return []
   }
-  return [...found.values()]
+  // Do not guess the location of an unlocated error. Only the unique
+  // located warning from the same project can authorize an exact source repair.
+  for(const e of entryErrors.values()){
+    const candidates=[...warnings.values()].filter(w=>w.project===e.project)
+    if(candidates.length!==1)return []
+    const w=candidates[0]
+    const item={path:w.path,line:w.line,column:w.column,code:'CS5001',message:e.message,relatedCode:'CS0028',relatedMessage:w.message,...(w.project?{project:w.project}:{})}
+    found.set(JSON.stringify(item),item)
+  }
+  return found.size<=30?[...found.values()]:[]
 }
 export function scopedCompileRepair(errors,paths){
   return Array.isArray(errors)&&errors.length>0&&errors.every(e=>typeof e.path==='string'&&paths.includes(e.path))?errors:[]
