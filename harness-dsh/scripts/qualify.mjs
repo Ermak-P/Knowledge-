@@ -47,6 +47,8 @@ try{
   if(!unitFiles.length)throw Error('No unit files selected from package.json')
   const linuxSkip=line=>process.platform!=='win32'&&/(?:NTFS seal rejects|directory batching preserves|Windows workspace-write check uses)/.test(line)
   suite('unit',unitFiles,linuxSkip)
+  // Exercise the existing vendored libraries, not just the lifecycle doubles.
+  suite('upstream-libraries',['tests/library.test.ts'],()=>false)
   suite('native',['tests/native.test.ts','tests/native-evidence.test.ts','tests/native-engineering.test.ts'],line=>!env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line))
   suite('sdk-acceptance',['tests/dotnet-acceptance.test.ts'],()=>false)
   // Separate offline official-SDK feasibility probe; never replace native gates.
