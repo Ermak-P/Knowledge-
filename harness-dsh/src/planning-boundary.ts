@@ -38,6 +38,12 @@ export function planningTestHints(request,projects,limit=8) {
   const score=p=>terms.reduce((n,t)=>n+(p.split('/').at(-1).toLowerCase().includes(t)?3:0),0)
   return [...projects].sort((a,b)=>score(b)-score(a)||a.localeCompare(b)).slice(0,limit)
 }
+// Only actual discovered project paths are ranked; never invent a directory.
+export function planningPlacementHints(request,projects,limit=6){
+  if(!/\b(?:console|command.line|cli|utility|standalone|tool)\b|консоль|утилит/iu.test(request))return []
+  if(/\b(?:backend|service|server|worker)\b|сервис/iu.test(request))return []
+  return [...new Set(projects)].filter(p=>/(?:^|\/)(?:Tools|Utilities|Cli|ConsoleApps)(?:\/|$)/i.test(p)).sort().slice(0,limit)
+}
 export function planningReadDenial(name,args,byteSize,seen) {
   if(seen.has(planningReadKey(name,args)))return 'identical discovery already succeeded; reuse its result or narrow the query'
   if(name==='glob'&&typeof args.pattern==='string'&&(args.pattern.replaceAll('\\','/').trim()==='*'||/(?:^|\/)\*\*(?:\/\*)?\/?$/.test(args.pattern.replaceAll('\\','/'))))return 'unfiltered recursive glob includes generated binaries; use a specific name or extension such as *.csproj, *.cs or *.sln'
@@ -111,12 +117,16 @@ export function scaffoldTask(task,writablePaths){
   return {...task,codingFiles:[...writablePaths],criteria:task.criteria.filter(c=>c.kind==='build'||c.kind==='test')}
 }
 
-export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize){
+export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize,testProjects=[]){
   if(name!=='glob'&&name!=='grep'&&name!=='read')return null
   const raw=name==='read'?args.file_path:args.path
   if(typeof raw==='string'&&/\.slnx?$/i.test(raw)){
     let path;try{path=normalize(raw)}catch{return null}
     if(!writablePaths.includes(path))return 'scaffold does not own this solution; reuse planning context and read the relevant project/props instead. Do not register projects or satisfy final solution criteria here.'
+  }
+  if(name==='read'&&typeof raw==='string'&&/\.csproj$/i.test(raw)){
+    let path;try{path=normalize(raw)}catch{return null}
+    if(!writablePaths.includes(path)&&(testProjects.includes(path)||/(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(path)))return 'scaffold: test project conventions are for Testing; reuse confirmed production project facts instead'
   }
   if(typeof raw==='string'&&/(?:^|[\\/])Directory\.Packages\.props$/i.test(raw)){
     let path;try{path=normalize(raw)}catch{return null}
