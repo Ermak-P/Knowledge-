@@ -36,7 +36,7 @@ export function inspectTestSource(path,source){
     if(negative&&/\bnew\s+(?:System\.IO\.)?StringWriter\s*\(/.test(body)&&/\bAssert\s*\.\s*AreNotEqual\s*\(\s*0\s*,/.test(body)){
       const output=negative[1]
       const positive=[
-        'IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\.ToString',
+        '(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\.ToString',
         'Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*'+output+'\\.ToString',
         'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*'+output+'\\.ToString',
         'Assert\\s*\\.\\s*AreEqual\\s*\\([^;\\r\\n]*,\\s*'+output+'\\.ToString',
@@ -48,7 +48,7 @@ export function inspectTestSource(path,source){
     if(weak){
       const expr=weak[1].replace('.','\\.')
       const positive=[
-        'IsNullOrWhiteSpace\\s*\\(\\s*'+expr,
+        '(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+expr,
         'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*'+expr,
         expr+'\\.Should\\s*\\(\\s*\\)\\.(?:NotBeNullOrWhiteSpace|NotBeEmpty|Be|Contain)\\s*\\(',
         'Assert\\s*\\.\\s*AreEqual\\s*\\([^;\\r\\n]*,\\s*'+expr
