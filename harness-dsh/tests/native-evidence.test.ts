@@ -47,7 +47,7 @@ for(const concurrent of [false,true])test(
     if(exec.name!=='harness_run_check'||!exec.agent)return
     const sid=String(exec.agent.session.id),taskId=bySession.get(sid)
     if(!taskId)return
-    void book.capture({taskId,role:'verification',agentId:String(exec.agent.id),sessionId:sid},{callId:String(exec.callId),name:exec.name,arguments:exec.arguments,isError:result.isError,value:result.isError?undefined:JSON.parse(result.value)})
+    void book.capture({taskId,role:'coding',agentId:String(exec.agent.id),sessionId:sid},{callId:String(exec.callId),name:exec.name,arguments:exec.arguments,isError:result.isError,value:result.isError?undefined:JSON.parse(result.value)})
   })
   const adapter=new EvidenceAdapter();ctx.llm.registerAdapter(['mock'],adapter)
   ctx.tools.register(defineTool({
