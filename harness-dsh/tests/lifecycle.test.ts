@@ -96,6 +96,14 @@ async function lifecycleCases(core,check){
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
+      refactorPaths:s=>opts.autoRefactor||s.task.refactor?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
+      async runRefactor(s,red,paths,snapshot,action){
+        calls.push('refactor-guard:'+s.task.id);check.ok(red.valid&&s.greenPassed)
+        check.deepEqual(paths,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)))
+        const before=f.fingerprint().tree,result=await action()
+        if(opts.refactorScopeViolation)throw Error('inputs outside refactor scope or frozen tests changed')
+        return {result,changed:before!==f.fingerprint().tree}
+      },
       ...(opts.trackTestRepair?{testSourceDigest:()=>String(testVersion)}:{}),
       scaffoldApiIssues:()=>opts.accessIssues?.(scaffoldChecks)??[],
       friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
@@ -109,7 +117,7 @@ async function lifecycleCases(core,check){
         if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.observedRed){calls.push('observed-correction:'+s.task.id);check.equal(extra.observedRed.failures[0].message,'actual exception');return {structured:{verdict:'pass',detail:'corrected',expectedFailures:[{name:opts.renameOnCorrection?'Other':'T',message:opts.inventMessage?'fabricated':'actual exception'}]}}}
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
-        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit()}
+        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}}}
         if(role==='verification'){
           check.deepEqual(extra.expectedCriterionIds,s.task.criteria.filter(c=>c.kind==='review').map(c=>c.id));check.ok(extra.task.criteria.every(c=>c.kind==='review'));check.ok(extra.missing.every(c=>extra.expectedCriterionIds.includes(c.id)))
           const criteria=extra.task.criteria.map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))
@@ -415,6 +423,45 @@ async function lifecycleCases(core,check){
     check.equal((await x.execute()).status,'completed')
     check.equal(x.counts.get('coding:a'),2)
     check.equal(x.calls.filter(c=>c==='green:a').length,2)
+  })
+  await run('automatic refactor is conditional, only after GREEN and before independent review',async()=>{
+    const f=fixture(core),task=f.task('a','test',true),multi={...task,codingFiles:['a.cs','Helper.cs','App.csproj']}
+    for(const [tasks,expected] of [[[task],0],[[multi],1],[[{...multi,tdd:false,testFiles:[]}],0]]){
+      const x=scenario({tasks,autoRefactor:true,trackCoding:true,captureGreen:true,exposeSnapshot:true})
+      check.equal((await x.execute()).status,'completed')
+      const activations=x.codingCalls.filter(c=>c.mode==='refactor');check.equal(activations.length,expected)
+      if(expected){
+        check.deepEqual(activations[0].writablePaths,['a.cs','Helper.cs'])
+        check.equal(x.calls.filter(c=>c==='green:a').length,2)
+        check.ok(x.calls.indexOf('green:a')<x.calls.indexOf('refactor-guard:a'))
+        check.ok(x.calls.lastIndexOf('green:a')<x.calls.indexOf('reviewing:root'))
+      }
+    }
+  })
+  await run('refactor failure or scope violation cannot reach review or a second refactor',async()=>{
+    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
+    for(const options of [{refactorVerdict:'blocked'},{refactorVerdict:'rework'},{refactorScopeViolation:true},{green:s=>s.refactored?'fail':'pass'},{green:s=>s.refactored?'blocked':'pass'}]){
+      const x=scenario({tasks,trackCoding:true,...options}),result=await x.execute()
+      check.equal(result.status,'blocked',JSON.stringify(result))
+      check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
+      check.equal(x.counts.get('reviewing:root'),undefined)
+      check.equal(x.codingCalls.length,2)
+      check.match(result.failedStage,/refactor/)
+    }
+  })
+  await run('refactor runs once even if independent review requests a correction',async()=>{
+    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
+    const x=scenario({tasks,trackCoding:true,review:n=>n===1?{verdict:'rework',detail:'fix behavior',issues:[{taskId:'a',detail:'fix behavior'}]}:{verdict:'pass',detail:'approved',issues:[]}})
+    check.equal((await x.execute()).status,'completed')
+    check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
+    check.equal(x.counts.get('reviewing:root'),2)
+  })
+  await run('third implementation attempt triggers one automatic refactor',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,autoRefactor:true,trackCoding:true,greenResult:state=>state.attempts<3?{status:'fail',reason:'failed attempt '+state.attempts,failure:{signature:'failure-'+state.attempts}}:{status:'pass',reason:'green'}})
+    check.equal((await x.execute()).status,'completed')
+    check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
+    check.equal(x.codingCalls.at(-1).refactorReason,'multiple repair attempts')
   })
   return cases
 }
