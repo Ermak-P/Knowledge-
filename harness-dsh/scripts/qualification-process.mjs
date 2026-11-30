@@ -44,3 +44,10 @@ export function runQualificationProcess(exe,args,options){
     return result
   }catch(error){return {...failure(String(error)),...(dir?{cleanupUnverified:true,controlDirectory:dir}:{})}}
 }
+
+// A testkit success never certifies E1-E10 or the installed Desktop.
+export function qualificationVerdict(stages,testkitOnly,platform=process.platform,arch=process.arch){
+  const passed=stages.length>0&&stages.every(s=>s.status==='passed')
+  const testkitStatus=passed?(platform==='win32'&&arch==='x64'?'passed-native-windows-testkit':'passed-native-testkit-other-platform'):'failed-or-blocked'
+  return {testkitStatus,status:!passed?'failed-or-blocked':testkitOnly?testkitStatus:'testkit-passed-architecture-unverified',exitCode:!passed?1:testkitOnly?0:2}
+}
