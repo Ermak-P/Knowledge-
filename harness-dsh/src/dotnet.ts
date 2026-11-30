@@ -224,6 +224,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       return {kind:'file',outcome:compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
     }
     if(!['build','test'].includes(criterion.kind)||!existsSync(path))return unknown('unknown or missing check target')
+    // Resolve the actual session policy, not the executor's advertised
+    // sandboxMode (which can remain workspace-write in a full-access session).
+    let policy=sandboxPolicy?.resolve({session:agent.session})
+    if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
+    const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
     let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers',controlDir,helper
     if(windows){
@@ -235,8 +240,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       // Native Windows Desktop workspace-write can deny writes to %TEMP% even
       // when a temporary writable root was registered. Use only an already
       // Git-ignored in-workspace scratch location; never expand sandbox rights.
-      const workspaceTemp=windows?createWorkspaceCheckTemp(root,target):null
-      if(windows&&ctx.shell.sandboxMode!==undefined&&!workspaceTemp)return unknown('no safe Git-ignored workspace check directory (TestResults or obj); native Windows sandbox requires in-workspace scratch')
+      // Explicit full-access sessions use private OS temp scratch; standalone
+      // shells may also fall back to it.
+      const workspaceTemp=windows&&policy?.mode!=='danger-full-access'?createWorkspaceCheckTemp(root,target):null
+      if(windows&&confined&&!workspaceTemp)return unknown('no safe Git-ignored workspace check directory (TestResults or obj); native Windows sandbox requires in-workspace scratch')
       temp=workspaceTemp??mkdtempSync(join(tmpdir(),windows?'harness-dsh-job-':'harness-dsh-trx-'))
       if(windows){
         // Canonical paths and exact grant roots must refer to the same directory as the native helper.
@@ -245,16 +252,18 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         controlDir=realpathSync.native(controlDir)
       }
       // Respect the live native sandbox; never ask for wider privileges.
-      if(ctx.shell.sandboxMode!==undefined&&!workspaceTemp){
+      if(confined&&!workspaceTemp){
         if(!sandboxPolicy?.registerWritableRoot)return unknown('native sandbox grant unavailable')
         releases.push(sandboxPolicy.registerWritableRoot(agent.session,temp))
         if(windows)releases.push(sandboxPolicy.registerWritableRoot(agent.session,controlDir))
+        // Grants must be included in the per-call policy snapshot.
+        const refreshed=sandboxPolicy.resolve({session:agent.session})
+        if(!refreshed||refreshed.mode!==policy?.mode)return unknown('native sandbox policy changed during check setup')
+        policy=refreshed
       }
     }
     if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp)
     else if(criterion.kind==='test')command+=' --logger trx --results-directory '+quote(temp)
-    const policy=sandboxPolicy?.resolve({session:agent.session})
-    if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     if(shell.jobFailure)return unknown('Windows .NET job infrastructure failure: '+String(shell.stderr?.text??''))

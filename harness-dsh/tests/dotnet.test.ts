@@ -393,3 +393,33 @@ test('new scaffold API repair seals tests and unrelated workspace inputs',async 
   write(tests,'original test')
   await assert.rejects(()=>controller.repairScaffold(state,base,failedAgain,[app],async()=>{write(other,'modified')},signal),/outside scaffold API repair changed/)
 })
+
+test('user-selected full access uses ordinary temp without grants even when executor advertises workspace-write',async t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-full-access-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'AppTests.csproj'),'<Project/>')
+  const policy={mode:'danger-full-access'},fp=()=>({available:true,tree:'unchanged'})
+  const session={},agent={session}
+  let scratch,calls=0,providePolicy=true
+  const ctx={sandboxPolicy:{resolve(input){assert.equal(input.session,session);assert.equal(input.mode,undefined);return providePolicy?policy:undefined},registerWritableRoot(){throw Error('full access must not register grants')}},
+    shell:{sandboxMode:'workspace-write',resolve:spec=>spec,async execute(spec){
+      calls++;assert.equal(spec.sandboxPolicy,policy)
+      const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1]
+      scratch=realpathSync.native(resultDir)
+      assert.equal(realpathSync.native(join(scratch,'..')),realpathSync.native(tmpdir()))
+      if(process.platform==='win32'){
+        const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
+        writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
+      }
+      writeFileSync(join(resultDir,'result.trx'),'fixture')
+      return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}
+    }}}
+  const doc={TestRun:{Results:{UnitTestResult:[{'@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const check=()=>runCheck(ctx,agent,root,{kind:'test',target:'AppTests.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>doc,new AbortController().signal)
+  const result=await check()
+  assert.equal(result.outcome,'pass',result.summary);assert.equal(calls,1);assert.ok(scratch);assert.equal(existsSync(scratch),false)
+  providePolicy=false
+  const missing=await check()
+  assert.equal(missing.outcome,'unverified');assert.match(missing.summary,/native sandbox policy missing/);assert.equal(calls,1)
+})
