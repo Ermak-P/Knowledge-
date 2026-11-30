@@ -122,14 +122,23 @@ export function validateTestableApiContracts(tasks){
     const reviews=task.criteria.filter(c=>c.kind==='review')
     const production=reviews.filter(c=>task.codingFiles.includes(c.target))
     const tests=reviews.filter(c=>task.testFiles.includes(c.target))
-    const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&task.codingFiles.includes(c.target))
+    const testNames=task.testFiles.filter(p=>/\.csproj$/i.test(p)).map(p=>p.split('/').at(-1).replace(/\.csproj$/i,''))
+    const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&testNames.some(n=>c.desc.includes(n))&&!/\b(?:no|without|not|avoid)\s+InternalsVisibleTo\b/i.test(c.desc)))
+    const directTests=tests.filter(v=>!/\b(?:process integration|reflection|black.box)\b/i.test(v.desc))
     for(const c of production){
-      const types=[...c.desc.matchAll(/\binternal\s+(?:(?:static|sealed|abstract)\s+)*(?:class\s+(\w+)|(\w+)\s+class)\b/g)]
+      const fail=detail=>{throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': '+detail+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a matching friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.')}
+      const types=[...c.desc.matchAll(/\b(internal|file)\s+(?:(?:static|sealed|abstract)\s+)*(?:class\s+(\w+)|(\w+)\s+class)\b/g)]
       for(const t of types){
-        const type=t[1]??t[2]
-        const direct=tests.some(v=>/\b(?:process|reflection|black.box)\b/i.test(v.desc)===false&&new RegExp('\\b'+type+'\\.\\w+\\s*\\(|\\bRun\\s*\\(\\s*TextReader\\b').test(v.desc))
-        const testableRun=/\btestable\s+Run\s*\(/i.test(c.desc)
-        if((direct||testableRun)&&!friend)throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': internal '+type+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.')
+        const type=t[2]??t[3]
+        // A distinct explicitly qualified facade is not the internal Program.
+        const qualified=directTests.some(v=>new RegExp('\\b'+type+'\\.\\w+\\s*\\(').test(v.desc))
+        const distinctRun=/\b(?!Program\b)\w+\.Run\s*\(/.test(c.desc)&&type==='Program'&&!/\bProgram\.Run\s*\(/.test(c.desc)
+        const directRun=type==='Program'&&!distinctRun&&/\btestable\s+(?:Program\.)?Run\s*\(/i.test(c.desc)&&directTests.some(v=>/\bRun\s*\(\s*(?:System\.IO\.)?TextReader\b/.test(v.desc))
+        if((qualified||directRun)&&(t[1]==='file'||!friend))fail(t[1]+' '+type)
+      }
+      for(const m of c.desc.matchAll(/\b(private|internal|protected)\s+(?:static\s+)?(?:void|int|decimal|bool|string|Task(?:<int>)?)\s+(\w+)\s*\(/g)){
+        if(m[2]==='Main')continue
+        if(directTests.some(v=>new RegExp('\\b'+m[2]+'\\s*\\(').test(v.desc))&&(m[1]!=='internal'||!friend))fail(m[1]+' '+m[2])
       }
     }
   }
