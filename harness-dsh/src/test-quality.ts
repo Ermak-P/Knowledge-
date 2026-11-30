@@ -83,7 +83,7 @@ export function inspectTestSource(path,source){
       if(!textHelpers.includes(m[2]))continue
       const output=m[1],weak=new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\s*\\)|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\s*\\)|'+output+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*NotBe(?:Empty|NullOrWhiteSpace)\\s*\\()','i')
       if(weak.test(scenarioBody)&&!meaningful(output))add({index:start+m.index},'missing-observable-error','Console helper returns captured text; assert the specific error content rather than nonempty output alone.')
-      if(/\b(?:void|Task)\s+\w*Overflow\w*\s*\(/i.test(scenarioBody)){
+      if(/\b(?:void|Task)\s+\w*Overflow\w*\s*\(/i.test(scenarioBody)&&/\bdecimal\b/i.test(scenarioBody)){
         // Obvious out-of-range decimal literals in arithmetic scenarios are
         // parsing failures, not overflow of two representable operands.
         const input=new RegExp('\\b'+m[2]+'\\s*\\(\\s*"\\s*([+-]?\\d+)\\s*([+*/-])\\s*([+-]?\\d+)\\s*"').exec(scenarioBody)
