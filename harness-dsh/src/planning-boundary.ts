@@ -115,6 +115,25 @@ export function validateConsoleEntryPoints(tasks){
     }
   }
 }
+// Detect explicit cross-assembly contradictions, not every internal type.
+export function validateTestableApiContracts(tasks){
+  for(const task of tasks){
+    if(!task.tdd||!task.testFiles.some(p=>/\.csproj$/i.test(p)))continue
+    const reviews=task.criteria.filter(c=>c.kind==='review')
+    const production=reviews.filter(c=>task.codingFiles.includes(c.target))
+    const tests=reviews.filter(c=>task.testFiles.includes(c.target))
+    const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&task.codingFiles.includes(c.target))
+    for(const c of production){
+      const types=[...c.desc.matchAll(/\binternal\s+(?:(?:static|sealed|abstract)\s+)*(?:class\s+(\w+)|(\w+)\s+class)\b/g)]
+      for(const t of types){
+        const type=t[1]??t[2]
+        const direct=tests.some(v=>/\b(?:process|reflection|black.box)\b/i.test(v.desc)===false&&new RegExp('\\b'+type+'\\.\\w+\\s*\\(|\\bRun\\s*\\(\\s*TextReader\\b').test(v.desc))
+        const testableRun=/\btestable\s+Run\s*\(/i.test(c.desc)
+        if((direct||testableRun)&&!friend)throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': internal '+type+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.')
+      }
+    }
+  }
+}
 export function scaffoldTask(task,writablePaths){
   return {...task,codingFiles:[...writablePaths],criteria:task.criteria.filter(c=>c.kind==='build'||c.kind==='test')}
 }
