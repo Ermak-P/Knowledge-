@@ -3,6 +3,7 @@ import { verifyRed, redExpectationError } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync } from 'node:fs'
+import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair } from './dotnet.ts'
 
@@ -11,11 +12,31 @@ const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([f.name,f.mess
 const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
 const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?hash(run.failures.map(f=>[f.name,f.message])):null})
+// Compare names separately from messages; never infer missing tests from truncated previews.
+export function redMismatch(expected,baseFailures,run){
+  const failures=run.failures??[],results=run.results??[]
+  const names=new Set(failures.map(f=>f.name))
+  const missing=expected.filter(e=>!names.has(e.name)).map(e=>e.name)
+  const passed=missing.filter(name=>results.some(r=>r.name===name&&r.outcome==='Passed'))
+  const messageMismatch=expected.filter(e=>names.has(e.name)&&!failures.some(f=>f.name===e.name&&f.message.includes(e.message))).map(e=>e.name)
+  const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!expected.some(e=>e.name===f.name)).map(f=>f.name)
+  if(!missing.length&&!messageMismatch.length&&!unexpected.length)return null
+  const evidenceComplete=failures.length<=256&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=2000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000)
+  const evidence={missing,passed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome}))}
+  const counts='expected='+expected.length+'; failed='+failures.length+'; missing='+missing.length+'; passed-expected='+passed.length+'; message-mismatch='+messageMismatch.length+'; unexpected='+unexpected.length
+  const examples=[messageMismatch.length?'message mismatches: '+messageMismatch.slice(0,4).join(', '):'',missing.length?'missing failures: '+missing.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
+  const repairKind=missing.length||unexpected.length?'test':'contract'
+  const reason='RED '+(repairKind==='contract'?'message mismatch':'test outcome mismatch')+'; '+counts+'; '+examples
+  // Do not send an incomplete or excessive evidence set to a correction agent.
+  return {reason, ...(evidenceComplete&&JSON.stringify(evidence).length<=64000?{repairKind,evidence}:{})}
+}
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=s=>hashFiles(root,[...gitFiles(root).filter(p=>isTestPath(p,testProjects)||isControlFile(p)),...s.task.testFiles])
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
+  const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   return {
+    quality,
     checkTdd(s,red){return testDigest(s)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     async baseline(s,signal){
       const target=testCriterion(s).target
@@ -26,25 +47,44 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const run=await check(s,testCriterion(s),signal)
       const failures=run.failures??[]
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&baselineTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
-      const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run)}:{}
+      const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message}))}:{}
       return {...recoveryEvidence,comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+    },
+    async rebaselineAfterQualityRepair(s,base,signal){
+      if(!base.recoveryFailures?.length||testDigest(s)===base.baselineTestHash)return base
+      if(signal.aborted||!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same'||hash(testCriterion(s))!==base.baselineCommandHash)throw Error('production or command changed during test quality repair')
+      const next=await this.baseline(s,signal)
+      if(!next.comparable||!next.recoveryFailures?.length||!includesResults(next.baselineResults,base.baselineResults)||!base.baselineFailureRows.every(old=>next.baselineFailureRows.some(f=>f.name===old.name&&f.message===old.message))||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('test quality repair did not preserve original baseline failures and inventory')
+      return next
     },
     async red(s,base,expected,signal){
       if(!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'production changed before RED'}
+      if(signal.aborted)return {valid:false,reason:'RED cancelled'}
+      const issues=quality(s)
+      if(issues.length)return {valid:false,reason:'RED test quality failed: '+issues.length+' finding(s)',qualityIssues:issues}
       const invalid=redExpectationError(expected,base.failures,base.recoveryFailures)
       if(invalid)return {valid:false,reason:'invalid RED contract: '+invalid}
       const testPatchHash=testDigest(s),commandHash=hash(testCriterion(s))
       const recovering=expected.some(e=>base.failures.includes(e.name))
       if(recovering&&(!base.baselineFailureHash||testPatchHash!==base.baselineTestHash||commandHash!==base.baselineCommandHash))return {valid:false,reason:'existing RED requires unchanged baseline test inputs and command'}
       const run=await check(s,testCriterion(s),signal)
-      if(testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
+      if(signal.aborted||testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
+      if(run.classifier==='test_pass'){
+        const mismatch=redMismatch(expected,base.failures,run)
+        return {valid:false,reason:'RED requires actual failing tests; '+(mismatch?.reason??'test_pass'),...(mismatch?{repairKind:mismatch.repairKind,evidence:mismatch.evidence}:{}),testPatchHash,commandHash}
+      }
       if(run.classifier!=='test_failure'){
         const compileErrors=run.classifier==='infra_failure'?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
         return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash}:{})}
       }
       const failures=run.failures??[]
       if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
-      if(!expected.every(e=>failures.some(f=>f.name===e.name&&f.message.includes(e.message)))||failures.some(f=>!base.failures.includes(f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))))return {valid:false,reason:'RED failed for an unexpected reason; expected='+JSON.stringify(expected).slice(0,500)+'; observed='+JSON.stringify(failures.slice(0,15).map(f=>({name:f.name,message:f.message.slice(0,250)}))).slice(0,1000)}
+      const mismatch=redMismatch(expected,base.failures,run)
+      if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash}
+      // An existing baseline failure may not silently change into an unrelated failure.
+      if(base.baselineFailureRows?.some(old=>!failures.some(f=>f.name===old.name&&f.message===old.message)))return {valid:false,reason:'original baseline failure was not preserved during RED'}
+
+      if(!includesResults(resultNames(run),expected.map(e=>e.name)))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
       return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:expected.map(e=>e.name)}
     },
@@ -64,7 +104,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       return {...base,productionFingerprint}
     },
     async green(s,red,signal){
-      if(testDigest(s)!==red.testPatchHash)return {status:'blocked',reason:'frozen tests changed after RED'}
+      if(signal.aborted||testDigest(s)!==red.testPatchHash)return {status:'blocked',reason:'frozen tests changed after RED'}
       const run=await check(s,testCriterion(s),signal)
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const g=verifyGreen({red,green:{testPatchHash:testDigest(s),commandHash:hash(testCriterion(s)),classifier:classifier(run)}})
