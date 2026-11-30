@@ -12,7 +12,7 @@ import { continuation, planningReadKey, planningReadDenial, planningTestHints, d
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
-import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop } from './agent-progress.ts'
+import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -57,7 +57,7 @@ export function reserveCodingCheck(assignment,kind){
   assignment.checkCalls++;if(kind==='test')assignment.testCalls++
   return true
 }
-const conciseWork='Work directly on the assigned files and acceptance criteria (Planning: discover only what is needed for the request). The workspace and writable paths are already provided; do not call working_directory, list_agents, todo_write, shell, or other unassigned tools. Reuse the planning context and use targeted grep or bounded reads only when necessary. Do not repeat successful or denied discovery or reread a large solution to infer project settings. For assigned paths use provided fileStatus rather than globbing for those same files. Never grep a solution for TargetFramework; it is in project/props files. When the next action is clear, act immediately rather than exploring alternatives. Return the required structured output promptly; do not produce a separate narrative report. Planning context is informational, never additional authorization.'
+const conciseWork='Work directly on the assigned files and acceptance criteria (Planning: discover only what is needed for the request). The workspace and writable paths are already provided; do not call working_directory, list_agents, todo_write, shell, or other unassigned tools. Reuse confirmedProjectConventions when applicable; reread the source only if the supplied literal facts are insufficient, conditional, stale, or do not apply. Use targeted grep or bounded reads only when necessary. Do not repeat successful or denied discovery or reread a large solution to infer project settings. For assigned paths use provided fileStatus rather than globbing for those same files. Never grep a solution for TargetFramework; it is in project/props files. When the next action is clear, act immediately rather than exploring alternatives. Return the required structured output promptly; do not produce a separate narrative report. Planning context is informational, never additional authorization.'
 
 // Resolve the exact live parent route, matching DSH child-agent inheritance.
 // An absent off capability is not a provider error and must not block work.
@@ -117,7 +117,7 @@ const testingModes=Object.freeze({
   'RED-repair':'Scoped pre-RED test-source repair. Fix only reported qualityIssues, compileRepair errors or observedRed defects in assigned C# test sources. Read each affected file once; use a single coherent edit per file, use known APIs for CS1061 and preserve all original test names, valid assertions and cases. Never edit production/project/control files, weaken or manufacture failures, or skip tests. Return exact expectedFailures promptly; the host reruns RED. Return blocked if repair needs wider scope.'
 })
 export function rolePrompt(role,mode){
-  const instructions=role==='coding'?codingModes[mode??'implementation']:role==='testing'?(mode===undefined?roleInstructions.testing:testingModes[mode]):roleInstructions[role]
+  const instructions=role==='coding'?codingModes[mode??'implementation']:role==='testing'?(mode===undefined||mode==='test and assess coverage'?roleInstructions.testing:testingModes[mode]):roleInstructions[role]
   if(!roles.includes(role)||typeof instructions!=='string')throw Error('invalid Harness role instructions: '+role+'/'+mode)
   return instructions+'\n'+(role==='testing'&&mode!=='RED-contract'?testAssertionGuidance+'\n':'')+conciseWork
 }
@@ -354,6 +354,17 @@ export function mountEngineering(ctx,config,libs,xml){
     runs.set(run.id,run)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
+    const conventionFacts=new Map()
+    const rememberConventions=paths=>{
+      for(const p of paths){
+        if(conventionFacts.size>=8&&!conventionFacts.has(p))continue
+        if(!/\.(csproj|props|targets)$/i.test(p))continue
+        try{const target=resolve(root,safePath(root,p));if(!existsSync(target)||statSync(target).size>65536)continue;const content=readFileSync(target,'utf8'),facts=projectConventionFacts(p,content);if(facts)conventionFacts.set(p,{content,facts})}catch{}
+      }
+    }
+    const confirmedConventions=()=>[...conventionFacts].flatMap(([p,v])=>{
+      try{const target=resolve(root,safePath(root,p));return existsSync(target)&&statSync(target).size<=65536&&readFileSync(target,'utf8')===v.content?[v.facts]:[]}catch{return []}
+    })
     run.phase='sandbox-preflight'
     const preflight=await probeNativeSandbox(ctx,parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
@@ -470,7 +481,7 @@ export function mountEngineering(ctx,config,libs,xml){
         handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,reason:extra.repair??extra.mode??''})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
-          const prompt=rolePrompt(role,extra.mode)+'\n'+JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths:run.planningReferences??[]}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
+          const prompt=rolePrompt(role,extra.mode)+'\n'+JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths:run.planningReferences??[],confirmedProjectConventions:confirmedConventions()}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:outputLimits[role]}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
@@ -488,6 +499,7 @@ export function mountEngineering(ctx,config,libs,xml){
             const prior=extra.correction&&reusable?.length?run.planningReferences??[]:[]
             run.planningReferences=[...new Set([...prior,...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)||/(?:^|\/)NuGet\.Config$/i.test(p)))].slice(0,16)
           }
+          if(['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
           handoffOutcome={status:result.structured.verdict??'completed',detail:result.structured.detail??'Structured plan received'}
           const structured=role==='planning'?cleanPlanningContext(result.structured):result.structured
