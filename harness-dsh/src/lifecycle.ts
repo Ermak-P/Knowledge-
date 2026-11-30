@@ -754,6 +754,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]
           const trigger=s.task.refactor?'planned improvement':paths.length>=2?'multiple production sources':s.attempts>=3?'multiple repair attempts':null
+          if(trigger&&!paths.length)progress('refactor-skipped',s.task,'No eligible existing production C# sources.')
           if(trigger&&paths.length){
             if(!host.runRefactor)throw Error('trusted refactor guard unavailable')
             s.refactored=true;progress('refactor',s.task,trigger)
