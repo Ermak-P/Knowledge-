@@ -1,6 +1,6 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts } from './planning-boundary.ts'
-import { redExpectationError } from './reprolab/red-verifier.ts'
+import { redExpectationError, resolveRedSelectors } from './reprolab/red-verifier.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -673,7 +673,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             const corrected=await child('testing',s,{...taskPrompt(s),mode:'RED-contract',reason:red.reason,expectedFailures:expected,observedRed:red.evidence,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},testingSchema)
             if(corrected.structured.verdict!=='pass')throw Error('invalid RED contract: '+red.reason+'; '+corrected.structured.detail)
             const next=corrected.structured.expectedFailures
-            if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||JSON.stringify(next.map(selectorKey).sort())!==JSON.stringify(expected.map(selectorKey).sort())||!next.every(e=>{const rows=red.evidence.failures.filter(f=>e.caseCount!==undefined?f.method===e.name:f.name===e.name);return rows.length>0&&(e.caseCount===undefined||rows.length===e.caseCount)&&rows.every(f=>f.message.includes(e.message))}))throw Error('invalid RED contract: correction must preserve test names and use observed failure messages; '+red.reason)
+            if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||JSON.stringify(next.map(selectorKey).sort())!==JSON.stringify(expected.map(selectorKey).sort())||!(()=>{const resolved=resolveRedSelectors(next,red.evidence.failures);return !resolved.reason&&resolved.selected.every(({entry,indexes})=>indexes.length>0&&indexes.every(i=>red.evidence.failures[i].message.includes(entry.message)))})())throw Error('invalid RED contract: correction must preserve test names and use observed failure messages; '+red.reason)
             preserveInventory(red.evidence.results)
             expectedAfterScaffold=next
             continue
@@ -682,8 +682,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             outcomeRepairUsed=true
             preserveExpected(expected)
             progress('red-test-outcome-repair',s.task,red.reason)
+            const beforeOutcomeRepair=host.testSourceDigest?.(s)
             const repaired=await repairTests({reason:red.reason,expectedFailures:expected,observedRed:red.evidence,baselineFailures:baseline.failures??[]})
             if(repaired.structured.verdict!=='pass')throw Error('RED test outcome mismatch: '+red.reason+'; '+repaired.structured.detail)
+            if(beforeOutcomeRepair!==undefined&&beforeOutcomeRepair===host.testSourceDigest(s))throw Error('RED test outcome mismatch: repair made no source changes; tests not repeated; '+red.reason)
             const next=repaired.structured.expectedFailures
             if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||!expected.every(e=>next.some(n=>selectorKey(n)===selectorKey(e))))throw Error('invalid RED contract: test repair must preserve every expected failing test; '+red.reason)
             preserveInventory(red.evidence.results)
