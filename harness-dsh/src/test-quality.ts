@@ -13,8 +13,8 @@ export function inspectTestSource(path,source){
   // Preserve line numbers and ordinary C# string literals while discarding
   // comments. This intentionally recognizes common assertion idioms only.
   const code=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.startsWith('//')||m.startsWith('/*')?m.replace(/[^\r\n]/g,' '):m)
-  const issues=[]
-  const add=(match,kind,detail)=>issues.push({path,line:1+code.slice(0,match.index).split('\n').length-1,kind,detail})
+  const issues=[],positions=[]
+  const add=(match,kind,detail)=>{positions.push(match.index);issues.push({path,line:code.slice(0,match.index).split('\n').length,kind,detail})}
   for(const m of code.matchAll(/\b(?:Throw(?:Async|Exactly|ExactlyAsync)?|Throws(?:Async|Any|AnyAsync)?)\s*<\s*(?:global::)?(?:System\.)?Exception\s*>/g))
     add(m,'broad-exception','Assert the specific documented exception or observable error, not Exception; a NotImplementedException scaffold must not satisfy the assertion.')
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Be\s*\(\s*(-?\d+\.\d{1,12}[dDfF]?)\s*[,)]/g))
@@ -22,7 +22,7 @@ export function inspectTestSource(path,source){
   // Only block a numeric Contain when the receiver is demonstrably a string.
   // Unknown/custom return types and collections must reach the real compiler.
   const tests=[...code.matchAll(/^\s*\[(?:TestMethod|Fact|Test)(?:Attribute)?(?:\([^\]\r\n]*\))?\]/gm)]
-  const testAt=index=>{const t=tests.filter(t=>t.index<=index).at(-1);return t?code.slice(t.index,index).match(/\b(?:void|Task)\s+(\w+)\s*\(/)?.[1]??'':' '}
+  const testAt=index=>{const i=tests.findLastIndex(t=>t.index<=index);return i<0?'':code.slice(tests[i].index,tests[i+1]?.index??code.length).match(/\b(?:void|Task)\s+(\w+)\s*\(/)?.[1]??''}
   const localPrefix=index=>{const t=tests.filter(t=>t.index<=index).at(-1);return code.slice(t?.index??0,index)}
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*"[-+]?\d+(?:[.,]\d+)?"\s*[,)]/g)){
     const prefix=localPrefix(m.index),receiver=prefix.slice(prefix.lastIndexOf(';')+1).trim()
@@ -35,7 +35,7 @@ export function inspectTestSource(path,source){
   const culture=/\b(?:InvariantCulture|CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|Culture\s*\(|SetCultureAttribute\s*\()/
   // A fixture used in a different test is not evidence that this console
   // scenario runs under that culture. Recognize explicit per-test or setup use.
-  const setupCulture=/\[(?:SetUp|TestInitialize|OneTimeSetUp|SetCulture)(?:Attribute)?(?:\([^\]]*\))?\][\s\S]{0,1200}?(?:CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|new\s+CultureFixture\b)/.test(code)
+  const setupCulture=[...code.matchAll(/\[(?:SetUp|TestInitialize|OneTimeSetUp)(?:Attribute)?(?:\([^\]]*\))?\]([^\[]*)/g)].some(m=>/CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|new\s+CultureFixture\b/.test(m[1]))
     ||/\[(?:SetCulture|SetCultureAttribute)\s*\(/.test(code.slice(0,tests[0]?.index??0))
   const fixtureDeclared=/\bclass\s+CultureFixture\b[\s\S]*?\b(?:CurrentCulture|DefaultThreadCurrentCulture)\s*=/.test(code)
   const sections=tests.length?tests.map((t,i)=>({start:t.index,body:code.slice(t.index,tests[i+1]?.index??code.length)})):[{start:0,body:code}]
@@ -74,10 +74,7 @@ export function inspectTestSource(path,source){
   }
   // Stable identity ignores line movement during repair. Same-method same-kind
   // findings are counted, not mistaken for new findings when shifted.
-  for(const issue of issues){
-    const index=code.split('\n').slice(0,issue.line-1).join('\n').length+(issue.line>1?1:0)
-    issue.scope=testAt(index)
-  }
+  for(let i=0;i<issues.length;i++)issues[i].scope=testAt(positions[i])
   return issues
 }
 export function inspectAssignedTests(root,paths){
