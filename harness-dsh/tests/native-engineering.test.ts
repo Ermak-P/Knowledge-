@@ -373,6 +373,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
+    read(source),read(engine),write(engine,engineImpl.replace('=> left + right;', '{ return left + right; }')),output(pass),
     read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
     read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
   ])
@@ -392,7 +393,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.deepEqual(result.tasks,[{id:'calculator',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
-  assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl)
+  assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl.replace('=> left + right;', '{ return left + right; }'))
   assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
   const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
   assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
