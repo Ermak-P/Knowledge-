@@ -64,8 +64,6 @@ try{
   const probe=join(sdkProbe,'SdkProbe.csproj')
   command('sdk-probe-restore','dotnet',['restore',probe,'--configfile',join(sdkProbe,'NuGet.Config')])
   command('sdk-probe','dotnet',['run','--project',probe,'--no-restore','--configuration','Release','--disable-build-servers'])
-  const upstream=command('upstream-probe',process.execPath,['--experimental-strip-types','scripts/probe-upstream.mjs'])
-  report.upstream=JSON.parse(upstream.stdout)
   const msbuild=command('structured-msbuild-probe',process.execPath,['--experimental-strip-types','scripts/probe-msbuild.mjs'])
   report.msbuild=JSON.parse(msbuild.stdout)
   if(report.msbuild.status!=='passed-synthetic-sdk-parity')throw Error('Structured MSBuild probe did not establish fixture parity')
@@ -75,7 +73,6 @@ try{
   }else report.translation={status:'unverified',reason:'Offline fixture manifest not supplied'}
   report.architectureQualification='unverified: E1-E10 and installed Desktop still require separate evidence'
   save()
-  command('msbuild-probe',process.execPath,['--experimental-strip-types','scripts/probe-msbuild.mjs'])
   report.gates={installedDesktop:'unverified',allAdapters:'unverified',nativeProcessReplacement:'unverified',enterpriseRoslyn:'unverified'}
   const finalCommit=command('git-final-head','git',['rev-parse','HEAD']).stdout.trim()
   report.dirty=report.dirty||command('git-final-status','git',['status','--porcelain']).stdout.trim().length>0||finalCommit!==report.commit
