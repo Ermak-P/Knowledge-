@@ -432,3 +432,13 @@ for(const stop of ['max-tokens','agent-no-progress'])test('host restarts interru
   mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
   await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop})
 })
+
+test('console planning and scaffold prompts distinguish entry point, injected testable API and placement',()=>{
+  const planning=rolePrompt('planning'),scaffold=rolePrompt('coding','scaffold')
+  assert.match(planning,/valid static Main\(\) or Main\(string\[\] args\)/)
+  assert.match(planning,/separate Run\(TextReader, TextWriter\)/)
+  assert.match(planning,/existing Tools\/Utilities\/Cli area/)
+  assert.match(scaffold,/legal static Main\(\) or Main\(string\[\] args\)/)
+  assert.match(scaffold,/return blocked with the exact criterion/)
+  assert.match(scaffold,/do not read test project or test dependency catalogues/)
+})
