@@ -15,7 +15,7 @@ export function createCheckEvidence(base,{maxBytes=64*1024*1024,maxChecks=128}={
   if(!base)return null
   const directory=mkdtempSync(join(base,'dsh-check-evidence-'))
   let count=0,bytes=0,contracts=0
-  const capture=({criterion,shell,files=[],phase='settled',summary='',reused=false})=>{
+  const capture=({criterion,shell,files=[],phase='settled',summary='',reused=false,project=undefined})=>{
     if(count>=maxChecks||bytes>=maxBytes)return {status:'limit',directory}
     const id=String(++count).padStart(4,'0'),target=join(directory,id)
     mkdirSync(target,{mode:0o700})
@@ -40,7 +40,8 @@ export function createCheckEvidence(base,{maxBytes=64*1024*1024,maxChecks=128}={
       }catch{omitted.push(name)}
     }
     if(files.length>100)omitted.push('additional TRX files')
-    const manifest={version:1,criterion:{id:criterion.id??null,kind:criterion.kind,target:criterion.target},phase,exitCode:shell?.exitCode??null,timedOut:!!shell?.timedOut,aborted:!!shell?.aborted,stdoutTruncated:!!shell?.stdout?.truncated,stderrTruncated:!!shell?.stderr?.truncated,reused,summary:String(summary).slice(0,4000),entries,omitted}
+    if(project)store('test-project.json',JSON.stringify(project))
+    const manifest={version:1,projectProvenance:!!project,criterion:{id:criterion.id??null,kind:criterion.kind,target:criterion.target},phase,exitCode:shell?.exitCode??null,timedOut:!!shell?.timedOut,aborted:!!shell?.aborted,stdoutTruncated:!!shell?.stdout?.truncated,stderrTruncated:!!shell?.stderr?.truncated,reused,summary:String(summary).slice(0,4000),entries,omitted}
     writeFileSync(join(target,'manifest.json'),JSON.stringify(manifest,null,2),{flag:'wx',mode:0o600})
     return {status:omitted.length?'partial':'saved',directory:target}
   }
