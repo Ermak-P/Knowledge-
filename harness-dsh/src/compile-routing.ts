@@ -41,7 +41,8 @@ export function compileOwner(errors,apis,requirements,readLine){
     // A compiler code or an unqualified name alone is never authority to edit production.
     const wanted=a.qualifiedName+'.'+member
     const explicitlyPlanned=new RegExp('(?:^|[^\\w.])'+wanted.replace(/\./g,'\\.')+'\\s*\\(').test(planned)
-    if(explicitlyPlanned&&call?.[1]===member)return {owner:'coding',reason:'planned qualified API absent in simple scaffold declaration: '+wanted,path:a.path}
+    const qualifiedCall=new RegExp('\\bglobal::'+escaped+'\\s*\\.\\s*'+member+'\\s*\\(').test(line)
+    if(explicitlyPlanned&&call?.[1]===member&&qualifiedCall)return {owner:'coding',reason:'planned qualified API absent in simple scaffold declaration: '+wanted,path:a.path}
     return {owner:'testing',reason:'missing production API not proved; inspect test binding before changing scaffold'}
   })
   return routes.every(r=>r.owner==='coding')?{owner:'coding',reason:routes.map(r=>r.reason).join('; '),paths:[...new Set(routes.map(r=>r.path))]}:{owner:'testing',reason:routes.map(r=>r.reason).join('; ')}
