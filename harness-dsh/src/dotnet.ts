@@ -226,7 +226,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(!['build','test'].includes(criterion.kind)||!existsSync(path))return unknown('unknown or missing check target')
     // Resolve the actual session policy, not the executor's advertised
     // sandboxMode (which can remain workspace-write in a full-access session).
-    const policy=sandboxPolicy?.resolve({session:agent.session})
+    let policy=sandboxPolicy?.resolve({session:agent.session})
     if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
@@ -256,6 +256,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         if(!sandboxPolicy?.registerWritableRoot)return unknown('native sandbox grant unavailable')
         releases.push(sandboxPolicy.registerWritableRoot(agent.session,temp))
         if(windows)releases.push(sandboxPolicy.registerWritableRoot(agent.session,controlDir))
+        // Grants must be included in the per-call policy snapshot.
+        const refreshed=sandboxPolicy.resolve({session:agent.session})
+        if(!refreshed||refreshed.mode!==policy?.mode)return unknown('native sandbox policy changed during check setup')
+        policy=refreshed
       }
     }
     if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp)
