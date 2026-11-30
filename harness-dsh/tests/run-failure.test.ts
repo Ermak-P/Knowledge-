@@ -69,3 +69,12 @@ test('RED diagnostic classifications preserve actual mismatch type and do not in
   assert.equal(failureClass('Error: invalid RED: RED requires actual failing tests; test_pass'),'red-not-demonstrated')
   assert.equal(failureClass('Error: RED repair removed previously executed tests'),'red-test-inventory-changed')
 })
+
+test('GREEN failure diagnostics cannot be mistaken for infrastructure errors in assertion text',()=>{
+  const assertion='GREEN test_failure; failed=1; Test: expected a message containing Access is denied'
+  assert.equal(failureClass(assertion),'green-test-failure')
+  assert.equal(failureClass('Error: repeated GREEN failure after repair: '+assertion),'green-repeated-failure')
+  assert.equal(failureClass('Error: Coding made no changes; unchanged failing inputs; '+assertion),'coding-no-progress')
+  assert.equal(failureClass('Error: repair limit reached for task; last trusted failure: '+assertion),'green-repair-limit')
+  assert.match(blockedResult('run','green-verification',assertion).recommendedAction,/Do not invent a root cause/)
+})
