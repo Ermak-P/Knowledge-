@@ -187,7 +187,7 @@ export function compilerDiagnostics(text,normalize){
     if(!/\berror\s+[A-Z]+\d+\s*:/i.test(line))continue
     const unlocated=/^\s*CSC\s*:\s*error\s+CS5001\s*:\s*(.+)$/i.exec(line)
     if(unlocated){
-      const project=projectOf(unlocated[1]);if(project===undefined)return []
+      const project=projectOf(unlocated[1]);if(!project)return []
       const row={project,message:unlocated[1].trim().slice(0,400)}
       entryErrors.set(JSON.stringify(row),row);continue
     }
