@@ -425,6 +425,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
+  const rememberGreen=(s,g)=>{
+    if(!g.failure)return
+    const previous=s.lastGreenFailure
+    const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
+    s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
+    s.greenPassed=false
+    progress('green-failure',s.task,g.reason)
+  }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
     progress('verification',s.task)
     const evaluate=async(initial=false)=>{
@@ -455,6 +463,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         check()
         const result=await host.check(s,c,signal)
         check()
+        if(s.red&&c.kind==='test'&&result?.failure){rememberGreen(s,result);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+result.reason)}
         if(c.kind==='build'&&result?.outcome==='fail'){
           gate=await evaluate()
           return {...gate,status:'fail'}
@@ -474,15 +483,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   const execute=async(s,reason)=>{
     activeState=s
-    const rememberGreen=g=>{
-      if(!g.failure)return
-      const previous=s.lastGreenFailure
-      const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
-      s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
-      progress('green-failure',s.task,g.reason)
-    }
     const failGreen=g=>{
-      rememberGreen(g)
+      rememberGreen(s,g)
       if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason)
       return g.reason
     }
@@ -629,7 +631,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.red){
         progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
-        if(g.status==='blocked'){rememberGreen(g);throw Error(g.reason)}
+        if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
         if(g.status==='fail'){s.greenPassed=false;reason=failGreen(g);continue}
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(s.task.refactor&&!s.refactored){
@@ -644,7 +646,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             greenSnapshot=undefined
           }else{
             const after=await host.green(s,s.red,signal)
-            if(after.status==='blocked'){rememberGreen(after);throw Error(after.reason)}
+            if(after.status==='blocked'){rememberGreen(s,after);throw Error(after.reason)}
             if(after.status==='fail'){s.greenPassed=false;reason=failGreen(after);continue}
             s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=after.run?.fingerprint
           }
@@ -700,10 +702,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const initial=states.length>1?await book.evaluateMany(states):null
       for(let i=0;i<states.length;i++){
         const s=states[i]
+        activeState=s
         if(initial&&!refreshed&&initial[i].status==='pass')continue
         const gate=await verify(s,initial&&!refreshed?initial[i]:undefined)
         refreshed=true
-        if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id)
+        if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
         if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
       }
       if(repaired)continue
