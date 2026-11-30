@@ -42,8 +42,11 @@ export function projectRoot(path: string) {
   }
   return root
 }
+export function discoverProjects(root: string) {
+  return gitFiles(root).filter(p=>/\.csproj$/i.test(p)&&existsSync(resolve(root,p))).sort()
+}
 export function discoverTests(root: string) {
-  return gitFiles(root).filter(p=>/Tests\.csproj$/i.test(p)&&existsSync(resolve(root,p))).sort()
+  return discoverProjects(root).filter(p=>/Tests\.csproj$/i.test(p))
 }
 export function isTestPath(path: string, projects: string[]) {
   const p=path.toLowerCase()
