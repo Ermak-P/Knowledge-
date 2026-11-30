@@ -1,6 +1,6 @@
 // Strict, repeatable local qualification. No package installation or live LLM.
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,8 +58,23 @@ try{
   const evaluated=command('msbuild-evaluation','dotnet',['msbuild',join(root,'fixtures','dotnet','App','App.csproj'),'-getProperty:TargetFramework,OutputType,AssemblyName','-getItem:Compile','-nologo']).stdout
   const values=JSON.parse(evaluated)
   if(values.Properties?.TargetFramework!=='net10.0'||!values.Items?.Compile?.some(item=>String(item.Identity).endsWith('Calculator.cs')))throw Error('Unexpected evaluated SDK fixture properties/items')
-  const probe=join(root,'qualification','SdkProbe','SdkProbe.csproj')
-  command('sdk-probe','dotnet',['run','--project',probe,'--configuration','Release','--disable-build-servers'])
+  // Build probes in the retained temp directory, not in the checked-out tree.
+  const sdkProbe=join(dir,'sdk-probe')
+  cpSync(join(root,'qualification','SdkProbe'),sdkProbe,{recursive:true,filter:p=>!/(?:^|[\\/])(?:bin|obj)$/.test(p)})
+  const probe=join(sdkProbe,'SdkProbe.csproj')
+  command('sdk-probe-restore','dotnet',['restore',probe,'--configfile',join(sdkProbe,'NuGet.Config')])
+  command('sdk-probe','dotnet',['run','--project',probe,'--no-restore','--configuration','Release','--disable-build-servers'])
+  const upstream=command('upstream-probe',process.execPath,['--experimental-strip-types','scripts/probe-upstream.mjs'])
+  report.upstream=JSON.parse(upstream.stdout)
+  const msbuild=command('structured-msbuild-probe',process.execPath,['--experimental-strip-types','scripts/probe-msbuild.mjs'])
+  report.msbuild=JSON.parse(msbuild.stdout)
+  if(report.msbuild.status!=='passed-synthetic-sdk-parity')throw Error('Structured MSBuild probe did not establish fixture parity')
+  if(env.DSH_QUALIFICATION_MATRIX_CONFIG){
+    const comparison=command('translation-probe',process.execPath,['--experimental-strip-types','scripts/probe-vstest.mjs',env.DSH_QUALIFICATION_MATRIX_CONFIG])
+    report.translation=JSON.parse(comparison.stdout)
+  }else report.translation={status:'unverified',reason:'Offline fixture manifest not supplied'}
+  report.architectureQualification='unverified: E1-E10 and installed Desktop still require separate evidence'
+  save()
   command('msbuild-probe',process.execPath,['--experimental-strip-types','scripts/probe-msbuild.mjs'])
   report.gates={installedDesktop:'unverified',allAdapters:'unverified',nativeProcessReplacement:'unverified',enterpriseRoslyn:'unverified'}
   const finalCommit=command('git-final-head','git',['rev-parse','HEAD']).stdout.trim()
