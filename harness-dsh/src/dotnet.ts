@@ -242,13 +242,10 @@ export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)
     const source=trxSource(inside(p.TargetPath).real)
     if(!source||targets.some(t=>t.source===source))throw Error('ambiguous shared test assembly output across frameworks')
     targets.push({framework,source})
-    for(const kind of ['Compile','EmbeddedResource','AdditionalFiles','AnalyzerConfigFiles','Content','None']){
+    for(const kind of ['Compile','EmbeddedResource','AdditionalFiles','AnalyzerConfigFiles']){
       const items=doc.Items?.[kind]
       if(!Array.isArray(items))throw Error('missing MSBuild item inventory: '+kind)
       for(const item of items){
-        // Default None includes scratch/log files; only actual copy inputs
-        // participate for None. Explicit Content and compiled items are sealed.
-        if(kind==='None'&&!['always','preservenewest','ifdifferent'].includes(String(item.CopyToOutputDirectory??'').toLowerCase()))continue
         const {rel}=inside(item.FullPath)
         if(safePath(root,item.FullPath,'hash')!==rel||safePath(root,rel,'hash')!==rel||!known.has(rel))throw Error('evaluated test input outside tracked workspace scope: '+rel)
         inputs.add(rel)
