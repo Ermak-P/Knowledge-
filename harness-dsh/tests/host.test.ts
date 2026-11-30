@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../src/agent-progress.ts'
@@ -441,4 +441,18 @@ test('console planning and scaffold prompts distinguish entry point, injected te
   assert.match(scaffold,/legal static Main\(\) or Main\(string\[\] args\)/)
   assert.match(scaffold,/return blocked with the exact criterion/)
   assert.match(scaffold,/do not read test project or test dependency catalogues/)
+})
+
+test('root tool mask hides todo_write and list_agents independently, preserves harness_run, and restores masks',()=>{
+  for(const local of [null,'list_agents','todo_write']){
+    const visible=new Set(['harness_run','read','list_agents','todo_write'])
+    const agent={ctx:{tools:{restrict:({deny})=>{const name=deny[0];if(name===local)throw Error('scope-local tool');visible.delete(name);return ()=>visible.add(name)}}}}
+    const ctx={tools:{definitions:()=>[...visible].map(name=>({name}))}}
+    const undo=maskRootAgentTools(ctx,agent)
+    assert.equal(visible.has('harness_run'),true);assert.equal(visible.has('read'),true)
+    assert.equal(visible.has('list_agents'),local==='list_agents')
+    assert.equal(visible.has('todo_write'),local==='todo_write')
+    undo()
+    assert.equal(visible.has('list_agents'),true);assert.equal(visible.has('todo_write'),true)
+  }
 })
