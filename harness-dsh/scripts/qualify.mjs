@@ -1,0 +1,57 @@
+// Strict, repeatable local qualification. No package installation or live LLM.
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { performance } from 'node:perf_hooks'
+const root=fileURLToPath(new URL('../',import.meta.url))
+const dir=mkdtempSync(join(tmpdir(),'dsh-qualification-'))
+const evidence=join(dir,'evidence');mkdirSync(evidence)
+const env={...process.env,DSH_DOTNET_ACCEPTANCE:'1',DSH_QUALIFICATION_EVIDENCE:evidence}
+const report={version:1,platform:process.platform,arch:process.arch,node:process.version,started:new Date().toISOString(),suites:[],status:'incomplete'}
+const save=()=>writeFileSync(join(dir,'qualification.json'),JSON.stringify(report,null,2))
+const command=(name,exe,args,options={})=>{
+  const started=performance.now()
+  const result=spawnSync(exe,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false,...options})
+  const stdout=result.stdout??'',stderr=result.stderr??''
+  writeFileSync(join(dir,name+'.stdout.log'),stdout)
+  writeFileSync(join(dir,name+'.stderr.log'),stderr)
+  const row={name,exitCode:result.status,signal:result.signal??null,error:result.error?String(result.error):null,elapsedMs:Math.round(performance.now()-started)}
+  report.suites.push(row)
+  if(result.status!==0||result.error){row.status='failed';save();throw Error(name+' failed: '+(row.error??'exit '+result.status))}
+  return {stdout,row}
+}
+const suite=(name,files,allowedSkip)=>{
+  const {stdout,row}=command(name,process.execPath,['--experimental-strip-types','--test','--test-concurrency=1','--test-reporter=tap',...files])
+  const count=key=>Number([...stdout.matchAll(new RegExp('^# '+key+' (\\d+)\\s*$','gm'))].at(-1)?.[1]??NaN)
+  const skips=stdout.split(/\r?\n/).filter(line=>/^ok \d+ - .* # SKIP(?: |$)/.test(line))
+  Object.assign(row,{tests:count('tests'),passed:count('pass'),failed:count('fail'),cancelled:count('cancelled'),skipped:count('skipped'),todo:count('todo'),skipLines:skips})
+  if(!Number.isInteger(row.tests)||row.tests<=0||row.failed!==0||row.cancelled!==0||row.todo!==0||!Number.isInteger(row.skipped)||row.tests!==row.passed+row.skipped||skips.length!==row.skipped||skips.some(line=>!allowedSkip(line))){
+    row.status='failed';save();throw Error(name+' did not execute every required test; inspect TAP log')
+  }
+  row.status='passed';save()
+  console.log(name+': '+row.passed+' passed, '+row.skipped+' explicitly allowed skips, '+row.elapsedMs+' ms')
+}
+try{
+  console.log('Qualification artifacts: '+dir)
+  const sdk=command('sdk','dotnet',['--version']).stdout.trim()
+  if(!/^10\./.test(sdk))throw Error('The checked-in qualification fixture requires .NET 10 SDK, selected '+sdk)
+  report.sdk=sdk
+  const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
+  const unitFiles=pkg.scripts.test.split(/\s+/).filter(x=>/^tests\/[\w./-]+\.test\.ts$/.test(x))
+  const linuxSkip=line=>process.platform!=='win32'&&/(?:NTFS seal rejects|directory batching preserves|Windows workspace-write check uses)/.test(line)
+  suite('unit',unitFiles,linuxSkip)
+  suite('native',['tests/native.test.ts','tests/native-evidence.test.ts','tests/native-engineering.test.ts'],line=>!env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line))
+  suite('sdk-acceptance',['tests/dotnet-acceptance.test.ts'],()=>false)
+  // Separate offline official-SDK feasibility probe; never replace native gates.
+  const probe=join(root,'qualification','SdkProbe','SdkProbe.csproj')
+  command('sdk-probe','dotnet',['run','--project',probe,'--configuration','Release','--disable-build-servers'])
+  report.status=process.platform==='win32'&&process.arch==='x64'?'qualified-native-windows-testkit':'qualified-native-testkit-other-platform'
+  // Installed Desktop is a separate runtime; this label deliberately does not claim Desktop qualification.
+}catch(error){
+  report.status='failed';report.reason=String(error);console.error(report.reason);process.exitCode=1
+}finally{
+  report.finished=new Date().toISOString();save()
+  console.log('Qualification status: '+report.status+'; report: '+join(dir,'qualification.json'))
+}
