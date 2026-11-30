@@ -5,13 +5,29 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { testInputFiles, summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
+
+function mockTestBinary(root){
+  const source=join(root,'Fixture.Tests.dll')
+  writeFileSync(source,'fixture assembly placeholder')
+  return source
+}
+function mockProjectEvaluation(spec,root){
+  if(!spec.command.includes('-getProperty:'))return null
+  assert.match(spec.command,/\bmsbuild\b/)
+  if(process.platform==='win32'){
+    const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
+    writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
+  }
+  const doc={Properties:{TargetFramework:'net10.0',TargetFrameworks:'',TargetFrameworkVersion:'v10.0',TargetPath:join(root,'Fixture.Tests.dll'),IsTestProject:'true',MSBuildProjectFullPath:join(root,'AppTests.csproj')},Items:{Compile:[],EmbeddedResource:[],AdditionalFiles:[],AnalyzerConfigFiles:[]}}
+  return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:JSON.stringify(doc)},stderr:{text:''}})}
+}
 
 function trxCases(api,assert){
   const row=(name,outcome,message='')=>({'@_testName':name,'@_outcome':outcome,Output:{ErrorInfo:{Message:message}}})
@@ -59,8 +75,8 @@ test('native shell interface double: timeout cannot pass; valid TRX succeeds',as
   writeFileSync(join(root,'AppTests.csproj'),'<Project/>')
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
   let timedOut=true
-  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':'/fixture/Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
-  const ctx={shell:{resolve:x=>x,async execute(spec){const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1];writeFileSync(join(resultDir,'result.trx'),'mock xml');if(process.platform==='win32'){assert.match(spec.command,/-- \("RunConfiguration\.DotNetHostPath="\+\$dshDotnet\);/);const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}else{assert.doesNotMatch(spec.command,/DotNetHostPath/)}return {result:async()=>({exitCode:0,timedOut,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}}}}
+  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':mockTestBinary(root),TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const ctx={shell:{resolve:x=>x,async execute(spec){const evaluation=mockProjectEvaluation(spec,root);if(evaluation)return evaluation;const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1];writeFileSync(join(resultDir,'result.trx'),'mock xml');if(process.platform==='win32'){assert.match(spec.command,/-- \("RunConfiguration\.DotNetHostPath="\+\$dshDotnet\);/);const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}else{assert.doesNotMatch(spec.command,/DotNetHostPath/)}return {result:async()=>({exitCode:0,timedOut,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}}}}
   const c={kind:'test',target:'AppTests.csproj'},signal=new AbortController().signal
   const check=()=>runCheck(ctx,{session:{}},root,c,fp,compare,()=>doc,signal)
   assert.equal((await check()).outcome,'unverified');timedOut=false;assert.equal((await check()).outcome,'pass')
@@ -277,6 +293,7 @@ test('Windows workspace-write check uses ignored workspace scratch and unchanged
   const ctx={sandboxPolicy:{resolve:()=>policy,registerWritableRoot(){throw Error('must not expand the native sandbox')}},
     shell:{sandboxMode:'workspace-write',resolve:spec=>spec,async execute(spec){
       assert.equal(spec.sandboxPolicy,policy)
+      const evaluation=mockProjectEvaluation(spec,root);if(evaluation)return evaluation
       const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1]
       const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
       scratch=realpathSync.native(resultDir)
@@ -285,7 +302,7 @@ test('Windows workspace-write check uses ignored workspace scratch and unchanged
       writeFileSync(join(resultDir,'result.trx'),'fixture')
       return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}
     }}}
-  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':'/fixture/Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':mockTestBinary(root),TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
   const result=await runCheck(ctx,{session:{}},root,{kind:'test',target:'AppTests.csproj'},fp,compare,()=>doc,new AbortController().signal)
   assert.equal(result.outcome,'pass',result.summary);assert.ok(scratch);assert.equal(existsSync(scratch),false)
 })
@@ -408,7 +425,9 @@ test('user-selected full access uses ordinary temp without grants even when exec
   let scratch,calls=0,providePolicy=true
   const ctx={sandboxPolicy:{resolve(input){assert.equal(input.session,session);assert.equal(input.mode,undefined);return providePolicy?policy:undefined},registerWritableRoot(){throw Error('full access must not register grants')}},
     shell:{sandboxMode:'workspace-write',resolve:spec=>spec,async execute(spec){
-      calls++;assert.equal(spec.sandboxPolicy,policy)
+      assert.equal(spec.sandboxPolicy,policy)
+      const evaluation=mockProjectEvaluation(spec,root);if(evaluation)return evaluation
+      calls++
       const resultDir=spec.command.match(/--results-directory "([^"]+)"/)[1]
       scratch=realpathSync.native(resultDir)
       assert.equal(realpathSync.native(join(scratch,'..')),realpathSync.native(tmpdir()))
@@ -419,7 +438,7 @@ test('user-selected full access uses ordinary temp without grants even when exec
       writeFileSync(join(resultDir,'result.trx'),'fixture')
       return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:''},stderr:{text:''}})}
     }}}
-  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':'/fixture/Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
+  const doc={TestRun:{TestDefinitions:{UnitTest:{'@_id':'fixture-a','@_storage':mockTestBinary(root),TestMethod:{'@_className':'Fixture.Tests','@_name':'A','@_adapterTypeName':'executor://fixture'}}},Results:{UnitTestResult:[{'@_testId':'fixture-a','@_testName':'A','@_outcome':'Passed'}]},ResultSummary:{Counters:{'@_total':'1','@_passed':'1','@_failed':'0'}}}}
   const check=()=>runCheck(ctx,agent,root,{kind:'test',target:'AppTests.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>doc,new AbortController().signal)
   const result=await check()
   assert.equal(result.outcome,'pass',result.summary);assert.equal(calls,1);assert.ok(scratch);assert.equal(existsSync(scratch),false)
@@ -922,6 +941,7 @@ test('TRX run-level failures, empty constituent TFM and inconsistent counters ca
   const cases=[
     [x=>x.TestRun.ResultSummary['@_outcome']='Aborted',/incomplete run summary/],
     [x=>x.TestRun.ResultSummary['@_outcome']='Failed',/failed summary/],
+    [x=>{x.TestRun.ResultSummary['@_outcome']='Passed';x.TestRun.Results.UnitTestResult['@_outcome']='Failed';x.TestRun.ResultSummary.Counters['@_failed']=1;x.TestRun.ResultSummary.Counters['@_passed']=0},/passed summary contradicts/],
     [x=>x.TestRun.ResultSummary.RunInfos={RunInfo:{'@_outcome':'Error'}},/run-level infrastructure/],
     [x=>x.TestRun.ResultSummary.Counters['@_executed']=0,/executed counter/],
     [x=>x.TestRun.ResultSummary.Counters['@_notExecuted']=1,/notExecuted counter/],
@@ -955,4 +975,72 @@ test('targeted test inventory equals the full Git inventory for tracked, deleted
   }
   const inventory=testInputFiles(root,['src/Other/ProjectTests.csproj'])
   assert.ok(inventory.includes('Tests/A.cs'));assert.ok(inventory.includes('src/FreshTests/New.cs'));assert.ok(inventory.includes('src/Other/New.data'));assert.ok(!inventory.includes('ignored/Tests/No.cs'))
+})
+
+
+test('evaluated framework and assembly inventory blocks missing targets, foreign results and case aliases',()=>{
+  const a='/workspace/Tests/bin/net8.0/Tests.dll',b='/workspace/Tests/bin/net10.0/Tests.dll'
+  const project={targets:[{framework:'net8.0',source:a},{framework:'net10.0',source:b}],inputs:['Shared/Assertions.cs']}
+  const row=source=>({source,name:'Case',method:'Fixture.Tests.Case',adapter:'executor://fixture',outcome:'Passed',message:''})
+  const run=results=>({total:results.length,passed:results.length,failed:0,skipped:0,results,failures:[]})
+  const canonical=x=>x
+  assert.throws(()=>bindTrxToProject(run([row(a)]),project,canonical),/missing executed tests/)
+  assert.throws(()=>bindTrxToProject(run([row(a),row('/unrelated/OtherTests.dll')]),project,canonical),/does not belong/)
+  const bound=bindTrxToProject(run([row(a),row(b)]),project,canonical)
+  assert.deepEqual(bound.results.map(r=>r.framework),['net8.0','net10.0'])
+  assert.notEqual(redRowKey(bound.results[0]),redRowKey(bound.results[1]))
+  assert.throws(()=>bindTrxToProject(run([row(a),row(a.toUpperCase()),row(b)]),project,x=>x===a.toUpperCase()?a:x),/duplicate canonical/)
+  assert.throws(()=>bindTrxToProject(run([{...row(a),storage:b},row(b)]),project,canonical),/conflicting TRX storage/)
+  assert.deepEqual(evaluatedFrameworks({Properties:{TargetFramework:'',TargetFrameworks:'net8.0;net10.0'}}),['net8.0','net10.0'])
+  assert.deepEqual(evaluatedFrameworks({Properties:{TargetFramework:'',TargetFrameworks:'',TargetFrameworkVersion:'v4.7.1'}}),['legacy:v4.7.1'])
+  assert.throws(()=>evaluatedFrameworks({Properties:{TargetFramework:'',TargetFrameworks:'net10.0;net10.0'}}),/ambiguous/)
+})
+
+test('actual filesystem: evaluated MSBuild Compile inputs include linked files and reject unknown or shared outputs',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-evaluated-inputs-')));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'Tests'));mkdirSync(join(root,'Shared'))
+  for(const p of ['Tests/Tests.csproj','Tests/Tests.cs','Shared/Assertions.cs','a.dll','b.dll'])writeFileSync(join(root,p),'fixture')
+  const project='Tests/Tests.csproj',inputs=['Shared/Assertions.cs','Tests/Tests.cs']
+  const doc=(framework,binary)=>({Properties:{TargetFramework:framework,TargetPath:join(root,binary),IsTestProject:'True',MSBuildProjectFullPath:join(root,project)},Items:{Compile:inputs.map(p=>({FullPath:join(root,p)})),EmbeddedResource:[],AdditionalFiles:[],AnalyzerConfigFiles:[]}})
+  const frameworks=['net8.0','net10.0']
+  const good=evaluatedTestProject(root,frameworks,[doc(frameworks[0],'a.dll'),doc(frameworks[1],'b.dll')],undefined,project)
+  assert.deepEqual(good.inputs,inputs)
+  assert.equal(good.targets.length,2)
+  assert.throws(()=>evaluatedTestProject(root,frameworks,[doc(frameworks[0],'a.dll'),doc(frameworks[1],'a.dll')]),/shared test assembly/)
+  const unknown=doc(frameworks[0],'a.dll')
+  unknown.Items.Compile.push({FullPath:join(root,'missing.cs')})
+  assert.throws(()=>evaluatedTestProject(root,[frameworks[0]],[unknown]))
+  const unrelated=doc(frameworks[0],'a.dll');unrelated.Properties.MSBuildProjectFullPath=join(root,'Shared','Assertions.cs')
+  assert.throws(()=>evaluatedTestProject(root,[frameworks[0]],[unrelated],undefined,project),/another project/)
+})
+
+test('frozen evaluated test inputs cannot be changed by Coding or substituted at GREEN',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-linked-red-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  for(const dir of ['Tests','App','Shared'])mkdirSync(join(root,dir))
+  const project='Tests/Tests.csproj',source='Tests/Tests.cs',linked='Shared/Assertions.cs',app='App/Engine.cs'
+  writeFileSync(join(root,app),'stub');writeFileSync(join(root,linked),'shared assertions')
+  const state={task:{codingFiles:[app],testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const row={name:'Case',method:'Fixture.Tests.Case',source:'/workspace/Tests.dll',framework:'net10.0',adapter:'executor://fixture',outcome:'Failed',message:'NotImplementedException'}
+  const testProject={targets:[{source:row.source,framework:row.framework}],inputs:[linked,source]}
+  let run={classifier:'test_failure',results:[row],failures:[row],testProject},checks=0
+  const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,linked,app].filter(p=>!ignore.includes('./'+p)))})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const controller=tddController(root,[project],async()=>{checks++;return run},fp,compare)
+  const base=await controller.baseline(state,signal)
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,source),'// test')
+  const expected=[{name:row.method,message:'NotImplementedException'}]
+  const red=await controller.red(state,base,expected,signal)
+  assert.equal(red.valid,true,red.reason)
+  writeFileSync(join(root,linked),'changed assertion')
+  assert.equal(controller.checkTdd(state,red),false)
+  assert.equal((await controller.green(state,red,signal)).status,'blocked');assert.equal(checks,1)
+  writeFileSync(join(root,linked),'shared assertions')
+  run={classifier:'test_pass',results:[{...row,outcome:'Passed'}],failures:[],testProject:{...testProject,inputs:[source]}}
+  assert.match((await controller.green(state,red,signal)).reason,/evaluated test project/)
+  run={...run,testProject}
+  assert.equal((await controller.green(state,red,signal)).status,'pass')
+  run={classifier:'test_failure',results:[row],failures:[row],testProject:{...testProject,inputs:[app,linked,source]}}
+  assert.match((await controller.red(state,base,expected,signal)).reason,/overlaps Coding scope/)
 })
