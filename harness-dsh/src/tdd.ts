@@ -205,6 +205,23 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(!productionFingerprint?.available||!productionFingerprint.tree||testDigest(s,red.testProject)!==red.testPatchHash||!same(before,outside()))throw Error('scaffold API repair baseline unavailable or outside inputs changed')
       return {...base,productionFingerprint}
     },
+    // Only existing production C# sources, never project/control files or tests.
+    refactorPaths(s){
+      return s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)&&existsSync(resolve(root,p)))
+    },
+    async runRefactor(s,red,paths,greenSnapshot,refactor,signal){
+      const same=(a,b)=>a?.available&&a.tree&&b?.available&&b.tree&&compare(a,b)==='same'
+      const eligible=this.refactorPaths(s)
+      if(signal.aborted||!red?.valid||!s.greenPassed||!paths.length||paths.some(p=>!eligible.includes(p))||new Set(paths).size!==paths.length)throw Error('refactor not eligible')
+      if(!this.checkTdd(s,red)||!same(greenSnapshot,fingerprint()))throw Error('refactor requires current trusted GREEN')
+      const outside=()=>fingerprint(paths.map(p=>'./'+p))
+      const before=outside(),beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
+      if(!before?.available||!before.tree)throw Error('refactor scope fingerprint unavailable')
+      const result=await refactor()
+      if(signal.aborted||!this.checkTdd(s,red)||!same(before,outside()))throw Error('inputs outside refactor scope or frozen tests changed')
+      if(paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
+      return {result,changed:beforeFiles!==hashFiles(root,paths)}
+    },
     async green(s,red,signal,checkGreen=check){
       if(signal.aborted||testDigest(s,red.testProject)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
       const run=await checkGreen(s,testCriterion(s),signal)
