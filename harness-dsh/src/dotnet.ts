@@ -268,8 +268,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
   const before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
-  let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles=[],reused=false
-  const retain=()=>{if(!retainEvidence)return;try{retainEvidence({criterion,shell:diagnosticShell,files:diagnosticFiles,phase:diagnosticPhase,summary:diagnosticSummary,reused})}catch(error){console.warn('[harness-dsh] evidence retention failed: '+String(error).slice(0,500))}}
+  let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles,reused=false
+  const retain=()=>{if(!retainEvidence)return;try{retainEvidence({criterion,shell:diagnosticShell,files:diagnosticFiles??[],phase:diagnosticPhase,summary:diagnosticSummary,reused})}catch(error){console.warn('[harness-dsh] evidence retention failed: '+String(error).slice(0,500))}}
   const releases=[]
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
@@ -346,7 +346,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     let trx,parseError=''
     try{
-      const files=trxFiles(temp)
+      const files=diagnosticFiles??trxFiles(temp)
       if(files.length>100)throw Error('too many TRX files')
       trx=summarizeTrx(files.map(file=>{const st=lstatSync(file);if(st.size>64*1024*1024)throw Error('TRX exceeds size limit');return xml(readFileSync(file,'utf8'))}))
     }catch(e){parseError=String(e)}
