@@ -477,7 +477,12 @@ export function mountEngineering(ctx,config,libs,xml){
         }
         return {outcome:'pass'}
       },
-      baseline:tdd.baseline,red:tdd.red,repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,
+      baseline:tdd.baseline,async red(state,base,expected,signal){
+        const firstCheck=retainedEvidence?.stats().checks
+        const result=await tdd.red(state,base,expected,signal)
+        if(retainedEvidence)try{retainedEvidence.contract({firstCheck,lastCheck:retainedEvidence.stats().checks,taskId:state.task.id,expected,baselineFailures:base.failures,baselineRows:base.baselineFailureRows??[],result})}catch(error){console.warn('[harness-dsh] RED replay contract retention failed: '+String(error).slice(0,500))}
+        return result
+      },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,
       testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
       green:greenCheck,
       async changes(){
