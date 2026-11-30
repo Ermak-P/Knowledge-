@@ -10,7 +10,7 @@ import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, 
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
-const identityFields=row=>({... (row.method?{method:row.method}:{}),...(row.source?{source:row.source}:{}),...(row.storage?{storage:row.storage}:{}),...(row.adapter?{adapter:row.adapter}:{})})
+const identityFields=row=>({... (row.method?{method:row.method}:{}),...(row.source?{source:row.source}:{}),...(row.storage?{storage:row.storage}:{}),...(row.adapter?{adapter:row.adapter}:{}),...(row.framework?{framework:row.framework}:{})})
 const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
 const methodInventory=run=>(run.results??[]).map(redRowKey).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
@@ -78,7 +78,9 @@ export function greenFailureReason(detail){
 }
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
-  const testDigest=s=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles])
+  const testDigest=(s,project)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])])
+  const sameProject=(a,b)=>hash(a??null)===hash(b??null)
+  const conflict=(s,project)=>project?.inputs?.find(p=>s.task.codingFiles.includes(p))
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
@@ -109,18 +111,18 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     routeCompile,
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
-    checkTdd(s,red){return testDigest(s)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
+    checkTdd(s,red){return testDigest(s,red.testProject)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     async baseline(s,signal){
       const target=testCriterion(s).target
       // A genuinely new, declared test project has no historical tests. Do
       // not confuse a deleted/ignored or failing existing project with this case.
       if(!signal.aborted&&s.task.testFiles.includes(target)&&!existsSync(resolve(root,target))&&!gitContainsPath(root,target))return {comparable:true,newProject:true,failures:[],productionFingerprint:production(s)}
-      const baselineTestHash=testDigest(s),baselineCommandHash=hash(testCriterion(s))
+      const beforeTestHash=testDigest(s),baselineCommandHash=hash(testCriterion(s))
       const run=await check(s,testCriterion(s),signal)
-      const failures=run.failures??[]
-      const recovery=run.classifier==='test_failure'&&!signal.aborted&&baselineTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
+      const failures=run.failures??[],baselineTestHash=testDigest(s,run.testProject)
+      const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
       const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
-      return {baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...recoveryEvidence,comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...recoveryEvidence,comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
     },
     async repairTests(s,repair,signal){
       const paths=s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))
@@ -133,7 +135,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       return result
     },
     async rebaselineAfterQualityRepair(s,base,signal){
-      if(!base.recoveryFailures?.length||testDigest(s)===base.baselineTestHash)return base
+      if(!base.recoveryFailures?.length||testDigest(s,base.baselineTestProject)===base.baselineTestHash)return base
       if(signal.aborted||!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same'||hash(testCriterion(s))!==base.baselineCommandHash)throw Error('production or command changed during test quality repair')
       const next=await this.baseline(s,signal)
       if(!next.comparable||!next.recoveryFailures?.length||!includesResults(next.baselineResults,base.baselineResults)||!includesResults(next.baselineCaseInventory??[],base.baselineCaseInventory??[])||!base.baselineFailureRows.every(old=>next.baselineFailureRows.some(f=>redRowKey(f)===redRowKey(old)&&f.message===old.message))||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('test quality repair did not preserve original baseline failures and inventory')
@@ -146,11 +148,17 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(issues.length)return {valid:false,reason:'RED test quality failed: '+issues.length+' finding(s)',qualityIssues:issues}
       const invalid=redExpectationError(expected,base.failures,base.recoveryFailures)
       if(invalid)return {valid:false,reason:'invalid RED contract: '+invalid}
-      const testPatchHash=testDigest(s),commandHash=hash(testCriterion(s))
+      const initialProject=base.baselineTestProject
+      let testPatchHash=testDigest(s,initialProject)
+      const commandHash=hash(testCriterion(s))
       const recovering=expected.some(e=>base.failures.includes(e.name))
       if(recovering&&(!base.baselineFailureHash||testPatchHash!==base.baselineTestHash||commandHash!==base.baselineCommandHash))return {valid:false,reason:'existing RED requires unchanged baseline test inputs and command'}
       const run=await check(s,testCriterion(s),signal)
-      if(signal.aborted||testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
+      if(signal.aborted||testDigest(s,initialProject)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
+      const testProject=run.testProject??initialProject
+      if(conflict(s,testProject))return {valid:false,reason:'evaluated test input overlaps Coding scope: '+conflict(s,testProject)}
+      if(recovering&&!sameProject(initialProject,run.testProject))return {valid:false,reason:'existing RED evaluated test project changed'}
+      testPatchHash=testDigest(s,testProject)
       if(run.classifier==='test_pass'){
         const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
         // A fully passing suite is never RED. Do not invite the model to force
@@ -159,13 +167,13 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       }
       if(run.classifier!=='test_failure'){
         const compileErrors=run.classifier==='infra_failure'?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
-        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash,compileRoute:routeCompile(s,compileErrors)}:{})}
+        return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash,testProject,compileRoute:routeCompile(s,compileErrors)}:{})}
       }
       const failures=run.failures??[]
       if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
       if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)||hash(methodInventory(run))!==hash(base.baselineCaseInventory??methodInventory(run))))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
       const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
-      if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash}
+      if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash,testProject}
       // An existing baseline failure may not silently change into an unrelated failure.
       if(base.baselineFailureRows?.some(old=>!failures.some(f=>redRowKey(f)===redRowKey(old)&&f.message===old.message)))return {valid:false,reason:'original baseline failure was not preserved during RED'}
 
@@ -174,7 +182,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const exactExpected=selection.selected.flatMap(({indexes})=>indexes.map(i=>run.results[i].name))
       if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run)}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run)}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
@@ -183,25 +191,26 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const route=routeCompile(s,red.compileErrors)
       if(route.owner!=='coding'||paths.some(p=>!route.paths?.includes(p)))throw Error('scaffold API repair cause no longer established')
       const same=(a,b)=>a?.available&&b?.available&&compare(a,b)==='same'
-      if(!same(base.productionFingerprint,production(s))||!red.testPatchHash||testDigest(s)!==red.testPatchHash)throw Error('inputs changed before scaffold API repair')
+      if(!same(base.productionFingerprint,production(s))||!red.testPatchHash||testDigest(s,red.testProject)!==red.testPatchHash)throw Error('inputs changed before scaffold API repair')
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside()
       if(!before?.available||!before.tree)throw Error('scaffold API repair fingerprint unavailable')
       const beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
       await repair()
       if(friendGrantDigest(s)!==beforeFriends)throw Error('scaffold API repair changed friend-assembly declarations')
-      if(signal.aborted||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('inputs outside scaffold API repair changed')
+      if(signal.aborted||testDigest(s,red.testProject)!==red.testPatchHash||!same(before,outside()))throw Error('inputs outside scaffold API repair changed')
       if(beforeFiles===hashFiles(root,paths))throw Error('scaffold API repair made no changes; compilation not repeated')
       const productionFingerprint=production(s)
-      if(!productionFingerprint?.available||!productionFingerprint.tree||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('scaffold API repair baseline unavailable or outside inputs changed')
+      if(!productionFingerprint?.available||!productionFingerprint.tree||testDigest(s,red.testProject)!==red.testPatchHash||!same(before,outside()))throw Error('scaffold API repair baseline unavailable or outside inputs changed')
       return {...base,productionFingerprint}
     },
     async green(s,red,signal,checkGreen=check){
-      if(signal.aborted||testDigest(s)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
+      if(signal.aborted||testDigest(s,red.testProject)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
       const run=await checkGreen(s,testCriterion(s),signal)
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
+      if(['test_pass','test_failure'].includes(run.classifier)&&!sameProject(red.testProject,run.testProject))return {status:'blocked',reason:'GREEN evaluated test project/inputs differ from RED',run}
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),red.redCaseInventory??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
-      const afterTestHash=testDigest(s),afterCommandHash=hash(testCriterion(s))
+      const afterTestHash=testDigest(s,red.testProject),afterCommandHash=hash(testCriterion(s))
       const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
       // No historical tests existed for a new project. Require actual GREEN,
       // but do not manufacture a historical regression run.
