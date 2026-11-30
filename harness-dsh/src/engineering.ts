@@ -362,7 +362,8 @@ export function mountEngineering(ctx,config,libs,xml){
         try{const target=resolve(root,safePath(root,p));if(!existsSync(target)||statSync(target).size>65536)continue;const content=readFileSync(target,'utf8'),facts=projectConventionFacts(p,content);if(facts)conventionFacts.set(p,{content,facts})}catch{}
       }
     }
-    const confirmedConventions=()=>[...conventionFacts].flatMap(([p,v])=>{
+    const confirmedConventions=(include=()=>true)=>[...conventionFacts].flatMap(([p,v])=>{
+      if(!include(p))return []
       try{const target=resolve(root,safePath(root,p));return existsSync(target)&&statSync(target).size<=65536&&readFileSync(target,'utf8')===v.content?[v.facts]:[]}catch{return []}
     })
     run.phase='sandbox-preflight'
@@ -483,8 +484,8 @@ export function mountEngineering(ctx,config,libs,xml){
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const scaffold=role==='coding'&&extra.mode==='scaffold'
-          const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p))
-          const conventions=confirmedConventions().filter(f=>!scaffold||referencePaths.includes(f.path)||writablePaths?.includes(f.path)).map(f=>scaffold?{...f,packages:[]}:f)
+          const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p))
+          const conventions=['coding','testing'].includes(role)?confirmedConventions(p=>!scaffold||referencePaths.includes(p)||writablePaths?.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
           const prompt=rolePrompt(role,extra.mode)+'\n'+JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state)}:{})}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:outputLimits[role]}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
