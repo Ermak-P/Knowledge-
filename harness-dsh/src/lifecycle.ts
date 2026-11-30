@@ -1,5 +1,5 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 
 
@@ -546,16 +546,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const apiRequirements=s.task.criteria.filter(c=>c.kind==='review'&&scaffoldPaths.includes(c.target))
         if(scaffoldPaths.length){
           let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'
+          let writable=scaffoldPaths
           for(let attempt=0;attempt<2;attempt++){
-            const beforeRepair=attempt>0?host.codingInputDigest?.(s):undefined
-            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,scaffoldPaths),apiRequirements,mode:'scaffold',writablePaths:scaffoldPaths,repair:scaffoldRepair},resultSchema)
+            const beforeRepair=attempt>0?(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)):undefined
+            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,writable),apiRequirements,mode:'scaffold',writablePaths:writable,repair:scaffoldRepair},resultSchema)
             if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
-            if(beforeRepair!==undefined&&beforeRepair===host.codingInputDigest(s))throw Error('scaffold compilation repair made no changes; compilation not repeated')
+            if(beforeRepair!==undefined&&beforeRepair===(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)))throw Error('scaffold compilation repair made no changes; compilation not repeated; '+scaffoldRepair)
             progress('scaffold-build',s.task)
             const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
             if(!built||built.outcome==='pass')break
             if(attempt!==0||!built.compileErrors?.length)throw Error('TDD scaffold build failed: '+built.summary)
-            scaffoldRepair='Fix only the reported C# compilation defects in the assigned stub files; keep all requested behavior unimplemented. '+JSON.stringify(built.compileErrors)
+            writable=[...new Set(built.compileErrors.map(e=>e.path))]
+            if(!writable.length||writable.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('TDD scaffold build failed: unlocated or out-of-scope compilation repair; '+built.summary)
+            scaffoldRepair='Fix only the reported C# compilation defects in these exact assigned source files; keep requested behavior unimplemented. CS5001 with related CS0028 means restore a legal static Main and keep injected I/O in a separate testable method. Do not change project files or invent API requirements. '+JSON.stringify(built.compileErrors)
           }
         }
         progress('tdd-baseline',s.task)
@@ -745,12 +748,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             return await host.planningDecision(planned.structured,null,planned.fingerprint)
           }
           plan=validatePlan(planned.structured)
+          validateConsoleEntryPoints(plan)
           await host.validate(plan)
         }catch(error){
           if(!(error instanceof PlanScopeError)||attempt!==0)throw error
           // Never execute tentative tasks accompanied by unresolved questions.
           if(!plan){try{plan=validatePlan(planned.structured)}catch{}}
-          correction={reason:error.message,...(plan?{previousPlan:plan}:{}),instruction:'Correct only the reported contradiction. Return either a complete plan or questions, never both. Keep user requirements and verified context; do not add unrequested work. If a protected file must change, declare it explicitly for user approval. Do not repeat discovery.'}
+          correction={reason:error.message,...(plan?{previousPlan:plan}:{}),instruction:'Correct only the reported contradiction. If a console entry-point contract is invalid, keep a legal static Main and move injected input/output into a separate testable Run or equivalent method; keep the user requirements and assigned paths. Return either a complete plan or questions, never both. Keep user requirements and verified context; do not add unrequested work. If a protected file must change, declare it explicitly for user approval. Do not repeat discovery.'}
           continue
         }
         acceptedPlan=plan
@@ -758,7 +762,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(decision)return decision
         break
       }
-    }else {await host.validate(plan);acceptedPlan=plan}
+    }else {validateConsoleEntryPoints(plan);await host.validate(plan);acceptedPlan=plan}
     if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
