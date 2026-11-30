@@ -761,3 +761,28 @@ test('archive CS5001 is repairable only through its unique located CS0028 in the
   assert.deepEqual(parse([warning,error,'error NU1301: unavailable']),[])
   assert.deepEqual(parse(['CSC : error CS0006: missing metadata']),[])
 })
+
+test('archive missing Calculator.cs review target is rejected before scaffold writes',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-missing-review-target-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const app='Calculator/Calculator.csproj',program='Calculator/Program.cs',helper='Calculator/Calculator.cs',tests='Calculator.Tests/Calculator.Tests.csproj'
+  const task={id:'calculator-app',codingFiles:[app,program],testFiles:[tests,'Calculator.Tests/CalculatorTests.cs'],tdd:true,criteria:[{id:'build',kind:'build',target:app},{id:'test',kind:'test',target:tests},{id:'api-review',kind:'review',target:helper}]}
+  assert.throws(()=>validateTaskPaths(root,[task],[]),/criterion target does not exist or belong to the current or earlier task: Calculator\/Calculator.cs/)
+  assert.equal(existsSync(join(root,app)),false)
+  assert.doesNotThrow(()=>validateTaskPaths(root,[{...task,codingFiles:[...task.codingFiles,helper]}],[]))
+  assert.doesNotThrow(()=>validateTaskPaths(root,[{...task,criteria:task.criteria.map(c=>c.id==='api-review'?{...c,target:program}:c)}],[]))
+  assert.throws(()=>validateTaskPaths(root,[task,{...task,id:'future',codingFiles:[helper],testFiles:[],criteria:[{kind:'build',target:app},{kind:'test',target:tests}]}],[]),/criterion target does not exist/)
+  const earlier={...task,id:'earlier',codingFiles:[app,helper],criteria:task.criteria.slice(0,2)}
+  assert.doesNotThrow(()=>validateTaskPaths(root,[earlier,task],[]))
+  mkdirSync(join(root,'Calculator'))
+  writeFileSync(join(root,helper),'public class Calculator {}')
+  assert.doesNotThrow(()=>validateTaskPaths(root,[task],[]))
+  const missing={id:'check-file',codingFiles:[],testFiles:[],criteria:[{id:'file',kind:'file',target:'absent.txt'}]}
+  assert.throws(()=>validateTaskPaths(root,[missing],[]),/criterion target does not exist/)
+})
+
+test('parameterized caseCount bounds stay strict in the host without unsupported schema keywords',()=>{
+  const entry={name:'Calculator.Tests.CalculatorTests.Operation',message:'NotImplementedException'}
+  for(const caseCount of [1,2,1024])assert.equal(redExpectationError([{...entry,caseCount}],[]),null)
+  for(const caseCount of [0,-1,1025,1.5,'14',null])assert.match(redExpectationError([{...entry,caseCount}],[]),/caseCount/)
+})
