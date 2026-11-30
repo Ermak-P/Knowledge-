@@ -136,9 +136,9 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(!productionFingerprint?.available||!productionFingerprint.tree||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('scaffold API repair baseline unavailable or outside inputs changed')
       return {...base,productionFingerprint}
     },
-    async green(s,red,signal){
-      if(signal.aborted||testDigest(s)!==red.testPatchHash)return {status:'blocked',reason:'frozen tests changed after RED'}
-      const run=await check(s,testCriterion(s),signal)
+    async green(s,red,signal,checkGreen=check){
+      if(signal.aborted||testDigest(s)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
+      const run=await checkGreen(s,testCriterion(s),signal)
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=testDigest(s),afterCommandHash=hash(testCriterion(s))
