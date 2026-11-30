@@ -9,9 +9,10 @@ import { projectRoot } from '../src/dotnet.ts'
 import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
+import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../src/agent-progress.ts'
 
 async function exerciseHost(mount,root,libs,files,signal,config={}){
-  let version=1,seq=0,disposed=0,checks=0
+  let version=1,seq=0,disposed=0,checks=0,testingActivations=0
   const guards=[],listeners=new Map(),tools=new Map(),roles=[]
   const parent={id:'root',options:{provider:'fixture',model:'model'},session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:'Implement value'}]}}]}}
   const agents=new Map([[parent.id,parent]])
@@ -34,7 +35,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(shown.steps.at(-1).id,spec.childId)
       assert.equal(shown.steps.at(-1).status,'running')
       assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller');assert.equal(spec.parent,parent)
-      assert.deepEqual(spec.agentOptions,config.subagentReasoningEffort==='inherit'||config.fixtureNoReasoning?undefined:{reasoningEffort:'off'})
+      assert.deepEqual(spec.agentOptions,{...(config.subagentReasoningEffort==='inherit'||config.fixtureNoReasoning?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
       assert.equal(deny(child,'mcp__knowledge__knowledge_context'),false)
@@ -56,6 +57,18 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         emit(call,await tools.get(call.name).execute(call.arguments,call));checks++
         structured={verdict:'pass',detail:'coded'}
       }else if(role==='testing'){
+        testingActivations++
+        if(config.fixtureAgentStop&&testingActivations===1){
+          files.write('Tests/probe.txt','partial test fixture');version++
+          if(config.fixtureAgentStop==='agent-no-progress'){
+            for(const l of listeners.get('agent/assistant-stream')??[])l({agent:child,frame:{type:'start'}})
+            for(const l of listeners.get('agent/assistant-stream')??[])l({agent:child,frame:{type:'chunk',chunk:{type:'text-delta',index:0,text:'x'.repeat(8193)}}})
+            assert.equal(spec.signal.aborted,true)
+            assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
+          }
+          return {childId:child.id,result:Promise.resolve({stopReason:config.fixtureAgentStop==='max-tokens'?'max-tokens':'cancelled'}),async dispose(){disposed++;agents.delete(child.id)}}
+        }
+        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,3);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),false)
         files.write('Tests/probe.txt','test fixture');version++
@@ -81,8 +94,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
-  assert.equal(roles.join(','),'planning,coding,testing,verification,reviewing')
-  assert.equal(disposed,5);assert.equal(checks,1)
+  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,coding,testing,testing,verification,reviewing':'planning,coding,testing,verification,reviewing')
+  assert.equal(disposed,config.fixtureAgentStop?6:5);assert.equal(checks,1)
   const shown=handoffJournal.snapshot().runs[0]
   assert.equal(shown.status,'completed')
   assert.deepEqual(shown.steps.map(s=>s.role),roles)
@@ -360,4 +373,62 @@ test('Coding diagnostic budget is bounded per activation and counts cached reque
   assert.deepEqual(a,{checkCalls:3,testCalls:2})
   assert.equal(reserveCodingCheck({checkCalls:0,testCalls:0},'test'),true)
   assert.match(rolePrompt('verification'),/Never return build\/test\/file verdicts or execute deterministic checks/)
+})
+
+
+test('agent progress distinguishes tool arguments from text, tracks repeated deliberation and stops once',()=>{
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
+  const frame=(type,text)=>m.frame({type:'chunk',chunk:{type,text,argumentsDelta:text}})
+  m.frame({type:'start'})
+  frame('tool-call-delta','x'.repeat(20000))
+  assert.equal(stops.length,0)
+  frame('text-delta','a'.repeat(4096))
+  m.tool('write',true)
+  frame('reasoning-delta','b'.repeat(4096))
+  assert.equal(stops.length,0)
+  frame('text-delta','c'.repeat(4096))
+  assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
+  frame('text-delta','x'.repeat(8192))
+  assert.equal(stops.length,1)
+  assert.equal(m.stats().writes,1);assert.equal(m.stats().toolArgumentChars,20000)
+  const loop=[],n=createAgentProgress('coding',r=>loop.push(r))
+  n.frame({type:'start'})
+  for(let i=0;i<24;i++){
+    n.frame({type:'chunk',chunk:{type:'text-delta',text:'Let '}})
+    n.frame({type:'chunk',chunk:{type:'text-delta',text:'me reconsider this. '+ 'x'.repeat(100)+' '}})
+  }
+  assert.deepEqual(loop,['repetitive deliberation'])
+  assert.equal(recoverableAgentStop('max-tokens'),true)
+  assert.equal(recoverableAgentStop('agent-no-progress'),true)
+  assert.equal(recoverableAgentStop('cancelled'),false)
+  assert.equal(recoverableAgentStop('error'),false)
+})
+
+test('agent token telemetry reports only settled provider usage and bounded project facts',()=>{
+  const u=agentUsage([{type:'assistant/message',data:{usage:{inputTokens:10,outputTokens:20,cacheReadTokens:5}}},{type:'assistant/attempt',data:{usage:{inputTokens:15,outputTokens:4}}},{type:'user/message',data:{usage:{outputTokens:100}}}])
+  assert.deepEqual(u,{inputTokens:25,outputTokens:24,cacheReadTokens:5,cacheWriteTokens:0,settledAttempts:2})
+  const f=projectConventionFacts('Tests/Example.csproj','<Project><!-- <TargetFramework>net1.0</TargetFramework> --><TargetFramework>net10.0</TargetFramework><PackageReference Include="NUnit" Version="4.0"/><PackageReference Include="Secret" Version="1"/><RestoreSources>secret-url</RestoreSources></Project>')
+  assert.deepEqual(f.properties,[{property:'TargetFramework',literal:'net10.0'}])
+  assert.deepEqual(f.packages,[{kind:'PackageReference',name:'NUnit',versionLiteral:'4.0'}])
+  assert.doesNotMatch(JSON.stringify(f),/secret-url|net1\.0|Secret/)
+  assert.equal(projectConventionFacts('NuGet.Config','<secret/>'),null)
+})
+
+test('Testing mode prompts remain separate and prompt useful writes before exhaustive design',()=>{
+  const red=rolePrompt('testing','RED'),repair=rolePrompt('testing','RED-repair'),contract=rolePrompt('testing','RED-contract')
+  assert.match(red,/write the assigned csproj first/)
+  assert.match(red,/nonempty expectedFailures/)
+  assert.match(repair,/CS1061/)
+  assert.doesNotMatch(repair,/write the assigned csproj first/)
+  assert.match(contract,/Read-only/)
+  assert.doesNotMatch(contract,/Split\(new\[\]/)
+  assert.match(rolePrompt('testing','test and assess coverage'),/Independently assess coverage/)
+})
+
+for(const stop of ['max-tokens','agent-no-progress'])test('host restarts interrupted Testing once after disposal: '+stop,async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-agent-recovery-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop})
 })
