@@ -488,17 +488,17 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           let expected=expectedAfterScaffold
           expectedAfterScaffold=undefined
           if(!expected){
-            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline,...(compileRepair?{compileRepair}:{})},testingSchema)
+            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},...(compileRepair?{compileRepair}:{})},testingSchema)
             if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
             expected=tested.structured.expectedFailures
           }
-          let invalid=redExpectationError(expected,baseline.failures)
+          let invalid=redExpectationError(expected,baseline.failures,baseline.recoveryFailures)
           if(invalid&&!contractCorrectionUsed){
             contractCorrectionUsed=true
-            const corrected=await child('testing',s,{...taskPrompt(s),mode:'RED-contract',reason:invalid,baselineFailures:baseline.failures??[]},testingSchema)
+            const corrected=await child('testing',s,{...taskPrompt(s),mode:'RED-contract',reason:invalid,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},testingSchema)
             if(corrected.structured.verdict!=='pass')throw Error('invalid RED contract: '+corrected.structured.detail)
             expected=corrected.structured.expectedFailures
-            invalid=redExpectationError(expected,baseline.failures)
+            invalid=redExpectationError(expected,baseline.failures,baseline.recoveryFailures)
           }
           if(invalid)throw Error('invalid RED contract: '+invalid)
           progress('red-verification',s.task)
