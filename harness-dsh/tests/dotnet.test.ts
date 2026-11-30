@@ -9,7 +9,7 @@ import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, s
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from '../src/compile-routing.ts'
-import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError, redRowKey } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
 
@@ -865,7 +865,7 @@ test('qualified singleton RED runs once and GREEN rejects a replacement method w
   assert.deepEqual(red.redExpected,[row.name])
   run={classifier:'test_pass',results:[{...row,method:'Other.Class.Method',outcome:'Passed'}],failures:[]}
   assert.equal((await controller.green(state,red,signal)).status,'blocked')
-  for(const replacement of [{source:'/workspace/B/bin/Debug/net8.0/Tests.dll'},{source:'/workspace/A/bin/Debug/net10.0/Tests.dll'},{adapter:'executor://other'}]){
+  for(const replacement of [{source:'/workspace/B/bin/Debug/net8.0/Tests.dll'},{source:'/workspace/A/bin/Debug/net10.0/Tests.dll'},{adapter:'executor://other'},{storage:'/workspace/B/Tests.dll'}]){
     run={classifier:'test_pass',results:[{...row,...replacement,outcome:'Passed'}],failures:[]}
     assert.equal((await controller.green(state,red,signal)).status,'blocked')
   }
@@ -900,11 +900,39 @@ test('strict TRX identity distinguishes assembly, target output path and adapter
   assert.throws(()=>parse([doc(a),doc(a,'Passed','executor://fixture','two')]),/ambiguous duplicate/)
   assert.throws(()=>parse([doc('Tests.dll')]),/binary source/)
   const windows=parse([doc('C:\\Workspace\\Tests\\BIN\\net8.0\\Tests.dll')]).results[0]
-  assert.equal(windows.source,'c:/workspace/tests/bin/net8.0/tests.dll')
+  assert.equal(windows.source,'c:/Workspace/Tests/BIN/net8.0/Tests.dll')
   const mixed=parse([doc(a),doc(b,'Skipped')])
   assert.equal(classifyTest({exitCode:0},mixed),'infra_failure')
   const aborted=doc(a);aborted.TestRun.ResultSummary.Counters['@_passedButRunAborted']=1
   assert.throws(()=>parse([aborted]),/passedButRunAborted/)
   const conflict=doc(a);conflict.TestRun.TestDefinitions.UnitTest=[conflict.TestRun.TestDefinitions.UnitTest,doc(b).TestRun.TestDefinitions.UnitTest]
   assert.throws(()=>parse([conflict]),/conflicting TRX/)
+})
+
+
+test('TRX run-level failures, empty constituent TFM and inconsistent counters cannot be masked by passing rows',()=>{
+  const doc=(source='C:\\Fixture\\Tests.dll')=>({TestRun:{
+    TestDefinitions:{UnitTest:{'@_id':'one','@_storage':source,TestMethod:{'@_className':'Fixture.Tests','@_name':'Case','@_codeBase':source,'@_adapterTypeName':'executor://fixture'}}},
+    Results:{UnitTestResult:{'@_testId':'one','@_testName':'Case','@_outcome':'Passed'}},
+    ResultSummary:{'@_outcome':'Completed',Counters:{'@_total':1,'@_executed':1,'@_passed':1,'@_failed':0,'@_notExecuted':0}}
+  }})
+  const parse=docs=>summarizeTrx(docs,{requireIdentity:true})
+  const good=parse([doc()])
+  assert.equal(classifyTest({exitCode:0},good),'test_pass')
+  const cases=[
+    [x=>x.TestRun.ResultSummary['@_outcome']='Aborted',/incomplete run summary/],
+    [x=>x.TestRun.ResultSummary['@_outcome']='Failed',/failed summary/],
+    [x=>x.TestRun.ResultSummary.RunInfos={RunInfo:{'@_outcome':'Error'}},/run-level infrastructure/],
+    [x=>x.TestRun.ResultSummary.Counters['@_executed']=0,/executed counter/],
+    [x=>x.TestRun.ResultSummary.Counters['@_notExecuted']=1,/notExecuted counter/],
+    [x=>x.TestRun.TestDefinitions.UnitTest.TestMethod['@_className']='',/lacks exact method/]
+  ]
+  for(const [mutate,error] of cases){const bad=doc();mutate(bad);assert.throws(()=>parse([bad]),error)}
+  const empty=doc();empty.TestRun.Results={};empty.TestRun.ResultSummary.Counters={'@_total':0,'@_passed':0,'@_failed':0,'@_executed':0}
+  assert.throws(()=>parse([doc(),empty]),/empty TRX constituent/)
+  const differentStorage=doc();differentStorage.TestRun.TestDefinitions.UnitTest['@_storage']='C:\\Other\\Tests.dll'
+  assert.notEqual(redRowKey(good.results[0]),redRowKey(parse([differentStorage]).results[0]))
+  const caseSensitive=doc('C:\\Fixture\\TESTS.dll')
+  assert.notEqual(redRowKey(good.results[0]),redRowKey(parse([caseSensitive]).results[0]))
+  assert.equal(parse([doc(),caseSensitive]).total,2)
 })
