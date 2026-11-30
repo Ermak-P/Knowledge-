@@ -1,6 +1,6 @@
 // Production composition. No mock fallback is imported by this module.
 import { evidenceBase, createCheckEvidence } from './check-evidence.ts'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
@@ -291,7 +291,13 @@ export function mountEngineering(ctx,config,libs,xml){
   ctx.on('tools/result',(exec,result)=>{
     const a=assignment(exec.agent)
     if(!a)return
-    a.toolResults++;a.monitor.tool(exec.name,!result.isError)
+    a.toolResults++
+    let identity
+    if(result.isError||['read','glob','grep'].includes(exec.name))try{
+      const args=JSON.stringify(exec.arguments??{}),value=JSON.stringify([result.value,result.error,result.content])
+      if(args.length<=65536&&value.length<=262144)identity=createHash('sha256').update(args).update('\0').update(value).digest('hex')
+    }catch{}
+    a.monitor.tool(exec.name,!result.isError,identity)
     if(['read','glob','grep'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
     if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
     if(!result.isError&&['read','glob','grep'].includes(exec.name)){
