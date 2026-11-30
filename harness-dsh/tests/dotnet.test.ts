@@ -1055,6 +1055,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     {name:'invalid RED',prepare:({red})=>{red.valid=false},error:/not eligible/,notCalled:true},
     {name:'missing GREEN',prepare:({state})=>{state.greenPassed=false},error:/not eligible/,notCalled:true},
     {name:'unsafe paths',prepare:({paths})=>paths.push('Tests/Unit.cs'),error:/not eligible/,notCalled:true},
+    {name:'frozen linked source overlap',prepare:({red})=>red.testProject.inputs.push('App/Engine.cs'),error:/not eligible/,notCalled:true},
     {name:'unavailable outside snapshot',prepare:({controls})=>{controls.unavailable=true},error:/scope fingerprint unavailable/,notCalled:true},
     {name:'linked test edit',edit:({write})=>write('Shared/Assertions.cs','changed assertions'),error:/frozen tests changed/},
     {name:'unrelated source edit',edit:({write})=>write('Other/Unrelated.cs','changed'),error:/outside refactor scope/},
