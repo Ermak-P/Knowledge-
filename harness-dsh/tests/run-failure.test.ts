@@ -78,3 +78,11 @@ test('GREEN failure diagnostics cannot be mistaken for infrastructure errors in 
   assert.equal(failureClass('Error: repair limit reached for task; last trusted failure: '+assertion),'green-repair-limit')
   assert.match(blockedResult('run','green-verification',assertion).recommendedAction,/Do not invent a root cause/)
 })
+
+test('semantic verdict contract diagnosis reports unexpected IDs without suggesting SDK reruns',()=>{
+  const reason='Error: semantic verdict contract: missing=[]; unexpected=["build-calc","test-calc"]; duplicate=[]; expected=["review-api"]'
+  assert.equal(failureClass(reason),'invalid-semantic-verdict-contract')
+  const blocked=blockedResult('run','verification',reason)
+  assert.equal(blocked.reason,reason)
+  assert.match(blocked.recommendedAction,/bounded read-only correction/)
+})
