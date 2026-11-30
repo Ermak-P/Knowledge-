@@ -1,5 +1,5 @@
 // Strict, repeatable local qualification. No package installation or live LLM.
-import { runQualificationProcess } from './qualification-process.mjs'
+import { runQualificationProcess, qualificationVerdict } from './qualification-process.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -108,12 +108,10 @@ try{
     report.dirty=report.dirty||command('git-final-status','git',['status','--porcelain']).stdout.trim().length>0||finalCommit!==report.commit
     if(report.dirty)throw Error('checkout changed during qualification')
   },['git-baseline'])
-  report.gates={installedDesktop:'unverified',allAdapters:'unverified',nativeProcessReplacement:'unverified',enterpriseRoslyn:'unverified'}
+  report.gates=Object.fromEntries(Array.from({length:10},(_,i)=>['E'+(i+1),'unverified']))
   report.architectureQualification='unverified: E1-E10 and installed Desktop still require separate evidence'
-  const passed=report.stages.every(s=>s.status==='passed')
-  report.testkitStatus=passed?(process.platform==='win32'&&process.arch==='x64'?'passed-native-windows-testkit':'passed-native-testkit-other-platform'):'failed-or-blocked'
-  report.status=!passed?'failed-or-blocked':testkitOnly?report.testkitStatus:'testkit-passed-architecture-unverified'
-  process.exitCode=!passed?1:testkitOnly?0:2
+  const verdict=qualificationVerdict(report.stages,testkitOnly)
+  report.testkitStatus=verdict.testkitStatus;report.status=verdict.status;process.exitCode=verdict.exitCode
 }catch(error){
   report.status='failed';report.reason=String(error);console.error(report.reason);process.exitCode=1
 }finally{
