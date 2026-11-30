@@ -3,7 +3,7 @@ import { readFileSync, lstatSync } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 import * as xml from 'fast-xml-parser'
-import { createTrxParser,summarizeTrx } from '../src/dotnet.ts'
+import { createTrxParser,summarizeTrx,bindTrxToProject } from '../src/dotnet.ts'
 import { redMismatch } from '../src/tdd.ts'
 import { redExpectationError } from '../src/reprolab/red-verifier.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
@@ -28,7 +28,17 @@ try{
     if(sha(data)!==e.sha256)throw Error('TRX checksum mismatch: '+e.name)
     return parser(data.toString('utf8'))
   })
-  const run=summarizeTrx(documents,{requireIdentity:true})
+  let run=summarizeTrx(documents,{requireIdentity:true})
+  if(manifest.projectProvenance){
+    const entry=manifest.entries.find(e=>e.name==='test-project.json')
+    if(!entry)throw Error('Retained project provenance is incomplete')
+    const file=join(dir,entry.name),st=lstatSync(file)
+    if(!st.isFile()||st.size!==entry.bytes||st.size>64*1024*1024)throw Error('Invalid retained project provenance file')
+    const data=readFileSync(file)
+    if(sha(data)!==entry.sha256)throw Error('Project provenance checksum mismatch')
+    const provenance=JSON.parse(data.toString('utf8')),aliases=new Map(provenance.aliases)
+    run=bindTrxToProject(run,provenance.project,path=>aliases.get(path))
+  }
   if(run.failed===0||run.skipped!==0)throw Error('Not a complete failed test run')
   const mismatch=redMismatch(contract.expected,contract.baselineFailures??[],run,contract.baselineRows??[])
   const result={diagnosticOnly:true,taskId:contract.taskId,original:contract.result,replayed:{matched:mismatch===null,total:run.total,failed:run.failed,reason:mismatch?.reason??null}}
