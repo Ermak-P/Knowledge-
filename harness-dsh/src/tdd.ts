@@ -211,8 +211,8 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     },
     async runRefactor(s,red,paths,greenSnapshot,refactor,signal){
       const same=(a,b)=>a?.available&&a.tree&&b?.available&&b.tree&&compare(a,b)==='same'
-      const eligible=this.refactorPaths(s)
-      if(signal.aborted||!red?.valid||!s.greenPassed||!paths.length||paths.some(p=>!eligible.includes(p))||new Set(paths).size!==paths.length)throw Error('refactor not eligible')
+      const eligible=this.refactorPaths(s),frozen=new Set([...s.task.testFiles,...(red?.testProject?.inputs??[])].map(pathKey))
+      if(signal.aborted||!red?.valid||!s.greenPassed||!paths.length||paths.some(p=>!eligible.includes(p)||frozen.has(pathKey(p)))||new Set(paths).size!==paths.length)throw Error('refactor not eligible')
       if(!this.checkTdd(s,red)||!same(greenSnapshot,fingerprint()))throw Error('refactor requires current trusted GREEN')
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside(),beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
