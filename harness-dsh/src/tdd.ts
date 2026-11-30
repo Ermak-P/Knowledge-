@@ -71,6 +71,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     apiFacts,
     routeCompile,
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
+    testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
     checkTdd(s,red){return testDigest(s)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     async baseline(s,signal){
       const target=testCriterion(s).target
