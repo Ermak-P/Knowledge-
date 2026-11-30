@@ -8,7 +8,7 @@ import { performance } from 'node:perf_hooks'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const dir=mkdtempSync(join(tmpdir(),'dsh-qualification-'))
 const evidence=join(dir,'evidence');mkdirSync(evidence)
-const env={...process.env,DSH_DOTNET_ACCEPTANCE:'1',DSH_QUALIFICATION_EVIDENCE:evidence}
+const env={...process.env,DSH_DOTNET_ACCEPTANCE:'1',DSH_QUALIFICATION_EVIDENCE:evidence,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1'}
 const report={version:1,platform:process.platform,arch:process.arch,node:process.version,started:new Date().toISOString(),suites:[],status:'incomplete'}
 const save=()=>writeFileSync(join(dir,'qualification.json'),JSON.stringify(report,null,2))
 const command=(name,exe,args,options={})=>{
@@ -45,6 +45,9 @@ try{
   suite('native',['tests/native.test.ts','tests/native-evidence.test.ts','tests/native-engineering.test.ts'],line=>!env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line))
   suite('sdk-acceptance',['tests/dotnet-acceptance.test.ts'],()=>false)
   // Separate offline official-SDK feasibility probe; never replace native gates.
+  const evaluated=command('msbuild-evaluation','dotnet',['msbuild',join(root,'fixtures','dotnet','App','App.csproj'),'-getProperty:TargetFramework,OutputType,AssemblyName','-getItem:Compile','-nologo']).stdout
+  const values=JSON.parse(evaluated)
+  if(values.Properties?.TargetFramework!=='net10.0'||!values.Items?.Compile?.some(item=>String(item.Identity).endsWith('Calculator.cs')))throw Error('Unexpected evaluated SDK fixture properties/items')
   const probe=join(root,'qualification','SdkProbe','SdkProbe.csproj')
   command('sdk-probe','dotnet',['run','--project',probe,'--configuration','Release','--disable-build-servers'])
   report.status=process.platform==='win32'&&process.arch==='x64'?'qualified-native-windows-testkit':'qualified-native-testkit-other-platform'
