@@ -10,7 +10,7 @@ import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scoped
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
-const identityFields=row=>({... (row.method?{method:row.method}:{}),...(row.source?{source:row.source}:{}),...(row.adapter?{adapter:row.adapter}:{})})
+const identityFields=row=>({... (row.method?{method:row.method}:{}),...(row.source?{source:row.source}:{}),...(row.storage?{storage:row.storage}:{}),...(row.adapter?{adapter:row.adapter}:{})})
 const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
 const methodInventory=run=>(run.results??[]).map(redRowKey).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
