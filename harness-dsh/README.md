@@ -334,3 +334,23 @@ Additional local reuse experiments: `npm run probe:upstream`, `npm run probe:msb
 `npm run benchmark:qualification` (38,000 files). See the open-questions register for
 manifest requirements, evidence and unresolved gates. These probes are diagnostic only;
 no unqualified alternative replaces the production runner or workspace safeguards.
+
+
+### Evaluated test provenance and qualification exit codes
+
+A trusted VSTest pass/failure is now bound to the actual evaluated MSBuild project, every
+declared framework and its canonical TargetPath. The host freezes evaluated Compile,
+EmbeddedResource, AdditionalFiles and AnalyzerConfigFiles in RED and checks that contract
+through GREEN. External or unsupported evaluated sources and ambiguous/missing framework
+outputs fail closed. Evaluation is performed under the existing native DSH policy, with the
+same owned Windows job supervisor. This is evaluated project provenance, not proof of all
+dynamic/generated/transitive build inputs; the real adapter/enterprise matrix remains a
+qualification requirement. Successful tests require a compatible MSBuild SDK supporting
+-getProperty/-getItem. See the open-questions register for outstanding compatibility and
+performance validation.
+
+Qualification's default full mode returns 1 for failed/blocked stages or 2 if all testkit
+stages pass but full architecture acceptance is still unverified. For an explicit development
+testkit-only gate run `npm run test:qualification -- --testkit-only`. Independent ordinary
+failures are collected; subsequent processes are blocked after unconfirmed timeout cleanup.
+No full production qualification is implied by a testkit pass.
