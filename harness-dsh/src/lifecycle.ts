@@ -410,6 +410,8 @@ class EvidenceBook {
   }
 }
 
+function preservesTestInventory(actual,required){const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
+
 async function runEngineering(host,book,request,basis,runId,sessionId,signal,maxAttempts=3){
   let stage='setup',acceptedPlan
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
@@ -483,7 +485,20 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let compileRepair,contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairUsed=false,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold,requiredInventory=[]
+        let compileRepair,contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairUsed=false,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,expectedAfterScaffold,requiredInventory=[],requiredExpected=[]
+        const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
+        const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(e=>e.name)])]}
+        const initialQuality=host.testQuality?.(s)??[]
+        // Existing unfinished tests can be repaired directly, without an extra
+        // authoring agent or blindly reusing the old failing contract.
+        if(initialQuality.length&&baseline.recoveryFailures?.length){
+          qualityRepairUsed=true
+          progress('red-test-quality-repair',s.task,JSON.stringify(initialQuality.slice(0,8)))
+          const repaired=await child('testing',s,{...taskPrompt(s),mode:'RED-repair',qualityIssues:initialQuality,expectedFailures:baseline.recoveryFailures,baselineFailures:baseline.failures,recoveryFailures:baseline.recoveryFailures},testingSchema)
+          if(repaired.structured.verdict!=='pass')throw Error('RED test quality failed: '+repaired.structured.detail)
+          if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
+          expectedAfterScaffold=repaired.structured.expectedFailures
+        }
         for(let attempt=0;attempt<6;attempt++){
           check()
           let expected=expectedAfterScaffold
@@ -497,6 +512,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(quality.length){
             if(qualityRepairUsed)throw Error('RED test quality failed: '+JSON.stringify(quality.slice(0,8)))
             qualityRepairUsed=true
+            preserveExpected(expected)
             progress('red-test-quality-repair',s.task,JSON.stringify(quality.slice(0,8)))
             const repaired=await child('testing',s,{...taskPrompt(s),mode:'RED-repair',qualityIssues:quality,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},testingSchema)
             if(repaired.structured.verdict!=='pass')throw Error('RED test quality failed: '+repaired.structured.detail)
@@ -513,10 +529,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             invalid=redExpectationError(expected,baseline.failures,baseline.recoveryFailures)
           }
           if(invalid)throw Error('invalid RED contract: '+invalid)
+          if(!requiredExpected.every(name=>expected.some(e=>e.name===name)))throw Error('invalid RED contract: repair omitted an originally expected failing test')
           progress('red-verification',s.task)
           const red=await host.red(s,baseline,expected,signal)
           if(red.valid){
-            if(requiredInventory.length&&(!Array.isArray(red.redResults)||!requiredInventory.every((name,i)=>red.redResults.filter(n=>n===name).length>=requiredInventory.slice(0,i+1).filter(n=>n===name).length)))throw Error('RED repair removed previously executed tests')
+            if(requiredInventory.length&&(!Array.isArray(red.redResults)||!preservesTestInventory(red.redResults,requiredInventory)))throw Error('RED repair removed previously executed tests')
             s.red=red;break
           }
           // Only real complete execution evidence can drive a correction.
@@ -529,18 +546,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(corrected.structured.verdict!=='pass')throw Error('invalid RED contract: '+red.reason+'; '+corrected.structured.detail)
             const next=corrected.structured.expectedFailures
             if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||JSON.stringify(next.map(e=>e.name).sort())!==JSON.stringify(expected.map(e=>e.name).sort())||!next.every(e=>red.evidence.failures.some(f=>f.name===e.name&&f.message.includes(e.message))))throw Error('invalid RED contract: correction must preserve test names and use observed failure messages; '+red.reason)
-            requiredInventory=red.evidence.results.map(r=>r.name).sort()
+            preserveInventory(red.evidence.results)
             expectedAfterScaffold=next
             continue
           }
           if(red.repairKind==='test'&&red.evidence&&!outcomeRepairUsed&&!baseline.recoveryFailures?.length){
             outcomeRepairUsed=true
+            preserveExpected(expected)
             progress('red-test-outcome-repair',s.task,red.reason)
             const repaired=await child('testing',s,{...taskPrompt(s),mode:'RED-repair',reason:red.reason,expectedFailures:expected,observedRed:red.evidence,baselineFailures:baseline.failures??[]},testingSchema)
             if(repaired.structured.verdict!=='pass')throw Error('RED test outcome mismatch: '+red.reason+'; '+repaired.structured.detail)
             const next=repaired.structured.expectedFailures
             if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||!expected.every(e=>next.some(n=>n.name===e.name)))throw Error('invalid RED contract: test repair must preserve every expected failing test; '+red.reason)
-            requiredInventory=red.evidence.results.map(r=>r.name).sort()
+            preserveInventory(red.evidence.results)
             expectedAfterScaffold=next
             continue
           }
