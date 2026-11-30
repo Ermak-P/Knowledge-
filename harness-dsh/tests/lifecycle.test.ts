@@ -97,16 +97,16 @@ async function lifecycleCases(core,check){
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       ...(opts.trackTestRepair?{testSourceDigest:()=>String(testVersion)}:{}),
-      scaffoldCheck:async()=>{scaffoldChecks++;return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',compileErrors:[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
-      progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?['a.cs']:[],
+      scaffoldCheck:async(s,paths)=>{scaffoldChecks++;calls.push('scaffold-check');check.deepEqual(paths,opts.scaffoldPaths??['a.cs']);return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',summary:'compiler error',compileErrors:opts.scaffoldErrors??[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
+      progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome:opts.checkOutcome?.(s)??'pass',fingerprint:f.fingerprint()}},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
-        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);check.deepEqual(extra.writablePaths,['a.cs']);check.deepEqual(extra.task.codingFiles,['a.cs']);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>c.kind==='review'&&extra.writablePaths.includes(c.target)))}
+        if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);const original=opts.scaffoldPaths??['a.cs'];const expected=opts.scaffoldCompile&&scaffoldChecks===1?[...new Set((opts.scaffoldErrors??[{path:'a.cs'}]).map(e=>e.path))]:original;check.deepEqual(extra.writablePaths,expected);check.deepEqual(extra.task.codingFiles,expected);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>c.kind==='review'&&original.includes(c.target)))}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
         if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.observedRed){calls.push('observed-correction:'+s.task.id);check.equal(extra.observedRed.failures[0].message,'actual exception');return {structured:{verdict:'pass',detail:'corrected',expectedFailures:[{name:opts.renameOnCorrection?'Other':'T',message:opts.inventMessage?'fabricated':'actual exception'}]}}}
-        if(role==='planning')return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||counts.get(key)===1)?{questions:['Missing requirement?']}: {})}}
+        if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
         if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit()}
         if(role==='verification'){
           check.deepEqual(extra.expectedCriterionIds,s.task.criteria.filter(c=>c.kind==='review').map(c=>c.id));check.ok(extra.task.criteria.every(c=>c.kind==='review'));check.ok(extra.missing.every(c=>extra.expectedCriterionIds.includes(c.id)))
@@ -126,6 +126,22 @@ async function lifecycleCases(core,check){
   await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
     const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
     const bad=scenario({mixedPlan:true,persistentMixed:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),2);check.equal(bad.counts.get('coding:a'),undefined)
+  })
+  await run('invalid console entry-point plan is corrected before any writing role or approval',async()=>{
+    const f=fixture(core),task={...f.task('a','test',true),objective:'Create console application',criteria:[...f.task('a','test',true).criteria,{id:'build',kind:'build',target:'App.csproj',desc:'Build console app'},{id:'api',kind:'review',target:'a.cs',desc:'Program.Main accepts optional injected TextReader/TextWriter so console I/O is testable'}]}
+    const corrected={...task,criteria:task.criteria.map(c=>c.id==='api'?{...c,desc:'static int Main(string[] args) delegates to Run(TextReader input, TextWriter output)'}:c)}
+    const x=scenario({tasks:[task],planResponse:(n,extra)=>{if(n===2){check.match(extra.correction.reason,/invalid C# console entry-point contract/);check.deepEqual(extra.correction.previousPlan[0].criteria,task.criteria)}return {tasks:[n===1?task:corrected]}}})
+    check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('planning:root'),2);check.ok(x.calls.lastIndexOf('planning:root')<x.calls.indexOf('testing:a'))
+    const bad=scenario({tasks:[task]});const r=await bad.execute();check.equal(r.status,'blocked');check.match(r.reason,/invalid C# console entry-point contract/);check.equal(bad.counts.get('planning:root'),2);check.equal(bad.calls.includes('coding:a'),false);check.equal(bad.calls.includes('testing:a'),false)
+  })
+  await run('correlated scaffold failure repairs only located source and rebuilds original project',async()=>{
+    const f=fixture(core),task={...f.task('a','test',true),codingFiles:['a.cs','Other.cs','App.csproj']}
+    const opts={tasks:[task],scaffold:true,scaffoldPaths:task.codingFiles,scaffoldCompile:true,scaffoldErrors:[{path:'a.cs',line:8,column:27,code:'CS5001',relatedCode:'CS0028',message:'invalid entry point'}],trackCoding:true}
+    const good=scenario(opts);check.equal((await good.execute()).status,'completed');check.deepEqual(good.codingCalls.slice(0,2).map(c=>c.writablePaths),[task.codingFiles,['a.cs']]);check.equal(good.calls.filter(c=>c==='scaffold-check').length,2)
+    const unchanged=scenario({...opts,noChange:e=>e.mode==='scaffold'&&e.writablePaths.length===1});const r=await unchanged.execute();check.equal(r.status,'blocked');check.match(r.reason,/made no changes/);check.equal(unchanged.calls.filter(c=>c==='scaffold-check').length,1);check.equal(unchanged.calls.includes('testing:a'),false)
+    for(const path of ['Outside.cs','App.csproj']){
+      const bad=scenario({...opts,scaffoldErrors:[{path,code:'CS5001'}]});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('coding:a'),1);check.equal(bad.calls.includes('testing:a'),false)
+    }
   })
   await run('two tasks, deterministic checks, stale earlier task refreshed, no redundant verifier LLM',async()=>{
     const x=scenario();const r=await x.execute();check.equal(r.status,'completed')
