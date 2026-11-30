@@ -27,9 +27,23 @@ export function redExpectationError(expected,baselineFailures=[],recoveryFailure
 // another row's display name. Explicit caseCount selects only method rows.
 export function resolveRedSelectors(expected,rows){
   const used=new Set(),selected=[]
-  for(const e of expected){
-    const indexes=[]
+  // Index only requested selectors, not every test in a large suite. The
+  // small-contract path avoids allocating indexes for common singleton RED.
+  const indexed=expected.length>=8&&rows.length>=256
+  const singletonRows=new Map(),methodRows=new Map()
+  if(indexed){
+    for(const e of expected)(e.caseCount===undefined?singletonRows:methodRows).set(e.name,[])
     for(let i=0;i<rows.length;i++){
+      const r=rows[i]
+      singletonRows.get(r.name)?.push(i)
+      // A single row matching both name and method belongs to the union once.
+      if(r.method!==r.name)singletonRows.get(r.method)?.push(i)
+      methodRows.get(r.method)?.push(i)
+    }
+  }
+  for(const e of expected){
+    const indexes=indexed?(e.caseCount===undefined?singletonRows:methodRows).get(e.name):[]
+    if(!indexed)for(let i=0;i<rows.length;i++){
       const r=rows[i]
       if(e.caseCount!==undefined?r.method===e.name:r.name===e.name||r.method===e.name)indexes.push(i)
     }
