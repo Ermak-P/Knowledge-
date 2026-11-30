@@ -11,6 +11,7 @@ import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scoped
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([f.name,f.message])).sort())
 const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
+const methodInventory=run=>(run.results??[]).filter(r=>r.method).map(r=>JSON.stringify([r.method,r.name])).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
 const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?hash(run.failures.map(f=>[f.name,f.message])):null})
 // Compare names separately from messages; never infer missing tests from truncated previews.
@@ -135,7 +136,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const exactExpected=expected.flatMap(e=>e.caseCount!==undefined?(run.results??[]).filter(r=>r.method===e.name).map(r=>r.name):[e.name])
       if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:exactExpected,redDiagnostic:greenFailure(run)}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:expected.some(e=>e.caseCount!==undefined)?methodInventory(run):[],redExpected:exactExpected,redDiagnostic:greenFailure(run)}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
@@ -158,14 +159,14 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(signal.aborted||testDigest(s)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
       const run=await checkGreen(s,testCriterion(s),signal)
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
-      if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
+      if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),red.redCaseInventory??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=testDigest(s),afterCommandHash=hash(testCriterion(s))
       const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
       // No historical tests existed for a new project. Require actual GREEN,
       // but do not manufacture a historical regression run.
       const r=red.newProject?{verdict:'not_applicable_new_project'}:verifyRegression({baseline:{ran:true,failures:red.baseline},candidate:{comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name)}})
       if(g.verdict==='valid_green'&&(r.verdict==='pass'||(red.newProject&&run.classifier==='test_pass')))return {status:'pass',reason:red.newProject?'GREEN; no historical test project':'GREEN, no regression',run}
-      const trustedFailure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&Array.isArray(run.failures)&&run.failures.length>0&&includesResults(resultNames(run),red.redResults??[])&&includesResults(resultNames(run),red.redExpected??[])
+      const trustedFailure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&Array.isArray(run.failures)&&run.failures.length>0&&includesResults(resultNames(run),red.redResults??[])&&includesResults(resultNames(run),red.redExpected??[])&&includesResults(methodInventory(run),red.redCaseInventory??[])
       const detail=run.classifier==='test_failure'?greenFailure(run):undefined
       return {status:trustedFailure?'fail':'blocked',reason:[detail?greenFailureReason(detail):String(run.summary??'').slice(0,1200),...g.reasons,r.verdict,...(run.classifier==='test_failure'&&!trustedFailure?['GREEN evidence or frozen inputs inconsistent']:[])].filter(Boolean).join(', '),...(detail?{failure:detail}:{}),run}
     }
