@@ -41,7 +41,7 @@ export function resolveRedSelectors(expected,rows){
   }
   return {selected}
 }
-export function redRowKey(row){return JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.method??null,row.name])}
+export function redRowKey(row){return JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.framework??null,row.method??null,row.name])}
 
 export interface RedVerificationFacts {
   testPatchHash: string
