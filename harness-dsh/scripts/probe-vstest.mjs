@@ -1,5 +1,5 @@
 // Compare callbacks and TRX from the SAME disposable fixture run. Never use as production acceptance.
-import { spawnSync } from 'node:child_process'
+import { runQualificationProcess } from './qualification-process.mjs'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, statSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,10 +18,10 @@ const call=(name,args,caseEnv=env)=>{
   const started=performance.now()
   const remaining=Math.floor(deadline-started)
   if(remaining<=0)throw Error('VSTest probe time budget exhausted')
-  const result=spawnSync('dotnet',args,{cwd:work,env:caseEnv,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false,timeout:Math.min(remaining,5*60*1000),killSignal:'SIGKILL'})
+  const result=runQualificationProcess('dotnet',args,{cwd:work,env:caseEnv,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false,timeout:Math.min(remaining,5*60*1000),killSignal:'SIGKILL'})
   writeFileSync(join(work,name+'.stdout.log'),result.stdout??'')
   writeFileSync(join(work,name+'.stderr.log'),result.stderr??'')
-  if(result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS')report.cleanupUnverified=true
+  if(result.cleanupUnverified||result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS')report.cleanupUnverified=true
   if(result.status!==0||result.error)throw Error(name+' failed: '+(result.error??result.status))
   return {elapsedMs:Math.round(performance.now()-started)}
 }
