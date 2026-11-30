@@ -77,12 +77,17 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     const assembly=names[0]??project.split('/').at(-1).replace(/\.csproj$/i,'')
     return friendAssemblyFacts(s.task.codingFiles.map(path=>({path,source:readSource(path)})),assembly)
   }
+  // No repair may silently introduce a friend grant, even if a later
+  // compiler invocation would accept it. Compare literal mentions, not an
+  // evaluated assembly configuration; unrecognized syntax remains compiler territory.
+  const friendGrantDigest=s=>hash(s.task.codingFiles.filter(p=>/\.(cs|csproj|props|targets)$/i.test(p)).map(path=>[path,(readSource(path)??'').split(/\r?\n/).filter(l=>/InternalsVisibleTo/i.test(l))]))
   const apiIssues=s=>accessibilityIssues(s.task,apiFacts(s),friendFacts(s))
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
     quality,
     apiFacts,
     friendFacts,
+    friendGrantDigest,
     apiIssues,
     routeCompile,
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
@@ -163,8 +168,9 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside()
       if(!before?.available||!before.tree)throw Error('scaffold API repair fingerprint unavailable')
-      const beforeFiles=hashFiles(root,paths)
+      const beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
       await repair()
+      if(friendGrantDigest(s)!==beforeFriends)throw Error('scaffold API repair changed friend-assembly declarations')
       if(signal.aborted||testDigest(s)!==red.testPatchHash||!same(before,outside()))throw Error('inputs outside scaffold API repair changed')
       if(beforeFiles===hashFiles(root,paths))throw Error('scaffold API repair made no changes; compilation not repeated')
       const productionFingerprint=production(s)
