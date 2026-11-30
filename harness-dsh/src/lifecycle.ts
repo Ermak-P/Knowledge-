@@ -413,7 +413,7 @@ class EvidenceBook {
 function preservesTestInventory(actual,required){const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
 
 async function runEngineering(host,book,request,basis,runId,sessionId,signal,maxAttempts=3){
-  let stage='setup',acceptedPlan
+  let stage='setup',acceptedPlan,activeState
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
@@ -463,6 +463,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     return evaluate()
   }
   const execute=async(s,reason)=>{
+    activeState=s
+    const rememberGreen=g=>{
+      if(!g.failure)return
+      const previous=s.lastGreenFailure
+      const repeats=g.failure.signature&&previous?.signature===g.failure.signature?(previous.repeats??1)+1:1
+      s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
+      progress('green-failure',s.task,g.reason)
+    }
+    const failGreen=g=>{
+      rememberGreen(g)
+      if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason)
+      return g.reason
+    }
     while(s.attempts<maxAttempts){
       check();s.attempts++
       book.beginAttempt(s)
@@ -583,7 +596,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         if(!s.red?.valid)throw Error('invalid RED: pre-RED repair limit reached')
       }
-      const coded=await child('coding',s,{...taskPrompt(s),repair:reason},resultSchema)
+      const priorFailure=s.lastGreenFailure??(s.red?.recovered&&s.red.redDiagnostic?{...s.red.redDiagnostic,source:'recovered-RED'}:null)
+      const mode=reason||priorFailure||s.attempts>1?'repair':'implementation'
+      const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
+      const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
+      const unchanged=before!==undefined&&before===host.codingInputDigest(s)
+      if(unchanged&&s.red&&!s.greenPassed){
+        const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
+        if(diagnostic)s.lastGreenFailure=diagnostic
+        progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
+        if(priorFailure||s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
+        reason='Coding made no changes after verified RED. Implement the actual behavior; do not return scaffold completion.'
+        continue
+      }
       if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
       if(coded.structured.verdict!=='pass')throw Error('Coding did not complete: '+coded.structured.detail)
       if(!s.task.tdd&&(s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
@@ -593,16 +618,18 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.red){
         progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
-        if(g.status==='blocked')throw Error(g.reason)
-        if(g.status==='fail'){reason=g.reason;continue}
+        if(g.status==='blocked'){rememberGreen(g);throw Error(g.reason)}
+        if(g.status==='fail'){s.greenPassed=false;reason=failGreen(g);continue}
+        s.greenPassed=true;s.lastGreenFailure=null
         if(s.task.refactor&&!s.refactored){
           s.refactored=true;progress('refactor',s.task)
-          const r=await child('coding',s,{...taskPrompt(s),mode:'refactor only; preserve behavior',repair:''},resultSchema)
+          const r=await child('coding',s,{...taskPrompt(s),mode:'refactor',repair:''},resultSchema)
           if(r.structured.verdict==='blocked')throw Error('refactor blocked: '+r.structured.detail)
           if(r.structured.verdict!=='pass'){reason=r.structured.detail;continue}
           const after=await host.green(s,s.red,signal)
-          if(after.status==='blocked')throw Error(after.reason)
-          if(after.status==='fail'){reason=after.reason;continue}
+          if(after.status==='blocked'){rememberGreen(after);throw Error(after.reason)}
+          if(after.status==='fail'){s.greenPassed=false;reason=failGreen(after);continue}
+          s.greenPassed=true;s.lastGreenFailure=null
         }
       }
       const gate=await verify(s)
@@ -610,7 +637,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
     }
-    throw Error('repair limit reached for '+s.task.id)
+    throw Error('repair limit reached for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:reason?'; last diagnostic: '+String(reason).slice(0,1200):''))
   }
   try{
     check()
@@ -680,7 +707,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       for(const [s,why] of affected)await execute(s,why)
     }
     throw Error('final review repair limit reached')
-  }catch(error){const status=signal.aborted?'cancelled':'blocked',failedStage=stage;progress(status,null,String(error));return {status,failedStage,reason:String(error),...(acceptedPlan?{plan:acceptedPlan}: {})}}
+  }catch(error){const status=signal.aborted?'cancelled':'blocked',failedStage=stage;progress(status,null,String(error));return {status,failedStage,reason:String(error),...(activeState?.lastGreenFailure?{lastFailure:activeState.lastGreenFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}}
 }
 
 export { freeze, validatePlan, planSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }
