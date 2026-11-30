@@ -1,7 +1,7 @@
 // Production composition. No mock fallback is imported by this module.
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { realpathSync, existsSync, statSync } from 'node:fs'
+import { realpathSync, existsSync, statSync, readFileSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering } from './lifecycle.ts'
 import { projectRoot, safePath, discoverTests, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair } from './dotnet.ts'
@@ -12,6 +12,7 @@ import { continuation, planningReadKey, planningReadDenial, planningTestHints, d
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
+import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop } from './agent-progress.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -132,6 +133,10 @@ export function mountEngineering(ctx,config,libs,xml){
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>3600000)throw Error('invalid checkTimeoutMs')
   const knowledgeReadTimeoutMs=config.knowledgeReadTimeoutMs??8000
   if(!Number.isInteger(knowledgeReadTimeoutMs)||knowledgeReadTimeoutMs<1000||knowledgeReadTimeoutMs>60000)throw Error('invalid knowledgeReadTimeoutMs')
+  const outputLimits={...roleOutputLimits,...(config.roleOutputLimits??{})}
+  if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>32768))throw Error('invalid roleOutputLimits')
+  const agentTextLimit=config.agentTextLimit??8192
+  if(!Number.isInteger(agentTextLimit)||agentTextLimit<2048||agentTextLimit>131072)throw Error('invalid agentTextLimit')
   const trustedReads=new Set(config.readOnlyTools??[])
   if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')
   const presets=config.presets??{}
@@ -254,10 +259,11 @@ export function mountEngineering(ctx,config,libs,xml){
     }finally{exec.signal=original;a.run.knowledgeReadActive=false}
   })
   // DSH's final immutable outcome, not the model's summary or an intermediate result.
+  ctx.on('agent/assistant-stream',({agent,frame})=>{const a=assignment(agent);if(a&&!a.run.signal.aborted)a.monitor.frame(frame)})
   ctx.on('tools/result',(exec,result)=>{
     const a=assignment(exec.agent)
     if(!a)return
-    a.toolResults++
+    a.toolResults++;a.monitor.tool(exec.name,!result.isError)
     if(['read','glob','grep'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
     if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
     if(!result.isError&&['read','glob','grep'].includes(exec.name)){
@@ -429,13 +435,29 @@ export function mountEngineering(ctx,config,libs,xml){
         return {paths,diff,scope:'HEAD diff may include pre-existing edits; changed paths are measured against the run baseline. New files must be read directly.'}
       },
       async spawn(role,state,extra,schema,childSignal){
+        for(let retry=0;retry<2;retry++){
+          const before=readOnlyRole(role,extra.mode)?fresh():null
+          try{return await host.spawnOnce(role,state,extra,schema,childSignal)}catch(error){
+            if(retry||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
+            await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
+            if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
+            if(before&&s.compareFingerprints(before,fresh())!=='same')throw Error(role+' workspace changed during interrupted read-only agent')
+            log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+error.agentStop})
+            extra={...extra,agentRecovery:{reason:error.agentStop,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
+          }
+        }
+      },
+      async spawnOnce(role,state,extra,schema,childSignal){
         if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
         const readOnly=readOnlyRole(role,extra.mode)
         const before=readOnly?fresh():null,id=randomUUID()
         if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
         const writablePaths=role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)):role==='coding'&&state?.task.tdd?(extra.mode==='scaffold'?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
         const reusable=role==='planning'&&extra.correction&&run.planningSnapshot&&s.compareFingerprints(run.planningSnapshot,before)==='same'?run.planningReads:[]
-        const a={role,state,run,mode:extra.mode,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+        const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
+        let interrupted=null,usage=null,subject=null
+        const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit})
+        const a={role,state,run,mode:extra.mode,monitor,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         let activation
         let disposal
@@ -444,12 +466,15 @@ export function mountEngineering(ctx,config,libs,xml){
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const prompt=rolePrompt(role,extra.mode)+'\n'+JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths:run.planningReferences??[]}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
-          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:childSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',...await childReasoningOptions(ctx,parent,subagentReasoningEffort,childSignal)})
+          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:outputLimits[role]}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
-          childSignal.addEventListener('abort',cancel,{once:true})
-          if(childSignal.aborted)cancel()
+          attemptSignal.addEventListener('abort',cancel,{once:true})
+          if(attemptSignal.aborted)cancel()
+          subject=ctx.agents.get(id)
           const result=await activation.result
-          if(result.stopReason!=='completed'||childSignal.aborted||!result.structured)throw Error(role+' failed: '+result.stopReason)
+          if(childSignal.aborted)throw Error('cancelled')
+          if(interrupted||recoverableAgentStop(result.stopReason)){const error=Error(role+' failed: '+(interrupted?'agent-no-progress: '+interrupted:result.stopReason));error.agentStop=interrupted?'agent-no-progress':result.stopReason;throw error}
+          if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const after=readOnly?fresh():null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
           if(readOnly&&s.compareFingerprints(before,after)!=='same')throw Error(role+' workspace changed')
@@ -463,11 +488,13 @@ export function mountEngineering(ctx,config,libs,xml){
           const structured=role==='planning'?cleanPlanningContext(result.structured):result.structured
           return {structured,observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
+          if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}
           handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
           throw error
         }finally{
-          childSignal.removeEventListener('abort',cancel)
-          try{if(activation)await(disposal??activation.dispose())}catch(error){run.teardownFailed=true;handoffOutcome={status:'blocked',detail:'Agent cleanup failed: '+String(error)};throw error}finally{assignments.delete(id);handoffJournal.leave(run.id,id,handoffOutcome);console.log('[harness-dsh-agent] '+JSON.stringify({runId:run.id,role,taskId:state?.task.id??null,mode:a.mode??null,status:handoffOutcome.status,elapsedMs:Math.round(performance.now()-a.startedAt),toolResults:a.toolResults,discoveryResults:a.discoveryResults,discoveryChars:a.discoveryChars}))}
+          attemptSignal.removeEventListener('abort',cancel)
+          try{const events=(subject??ctx.agents.get(id))?.session?.snapshotEvents?.();if(events)usage=agentUsage(events)}catch{}
+          try{if(activation)await(disposal??activation.dispose())}catch(error){run.teardownFailed=true;handoffOutcome={status:'blocked',detail:'Agent cleanup failed: '+String(error)};throw error}finally{assignments.delete(id);handoffJournal.leave(run.id,id,handoffOutcome);console.log('[harness-dsh-agent] '+JSON.stringify({runId:run.id,role,taskId:state?.task.id??null,mode:a.mode??null,status:handoffOutcome.status,elapsedMs:Math.round(performance.now()-a.startedAt),toolResults:a.toolResults,discoveryResults:a.discoveryResults,discoveryChars:a.discoveryChars,outputLimit:outputLimits[role],stream:monitor.stats(),usage}))}
         }
       }
     }
