@@ -1,6 +1,6 @@
 // Qualification only: use a disposable synthetic project, never a user's source.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { runQualificationProcess } from './qualification-process.mjs'
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -18,8 +18,8 @@ const report={status:'unverified',directory:base,commands:[]}
 function command(name,args,expected=0){
   const start=performance.now(),remaining=Math.floor(deadline-start)
   if(remaining<=0)throw Error('MSBuild probe time budget exhausted')
-  const r=spawnSync('dotnet',args,{cwd:base,env:environment,encoding:'utf8',maxBuffer:8*1024*1024,windowsHide:true,timeout:Math.min(remaining,5*60*1000),killSignal:'SIGKILL'})
-  if(r.error?.code==='ETIMEDOUT'||r.error?.code==='ENOBUFS')report.cleanupUnverified=true
+  const r=runQualificationProcess('dotnet',args,{cwd:base,env:environment,encoding:'utf8',maxBuffer:8*1024*1024,windowsHide:true,timeout:Math.min(remaining,5*60*1000),killSignal:'SIGKILL'})
+  if(r.cleanupUnverified||r.error?.code==='ETIMEDOUT'||r.error?.code==='ENOBUFS')report.cleanupUnverified=true
   const stdout=r.stdout??'',stderr=r.stderr??''
   writeFileSync(join(base,name+'.stdout.log'),stdout);writeFileSync(join(base,name+'.stderr.log'),stderr)
   report.commands.push({name,exitCode:r.status,elapsedMs:Math.round(performance.now()-start)})
