@@ -462,7 +462,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role,state?.task)
+    check();progress(role==='coding'&&extra.mode==='refactor'?'refactor':role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -751,21 +751,27 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
         if(g.status==='fail'){s.greenPassed=false;reason=failGreen(g);continue}
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
-        if(s.task.refactor&&!s.refactored){
-          s.refactored=true;progress('refactor',s.task)
-          const beforeRefactor=host.codingInputDigest?.(s)
-          const r=await child('coding',s,{...taskPrompt(s),mode:'refactor',repair:'',redVerified:true},resultSchema)
-          if(r.structured.verdict==='blocked')throw Error('refactor blocked: '+r.structured.detail)
-          if(r.structured.verdict!=='pass'){reason=r.structured.detail;continue}
-          if(beforeRefactor!==undefined&&beforeRefactor===host.codingInputDigest(s)){
-            progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
-            // A role ran: do not use the prior snapshot for scheduling.
+        if(!s.refactored){
+          const paths=host.refactorPaths?.(s)??[]
+          const trigger=s.task.refactor?'planned improvement':paths.length>=2?'multiple production sources':s.attempts>=3?'multiple repair attempts':null
+          if(trigger&&paths.length){
+            if(!host.runRefactor)throw Error('trusted refactor guard unavailable')
+            s.refactored=true;progress('refactor',s.task,trigger)
+            const refined=await host.runRefactor(s,s.red,paths,greenSnapshot,()=>child('coding',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true},resultSchema),signal)
+            check()
+            if(refined.result?.structured?.verdict!=='pass')throw Error('refactor blocked: '+String(refined.result?.structured?.detail??'no successful verdict'))
             greenSnapshot=undefined
-          }else{
-            const after=await host.green(s,s.red,signal)
-            if(after.status==='blocked'){rememberGreen(s,after);throw Error(after.reason)}
-            if(after.status==='fail'){s.greenPassed=false;reason=failGreen(after);continue}
-            s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=after.run?.fingerprint
+            if(!refined.changed){
+              progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
+            }else{
+              // Invalidate all earlier receipts, including build/semantic checks.
+              // Only post-refactor GREEN and subsequent verification can accept.
+              s.greenPassed=false;book.beginAttempt(s)
+              progress('refactor-verification',s.task)
+              const after=await host.green(s,s.red,signal)
+              if(after.status!=='pass'){rememberGreen(s,after);progress('refactor-verification',s.task);throw Error('refactor verification failed: '+after.reason)}
+              s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=after.run?.fingerprint
+            }
           }
         }
       }
