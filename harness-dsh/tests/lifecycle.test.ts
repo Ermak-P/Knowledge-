@@ -172,6 +172,13 @@ async function lifecycleCases(core,check){
     const blocked=scenario({tasks,scaffold:true,compileRoutes:['blocked']})
     check.equal((await blocked.execute()).status,'blocked');check.equal(blocked.calls.includes('compile-repair:a'),false);check.equal(blocked.calls.includes('api-repair'),false)
   })
+  await run('unchanged test outcome repair cannot spend another runner invocation',async()=>{
+    const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],observedMismatch:true,outcomeMismatch:true,trackTestRepair:true})
+    const result=await x.execute()
+    check.equal(result.status,'blocked');check.match(result.reason,/repair made no source changes/)
+    check.equal(x.calls.filter(c=>c==='actual-red').length,1)
+    check.equal(x.calls.filter(c=>c==='red-repair:a').length,1)
+  })
   await run('two tasks, deterministic checks, stale earlier task refreshed, no redundant verifier LLM',async()=>{
     const x=scenario();const r=await x.execute();check.equal(r.status,'completed')
     check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('coding:b'),1)
