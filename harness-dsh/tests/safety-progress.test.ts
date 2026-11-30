@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {createAgentProgress,agentUsage,projectConventionFacts,recoverableAgentStop,roleOutputLimits} from '../src/agent-progress.ts'
+import {createFingerprintRecovery} from '../src/fingerprint-recovery.ts'
+
+const frame=(monitor,type,text)=>monitor.frame({type:'chunk',chunk:{type,text}})
+test('watchdog handles missing frames, separate stream kinds, and resets only after tool settlement',()=>{
+  const stops=[],m=createAgentProgress('planning',r=>stops.push(r),{textLimit:10})
+  m.frame(null);m.frame({type:'end'});m.frame({type:'chunk'});m.frame({type:'start'})
+  frame(m,'text-delta','1234')
+  m.frame({type:'chunk',chunk:{type:'tool-call-delta',argumentsDelta:'123456789012'}})
+  frame(m,'reasoning-delta','12345')
+  frame(m,'reasoning-delta',undefined)
+  frame(m,'other','ignored')
+  assert.deepEqual(stops,[])
+  frame(m,'text-delta','0')
+  assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
+  frame(m,'text-delta','still running')
+  assert.equal(stops.length,1)
+  m.tool('edit',true);m.tool('read',false);m.tool('write',true)
+  m.frame({type:'start'})
+  const stats=m.stats()
+  assert.equal(stats.role,'planning')
+  assert.equal(stats.attempts,2)
+  assert.equal(stats.textChars,18)
+  assert.equal(stats.reasoningChars,5)
+  assert.equal(stats.toolArgumentChars,12)
+  assert.equal(stats.peakContinuous,23)
+  assert.equal(stats.frames,7)
+  assert.equal(stats.toolResults,3)
+  assert.equal(stats.successfulTools,2)
+  assert.equal(stats.failedTools,1)
+  assert.equal(stats.writes,2)
+})
+
+test('split deliberation markers are counted once; a settled tool clears the continuous streak',()=>{
+  const stops=[],m=createAgentProgress('coding',r=>stops.push(r),{textLimit:10000,repetitionLimit:2})
+  frame(m,'reasoning-delta','x'.repeat(2048)+' let ')
+  frame(m,'reasoning-delta','me')
+  frame(m,'reasoning-delta',' think')
+  assert.deepEqual(stops,[])
+  m.tool('read',true,'a')
+  frame(m,'reasoning-delta','x'.repeat(2048)+' let ')
+  frame(m,'reasoning-delta','me')
+  assert.deepEqual(stops,[])
+  frame(m,'reasoning-delta',' let me')
+  assert.deepEqual(stops,['repetitive deliberation'])
+})
+
+test('new model attempt resets text but not repeated settled tool failures',()=>{
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r),{textLimit:8})
+  for(let i=0;i<2;i++){
+    m.frame({type:'start'})
+    frame(m,'text-delta','1234567')
+    m.tool('read',false,'same')
+  }
+  assert.deepEqual(stops,[])
+  m.frame({type:'start'});m.tool('read',false,'same')
+  assert.deepEqual(stops,['repeated identical tool failure'])
+  assert.equal(m.stats().peakActionStreak,3)
+  assert.equal(m.stats().attempts,3)
+})
+
+test('token statistics ignore untrusted event types and malformed usage fields',()=>{
+  assert.deepEqual(agentUsage(undefined),{inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0})
+  assert.deepEqual(agentUsage([
+    null,{type:'assistant/message'},{type:'tool/result',data:{usage:{inputTokens:999}}},
+    {type:'assistant/attempt',data:{usage:{inputTokens:12,outputTokens:-1,cacheReadTokens:Infinity,cacheWriteTokens:'100'}}},
+    {type:'assistant/message',data:{usage:{inputTokens:5,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2}}}
+  ]),{inputTokens:17,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2,settledAttempts:2})
+  for(const reason of ['max-tokens','agent-no-progress'])assert.equal(recoverableAgentStop(reason),true)
+  for(const reason of ['cancelled','infra_failure',undefined])assert.equal(recoverableAgentStop(reason),false)
+  assert.equal(Object.isFrozen(roleOutputLimits),true)
+})
+
+test('project convention hints are source-attributed, bounded and do not disclose unrelated package configuration',()=>{
+  assert.equal(projectConventionFacts('README.md','<TargetFramework>net10.0</TargetFramework>'),null)
+  assert.equal(projectConventionFacts('X.csproj',null),null)
+  assert.equal(projectConventionFacts('X.csproj','x'.repeat(65537)),null)
+  assert.equal(projectConventionFacts('X.csproj','<!-- <TargetFramework>net10.0</TargetFramework> -->'),null)
+  const xml='<Project><TargetFramework Condition="false">net8.0</TargetFramework><PackageReference Include="xunit" Version="2.9.0" /><PackageReference Include="PrivatePackage" Version="secret" /><RestoreSources>private-feed</RestoreSources></Project>'
+  const result=projectConventionFacts('X.csproj',xml)
+  assert.equal(result.path,'X.csproj')
+  assert.deepEqual(result.properties,[{property:'TargetFramework',literal:'net8.0'}])
+  assert.deepEqual(result.packages,[{kind:'PackageReference',name:'xunit',versionLiteral:'2.9.0'}])
+  assert.match(result.qualification,/Literal source facts/)
+  assert.doesNotMatch(JSON.stringify(result),/PrivatePackage|secret|private-feed/)
+  const many='<Project>'+ '<Nullable>enable</Nullable>'.repeat(20)+'<PackageVersion Include="NUnit" />'.repeat(20)+'</Project>'
+  const bounded=projectConventionFacts('Directory.Build.props',many)
+  assert.equal(bounded.properties.length,12);assert.equal(bounded.packages.length,12)
+  assert.equal('versionLiteral' in bounded.packages[0],false)
+})
+
+test('fingerprint recovery never accepts when ownership is lost immediately before a retry',()=>{
+  let checks=0,computations=0
+  const recovery=createFingerprintRecovery(()=>{computations++;return {available:false,tree:null,retryableTimeout:true,reason:'budget'}},()=>{if(++checks===3)throw Error('owner lost')},10,100)
+  const result=recovery.fresh(['./Tests'])
+  assert.equal(result.available,false);assert.match(result.reason,/owner lost/)
+  assert.equal(computations,1)
+  assert.equal(recovery.state().retries,0)
+})
+
+test('fingerprint recovery discards a successful snapshot if the second ownership check fails',()=>{
+  let checks=0,calls=0
+  const recovery=createFingerprintRecovery(()=>{calls++;return calls===1?{available:false,tree:null,retryableTimeout:true}:{available:true,tree:'new'}},()=>{if(++checks===5)throw Error('cancelled')},10,100)
+  const result=recovery.fresh()
+  assert.equal(result.available,false);assert.match(result.reason,/cancelled/)
+  assert.equal(calls,2);assert.equal(recovery.state().retries,1)
+  assert.equal(recovery.state().recovered,false)
+  assert.equal(recovery.state().effectiveBudgetMs,10)
+})
