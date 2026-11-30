@@ -1,19 +1,21 @@
 // Compare callbacks and TRX from the SAME disposable fixture run. Never use as production acceptance.
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as xml from 'fast-xml-parser'
 import { createTrxParser, summarizeTrx } from '../src/dotnet.ts'
+import { redRowKey } from '../src/reprolab/red-verifier.ts'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const work=mkdtempSync(join(tmpdir(),'dsh-vstest-probe-'))
 const report={status:'unverified',directory:work,cases:[],limitations:['No process-tree/sandbox parity claim','MTP is a separate runner and is not qualified here']}
 const save=()=>writeFileSync(join(work,'comparison.json'),JSON.stringify(report,null,2))
 const env={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1'}
-const call=(name,args)=>{
+const call=(name,args,caseEnv=env)=>{
   const started=performance.now()
-  const result=spawnSync('dotnet',args,{cwd:work,env,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false})
+  const result=spawnSync('dotnet',args,{cwd:work,env:caseEnv,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false})
   writeFileSync(join(work,name+'.stdout.log'),result.stdout??'')
   writeFileSync(join(work,name+'.stderr.log'),result.stderr??'')
   if(result.status!==0||result.error)throw Error(name+' failed: '+(result.error??result.status))
@@ -23,6 +25,7 @@ const norm=p=>process.platform==='win32'?p.replaceAll('\\','/').replace(/^[A-Z]:
 const key=(source,adapter,method,name)=>JSON.stringify([norm(source),adapter,method,name])
 const inventory=rows=>rows.map(r=>JSON.stringify([r.key,r.outcome])).sort()
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+const digest=keys=>createHash('sha256').update(JSON.stringify([...keys].sort())).digest('hex')
 const readTrx=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>{
   const p=join(dir,e.name)
   if(e.isDirectory())return readTrx(p)
@@ -42,7 +45,7 @@ try{
   call('build',['build',project,'--no-restore','-c','Release','--disable-build-servers'])
   const dll=join(probe,'bin','Release','net10.0','TranslationProbe.dll')
   for(const [i,c] of manifest.cases.entries()){
-    if(!['mstest','nunit','xunit'].includes(c.adapter)||typeof c.tfm!=='string'||!c.tfm||
+    if(typeof c.fixture!=='string'||!c.fixture||!['mstest','nunit','xunit'].includes(c.adapter)||typeof c.tfm!=='string'||!c.tfm||
        !['red','green','skipped'].includes(c.scenario)||!Array.isArray(c.sources)||!c.sources.length||
        !Array.isArray(c.extensions)||[...c.sources,...c.extensions].some(p=>typeof p!=='string'||!isAbsolute(p))||
        !c.expected||!['passed','failed','skipped'].every(k=>Number.isSafeInteger(c.expected[k])&&c.expected[k]>=0)||
@@ -54,7 +57,7 @@ try{
     const results=join(dir,'trx'),input=join(dir,'input.json'),output=join(dir,'events.json')
     mkdirSync(results)
     writeFileSync(input,JSON.stringify({ConsolePath:manifest.consolePath,Sources:c.sources,Extensions:c.extensions,ResultsDirectory:results,Framework:c.framework??null}))
-    const {elapsedMs}=call('case-'+i,['exec',dll,input,output])
+    const {elapsedMs}=call('case-'+i,['exec',dll,input,output],{...env,DSH_QUALIFICATION_CASE:c.scenario})
     const events=JSON.parse(readFileSync(output,'utf8'))
     const rows=events.run.Rows.map(r=>({key:key(r.Identity.Source,r.Identity.Adapter,r.Identity.Method,r.Identity.Name),outcome:r.Outcome,id:r.Identity.Id}))
     const parsed=summarizeTrx(readTrx(results),{requireIdentity:true})
@@ -66,11 +69,27 @@ try{
     const complete=events.run.Completed&&!events.run.Aborted&&!events.run.Canceled&&!events.run.Overflow&&events.run.Errors.length===0
     const parity=complete&&expectedMatch&&same(inventory(rows),inventory(fromTrx))&&new Set(rows.map(r=>r.key)).size===rows.length
     const idCollisions=rows.length-new Set(rows.map(r=>r.id)).size
-    report.cases.push({adapter:c.adapter,tfm:c.tfm,scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,events:output,trx:results})
+    report.cases.push({fixture:c.fixture,adapter:c.adapter,tfm:c.tfm,scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,sourceSet:digest(c.sources.map(norm)),eventInventory:digest(rows.map(r=>r.key)),trxInventory:digest(trxRows.map(redRowKey)),events:output,trx:results})
     save()
     if(!parity)throw Error('Event/TRX identity or outcome mismatch: case '+i)
   }
   // This is per-run parity, NOT a proof of cross-run identity or exhaustive E1.
+  const groups=new Map()
+  for(const c of report.cases){
+    const group=JSON.stringify([c.adapter,c.tfm,c.fixture])
+    if(!groups.has(group))groups.set(group,[])
+    groups.get(group).push(c)
+  }
+  report.redGreenPairs=[]
+  for(const [group,cases] of groups){
+    const red=cases.filter(c=>c.scenario==='red'),green=cases.filter(c=>c.scenario==='green')
+    if(!red.length||!green.length){report.redGreenPairs.push({group,status:'unverified'});continue}
+    const all=[...red,...green]
+    const reference=red[0]
+    const stable=all.every(c=>c.sourceSet===reference.sourceSet&&c.eventInventory===reference.eventInventory&&c.trxInventory===reference.trxInventory)
+    report.redGreenPairs.push({group,status:stable?'stable':'mismatch'})
+    if(!stable)throw Error('RED/GREEN identity inventory changed: '+group)
+  }
   report.status='supplied-cases-parity-only'
   report.coverage=Object.fromEntries(['mstest','nunit','xunit'].map(adapter=>[adapter,{tfms:[...new Set(report.cases.filter(c=>c.adapter===adapter).map(c=>c.tfm))],scenarios:[...new Set(report.cases.filter(c=>c.adapter===adapter).map(c=>c.scenario))]}]))
 }catch(error){report.reason=String(error);report.status='unverified-or-failed';process.exitCode=1}
