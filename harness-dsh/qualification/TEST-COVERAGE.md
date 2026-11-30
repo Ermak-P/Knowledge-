@@ -97,3 +97,72 @@ node --experimental-strip-types --experimental-test-coverage --test-coverage-inc
 ```
 
 All eight new cases are registered in the normal test and unit coverage commands. Production sources remain unchanged. These results cover real Linux filesystem and process behavior, not Windows NTFS or the DSH sandbox. Uncovered error branches still exist, including filesystem errors during lock creation and exceptional Git scratch paths; the complete project-wide coverage and native qualification remain open.
+
+
+## Inventory optimization follow-up
+
+The initial coverage phase above left production sources unchanged. The subsequent
+optimization phase changes two production algorithms, keeping the previous test
+oracles and all acceptance rules. No new package, LLM invocation, cached workspace
+snapshot, skipped verification step, or persistent index is introduced.
+
+- RED selector resolution retains linear matching for small contracts (fewer than
+  eight selectors or fewer than 256 rows). Larger runs index only the requested
+  names in one pass. Exact method/display unions, row order, missing rows,
+  parameterized counts, overlapping selectors and ambiguity diagnostics are preserved.
+- Test path classification compiles the project directories and root-project names
+  once for each fresh Git inventory. Both the targeted and full inventory paths use
+  the same matcher. No Git scan, content hash, pre/post seal or ignored-input check
+  is removed. The public isTestPath predicate remains available.
+
+Six additional regression tests bring the number of new cases relative to the original
+main baseline to 135. They compare the optimized algorithms to the original linear
+implementations, including 120 deterministic mixed selector fixtures, threshold
+boundaries, ambiguous aliases, missing entries, parameterized row counts, project
+directory boundaries, root projects, Unicode names and a 38,000-path fixture.
+The executed files were checked against their committed Git blob hashes.
+
+Actual local run (Linux x64, Node 22.16.0): the 84 existing verifier cases and six
+new cases passed (90/90, no skips). Node V8 coverage was 100% lines, branches and
+functions for all three reprolab verifier modules and the new test-inventory.ts.
+Four additional deliberate mutations were independently killed by the new suite:
+double counting a row matching both name and method, losing a method alias,
+using display name for a method-only selector, and accepting an invalid directory
+prefix. All six tests ran for each mutant. The combined 17-mutant command is
+registered but was not re-executed in its entirety during this follow-up.
+
+### Measured in-memory performance
+
+Command: `npm run benchmark:inventories`. Seven paired iterations with alternating
+execution order, fixture setup excluded; median milliseconds. Each benchmark first
+asserts exact equality against the pre-optimization algorithm. Linux x64, Node
+22.16.0, AMD EPYC 9V74. These are synthetic inputs, not an actual IPM repository
+or an end-to-end DSH run.
+
+| Operation (38,000 rows/paths) | Before ms | After ms | Speedup |
+| --- | ---: | ---: | ---: |
+| RED, 1 selector | 1.247 | 1.285 | 0.97x |
+| RED, 8 selectors | 0.923 | 0.640 | 1.44x |
+| RED, 64 selectors | 7.693 | 1.407 | 5.47x |
+| RED, 256 selectors | 33.053 | 2.111 | 15.65x |
+| Test path classification, 1 project | 13.078 | 10.295 | 1.27x |
+| Test path classification, 16 projects | 91.689 | 9.965 | 9.20x |
+| Test path classification, 128 projects | 621.214 | 11.122 | 55.86x |
+
+The small singleton measurement is effectively unchanged with a slight measured
+slowdown; no universal speedup is claimed. The larger path-classification
+measurements use deliberately nonconventional project directory names, for which
+the old predicate scanned the project list repeatedly. The benchmark excludes
+Git, filesystem reads, SHA-256, .NET SDK, LLM and DSH startup. The existing
+fingerprint benchmark and real Windows/IPM measurements remain necessary.
+Full npm test, integrated dotnet inventory tests, native DSH/Windows, c8 gates
+and full qualification have not been executed in this follow-up environment.
+
+Commands:
+```powershell
+npm test
+npm run test:coverage:critical
+npm run test:mutation:safety
+npm run benchmark:inventories
+npm run benchmark:qualification
+```
