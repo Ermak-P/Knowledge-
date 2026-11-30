@@ -472,6 +472,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const checks=s.task.criteria.filter(c=>gate.details.some(d=>d.id===c.id&&d.recheck))
       // A failed build can prevent tests from running at all. Repair it first.
       if(gate.details.some(d=>d.reason==='actual check failed'&&s.task.criteria.some(c=>c.id===d.id&&c.kind==='build')))return {...gate,status:'fail'}
+      let lastCheckSnapshot
       for(const c of checks.sort((a,b)=>Number(b.kind==='build')-Number(a.kind==='build'))){
         check()
         const result=await host.check(s,c,signal)
@@ -482,8 +483,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           return {...gate,status:'fail'}
         }
         if(result?.outcome==='unverified')return evaluate()
+        lastCheckSnapshot=result?.outcome==='pass'?result.fingerprint:undefined
       }
-      if(checks.length)gate=await evaluate()
+      if(checks.length){
+        // Use the last trusted check only for scheduling a read-only semantic
+        // role. It cannot authorize a pass, failure or skip of the final gate.
+        let pendingReview
+        if(lastCheckSnapshot?.available&&lastCheckSnapshot.tree){
+          await book.drain()
+          const candidate=await book.evaluateAt(s,lastCheckSnapshot)
+          if(candidate.status==='blocked'&&candidate.details.length&&candidate.details.every(d=>s.task.criteria.some(c=>c.id===d.id&&c.kind==='review')&&d.reason==='missing or stale independent semantic review'))pendingReview=candidate
+        }
+        gate=pendingReview??await evaluate()
+      }
       if(gate.status==='pass'||gate.status==='fail')return gate
       if(!s.task.criteria.some(c=>c.kind==='review'))return advisory&&!checks.length?evaluate():gate
     }
@@ -507,7 +519,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // inconsistent aggregate or an unverified semantic snapshot.
       const validated=await evaluate()
       if(result.structured.verdict==='blocked')return {...validated,status:'blocked'}
-      if(result.structured.verdict==='rework'&&validated.status!=='blocked')return {...validated,status:'fail'}
+      if(result.structured.verdict==='rework'&&!validated.uncertain&&validated.status==='fail')return {...validated,status:'fail'}
       return validated
     }
     throw Error('semantic verdict contract: correction limit reached')
