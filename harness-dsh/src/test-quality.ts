@@ -32,7 +32,8 @@ export function inspectTestSource(path,source){
       !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)\\s*;').test(prefix)
     if(knownString)add(m,'numeric-substring','Verify an entire result line using string.Split and collection membership, or parse and compare the numeric result; substring matching can accept a larger value.')
   }
-  const culture=/\b(?:InvariantCulture|CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|Culture\s*\(|SetCultureAttribute\s*\()/
+  const culture=/\b(?:CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|SetCultureAttribute\s*\()/
+  const injectedCulture=/\bRun\s*\([^;\r\n]*(?:CultureInfo\s*\.\s*(?:InvariantCulture|GetCultureInfo)|new\s+CultureInfo\s*\()/
   // A fixture used in a different test is not evidence that this console
   // scenario runs under that culture. Recognize explicit per-test or setup use.
   const setupCulture=[...code.matchAll(/\[(?:SetUp|TestInitialize|OneTimeSetUp)(?:Attribute)?(?:\([^\]]*\))?\]([^\[]*)/g)].some(m=>/CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|new\s+CultureFixture\b/.test(m[1]))
@@ -41,7 +42,7 @@ export function inspectTestSource(path,source){
   const sections=tests.length?tests.map((t,i)=>({start:t.index,body:code.slice(t.index,tests[i+1]?.index??code.length)})):[{start:0,body:code}]
   for(const {start,body} of sections){
     const scenarioBody=body.split(/\n\s*(?:private|internal|public)\s+(?:sealed\s+)?class\s+/)[0]
-    const pinned=setupCulture||culture.test(scenarioBody)||fixtureDeclared&&/\b(?:new\s+CultureFixture\s*\(|CultureFixture\s+\w+\s*=\s*new\s*\()/.test(scenarioBody)
+    const pinned=setupCulture||culture.test(scenarioBody)||injectedCulture.test(scenarioBody)||fixtureDeclared&&/\b(?:new\s+CultureFixture\s*\(|CultureFixture\s+\w+\s*=\s*new\s*\()/.test(scenarioBody)
     if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(!tests.length)continue
@@ -66,7 +67,8 @@ export function inspectTestSource(path,source){
       const exprs=[writer+'.ToString()',...aliases]
       const observed=exprs.some(e=>scenarioBody.includes(e))
       const weak=exprs.some(e=>{const re=e.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');return new RegExp(re+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(|Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*'+re+'\\s*\\.\\s*Contains\\s*\\(','i').test(scenarioBody)})
-      if(observed&&weak&&!exprs.some(meaningful))add({index:start},'missing-observable-error','Assert the documented error content, not only nonempty output, absence of a result or an exit code; prompts alone must not pass.')
+      const requiresMessage=/\b(?:void|Task)\s+\w*(?:WritesErrorMessage|PrintsError|ReportsErrorMessage|DisplaysError)\w*\s*\(/i.test(scenarioBody)
+      if((requiresMessage||observed&&weak)&&!exprs.some(meaningful))add({index:start},'missing-observable-error','Assert the documented error content, not only nonempty output, absence of a result or an exit code; prompts alone must not pass.')
     }
     const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(scenarioBody)
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
