@@ -1,6 +1,6 @@
 // Deliberately conservative source inspection. Not a C# binder.
 export function publicApiFacts(path,source){
-  if(typeof source!=='string'||source.length>131072)return []
+  if(typeof source!=='string'||source.length>131072||source.includes('"""'))return []
   // Keep braces in actual code only; this is a bounded lexical hint.
   const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,' ')
   const namespaces=[...code.matchAll(/\bnamespace\s+([\w.]+)\s*[;{]/g)]
@@ -43,7 +43,7 @@ export function friendAssemblyFacts(sources,assembly){
       if(/^\s*#/m.test(clean))continue
       for(const m of clean.matchAll(/\[\s*assembly\s*:\s*(?:System\.Runtime\.CompilerServices\.)?InternalsVisibleTo(?:Attribute)?\s*\(\s*"([^"]+)"\s*\)\s*\]/g))
         if(m[1].split(',')[0].trim()===assembly)result.push({path,assembly,declaration:m[1],kind:'attribute-candidate'})
-    }else if(/\.csproj$/i.test(path)&&!/\bCondition\s*=|\bGenerateAssemblyInfo\s*>false/i.test(clean)){
+    }else if(/\.csproj$/i.test(path)&&!/\bCondition\s*=|\bGenerateAssemblyInfo\s*>\s*false/i.test(clean)){
       for(const m of clean.matchAll(/<InternalsVisibleTo\s+Include\s*=\s*["']([^"']+)["']\s*\/>/gi))
         if(m[1]===assembly)result.push({path,assembly,declaration:m[1],kind:'sdk-item-candidate'})
     }
@@ -52,6 +52,13 @@ export function friendAssemblyFacts(sources,assembly){
 }
 export function plannedInternalType(requirements,type){
   return requirements.some(c=>new RegExp('\\binternal\\s+(?:(?:static|sealed|abstract)\\s+)*(?:class\\s+)?'+type+'\\b|\\binternal\\s+'+type+'\\s+class\\b').test(String(c.desc??'')))
+}
+function repairableAccess(a,m,requirements,friends){
+  if(friends.length||plannedInternalType(requirements,a.type)||a.access==='file')return false
+  if(requirements.some(c=>new RegExp('\\b(?:internal|private|protected)\\s+(?:(?:static|async|virtual)\\s+)*(?:[\\w.]+(?:<[^>]+>)?)\\s+'+m.name+'\\s*\\(').test(c.desc??'')))return false
+  if(a.access==='internal'&&m.access==='public')return true
+  // Widen a member only if its public accessibility is explicitly required.
+  return a.access==='public'&&m.access!=='public'&&requirements.some(c=>new RegExp('\\bpublic\\s+(?:(?:static|async|virtual)\\s+)*(?:[\\w.]+(?:<[^>]+>)?)\\s+(?:'+a.qualifiedName.replace(/\./g,'\\.')+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
 }
 export function accessibilityIssues(task,apis,friends=[]){
   const reviews=task.criteria.filter(c=>c.kind==='review'),testReviews=reviews.filter(c=>task.testFiles.includes(c.target))
@@ -64,13 +71,13 @@ export function accessibilityIssues(task,apis,friends=[]){
       if(m.name==='Main'||(a.methods??[]).filter(x=>x.name===m.name).length!==1)continue
       const qualified=a.qualifiedName.replace(/\./g,'\\.')
       const explicit=declarations.some(c=>new RegExp('\\b'+qualified+'\\.'+m.name+'\\s*\\(').test(c.desc??''))
-      const direct=testReviews.some(c=>! /\b(?:process integration|reflection|black.box)\b/i.test(c.desc??'')&&new RegExp('\\b(?:'+qualified+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
+      const direct=declarations.some(c=>new RegExp('\\b'+m.name+'\\s*\\(').test(c.desc??''))&&testReviews.some(c=>!/\b(?:process integration|reflection|black.box)\b/i.test(c.desc??'')&&new RegExp('(?:^|[^\\w.])(?:'+qualified+'\\.|'+a.type+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
       if(!explicit&&!direct)continue
       const publicType=a.access==='public',publicMember=m.access==='public'
       if(publicType&&publicMember)continue
       const sameAssemblyPossible=['public','internal','protected internal'].includes(m.access)&&['public','internal'].includes(a.access)
       if(sameAssemblyPossible&&friends.length)continue // candidate, actual RED compiler decides
-      issues.push({path:a.path,type:a.qualifiedName,member:m.name,typeAccess:a.access,memberAccess:m.access,reason:'direct cross-assembly test API is not accessible; no matching friend declaration established',repairable:!plannedInternalType(declarations,a.type)&&m.access==='public'&&a.access==='internal'})
+      issues.push({path:a.path,type:a.qualifiedName,member:m.name,typeAccess:a.access,memberAccess:m.access,reason:'direct cross-assembly test API is not accessible; no matching friend declaration established',repairable:repairableAccess(a,m,declarations,friends)})
     }
   }
   return issues.slice(0,20)
@@ -90,7 +97,7 @@ export function compileOwner(errors,apis,requirements,readLine,friends=[]){
       const methods=(a.methods??[]).filter(m=>m.name===call?.[1])
       const planned=requirements.filter(c=>c.target===a.path||!c.target)
       const intended=call&&planned.some(c=>new RegExp('\\b(?:'+escaped+'\\.)?'+call[1]+'\\s*\\(').test(String(c.desc??'')))
-      if(intended&&methods.length===1&&a.access==='internal'&&methods[0].access==='public'&&!friends.length&&!plannedInternalType(planned,a.type))return {owner:'coding',path:a.path,reason:'planned API '+a.qualifiedName+'.'+call[1]+' is on an internal type; correct accessibility within assigned scaffold'}
+      if(intended&&methods.length===1&&repairableAccess(a,methods[0],planned,friends))return {owner:'coding',path:a.path,reason:'planned API '+a.qualifiedName+'.'+call[1]+' is not accessible; correct type/member accessibility within assigned scaffold'}
       if(intended&&(a.access!=='public'||methods.length===1&&methods[0].access!=='public'))return {owner:'blocked',reason:'inaccessible planned API '+a.qualifiedName+'; frozen access contract or friend assembly requires review, not namespace edits'}
       return {owner:'testing',reason:'inspect actual type/member accessibility and binding; do not assume InternalsVisibleTo'}
     }
