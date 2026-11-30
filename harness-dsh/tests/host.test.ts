@@ -326,3 +326,12 @@ test('every role has a real instruction string, including the wildcard guidance'
   assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/C# changes need build and test criteria/);assert.match(rolePrompt('planning'),/bare wildcard glob/)
   assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
 })
+
+test('Coding prompts distinguish scaffold, implementation, repair and refactor',()=>{
+  const scaffold=rolePrompt('coding','scaffold'),implementation=rolePrompt('coding','implementation'),repair=rolePrompt('coding','repair')
+  assert.match(scaffold,/SCAFFOLD ONLY/);assert.match(scaffold,/do not implement requested behavior/)
+  assert.match(implementation,/IMPLEMENTATION PHASE/);assert.doesNotMatch(implementation,/SCAFFOLD ONLY|do not implement requested behavior/)
+  assert.match(repair,/REPAIR PHASE/);assert.match(repair,/repairEvidence/);assert.doesNotMatch(repair,/SCAFFOLD ONLY/)
+  assert.match(rolePrompt('coding','refactor'),/REFACTOR ONLY/)
+  assert.throws(()=>rolePrompt('coding','unknown'),/invalid Harness role instructions/)
+})
