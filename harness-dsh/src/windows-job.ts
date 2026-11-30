@@ -28,14 +28,20 @@ function requestCancellation(dir){
 }
 // The caller has already validated/quoted every path and frozen each argument.
 // PowerShell resolves dotnet as an application, not a workspace executable or alias.
-export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir){
-  if(!['build','test'].includes(kind))throw Error('unsupported Windows .NET command')
+// The same fixed evaluation arguments are used in both native shell paths.
+// No arbitrary MSBuild switches or model-provided commands.
+export function msbuildEvaluationArgs(quote,framework){
+  if(framework!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(framework))throw Error('unsupported TargetFramework value')
+  return ['-nologo','-nodeReuse:false','-getProperty:TargetFramework,TargetFrameworks,TargetFrameworkVersion,TargetPath,IsTestProject','-getItem:Compile,EmbeddedResource,AdditionalFiles,AnalyzerConfigFiles',...(framework===undefined?[]:['-p:TargetFramework='+framework])].map(quote).join(' ')
+}
+export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined){
+  if(!['build','test','msbuild'].includes(kind))throw Error('unsupported Windows .NET command')
   const controlArg=quote(controlDir).replaceAll('/','\\')
   // Diagnose only a supervisor infrastructure exit using the same native shell/token.
   // The healthy path has no probe or additional process. Never retry the supervisor.
   const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().Message) }; '
   return '$dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
-    quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+' --disable-build-servers'+
+    quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+(kind==='msbuild'?' '+msbuildEvaluationArgs(quote,framework):' --disable-build-servers')+
     // VSTest must use the same dotnet application as its parent, rather than
     // a generated testhost.exe that may inherit a different integrity label.
     // A single PowerShell expression preserves spaces in the resolved path.
