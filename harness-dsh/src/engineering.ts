@@ -330,6 +330,14 @@ export function mountEngineering(ctx,config,libs,xml){
       return value
     }
     const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints)
+    const greenCheck=async(state,red,checkSignal)=>{
+      const g=await tdd.green(state,red,checkSignal)
+      // A raw test pass is not acceptance if the frozen TDD inventory or
+      // command changed. Never capture that raw pass as usable evidence.
+      if(g.run)await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.status==='blocked'?{...g.run,outcome:'unverified',summary:g.reason}:g.run)
+      if(g.failure)console.log('[harness-dsh-green-failure] '+JSON.stringify({runId:run.id,taskId:state.task.id,...g.failure}))
+      return g
+    }
     const host={
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
       async planningDecision(raw,plan,plannedFingerprint){
@@ -366,7 +374,13 @@ export function mountEngineering(ctx,config,libs,xml){
         const result=await probeNativeSandbox(ctx,parent,root,signal,plan)
         log(run,{phase:'sandbox-plan-preflight',detail:JSON.stringify(result)})
       },
-      async check(state,c,checkSignal){return captureTrusted(state,c,await checkRaw(state,c,checkSignal))},
+      async check(state,c,checkSignal){
+        if(state.red&&c.kind==='test'){
+          const g=await greenCheck(state,state.red,checkSignal)
+          return {...g.run,outcome:g.status==='blocked'?'unverified':g.status,reason:g.reason,...(g.failure?{failure:g.failure}:{})}
+        }
+        return captureTrusted(state,c,await checkRaw(state,c,checkSignal))
+      },
       scaffoldPaths(state){
         const task=state.task
         if(!task.tdd)return []
@@ -384,7 +398,7 @@ export function mountEngineering(ctx,config,libs,xml){
       },
       baseline:tdd.baseline,red:tdd.red,repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,
       testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
-      async green(state,red,checkSignal){const g=await tdd.green(state,red,checkSignal);if(g.run)await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.run);if(g.failure)console.log('[harness-dsh-green-failure] '+JSON.stringify({runId:run.id,taskId:state.task.id,...g.failure}));return g},
+      green:greenCheck,
       async changes(){
         const paths=[...baseline.keys()].filter(p=>hashFiles(root,[p])!==baseline.get(p))
         let diff=''
