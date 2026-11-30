@@ -51,6 +51,9 @@ export async function probeNativeSandbox(ctx,agent,root,signal,plan=[],platform=
   const directories=sandboxProbeDirectories(root,plan)
   const policy=(ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy)?.resolve({session:agent.session})
   if(!policy)throw Error('native sandbox policy missing during preflight; directories: '+directories.join('; ').slice(0,1000))
+  // A user-selected full-access session still passes its resolved policy to
+  // trusted checks. There is no OS confinement to preflight in this mode.
+  if(policy.mode==='danger-full-access')return {status:'skipped',mode:policy.mode,reason:'user-selected full access; Harness tool and path guards remain active',directories:[]}
   // Keep commands short enough for Windows command-line limits, even in large
   // plans. Ordinary one-project plans need only one native shell invocation.
   for(const batch of probeDirectoryBatches(directories)){
@@ -71,7 +74,7 @@ export async function probeNativeSandbox(ctx,agent,root,signal,plan=[],platform=
       throw Error('DSH sandbox preflight failed; exitCode: '+String(result.exitCode??'unknown')+'; '+output+'; directories: '+batch.join('; ').slice(0,700)+(leftovers.length?'; remaining probe files: '+leftovers.join('; '):''))
     }
   }
-  return {status:'pass',directories}
+  return {status:'pass',directories,...(policy.mode?{mode:policy.mode}:{})}
 }
 export function probeDirectoryBatches(directories){
   const batches=[]
