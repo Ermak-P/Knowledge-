@@ -377,7 +377,7 @@ export function mountEngineering(ctx,config,libs,xml){
         return {outcome:'pass'}
       },
       baseline:tdd.baseline,red:tdd.red,repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,
-      testQuality:tdd.quality,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
+      testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
       async green(state,red,checkSignal){const g=await tdd.green(state,red,checkSignal);if(g.run)await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.run);return g},
       async changes(){
         const paths=[...baseline.keys()].filter(p=>hashFiles(root,[p])!==baseline.get(p))
