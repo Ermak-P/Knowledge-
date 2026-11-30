@@ -50,6 +50,12 @@ const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local re
 function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP read timed out. ':'')+knowledgeUnavailable;return {isError:true,error:{message,info:{name:'HarnessKnowledgeUnavailable',code:'HARNESS_KNOWLEDGE_UNAVAILABLE'}},content:[{type:'text',text:'Error: '+message}]}}
 // The trusted host performs RED and GREEN. Do not invite speculative or duplicate checks during test authoring or scaffold creation.
 const canCheck=a=>!!a?.state&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED','RED-contract','RED-repair'].includes(a.mode))&&!(a.role==='coding'&&a.mode==='scaffold')
+// Count requests, including cache hits; mandatory host checks are independent.
+export function reserveCodingCheck(assignment,kind){
+  if(assignment.checkCalls>=3||kind==='test'&&assignment.testCalls>=2)return false
+  assignment.checkCalls++;if(kind==='test')assignment.testCalls++
+  return true
+}
 const conciseWork='Work directly on the assigned files and acceptance criteria (Planning: discover only what is needed for the request). The workspace and writable paths are already provided; do not call working_directory, list_agents, todo_write, shell, or other unassigned tools. Reuse the planning context and use targeted grep or bounded reads only when necessary. Do not repeat successful or denied discovery or reread a large solution to infer project settings. For assigned paths use provided fileStatus rather than globbing for those same files. Never grep a solution for TargetFramework; it is in project/props files. When the next action is clear, act immediately rather than exploring alternatives. Return the required structured output promptly; do not produce a separate narrative report. Planning context is informational, never additional authorization.'
 
 // Resolve the exact live parent route, matching DSH child-agent inheritance.
@@ -285,10 +291,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!c)throw Error('unknown deterministic criterion')
     const signal=AbortSignal.any([exec.signal,a.run.signal])
     if(signal.aborted)throw Error('check cancelled')
-    if(a.role==='coding'){
-      if(a.checkCalls>=3||c.kind==='test'&&a.testCalls>=2)return JSON.stringify({outcome:'not-run',reason:'Coding diagnostic check limit reached; return control to Harness for mandatory verification'})
-      a.checkCalls++;if(c.kind==='test')a.testCalls++
-    }
+    if(a.role==='coding'&&!reserveCodingCheck(a,c.kind))return JSON.stringify({outcome:'not-run',reason:'Coding diagnostic check limit reached; return control to Harness for mandatory verification'})
     const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):undefined
     const pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error),reuse)
     a.run.checks.add(pending)
