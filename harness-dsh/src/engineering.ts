@@ -179,14 +179,16 @@ export function mountEngineering(ctx,config,libs,xml){
   const isRoot=(agent)=>own(agent)&&inProject(agent)&&ctx.subagents.rootOf(agent)===agent
   const blockedThisTurn=agent=>{const sid=sessionId(agent);if(!blockedTurns.has(sid))return false;try{return blockedTurns.get(sid)===userBasis(agent).seq}catch{return true}}
   const assignment=(agent)=>own(agent)?assignments.get(sessionId(agent)):undefined
-  const hiddenRootAgentTools=new Set()
+  const hiddenRootAgentTools=new Map()
   const hideRootAgentTools=agent=>{
     if(!isRoot(agent)||hiddenRootAgentTools.has(sessionId(agent)))return
     // list_agents is already denied in the managed workspace. Hide the
     // inherited tool when supported, without masking unrelated root tools.
     try{
-      if(ctx.tools.definitions(agent).some(d=>d.name==='list_agents'))agent.ctx.tools.restrict({deny:['list_agents']})
-      if(!ctx.tools.definitions(agent).some(d=>d.name==='list_agents'))hiddenRootAgentTools.add(sessionId(agent))
+      if(!ctx.tools.definitions(agent).some(d=>d.name==='list_agents'))return
+      const undo=agent.ctx.tools.restrict({deny:['list_agents']})
+      if(!ctx.tools.definitions(agent).some(d=>d.name==='list_agents'))hiddenRootAgentTools.set(sessionId(agent),undo)
+      else if(typeof undo==='function')undo()
     }catch{} // Scope-local tools may not be maskable; execution guard still denies.
   }
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
@@ -496,8 +498,9 @@ export function mountEngineering(ctx,config,libs,xml){
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const scaffold=role==='coding'&&extra.mode==='scaffold'
-          const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p))
-          const conventions=['coding','testing'].includes(role)?confirmedConventions(p=>!scaffold||referencePaths.includes(p)||writablePaths?.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
+          const accessRepair=extra.mode==='RED-repair'&&extra.compileRepair?.errors?.every(e=>e.code==='CS0122')
+          const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
+          const conventions=['coding','testing'].includes(role)?confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
           const prompt=rolePrompt(role,extra.mode)+'\n'+JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.testProjects),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})})
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:outputLimits[role]}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
@@ -564,8 +567,8 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
   }),{when:({agent})=>isRoot(agent)&&!blockedThisTurn(agent)}))
-  ctx.on('session/disposed',session=>{const sid=String(session.id);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);hiddenRootAgentTools.delete(sid)})
-  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();hiddenRootAgentTools.clear()})
+  ctx.on('session/disposed',session=>{const sid=String(session.id);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);const undo=hiddenRootAgentTools.get(sid);if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.delete(sid)})
+  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();for(const undo of hiddenRootAgentTools.values())if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.clear()})
 }
 
 export async function apply(ctx,config){
