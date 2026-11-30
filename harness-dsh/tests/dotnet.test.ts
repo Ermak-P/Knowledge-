@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
-import { publicApiFacts, compileOwner } from '../src/compile-routing.ts'
+import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
@@ -785,4 +785,38 @@ test('parameterized caseCount bounds stay strict in the host without unsupported
   const entry={name:'Calculator.Tests.CalculatorTests.Operation',message:'NotImplementedException'}
   for(const caseCount of [1,2,1024])assert.equal(redExpectationError([{...entry,caseCount}],[]),null)
   for(const caseCount of [0,-1,1025,1.5,'14',null])assert.match(redExpectationError([{...entry,caseCount}],[]),/caseCount/)
+})
+
+
+test('CS0122 archive identifies containing type accessibility and never fixes access by namespace qualification',()=>{
+  const path='Calculator/Program.cs',test='Calculator.UnitTests/ProgramTests.cs',project='Calculator.UnitTests/Calculator.UnitTests.csproj'
+  const source='namespace Calculator; internal class Program { public static void Main(string[] args) {} public static void Run(TextReader input, TextWriter output) { throw new NotImplementedException(); } }'
+  const facts=publicApiFacts(path,source)
+  assert.equal(facts[0].qualifiedName,'Calculator.Program')
+  assert.equal(facts[0].access,'internal')
+  assert.deepEqual(facts[0].methods,[{name:'Main',access:'public'},{name:'Run',access:'public'}])
+  const requirements=[{kind:'review',target:path,desc:'public Program class exposes public static void Run(TextReader, TextWriter)'},{kind:'review',target:test,desc:'Exercise Run(TextReader, TextWriter) with valid input'}]
+  const task={codingFiles:[path],testFiles:[test,project],criteria:requirements}
+  const issues=accessibilityIssues(task,facts)
+  assert.equal(issues.length,1);assert.equal(issues[0].repairable,true)
+  const errors=[{path:test,line:32,code:'CS0122',message:"'Program' is inaccessible due to its protection level"}]
+  const call=()=> 'global::Calculator.Program.Run(reader, writer);'
+  assert.deepEqual(compileOwner(errors,facts,requirements,call).paths,[path])
+  const frozen=requirements.map(c=>({...c,desc:c.desc.replace('public Program','internal Program')}))
+  assert.equal(compileOwner(errors,facts,frozen,call).owner,'blocked')
+  assert.equal(accessibilityIssues({...task,criteria:frozen},facts)[0].repairable,false)
+  assert.deepEqual(accessibilityIssues(task,publicApiFacts(path,source.replace('internal class','public class'))),[])
+  const member=publicApiFacts(path,source.replace('internal class','public class').replace('public static void Run','private static void Run'))
+  assert.equal(member[0].methods.find(m=>m.name==='Run').access,'private')
+  assert.equal(accessibilityIssues(task,member)[0].repairable,true)
+  assert.equal(compileOwner(errors,member,requirements,call).owner,'coding')
+  assert.equal(compileOwner(errors,facts,requirements,()=> 'Other.Program.Run(reader, writer);').owner,'testing')
+  const wrong=[{path,source:'[assembly: InternalsVisibleTo("Other.Tests")]'}]
+  assert.deepEqual(friendAssemblyFacts(wrong,'Calculator.UnitTests'),[])
+  const candidates=friendAssemblyFacts([{path,source:'[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Calculator.UnitTests")]'}],'Calculator.UnitTests')
+  assert.equal(candidates.length,1);assert.equal(candidates[0].kind,'attribute-candidate')
+  assert.deepEqual(accessibilityIssues(task,facts,candidates),[])
+  assert.equal(compileOwner(errors,facts,requirements,call,candidates).owner,'blocked')
+  assert.deepEqual(friendAssemblyFacts([{path:'Calculator/Calculator.csproj',source:'<Project><ItemGroup Condition="false"><InternalsVisibleTo Include="Calculator.UnitTests"/></ItemGroup></Project>'}],'Calculator.UnitTests'),[])
+  assert.equal(friendAssemblyFacts([{path:'Calculator/Calculator.csproj',source:'<Project><ItemGroup><InternalsVisibleTo Include="Calculator.UnitTests"/></ItemGroup></Project>'}],'Calculator.UnitTests').length,1)
 })
