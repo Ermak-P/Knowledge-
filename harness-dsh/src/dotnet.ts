@@ -8,7 +8,7 @@ import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
-import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
+import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
 import { PlanScopeError } from './planning-boundary.ts'
@@ -210,11 +210,68 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     // a failed summary with no test failure, or inconsistent counters.
     if(requireIdentity&&documents.length>1&&n===0)throw Error('empty TRX constituent run')
     if(requireIdentity&&summaryOutcome==='Failed'&&f===0)throw Error('TRX failed summary without an executed test failure')
+    if(requireIdentity&&summaryOutcome==='Passed'&&(f!==0||s!==0))throw Error('TRX passed summary contradicts actual result rows')
     if(requireIdentity&&counters['@_executed']!==undefined&&s===0&&integer(counters['@_executed'])!==p+f)throw Error('TRX executed counter mismatch')
     if(requireIdentity&&counters['@_notExecuted']!==undefined&&integer(counters['@_notExecuted'])>0&&s===0)throw Error('TRX notExecuted counter mismatch')
     total+=n;passed+=p;failed+=f;skipped+=s;results.push(...local)
   }
   return {total,passed,failed,skipped,failures:results.filter(x=>x.outcome==='Failed'),results}
+}
+// MSBuild evaluates the actual project and its inner framework builds. Never
+// derive output assembly identity or linked source files from naming conventions.
+export function evaluatedFrameworks(doc){
+  const p=doc?.Properties
+  if(!p||typeof p.TargetFrameworks!=='string'||typeof p.TargetFramework!=='string')throw Error('missing MSBuild framework properties')
+  const values=p.TargetFrameworks.trim()?p.TargetFrameworks.split(';').map(x=>x.trim()):[p.TargetFramework.trim()||('legacy:'+String(p.TargetFrameworkVersion??'').trim())]
+  if(!values.length||values.length>16||new Set(values).size!==values.length||values.some(x=>!(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)||/^legacy:v\d+(?:\.\d+){1,3}$/.test(x))))throw Error('unsupported or ambiguous MSBuild framework inventory')
+  return values
+}
+export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)){
+  if(frameworks.length!==docs.length)throw Error('incomplete MSBuild inner framework evaluation')
+  const targets=[],inputs=new Set(),known=new Set(tracked)
+  const inside=path=>{
+    if(typeof path!=='string'||!isAbsolute(path))throw Error('MSBuild path is not absolute')
+    const real=realpathSync.native(path),rel=relative(root,real)
+    if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)||!statSync(real).isFile())throw Error('MSBuild input/output outside workspace or not a file: '+path)
+    return {real,rel:rel.split(sep).join('/')}
+  }
+  for(const [i,doc] of docs.entries()){
+    const p=doc?.Properties,framework=frameworks[i]
+    if(!p||p.IsTestProject!=='true'||(framework.startsWith('legacy:')?'legacy:'+p.TargetFrameworkVersion!==framework:p.TargetFramework!==framework))throw Error('MSBuild test-project/inner-framework identity unavailable: '+framework)
+    const source=trxSource(inside(p.TargetPath).real)
+    if(!source||targets.some(t=>t.source===source))throw Error('ambiguous shared test assembly output across frameworks')
+    targets.push({framework,source})
+    for(const kind of ['Compile','EmbeddedResource','AdditionalFiles','AnalyzerConfigFiles']){
+      const items=doc.Items?.[kind]
+      if(!Array.isArray(items))throw Error('missing MSBuild item inventory: '+kind)
+      for(const item of items){
+        const {rel}=inside(item.FullPath)
+        if(safePath(root,rel,'hash')!==rel||!known.has(rel))throw Error('evaluated test input outside tracked workspace scope: '+rel)
+        inputs.add(rel)
+      }
+    }
+  }
+  return {targets:targets.sort((a,b)=>a.framework.localeCompare(b.framework)),inputs:[...inputs].sort()}
+}
+// Use native filesystem identity to canonicalize ordinary Windows case aliases,
+// without lowercasing distinct files on case-sensitive directories.
+export function bindTrxToProject(trx,project,canonical=path=>trxSource(realpathSync.native(path))){
+  const expected=new Map(project.targets.map(t=>[t.source,t.framework])),seen=new Set(),keys=new Set()
+  const results=trx.results.map(row=>{
+    if(!row.source)throw Error('test result missing binary source')
+    const source=canonical(row.source),framework=expected.get(source)
+    if(!framework)throw Error('TRX test assembly does not belong to evaluated project: '+row.source)
+    if(row.storage&&canonical(row.storage)!==source)throw Error('conflicting TRX storage and codebase')
+    const {storage,...rest}=row
+    const bound={...rest,source,framework}
+    const key=redRowKey(bound)
+    if(keys.has(key))throw Error('ambiguous duplicate canonical test identity')
+    keys.add(key)
+    if(['Passed','Failed'].includes(row.outcome))seen.add(framework)
+    return bound
+  })
+  if(project.targets.some(t=>!seen.has(t.framework)))throw Error('missing executed tests for evaluated target framework')
+  return {...trx,results,failures:results.filter(x=>x.outcome==='Failed'),testProject:project}
 }
 export function classifyTest(shell, trx){
   if(shell.aborted)return 'cancelled'
@@ -319,7 +376,7 @@ export function reusableCheck(receipt,criterion,policyMode,before,compare,signal
   return {...value,fingerprint:before,reused:true}
 }
 export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined){
-  const before=fresh()
+  const started=performance.now(),before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
   let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles,reused=false
@@ -389,10 +446,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     // this boundary is reached only after the owned job's cleanup protocol.
     if(shell.timedOut){diagnosticPhase='timed_out';return {...unknown('check timed out'),classifier:'timed_out'}}
     if(signal.aborted||shell.aborted){diagnosticPhase='cancelled';return {...unknown('check cancelled'),classifier:'cancelled'}}
-    const after=fresh()
-    if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
+      const after=fresh()
+      if(signal.aborted||compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
@@ -404,6 +461,43 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(files.length>100)throw Error('too many TRX files')
       trx=summarizeTrx(files.map(file=>{const st=lstatSync(file);if(st.size>64*1024*1024)throw Error('TRX exceeds size limit');return xml(readFileSync(file,'utf8'))}),{requireIdentity:true})
     }catch(e){parseError=String(e)}
+    // Only genuine runner outcomes need evaluation; compile failures still
+    // retain their original scoped diagnostics. Evaluate after restore/build
+    // so package-provided project properties and imports are available.
+    if(['test_pass','test_failure'].includes(classifyTest(shell,trx))){
+      try{
+        let evaluationIndex=0
+        const evaluate=async framework=>{
+          const remaining=Math.floor(timeoutMs-(performance.now()-started))
+          if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
+          let evalControl,evalCommand='dotnet msbuild '+quote(path)+' '+msbuildEvaluationArgs(quote,framework)
+          if(windows){
+            evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
+            evalControl=realpathSync.native(evalControl)
+            if(confined&&releases.length){
+              releases.push(sandboxPolicy.registerWritableRoot(agent.session,evalControl))
+              const refreshed=sandboxPolicy.resolve({session:agent.session})
+              if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
+              policy=refreshed
+            }
+            evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',path,temp,framework)
+          }
+          const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
+          const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
+          if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
+          return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
+        }
+        const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
+        const docs=frameworks.length===1?[outer]:[]
+        if(frameworks.length>1)for(const framework of frameworks)docs.push(await evaluate(framework))
+        trx=bindTrxToProject(trx,evaluatedTestProject(root,frameworks,docs))
+      }catch(error){
+        if(error instanceof WindowsJobCleanupError)throw error
+        parseError='test project provenance unverified: '+String(error);trx=undefined
+      }
+    }
+    const after=fresh()
+    if(signal.aborted||compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
     const classifier=classifyTest(shell,trx)
     diagnosticPhase=classifier;diagnosticSummary=testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
