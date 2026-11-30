@@ -93,3 +93,15 @@ test('agent generation stops are not context overflow or SDK failures',()=>{
   const result=blockedResult('run','testing','Error: testing failed: max-tokens')
   assert.equal(result.status,'blocked');assert.match(result.recommendedAction,/bounded agent recovery was exhausted/)
 })
+
+test('invalid entry point and no-op scaffold repairs terminate with precise final-response-only diagnostics',()=>{
+  const plan=blockedResult('run','planning','Error: invalid C# console entry-point contract for calculator')
+  assert.equal(plan.failureClass,'invalid-console-entry-point-contract')
+  assert.match(plan.recommendedAction,/End this turn/)
+  const stalled=blockedResult('run','scaffold','Error: scaffold compilation repair made no changes; compilation not repeated; CS5001')
+  assert.equal(stalled.failureClass,'scaffold-repair-no-progress')
+  assert.match(stalled.recommendedAction,/no repeated compilation/)
+  const compile=blockedResult('run','scaffold-build','CSC : error CS5001: missing entry point')
+  assert.equal(compile.failureClass,'csharp-compilation-failed')
+  assert.match(compile.recommendedAction,/Do not inspect files or invoke any further tools/)
+})
