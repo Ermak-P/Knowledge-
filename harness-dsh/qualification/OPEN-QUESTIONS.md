@@ -50,3 +50,56 @@ Do not claim these resolved without execution evidence. Native DSH and .NET SDK 
 - The integrated testkit suite is a development gate, not installed Desktop qualification. No production logger/supervisor/Roslyn or VSTest replacement is enabled without measured parity. No mandatory dependency was added.
 
 Run from harness-dsh with supported Node and installed offline prerequisites: `npm run test:qualification`. For inventory parity on a representative worktree: `node --experimental-strip-types scripts/benchmark-test-inventory.mjs <workspace> 5`. For the complete fingerprint-scale benchmark see `npm run benchmark:fingerprint:scale`.
+
+
+## Offline qualification commands and remaining decision gates
+
+Run the following from the complete `harness-dsh` checkout with already installed supported Node and SDK packages. Commands only use local packages or disposable fixture builds; they do not enable a production runner replacement.
+
+| Command | Evidence produced |
+|---|---|
+| `npm run test:qualification` | Unit, actual upstream library, native testkit, SDK acceptance, SDK/Roslyn and structured MSBuild probes, Git commit and clean-tree check. Optional TranslationLayer manifest is consumed when supplied. |
+| `npm run probe:upstream` | Installed public schema validator and version/Windows export inventory (export presence alone is not E3). |
+| `npm run probe:msbuild` | Official SDK evaluated properties/items, actual CS5001/CS0028 from compact ILogger and same-build binlog replay. |
+| `npm run probe:vstest -- C:\\Temp\\vstest-fixtures.json` | Real TranslationLayer discovery and execution callbacks versus TRX from the same execution; supplied RED/GREEN groups compare source sets and frozen identities. |
+| `npm run benchmark:qualification` | Existing full fingerprint benchmark on a disposable 38,000-file repository, five iterations, clean and dirty states. |
+
+### E1 fixture manifest
+
+Use **only trusted, disposable test fixtures** already built with approved offline MSTest/NUnit/xUnit packages. Do not point the diagnostic probe at arbitrary production assemblies. It launches tests, not merely metadata inspection. Example schema (replace all paths and counts with actual fixture values):
+
+```json
+{
+  "consolePath": "C:\\SDK\\vstest.console.dll",
+  "cases": [
+    {
+      "fixture": "xunit-two-assemblies",
+      "adapter": "xunit",
+      "tfm": "net10.0",
+      "scenario": "red",
+      "sources": ["C:\\Temp\\FixtureA\\bin\\Debug\\net10.0\\A.dll", "C:\\Temp\\FixtureB\\bin\\Debug\\net10.0\\B.dll"],
+      "extensions": ["C:\\Temp\\FixtureA\\bin\\Debug\\net10.0\\xunit.runner.visualstudio.testadapter.dll"],
+      "expected": {"passed": 4, "failed": 1, "skipped": 0}
+    }
+  ]
+}
+```
+
+A complete matrix must supply independently known counts for ordinary, parameterized, duplicate-display, multi-assembly and skipped scenarios for all three adapters and at least two TFMs where supported. For a RED/GREEN pair, use the same fixture id, adapter, TFM and binary paths; the disposable tests may use the child-process variable `DSH_QUALIFICATION_CASE` to produce the controlled red/green result without changing identity. Include a separate skipped case. Optional `framework` is the actual VSTest framework string; do not infer it from a TFM label. Set `DSH_QUALIFICATION_MATRIX_CONFIG` to an absolute manifest path to include this experiment in the testkit qualification. The probe reports same-run parity, inventories, ID collisions, elapsed time and supplied coverage. It does **not** certify exhaustive fixture coverage, MTP parity, cancellation or process ownership; those remain E1/E3 gates. Any mismatch must be investigated, not normalized away by guessing.
+
+### Outstanding gates (no production release qualification)
+
+| Gate | Current evidence and remaining work |
+|---|---|
+| E1 | Comparison implementation added; build/run requires SDK and actual adapter fixtures, MTP comparison still open. |
+| E2 | Strict synthetic skip/duplicate checks and native xUnit fixture in main; actual adapter execution outstanding. |
+| E3 | Existing job cleanup implementation/tests retained; prove child-process settlement on target Windows under DSH modes and non-system drives. |
+| E4 | Deterministic identity substitution and partial/empty-report tests; actual multi-TFM/assembly matrix still required. |
+| E5 | Existing evidence/criterion/producer regressions plus actual upstream library suite now mandatory; run the suite. |
+| E6 | Existing freshness/review gate regressions; validate actual DSH runtime and Windows filesystem. |
+| E7 | Existing workspace-lock tests; native concurrent-session qualification outstanding. |
+| E8 | Existing authorization/sandbox preflight tests; prove native workspace policies. |
+| E9 | Existing job cleanup-failure and recovery tests; prove installed Windows behavior. |
+| E10 | Installed Desktop acceptance outstanding. |
+
+The full SDK probe builds in a temporary directory, not in the checked-out source tree. No new required npm/NuGet package was introduced. This environment ran isolated JavaScript TRX regressions and script syntax checks, not the C# probes or full native suite. ARCH-04/06/09/10/11/13/14 remain gated on measured equivalence; do not delete supervisor, freshness protections, CompletionGate, independent Reviewing, scratch isolation or workspace lock on the basis of API availability alone. Keep this register current when the actual Windows measurements and fixture evidence are available.
