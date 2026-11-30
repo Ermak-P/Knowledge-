@@ -63,6 +63,15 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   assert.equal(skip.skipped,1)
   writeFileSync(testFile,originalTest)
   expect(await check('test',arithmetic),'pass',0)
+  // Two real test methods share a display name; one skipped case must block GREEN.
+  const duplicates=join(root,'ArithmeticTests','DuplicateDisplayTests.cs')
+  try{
+    writeFileSync(duplicates,'using Xunit; public class DuplicateDisplayTests { [Fact(DisplayName="same case")] public void One() {} [Fact(DisplayName="same case", Skip="required qualification case")] public void Two() {} }')
+    const mixed=await check('test',arithmetic)
+    expect(mixed,'unverified')
+    assert.ok(mixed.skipped>=1,mixed.summary)
+  }finally{rmSync(duplicates,{force:true})}
+  expect(await check('test',arithmetic),'pass',0)
 
   assert.throws(()=>parser('<TestRun><Broken></TestRun>'),/invalid or unsafe/)
   expect(await check('test',arithmetic,{parser:()=>parser('<TestRun><Broken></TestRun>')}),'unverified')

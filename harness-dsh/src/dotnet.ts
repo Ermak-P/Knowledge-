@@ -70,7 +70,9 @@ export function testInputFiles(root,projects,{full=false}={}){
     if(typeof project!=='string'||/[^\x20-\x7e]|\\/.test(project)||project.split('/').some(s=>!s||s==='.'||s==='..'))return all()
     const dir=dirname(project).replaceAll('\\','/')
     if(dir==='.')return all()
-    if(!isTestPath(dir+'/__inventory_probe__.cs',[]))patterns.push(':(icase,literal)'+dir+'/')
+    // Git icase and JavaScript Unicode lowercasing may disagree for arbitrary
+    // parent paths. The suffix pathspecs are safe for conventional test dirs.
+    if(!isTestPath(dir+'/__inventory_probe__.cs',[]))return all()
   }
   const specs=[...new Set(patterns)]
   if(specs.length>128||specs.join(' ').length>12000)return all()

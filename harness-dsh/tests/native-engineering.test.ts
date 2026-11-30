@@ -330,6 +330,10 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const root=join(tmp,'workspace'),evidence=process.env.DSH_QUALIFICATION_EVIDENCE?mkdtempSync(join(process.env.DSH_QUALIFICATION_EVIDENCE,'calculator-')):join(tmp,'evidence')
   mkdirSync(root);if(!process.env.DSH_QUALIFICATION_EVIDENCE)mkdirSync(evidence)
   copyOfflineDotnetFixture(root)
+  // New projects do not have committed lock files yet. Disable locked restore
+  // only in this disposable fixture; the offline feed and pinned versions remain.
+  const props=join(root,'Directory.Build.props')
+  writeFileSync(props,readFileSync(props,'utf8').replace('<RestoreLockedMode>true</RestoreLockedMode>','<RestoreLockedMode>false</RestoreLockedMode>').replace('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>','<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>'))
   execFileSync('git',['init','-q'],{cwd:root})
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})

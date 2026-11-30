@@ -49,6 +49,9 @@ try{
   suite('unit',unitFiles,linuxSkip)
   // Exercise the existing vendored libraries, not just the lifecycle doubles.
   suite('upstream-libraries',['tests/library.test.ts'],()=>false)
+  const upstream=command('upstream-api-probe',process.execPath,['--experimental-strip-types','scripts/probe-upstream.mjs'])
+  report.upstream=JSON.parse(upstream.stdout)
+  if(report.upstream.schema.status!=='passed-public-export')throw Error('Native schema validator parity is unverified')
   suite('native',['tests/native.test.ts','tests/native-evidence.test.ts','tests/native-engineering.test.ts'],line=>!env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line))
   suite('sdk-acceptance',['tests/dotnet-acceptance.test.ts'],()=>false)
   // Separate offline official-SDK feasibility probe; never replace native gates.
@@ -57,6 +60,8 @@ try{
   if(values.Properties?.TargetFramework!=='net10.0'||!values.Items?.Compile?.some(item=>String(item.Identity).endsWith('Calculator.cs')))throw Error('Unexpected evaluated SDK fixture properties/items')
   const probe=join(root,'qualification','SdkProbe','SdkProbe.csproj')
   command('sdk-probe','dotnet',['run','--project',probe,'--configuration','Release','--disable-build-servers'])
+  command('msbuild-probe',process.execPath,['--experimental-strip-types','scripts/probe-msbuild.mjs'])
+  report.gates={installedDesktop:'unverified',allAdapters:'unverified',nativeProcessReplacement:'unverified',enterpriseRoslyn:'unverified'}
   const finalCommit=command('git-final-head','git',['rev-parse','HEAD']).stdout.trim()
   report.dirty=report.dirty||command('git-final-status','git',['status','--porcelain']).stdout.trim().length>0||finalCommit!==report.commit
   report.status=report.dirty?'passed-dirty-checkout-not-qualified':process.platform==='win32'&&process.arch==='x64'?'qualified-native-windows-testkit':'qualified-native-testkit-other-platform'
