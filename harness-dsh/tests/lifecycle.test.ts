@@ -117,7 +117,7 @@ async function lifecycleCases(core,check){
         if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.observedRed){calls.push('observed-correction:'+s.task.id);check.equal(extra.observedRed.failures[0].message,'actual exception');return {structured:{verdict:'pass',detail:'corrected',expectedFailures:[{name:opts.renameOnCorrection?'Other':'T',message:opts.inventMessage?'fabricated':'actual exception'}]}}}
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
-        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}}}
+        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}}}
         if(role==='verification'){
           check.deepEqual(extra.expectedCriterionIds,s.task.criteria.filter(c=>c.kind==='review').map(c=>c.id));check.ok(extra.task.criteria.every(c=>c.kind==='review'));check.ok(extra.missing.every(c=>extra.expectedCriterionIds.includes(c.id)))
           const criteria=extra.task.criteria.map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))
@@ -436,6 +436,16 @@ async function lifecycleCases(core,check){
         check.ok(x.calls.indexOf('green:a')<x.calls.indexOf('refactor-guard:a'))
         check.ok(x.calls.lastIndexOf('green:a')<x.calls.indexOf('reviewing:root'))
       }
+    }
+  })
+  await run('changed refactor refreshes build and GREEN evidence, no-op keeps current evidence',async()=>{
+    const f=fixture(core),task=f.task('a','test',true),tasks=[{...task,refactor:true,criteria:[...task.criteria,{id:'build',kind:'build',desc:'Build production',target:'App.csproj'}]}]
+    for(const changed of [true,false]){
+      const x=scenario({tasks,captureCodingBuild:true,captureGreen:true,exposeSnapshot:true,trackCoding:true,noChange:e=>!changed&&e.mode==='refactor'})
+      check.equal((await x.execute()).status,'completed')
+      check.equal(x.calls.filter(c=>c==='green:a').length,changed?2:1)
+      check.equal(x.calls.filter(c=>c==='check:a').length,changed?1:0)
+      if(changed)check.ok(x.calls.indexOf('check:a')<x.calls.indexOf('reviewing:root'))
     }
   })
   await run('refactor failure or scope violation cannot reach review or a second refactor',async()=>{
