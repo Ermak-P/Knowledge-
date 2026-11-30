@@ -1,4 +1,5 @@
 // Production composition. No mock fallback is imported by this module.
+import { evidenceBase, createCheckEvidence } from './check-evidence.ts'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync } from 'node:fs'
@@ -140,6 +141,7 @@ export function mountEngineering(ctx,config,libs,xml){
   for(const role of roles)rolePrompt(role)
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace),s=libs.s
+  const checkEvidenceBase=evidenceBase(root,config.checkEvidenceDirectory)
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
   const fingerprintStrategy=config.fingerprintStrategy??'auto'
@@ -325,7 +327,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(signal.aborted)throw Error('check cancelled')
     if(a.role==='coding'&&!reserveCodingCheck(a,c.kind))return JSON.stringify({outcome:'not-run',reason:'Coding diagnostic check limit reached; return control to Harness for mandatory verification'})
     const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):undefined
-    const pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error),reuse)
+    const pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error),reuse,a.run.retainedEvidence?.capture)
     a.run.checks.add(pending)
     let value
     try{value=await pending}finally{a.run.checks.delete(pending)}
@@ -367,12 +369,14 @@ export function mountEngineering(ctx,config,libs,xml){
     const abort=new AbortController()
     const signal=AbortSignal.any([exec.signal,abort.signal])
     const projectPaths=discoverProjects(root)
-    run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
+    const retainedEvidence=createCheckEvidence(checkEvidenceBase)
+    run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
       run.lock.assertOwned()
       if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
     },budgetMs,recoveryBudgetMs)
     runs.set(run.id,run)
+    if(retainedEvidence)log(run,{phase:'check-evidence-directory',detail:retainedEvidence.directory})
     hideRootAgentTools(parent)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
@@ -391,8 +395,8 @@ export function mountEngineering(ctx,config,libs,xml){
     run.phase='sandbox-preflight'
     const preflight=await probeNativeSandbox(ctx,parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const checkRaw=(_state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error))
-    const checkCurrent=(state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error),run.checkReceipts.get(state)?.get(c.id))
+    const checkRaw=(_state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error),undefined,run.retainedEvidence?.capture)
+    const checkCurrent=(state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error),run.checkReceipts.get(state)?.get(c.id),run.retainedEvidence?.capture)
     const captureTrusted=async(state,c,value)=>{
       await run.book.capture({taskId:state.task.id,role:'host',agentId:'harness:'+run.id,sessionId:sessionId(parent)},{callId:randomUUID(),name:commandTool,arguments:{criterion_id:c.id},isError:false,value:resultForCapture(value)})
       log(run,{taskId:state.task.id,phase:'check:'+c.kind,detail:JSON.stringify(diagnostic(value))})
