@@ -1,7 +1,7 @@
 // Compare callbacks and TRX from the SAME disposable fixture run. Never use as production acceptance.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, statSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,16 +12,32 @@ const root=fileURLToPath(new URL('../',import.meta.url))
 const work=mkdtempSync(join(tmpdir(),'dsh-vstest-probe-'))
 const report={status:'unverified',directory:work,cases:[],limitations:['No process-tree/sandbox parity claim','MTP is a separate runner and is not qualified here']}
 const save=()=>writeFileSync(join(work,'comparison.json'),JSON.stringify(report,null,2))
+const deadline=performance.now()+20*60*1000
 const env={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1'}
 const call=(name,args,caseEnv=env)=>{
   const started=performance.now()
-  const result=spawnSync('dotnet',args,{cwd:work,env:caseEnv,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false})
+  const remaining=Math.floor(deadline-started)
+  if(remaining<=0)throw Error('VSTest probe time budget exhausted')
+  const result=spawnSync('dotnet',args,{cwd:work,env:caseEnv,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true,shell:false,timeout:Math.min(remaining,5*60*1000),killSignal:'SIGKILL'})
   writeFileSync(join(work,name+'.stdout.log'),result.stdout??'')
   writeFileSync(join(work,name+'.stderr.log'),result.stderr??'')
+  if(result.error?.code==='ETIMEDOUT'||result.error?.code==='ENOBUFS')report.cleanupUnverified=true
   if(result.status!==0||result.error)throw Error(name+' failed: '+(result.error??result.status))
   return {elapsedMs:Math.round(performance.now()-started)}
 }
-const norm=p=>process.platform==='win32'?p.replaceAll('\\','/').replace(/^[A-Z]:/,m=>m.toLowerCase()):p
+const norm=p=>{
+  const real=realpathSync.native(p)
+  return process.platform==='win32'?real.replaceAll('\\','/').replace(/^[A-Z]:/,m=>m.toLowerCase()):real
+}
+// Actual executor URIs are authoritative; labels are only expectations.
+const adapterOf=uri=>{
+  if(typeof uri!=='string')return null
+  const u=uri.toLowerCase().replace(/\/+$/,'')
+  if(u==='executor://mstestadapter/v2')return 'mstest'
+  if(u==='executor://nunit3testexecutor')return 'nunit'
+  if(/^executor:\/\/xunit\/vstestrunner2(?:\/(?:netcoreapp|netfx))?$/.test(u))return 'xunit'
+  return null
+}
 const key=(source,adapter,method,name)=>JSON.stringify([norm(source),adapter,method,name])
 const inventory=rows=>rows.map(r=>JSON.stringify([r.key,r.outcome])).sort()
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
@@ -59,17 +75,27 @@ try{
     writeFileSync(input,JSON.stringify({ConsolePath:manifest.consolePath,Sources:c.sources,Extensions:c.extensions,ResultsDirectory:results,Framework:c.framework??null}))
     const {elapsedMs}=call('case-'+i,['exec',dll,input,output],{...env,DSH_QUALIFICATION_CASE:c.scenario})
     const events=JSON.parse(readFileSync(output,'utf8'))
+    const metadata=events.frameworks
+    if(!Array.isArray(metadata)||metadata.length!==c.sources.length||metadata.some(x=>x.Tfm!==c.tfm)||
+       !same(metadata.map(x=>norm(x.Source)).sort(),c.sources.map(norm).sort()))throw Error('actual assembly framework/source does not match fixture declaration')
+    const actualSources=new Set(metadata.map(x=>norm(x.Source)))
+    const actualAdapters=new Set(events.run.Rows.map(r=>adapterOf(r.Identity.Adapter)))
+    if(actualAdapters.size!==1||!actualAdapters.has(c.adapter))throw Error('actual executor URI does not match fixture adapter: '+JSON.stringify([...actualAdapters]))
+    if(events.run.Rows.some(r=>!actualSources.has(norm(r.Identity.Source)))||
+       [...actualSources].some(source=>!events.run.Rows.some(r=>norm(r.Identity.Source)===source&&['Passed','Failed'].includes(r.Outcome))))throw Error('missing or foreign execution source in fixture')
+    if(!events.discovery.Completed||events.discovery.Aborted||events.discovery.Overflow||events.discovery.Errors.length||
+       events.discovery.Total<=0||events.discovery.Total!==events.discovery.Rows.length||events.discovery.Rows.some(r=>adapterOf(r.Adapter)!==c.adapter||!actualSources.has(norm(r.Source))))throw Error('incomplete or unexpected discovery provenance')
     const rows=events.run.Rows.map(r=>({key:key(r.Identity.Source,r.Identity.Adapter,r.Identity.Method,r.Identity.Name),outcome:r.Outcome,id:r.Identity.Id}))
     const parsed=summarizeTrx(readTrx(results),{requireIdentity:true})
     const trxRows=parsed.rows??parsed.results
     if(!Array.isArray(trxRows))throw Error('TRX parser result rows unavailable')
-    const fromTrx=trxRows.map(r=>({key:key(r.source,r.adapter,r.method,r.name),outcome:r.outcome==='NotExecuted'?'Skipped':r.outcome}))
+    const fromTrx=trxRows.map(r=>{if(!actualSources.has(norm(r.source))||adapterOf(r.adapter)!==c.adapter||r.storage&&norm(r.storage)!==norm(r.source))throw Error('unexpected TRX provenance');return {key:key(r.source,r.adapter,r.method,r.name),outcome:r.outcome==='NotExecuted'?'Skipped':r.outcome}})
     const counts={passed:rows.filter(r=>r.outcome==='Passed').length,failed:rows.filter(r=>r.outcome==='Failed').length,skipped:rows.filter(r=>r.outcome==='Skipped').length}
     const expectedMatch=['passed','failed','skipped'].every(k=>counts[k]===c.expected[k])
     const complete=events.run.Completed&&!events.run.Aborted&&!events.run.Canceled&&!events.run.Overflow&&events.run.Errors.length===0
     const parity=complete&&expectedMatch&&same(inventory(rows),inventory(fromTrx))&&new Set(rows.map(r=>r.key)).size===rows.length
     const idCollisions=rows.length-new Set(rows.map(r=>r.id)).size
-    report.cases.push({fixture:c.fixture,adapter:c.adapter,tfm:c.tfm,scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,sourceSet:digest(c.sources.map(norm)),eventInventory:digest(rows.map(r=>r.key)),trxInventory:digest(trxRows.map(redRowKey)),events:output,trx:results})
+    report.cases.push({fixture:c.fixture,adapter:c.adapter,tfm:metadata[0].Tfm,actualFramework:metadata[0].Framework,executorUris:[...new Set(events.run.Rows.map(r=>r.Identity.Adapter))],scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,sourceSet:digest(c.sources.map(norm)),eventInventory:digest(rows.map(r=>r.key)),trxInventory:digest(trxRows.map(redRowKey)),events:output,trx:results})
     save()
     if(!parity)throw Error('Event/TRX identity or outcome mismatch: case '+i)
   }
@@ -92,5 +118,5 @@ try{
   }
   report.status='supplied-cases-parity-only'
   report.coverage=Object.fromEntries(['mstest','nunit','xunit'].map(adapter=>[adapter,{tfms:[...new Set(report.cases.filter(c=>c.adapter===adapter).map(c=>c.tfm))],scenarios:[...new Set(report.cases.filter(c=>c.adapter===adapter).map(c=>c.scenario))]}]))
-}catch(error){report.reason=String(error);report.status='unverified-or-failed';process.exitCode=1}
+}catch(error){report.reason=String(error);report.status='unverified-or-failed';process.exitCode=report.cleanupUnverified?124:1}
 finally{save();console.log(JSON.stringify(report,null,2))}
