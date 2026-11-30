@@ -287,6 +287,24 @@ const reviewSchema = {
   "additionalProperties": false
 }
 
+// Validation is atomic: never silently filter extra verdicts or accept a
+// partial response. Every declared review criterion needs observed evidence.
+export function semanticVerdictError(task,review,observedPaths){
+  const expected=task.criteria.filter(c=>c.kind==='review'),ids=expected.map(c=>c.id)
+  if(!Array.isArray(review?.criteria))return 'semantic verdict contract: criteria must be an array; expected='+JSON.stringify(ids)
+  const actual=review.criteria.map(r=>r?.id),counts=new Map()
+  for(const id of actual)counts.set(id,(counts.get(id)??0)+1)
+  const missing=ids.filter(id=>!counts.has(id)),extra=[...counts.keys()].filter(id=>!ids.includes(id)),duplicate=[...counts].filter(([,n])=>n>1).map(([id])=>id)
+  if(missing.length||extra.length||duplicate.length)return 'semantic verdict contract: missing='+JSON.stringify(missing)+'; unexpected='+JSON.stringify(extra)+'; duplicate='+JSON.stringify(duplicate)+'; expected='+JSON.stringify(ids)
+  for(const c of expected){
+    const r=review.criteria.find(x=>x.id===c.id)
+    if(!['pass','rework','blocked'].includes(r.verdict)||typeof r.detail!=='string'||!r.detail.trim()||!Array.isArray(r.paths)||!r.paths.length||!Array.isArray(observedPaths)||!r.paths.every(p=>observedPaths.includes(p)))return 'semantic verdict contract: '+c.id+' lacks valid verdict or observed file evidence'
+    if(!r.paths.includes(c.target))return 'semantic verdict contract: '+c.id+' target was not observed: '+c.target
+  }
+  const overall=review.criteria.some(r=>r.verdict==='blocked')?'blocked':review.criteria.some(r=>r.verdict==='rework')?'rework':'pass'
+  if(review.verdict!==overall)return 'semantic verdict contract: overall verdict '+String(review.verdict)+' conflicts with criterion verdicts; expected '+overall
+  return null
+}
 class EvidenceBook {
   constructor(lib, fingerprint){this.lib=lib;this.fingerprint=fingerprint;this.store=lib.v.createMemoryBlobStore();this.tasks=new Map();this.seq=0;this.pending=new Set()}
   add(task,runId,sessionId,basis){
@@ -303,7 +321,7 @@ class EvidenceBook {
   }
   capture(assignment,record){
     const state=this.tasks.get(assignment.taskId)
-    if(!state||!['coding','testing','verification','host'].includes(assignment.role)||record.name!=='harness_run_check')return
+    if(!state||!['coding','testing','host'].includes(assignment.role)||record.name!=='harness_run_check')return
     const seq=++this.seq
     const job=this.captureOne(state,assignment,record,seq)
     this.pending.add(job);void job.finally(()=>this.pending.delete(job)).catch(()=>{})
@@ -334,16 +352,11 @@ class EvidenceBook {
   }
   async drain(){while(this.pending.size)await Promise.all([...this.pending])}
   recordSemantic(state,review,observedPaths,fingerprint,producer){
-    const expected=state.task.criteria.filter(c=>c.kind==='review')
-    if(!Array.isArray(review?.criteria)||review.criteria.length!==expected.length)throw Error('missing semantic verdicts')
+    const invalid=semanticVerdictError(state.task,review,observedPaths)
+    if(invalid)throw Error(invalid)
+    if(!fingerprint?.available||!fingerprint.tree)throw Error('semantic verdict contract: verification snapshot unavailable')
     const entries=new Map()
-    for(const c of expected){
-      const matches=review.criteria.filter(x=>x.id===c.id)
-      const r=matches[0]
-      if(matches.length!==1||!['pass','rework','blocked'].includes(r.verdict)||typeof r.detail!=='string'||!r.detail.trim()||!Array.isArray(r.paths)||!r.paths.length||!r.paths.every(p=>observedPaths.includes(p)))throw Error('semantic verdict lacks observed file evidence')
-      if(!r.paths.includes(c.target))throw Error('semantic criterion target was not observed')
-      entries.set(c.id,freeze({verdict:r.verdict,detail:r.detail,paths:[...r.paths],fingerprint:structuredClone(fingerprint),producer}))
-    }
+    for(const r of review.criteria)entries.set(r.id,freeze({verdict:r.verdict,detail:r.detail,paths:[...r.paths],fingerprint:structuredClone(fingerprint),producer}))
     state.semantic=entries
   }
   async evaluate(state){
@@ -474,12 +487,30 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(gate.status==='pass'||gate.status==='fail')return gate
       if(!s.task.criteria.some(c=>c.kind==='review'))return advisory&&!checks.length?evaluate():gate
     }
-    const result=await child('verification',s,{...taskPrompt(s),missing:gate.details},verificationSchema)
-    if(result.structured.verdict==='blocked')return {status:'blocked',details:[{reason:result.structured.detail}]}
-    if(result.structured.verdict==='rework')return {status:'fail',details:[{reason:result.structured.detail}]}
-    if(result.structured.verdict!=='pass')return {status:'blocked',details:[{reason:'invalid verification verdict'}]}
-    book.recordSemantic(s,result.structured,result.observedPaths,result.fingerprint,result.producer)
-    return evaluate()
+    const criteria=s.task.criteria.filter(c=>c.kind==='review')
+    if(!criteria.length)return advisory?evaluate():gate
+    const semanticTask={...s.task,criteria}
+    const semanticIds=criteria.map(c=>c.id)
+    const prompt={task:semanticTask,expectedCriterionIds:semanticIds,missing:gate.details.filter(d=>semanticIds.includes(d.id))}
+    let correction
+    for(let attempt=0;attempt<2;attempt++){
+      const result=await child('verification',s,{...prompt,...(correction?{mode:'semantic-correction',correction}: {mode:'semantic'})},verificationSchema)
+      const invalid=semanticVerdictError(semanticTask,result.structured,result.observedPaths)
+      if(invalid){
+        if(attempt)throw Error(invalid)
+        correction={reason:invalid,instruction:'Return exactly the expected semantic IDs once each. Independently read every cited file again; do not return build/test/file verdicts or invent observations.'}
+        progress('semantic-correction',s.task,invalid)
+        continue
+      }
+      book.recordSemantic(s,result.structured,result.observedPaths,result.fingerprint,result.producer)
+      // Rework/blocked are also independently grounded, never trust an
+      // inconsistent aggregate or an unverified semantic snapshot.
+      const validated=await evaluate()
+      if(result.structured.verdict==='blocked')return {...validated,status:'blocked'}
+      if(result.structured.verdict==='rework'&&validated.status!=='blocked')return {...validated,status:'fail'}
+      return validated
+    }
+    throw Error('semantic verdict contract: correction limit reached')
   }
   const execute=async(s,reason)=>{
     activeState=s
