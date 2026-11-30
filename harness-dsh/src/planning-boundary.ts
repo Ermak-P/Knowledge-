@@ -65,7 +65,7 @@ export function directChangeRequest(request) {
   if(/^(?:how|why|what|where|can|could|would|should|explain|review|analy[sz]e|inspect|show)\b/i.test(text))return false
   // Do not route explicitly requested informational artifacts as code edits.
   if(/^(?:write|create|add)\s+(?:(?:a|an|the)\s+)?(?:summary|report|list|explanation|review|description)\b/i.test(text)||/^(?:напиши|создай|добавь)\s+(?:отч[её]т|список|объяснение|описание|резюме)(?:\s|$)/iu.test(text))return false
-  return /^(?:implement|create|add|fix|refactor|modify|update|remove|rename|write|change)\s+\S/i.test(text)||
+  return /^(?:fix|implement|refactor|исправь|почини|реализуй|доработай)(?:[.!])?$/iu.test(text)||/^(?:implement|create|add|fix|refactor|modify|update|remove|rename|write|change)\s+\S/i.test(text)||
     /^(?:реализуй|создай|добавь|исправь|почини|измени|обнови|удали|переименуй|перепиши|напиши|отрефактори)\s+\S/iu.test(text)
 }
 
@@ -80,6 +80,33 @@ export function planApprovalResponse(pending) {
 // Recoverable plan contract defects, never an authorization grant.
 export class PlanScopeError extends Error {}
 
+// Validate explicit C# console entry-point requirements before freezing the
+// engineering contract. This is a targeted lexical check, not a C# compiler.
+export function validateConsoleEntryPoints(tasks){
+  for(const task of tasks){
+    if(!task.codingFiles.some(p=>/\.cs$/i.test(p))||!task.criteria.some(c=>c.kind==='build'&&/\.csproj$/i.test(c.target)))continue
+    const texts=[task.objective,...task.criteria.filter(c=>c.kind==='review').map(c=>c.desc)]
+    const all=texts.join('\n')
+    if(!/\b(?:console|entry[\s-]?point|OutputType\s*[:=]?\s*Exe)\b|консоль|точк[аиу]\s+входа/iu.test(all))continue
+    const fail=detail=>{throw new PlanScopeError('invalid C# console entry-point contract for '+task.id+': '+detail+'. Keep static Main() or Main(string[] args) with void, int, Task or Task<int> return type; put injected I/O in a separate testable Run(TextReader, TextWriter) or equivalent method. Preserve the user behavior and scope.')}
+    for(const text of texts){
+      // Do not reject an explicitly non-entry-point overload where a valid
+      // entry point is separately specified. The compiler is authoritative.
+      const separateOverload=/\boverload\b|перегруз/iu.test(text)&&/\bMain\s*\(\s*(?:string\s*\[\s*\]\s*(?:\w+)?)?\s*\)/.test(text)
+      if(separateOverload)continue
+      for(const m of text.matchAll(/\bMain\s*\(([^()\r\n]{0,500})\)/g)){
+        const params=m[1].trim()
+        if(/,|\b(?:TextReader|TextWriter|StreamReader|StreamWriter|CancellationToken)\b/.test(params))fail('Main('+params+') cannot be the executable entry point')
+        if(/^(?:(?:System\.)?(?:String|string)\b(?!\s*\[)|(?:int|bool|decimal|double|object|char|long)\b)/.test(params))fail('Main('+params+') has an unsupported entry-point parameter')
+        const preceding=text.slice(Math.max(0,m.index-140),m.index)
+        const declared=/\bstatic\s+(?:async\s+)?([\w.]+(?:\s*<\s*[\w.]+\s*>)?)\s+(?:[\w.]+\.)?$/.exec(preceding)
+        if(declared&&!/^(?:void|int|System\.Void|System\.Int32|(?:System\.Threading\.Tasks\.)?Task(?:\s*<\s*(?:int|System\.Int32)\s*>)?)$/.test(declared[1]))fail('unsupported Main return type '+declared[1])
+        if(/\bstatic\s+async\s+void\s+(?:[\w.]+\.)?$/.test(preceding))fail('async void Main is not a supported entry point')
+      }
+      if(/\bMain\b[^.;\r\n]{0,140}\b(?:accepts?|takes?|receives?|inject(?:ed|ion)?|parameters?|optional)\b[^.;\r\n]{0,120}\b(?:TextReader|TextWriter|StreamReader|StreamWriter)\b/i.test(text))fail('Main is required to accept injected I/O parameters')
+    }
+  }
+}
 export function scaffoldTask(task,writablePaths){
   return {...task,codingFiles:[...writablePaths],criteria:task.criteria.filter(c=>c.kind==='build'||c.kind==='test')}
 }
@@ -90,6 +117,13 @@ export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize){
   if(typeof raw==='string'&&/\.slnx?$/i.test(raw)){
     let path;try{path=normalize(raw)}catch{return null}
     if(!writablePaths.includes(path))return 'scaffold does not own this solution; reuse planning context and read the relevant project/props instead. Do not register projects or satisfy final solution criteria here.'
+  }
+  if(typeof raw==='string'&&/(?:^|[\\/])Directory\.Packages\.props$/i.test(raw)){
+    let path;try{path=normalize(raw)}catch{return null}
+    if(!writablePaths.includes(path)){
+      if(name==='read')return 'scaffold: do not read the central package catalogue; use confirmed project facts or targeted grep for a necessary production package'
+      if(name==='grep'&&/MSTest|NUnit|xunit|FluentAssertions|Microsoft\.NET\.Test\.Sdk|Test\.Sdk/i.test(args.pattern??''))return 'scaffold: test dependencies belong to Testing; do not research them during production scaffolding'
+    }
   }
   if(name==='glob'&&typeof args.pattern==='string'&&/(?:^|[\\/])\*\*(?:[\\/]).*(?:Directory\.(?:Build|Packages)|\.slnx?)/i.test(args.pattern))return 'scaffold: use exact project/props paths in planning context or a targeted basename; do not scan unrelated repository trees'
   return null
