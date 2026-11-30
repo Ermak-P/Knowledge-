@@ -123,7 +123,7 @@ export function validateTestableApiContracts(tasks){
     const production=reviews.filter(c=>task.codingFiles.includes(c.target))
     const tests=reviews.filter(c=>task.testFiles.includes(c.target))
     const testNames=task.testFiles.filter(p=>/\.csproj$/i.test(p)).map(p=>p.split('/').at(-1).replace(/\.csproj$/i,''))
-    const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&testNames.some(n=>c.desc.includes(n))&&!/\b(?:no|without|not|avoid)\s+InternalsVisibleTo\b/i.test(c.desc)))
+    const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&testNames.some(n=>c.desc.includes(n))&&!/\b(?:no|without|not|avoid)\s+InternalsVisibleTo\b/i.test(c.desc))
     const directTests=tests.filter(v=>!/\b(?:process integration|reflection|black.box)\b/i.test(v.desc))
     for(const c of production){
       const fail=detail=>{throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': '+detail+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a matching friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.')}
