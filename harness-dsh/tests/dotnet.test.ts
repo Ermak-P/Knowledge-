@@ -423,3 +423,38 @@ test('user-selected full access uses ordinary temp without grants even when exec
   const missing=await check()
   assert.equal(missing.outcome,'unverified');assert.match(missing.summary,/native sandbox policy missing/);assert.equal(calls,1)
 })
+
+test('interrupted TDD reuses only unchanged, reproduced existing RED and requires the same tests at GREEN',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-recover-red-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const project='CalculatorTests.csproj',tests='CalculatorTests.cs'
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,tests),'original tests')
+  const state={task:{testFiles:[project,tests],criteria:[{kind:'test',target:project}]}}
+  const expected=[{name:'Add',message:'NotImplementedException'},{name:'Divide',message:'NotImplementedException'}]
+  const failed=expected.map(x=>({name:x.name,outcome:'Failed',message:'System.'+x.message+': stub'}))
+  let run={classifier:'test_failure',failures:failed,results:failed},checks=0
+  const fp=()=>({available:true,tree:'production'}),compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
+  const controller=tddController(root,[project],async()=>{checks++;return run},fp,compare)
+  const baseline=await controller.baseline(state,signal)
+  assert.equal(baseline.comparable,true);assert.equal(baseline.recoveryFailures.length,2)
+  assert.ok(redExpectationError(expected,baseline.failures))
+  assert.equal(redExpectationError(expected,baseline.failures,baseline.recoveryFailures),null)
+  assert.ok(redExpectationError(expected.slice(0,1),baseline.failures,baseline.recoveryFailures))
+  assert.ok(redExpectationError([{name:'Add',message:'unrelated assertion'},expected[1]],baseline.failures,baseline.recoveryFailures))
+  assert.ok(redExpectationError([...expected,{name:'New',message:'failure'}],baseline.failures,baseline.recoveryFailures))
+  writeFileSync(join(root,tests),'changed tests')
+  assert.match((await controller.red(state,baseline,expected,signal)).reason,/unchanged baseline/);assert.equal(checks,1)
+  writeFileSync(join(root,tests),'original tests')
+  run={classifier:'test_failure',failures:failed.map(x=>({...x,message:x.message+' changed'})),results:failed}
+  assert.match((await controller.red(state,baseline,expected,signal)).reason,/did not reproduce/)
+  run={classifier:'infra_failure',summary:'testhost crashed'}
+  assert.equal((await controller.red(state,baseline,expected,signal)).valid,false)
+  run={classifier:'test_failure',failures:failed,results:failed}
+  const red=await controller.red(state,baseline,expected,signal)
+  assert.equal(red.valid,true,red.reason);assert.equal(red.recovered,true)
+  run={classifier:'test_pass',failures:[],results:[{name:'Add',outcome:'Passed'}]}
+  const vanished=await controller.green(state,red,signal)
+  assert.equal(vanished.status,'blocked');assert.match(vanished.reason,/did not execute all frozen RED tests/)
+  run={classifier:'test_pass',failures:[],results:failed.map(x=>({...x,outcome:'Passed'}))}
+  assert.equal((await controller.green(state,red,signal)).status,'pass')
+})
