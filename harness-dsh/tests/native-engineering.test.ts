@@ -316,8 +316,8 @@ test('read-only mask retains inherited preset reads and scoped structured output
 
 test('qualification: greenfield Calculator, mixed TRX identities, plan correction and full lifecycle', {timeout:300000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'},async t=>{
   const tmp=realpathSync(mkdtempSync(join(tmpdir(),'dsh-qualify-calculator-')))
-  const root=join(tmp,'workspace'),evidence=join(tmp,'evidence')
-  mkdirSync(root);mkdirSync(evidence)
+  const root=join(tmp,'workspace'),evidence=process.env.DSH_QUALIFICATION_EVIDENCE?mkdtempSync(join(process.env.DSH_QUALIFICATION_EVIDENCE,'calculator-')):join(tmp,'evidence')
+  mkdirSync(root);if(!process.env.DSH_QUALIFICATION_EVIDENCE)mkdirSync(evidence)
   copyOfflineDotnetFixture(root)
   execFileSync('git',['init','-q'],{cwd:root})
   const ctx=new Context()
@@ -373,7 +373,7 @@ test('qualification: greenfield Calculator, mixed TRX identities, plan correctio
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
   assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
-  const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
+  const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
   assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
   assert.ok(manifests.some(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw GREEN evidence')
 })
