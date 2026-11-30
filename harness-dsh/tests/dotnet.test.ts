@@ -614,3 +614,62 @@ test('GREEN failed assertions carry observed messages, but altered frozen input 
   writeFileSync(join(root,source),'changed tests')
   assert.equal((await controller.green(state,red,signal)).status,'blocked')
 })
+
+
+test('numeric string containment distinguishes exact collection membership and unknown receiver types',()=>{
+  const bad=[
+    'var output = new StringWriter();',
+    'output.ToString().Should().Contain("4");',
+    'string text = output.ToString();',
+    'text.Should().Contain("-43.75");',
+    'var alias = output.ToString();',
+    'alias.Should().Contain("4");'
+  ].join('\n')
+  assert.equal(inspectTestSource('Tests/Calc.cs',bad).filter(x=>x.kind==='numeric-substring').length,3)
+  const good=[
+    'var output = new StringWriter();',
+    'output.ToString().Split(new[] { "\\r\\n", "\\n" }, StringSplitOptions.None).Should().Contain("4");',
+    'var lines = output.ToString().Split(\'\\n\');',
+    'lines.Should().Contain("-43.75");',
+    'string[] other = GetLines();',
+    'other.Should().Contain("4");',
+    'output.ToString().SplitLines().Should().Contain("4");'
+  ].join('\n')
+  assert.deepEqual(inspectTestSource('Tests/Calc.cs',good),[])
+})
+
+test('archive console errors cannot be validated by nonempty prompts and unrelated culture fixture',()=>{
+  const source=[
+    '[Test]',
+    'public void Evaluate_UsesInvariantCulture() {',
+    'CultureFixture culture = new();',
+    'try { Evaluate(); } finally { culture.Dispose(); }',
+    '}',
+    '[Test]',
+    'public void Run_NegativeAndDecimalInput_WritesResultToOutput() {',
+    'using var input = new StringReader("-12.5\\n3.5\\n*\\n");',
+    'using var output = new StringWriter();',
+    'CalculatorService.Run(input, output);',
+    'output.ToString().Split(new[] { "\\r\\n", "\\n" }, StringSplitOptions.None).Should().Contain("-43.75");',
+    '}',
+    '[Test]',
+    'public void Run_InvalidNumber_WritesErrorMessage() {',
+    'using var input = new StringReader("abc\\n2\\n+\\n");',
+    'using var output = new StringWriter();',
+    'CalculatorService.Run(input, output);',
+    'string text = output.ToString();',
+    'text.Should().NotBeEmpty();',
+    'text.Should().NotContain("4");',
+    '}',
+    'private sealed class CultureFixture : IDisposable {',
+    'public CultureFixture() { CultureInfo.CurrentCulture = new CultureInfo("de-DE"); }',
+    'public void Dispose() { }',
+    '}'
+  ].join('\n')
+  const issues=inspectTestSource('Tests/CalculatorServiceTests.cs',source)
+  assert.deepEqual(issues.map(x=>x.kind),['uncontrolled-culture','missing-observable-error'])
+  assert.deepEqual(issues.map(x=>x.scope),['Run_NegativeAndDecimalInput_WritesResultToOutput','Run_InvalidNumber_WritesErrorMessage'])
+  const fixed=source.replace('using var input = new StringReader("-12.5','using var culture = new CultureFixture();\nusing var input = new StringReader("-12.5').replace('text.Should().NotBeEmpty();','text.Should().Contain("Invalid number");')
+  assert.deepEqual(inspectTestSource('Tests/CalculatorServiceTests.cs',fixed),[])
+  assert.deepEqual(inspectTestSource('Tests/CalculatorServiceTests.cs','\n\n'+source).map(x=>[x.kind,x.scope]),issues.map(x=>[x.kind,x.scope]))
+})
