@@ -32,7 +32,7 @@ function requestCancellation(dir){
 // No arbitrary MSBuild switches or model-provided commands.
 export function msbuildEvaluationArgs(quote,framework){
   if(framework!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(framework))throw Error('unsupported TargetFramework value')
-  return ['-nologo','-nodeReuse:false','-getProperty:TargetFramework,TargetFrameworks,TargetFrameworkVersion,TargetPath,IsTestProject','-getItem:Compile,EmbeddedResource,AdditionalFiles,AnalyzerConfigFiles',...(framework===undefined?[]:['-p:TargetFramework='+framework])].map(quote).join(' ')
+  return ['-nologo','-nodeReuse:false','-getProperty:TargetFramework,TargetFrameworks,TargetFrameworkVersion,TargetPath,IsTestProject,MSBuildProjectFullPath','-getItem:Compile,EmbeddedResource,AdditionalFiles,AnalyzerConfigFiles',...(framework===undefined?[]:['-p:TargetFramework='+framework])].map(quote).join(' ')
 }
 export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined){
   if(!['build','test','msbuild'].includes(kind))throw Error('unsupported Windows .NET command')
