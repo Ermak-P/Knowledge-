@@ -425,7 +425,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
-  const verify=async(s,initialGate=undefined)=>{
+  const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
     progress('verification',s.task)
     const evaluate=async(initial=false)=>{
       const gate=initial?(initialGate??await book.evaluateInitial(s)):await book.evaluate(s)
@@ -433,7 +433,17 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       progress('gate',s.task,gate.status+(gate.details.length?': '+JSON.stringify(gate.details):''))
       return gate
     }
-    let gate=await evaluate(true)
+    // A snapshot from the immediately preceding trusted GREEN is advisory
+    // only: use it to identify missing work without two additional scans.
+    // No provisional verdict may authorize acceptance or a repair.
+    let gate
+    if(!initialGate&&advisorySnapshot?.available&&advisorySnapshot.tree&&host.check){
+      await book.drain()
+      const provisional=await book.evaluateAt(s,advisorySnapshot)
+      if(provisional.status==='blocked'&&provisional.details.length&&provisional.details.every(d=>d.recheck||d.reason==='missing or stale independent semantic review'))gate=provisional
+    }
+    const advisory=!!gate
+    if(!gate)gate=await evaluate(true)
     if(gate.status==='pass')return gate
     // Deterministic work is executed by the trusted host only when missing or stale.
     // Fresh failed evidence is not retried until Coding repairs it.
@@ -453,7 +463,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(checks.length)gate=await evaluate()
       if(gate.status==='pass'||gate.status==='fail')return gate
-      if(!s.task.criteria.some(c=>c.kind==='review'))return gate
+      if(!s.task.criteria.some(c=>c.kind==='review'))return advisory&&!checks.length?evaluate():gate
     }
     const result=await child('verification',s,{...taskPrompt(s),missing:gate.details},verificationSchema)
     if(result.structured.verdict==='blocked')return {status:'blocked',details:[{reason:result.structured.detail}]}
@@ -467,7 +477,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const rememberGreen=g=>{
       if(!g.failure)return
       const previous=s.lastGreenFailure
-      const repeats=g.failure.signature&&previous?.signature===g.failure.signature?(previous.repeats??1)+1:1
+      const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
       s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
       progress('green-failure',s.task,g.reason)
     }
@@ -478,6 +488,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     }
     while(s.attempts<maxAttempts){
       check();s.attempts++
+      let greenSnapshot
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       if(s.task.tdd&&!s.red){
@@ -620,19 +631,26 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const g=await host.green(s,s.red,signal)
         if(g.status==='blocked'){rememberGreen(g);throw Error(g.reason)}
         if(g.status==='fail'){s.greenPassed=false;reason=failGreen(g);continue}
-        s.greenPassed=true;s.lastGreenFailure=null
+        s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(s.task.refactor&&!s.refactored){
           s.refactored=true;progress('refactor',s.task)
-          const r=await child('coding',s,{...taskPrompt(s),mode:'refactor',repair:''},resultSchema)
+          const beforeRefactor=host.codingInputDigest?.(s)
+          const r=await child('coding',s,{...taskPrompt(s),mode:'refactor',repair:'',redVerified:true},resultSchema)
           if(r.structured.verdict==='blocked')throw Error('refactor blocked: '+r.structured.detail)
           if(r.structured.verdict!=='pass'){reason=r.structured.detail;continue}
-          const after=await host.green(s,s.red,signal)
-          if(after.status==='blocked'){rememberGreen(after);throw Error(after.reason)}
-          if(after.status==='fail'){s.greenPassed=false;reason=failGreen(after);continue}
-          s.greenPassed=true;s.lastGreenFailure=null
+          if(beforeRefactor!==undefined&&beforeRefactor===host.codingInputDigest(s)){
+            progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
+            // A role ran: do not use the prior snapshot for scheduling.
+            greenSnapshot=undefined
+          }else{
+            const after=await host.green(s,s.red,signal)
+            if(after.status==='blocked'){rememberGreen(after);throw Error(after.reason)}
+            if(after.status==='fail'){s.greenPassed=false;reason=failGreen(after);continue}
+            s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=after.run?.fingerprint
+          }
         }
       }
-      const gate=await verify(s)
+      const gate=await verify(s,undefined,greenSnapshot)
       if(gate.status==='pass'){progress('accepted',s.task);return}
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
