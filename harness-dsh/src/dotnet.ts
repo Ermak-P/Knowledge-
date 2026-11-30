@@ -208,7 +208,7 @@ export function hashFiles(root: string, paths: string[]) {
   }
   return hash.digest('hex')
 }
-export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined){
+export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined){
   const before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
@@ -229,6 +229,9 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     // sandboxMode (which can remain workspace-write in a full-access session).
     let policy=sandboxPolicy?.resolve({session:agent.session})
     if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
+    // A private receipt from this run may avoid another SDK process, but
+    // only after a fresh full workspace seal and exact criterion/policy match.
+    if(!signal.aborted&&reuse?.criterion===JSON.stringify(criterion)&&reuse.policyMode===(policy?.mode??null)&&reuse.value?.kind===criterion.kind&&['pass','fail'].includes(reuse.value.outcome)&&reuse.value.fingerprint?.available&&compare(reuse.value.fingerprint,before)==='same')return {...reuse.value,fingerprint:before,reused:true}
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
     let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers',controlDir,helper
@@ -278,7 +281,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(criterion.kind==='build'){
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
-      return {kind:'build',outcome,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
+      return {kind:'build',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
     }
     let trx,parseError=''
     try{
@@ -289,7 +292,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const classifier=classifyTest(shell,trx)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
     const compileErrors=classifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
-    return {kind:'test',outcome,exitCode:shell.exitCode,classifier,...(trx??{}),summary:testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
+    return {kind:'test',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,classifier,...(trx??{}),summary:testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
   }catch(e){
     if(e instanceof WindowsJobCleanupError){
       retainTemp=true
