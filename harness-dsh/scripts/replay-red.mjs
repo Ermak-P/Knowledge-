@@ -5,12 +5,15 @@ import { createHash } from 'node:crypto'
 import * as xml from 'fast-xml-parser'
 import { createTrxParser,summarizeTrx } from '../src/dotnet.ts'
 import { redMismatch } from '../src/tdd.ts'
+import { redExpectationError } from '../src/reprolab/red-verifier.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 try{
   const path=process.argv[2]
   if(!path||!/^red-contract-\d{4}\.json$/.test(basename(path)))throw Error('Usage: npm run replay:red -- <red-contract-NNNN.json>')
   const contract=JSON.parse(readFileSync(path,'utf8'))
   if(contract.version!==1||!Number.isInteger(contract.firstCheck)||contract.lastCheck!==contract.firstCheck+1||contract.lastCheck<1||contract.lastCheck>128)throw Error('Contract does not point to one actual retained check')
+  const invalid=redExpectationError(contract.expected,contract.baselineFailures??[],contract.baselineRows??[])
+  if(invalid)throw Error('Invalid retained RED contract: '+invalid)
   const dir=join(dirname(path),String(contract.lastCheck).padStart(4,'0'))
   const manifest=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'))
   if(manifest.version!==1||manifest.phase!=='test_failure'||manifest.reused||manifest.timedOut||manifest.aborted||manifest.exitCode===0||manifest.exitCode==null)throw Error('Retained check is not a settled genuine RED execution')
