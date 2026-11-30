@@ -1,7 +1,7 @@
 import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { setTimeout } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,7 +14,7 @@ import * as xml from 'fast-xml-parser'
 import * as stalegreen from 'stalegreen'
 import { createTrxParser, createWorkspaceFingerprint, discoverTests, runCheck } from '../src/dotnet.ts'
 
-test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace', {timeout:180000}, async t=>{
+test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace', {timeout:300000}, async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'DSH vérification ')))
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(root,{recursive:true,force:true})}})
@@ -43,7 +43,21 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
     const green=await check('test',target)
     expect(green,'pass',0)
     assert.ok(green.passed>0)
+    assert.equal(green.testProject.targets.length,1)
+    assert.equal(green.testProject.targets[0].framework,'net10.0')
+    assert.ok(green.results.every(row=>row.framework==='net10.0'))
   }
+  // Real SDK evaluation must expose a linked source outside the test folder.
+  const arithmeticProject=join(root,arithmetic),originalProject=readFileSync(arithmeticProject,'utf8')
+  const shared=join(root,'Shared');mkdirSync(shared)
+  try{
+    writeFileSync(join(shared,'LinkedTests.cs'),'using Xunit; public class LinkedTests { [Fact] public void LinkedCase() { Assert.True(true); } }')
+    writeFileSync(arithmeticProject,originalProject.replace('</Project>','<ItemGroup><Compile Include="../Shared/LinkedTests.cs" Link="LinkedTests.cs" /></ItemGroup></Project>'))
+    const linked=await check('test',arithmetic)
+    expect(linked,'pass',0)
+    assert.ok(linked.testProject.inputs.includes('Shared/LinkedTests.cs'))
+    assert.ok(linked.results.some(row=>row.method.endsWith('.LinkedCase')))
+  }finally{writeFileSync(arithmeticProject,originalProject);rmSync(shared,{recursive:true,force:true})}
   writeFileSync(production,'this does not compile')
   const buildFailure=await check('build',solution)
   expect(buildFailure,'fail')
