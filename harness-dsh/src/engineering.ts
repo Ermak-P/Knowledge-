@@ -442,7 +442,7 @@ export function mountEngineering(ctx,config,libs,xml){
         return captureTrusted(state,c,await checkCurrent(state,c,checkSignal))
       },
       scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
-      scaffoldApiIssues:tdd.apiIssues,
+      scaffoldApiIssues:tdd.apiIssues,friendGrantDigest:tdd.friendGrantDigest,
       scaffoldPaths(state){
         const task=state.task
         if(!task.tdd)return []
