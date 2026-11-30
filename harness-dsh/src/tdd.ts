@@ -3,7 +3,7 @@ import { verifyRed, redExpectationError } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync } from 'node:fs'
-import { publicApiFacts, compileOwner } from './compile-routing.ts'
+import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
@@ -66,10 +66,24 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
   const apiFacts=s=>s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p)))
-  const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1])
+  const friendFacts=s=>{
+    const project=testCriterion(s)?.target
+    if(!project)return []
+    const testXml=readSource(project)
+    const names=[...String(testXml??'').matchAll(/<AssemblyName>\s*([^<]+)\s*<\/AssemblyName>/gi)].map(m=>m[1].trim())
+    // Inherited MSBuild properties are not evaluated here. A declared
+    // assembly name or conventional project basename is only a candidate.
+    if(names.length>1||names.some(n=>!/^[\w.-]+$/.test(n)))return []
+    const assembly=names[0]??project.split('/').at(-1).replace(/\.csproj$/i,'')
+    return friendAssemblyFacts(s.task.codingFiles.map(path=>({path,source:readSource(path)})),assembly)
+  }
+  const apiIssues=s=>accessibilityIssues(s.task,apiFacts(s),friendFacts(s))
+  const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
     quality,
     apiFacts,
+    friendFacts,
+    apiIssues,
     routeCompile,
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
@@ -141,7 +155,9 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
       // original test patch and all workspace inputs except those exact files.
-      if(signal.aborted||s.red?.valid||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||red.compileRoute?.owner!=='coding'||paths.some(p=>!red.compileRoute.paths?.includes(p))||!red.compileErrors.every(e=>e.code==='CS0117'&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
+      if(signal.aborted||s.red?.valid||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||red.compileRoute?.owner!=='coding'||paths.some(p=>!red.compileRoute.paths?.includes(p))||!red.compileErrors.every(e=>['CS0117','CS0122'].includes(e.code)&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
+      const route=routeCompile(s,red.compileErrors)
+      if(route.owner!=='coding'||paths.some(p=>!route.paths?.includes(p)))throw Error('scaffold API repair cause no longer established')
       const same=(a,b)=>a?.available&&b?.available&&compare(a,b)==='same'
       if(!same(base.productionFingerprint,production(s))||!red.testPatchHash||testDigest(s)!==red.testPatchHash)throw Error('inputs changed before scaffold API repair')
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
