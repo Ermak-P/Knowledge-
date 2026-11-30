@@ -444,6 +444,14 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
     }
   }
   for(const name of ['planSchema','resultSchema','verificationSchema','testingSchema','reviewSchema'])walk(core[name],name)
+  core.assertEngineeringSchemas()
+  const caseCount=core.testingSchema.properties.expectedFailures.items.properties.caseCount
+  assert.equal(caseCount.type,'integer')
+  assert.equal(caseCount.minimum,undefined);assert.equal(caseCount.maximum,undefined)
+  const bad=JSON.parse(JSON.stringify(core.testingSchema))
+  bad.properties.expectedFailures.items.properties.caseCount.minimum=1
+  assert.throws(()=>core.assertDshSchema(bad,'testingSchema'),/testingSchema\.properties\.expectedFailures\.items\.properties\.caseCount\.minimum/)
+  assert.throws(()=>core.assertDshSchema({type:'object',additionalProperties:{type:'string',minLength:1}}),/additionalProperties\.minLength/)
   const task=fixture(core).task('context')
   assert.equal(core.validatePlan({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
   const prefix='framework: net10.0; '
@@ -466,4 +474,19 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   const unicode=core.validatePlan({tasks:[{...task,context:'a'.repeat(1399)+'😀'+'b'.repeat(3000)}]})[0].context
   assert.ok(unicode.length<=2000)
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(unicode))
+})
+
+test('schema compatibility regression blocks before Planning and before source writes',async()=>{
+  const f=fixture(core)
+  const calls=[]
+  const count=core.testingSchema.properties.expectedFailures.items.properties.caseCount
+  const host={progress:e=>calls.push(e.phase),spawn:async()=>{calls.push('spawn');throw Error('unexpected agent')},validate:async()=>{calls.push('validate')}}
+  try{
+    count.maximum=1024
+    const result=await core.runEngineering(host,f.book,'Create Calculator',[], 'r','root',{aborted:false},3)
+    assert.equal(result.status,'blocked')
+    assert.match(result.reason,/testingSchema\.properties\.expectedFailures\.items\.properties\.caseCount\.maximum/)
+    assert.equal(calls.includes('spawn'),false);assert.equal(calls.includes('validate'),false)
+  }finally{delete count.maximum}
+  core.assertEngineeringSchemas()
 })
