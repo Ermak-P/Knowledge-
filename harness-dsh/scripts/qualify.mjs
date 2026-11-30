@@ -35,6 +35,8 @@ const suite=(name,files,allowedSkip)=>{
 }
 try{
   console.log('Qualification artifacts: '+dir)
+  const [major,minor,patch]=process.versions.node.split('.').map(Number)
+  if(!(major===24&&(minor>22||minor===22&&patch>=3)||major>26||major===26&&(minor>13||minor===13&&patch>=1)))throw Error('Unsupported Node version: use ^24.22.3 or >=26.13.1')
   report.commit=command('git-head','git',['rev-parse','HEAD']).stdout.trim()
   report.dirty=command('git-status','git',['status','--porcelain']).stdout.trim().length>0
   const sdk=command('sdk','dotnet',['--version']).stdout.trim()
@@ -52,6 +54,8 @@ try{
   if(values.Properties?.TargetFramework!=='net10.0'||!values.Items?.Compile?.some(item=>String(item.Identity).endsWith('Calculator.cs')))throw Error('Unexpected evaluated SDK fixture properties/items')
   const probe=join(root,'qualification','SdkProbe','SdkProbe.csproj')
   command('sdk-probe','dotnet',['run','--project',probe,'--configuration','Release','--disable-build-servers'])
+  const finalCommit=command('git-final-head','git',['rev-parse','HEAD']).stdout.trim()
+  report.dirty=report.dirty||command('git-final-status','git',['status','--porcelain']).stdout.trim().length>0||finalCommit!==report.commit
   report.status=report.dirty?'passed-dirty-checkout-not-qualified':process.platform==='win32'&&process.arch==='x64'?'qualified-native-windows-testkit':'qualified-native-testkit-other-platform'
   if(report.dirty)process.exitCode=1
   // Installed Desktop is a separate runtime; this label deliberately does not claim Desktop qualification.
