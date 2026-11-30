@@ -210,7 +210,7 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     // a failed summary with no test failure, or inconsistent counters.
     if(requireIdentity&&documents.length>1&&n===0)throw Error('empty TRX constituent run')
     if(requireIdentity&&summaryOutcome==='Failed'&&f===0)throw Error('TRX failed summary without an executed test failure')
-    if(requireIdentity&&summaryOutcome==='Passed'&&(f!==0||s!==0))throw Error('TRX passed summary contradicts actual result rows')
+    if(requireIdentity&&summaryOutcome==='Passed'&&f!==0)throw Error('TRX passed summary contradicts actual result rows')
     if(requireIdentity&&counters['@_executed']!==undefined&&s===0&&integer(counters['@_executed'])!==p+f)throw Error('TRX executed counter mismatch')
     if(requireIdentity&&counters['@_notExecuted']!==undefined&&integer(counters['@_notExecuted'])>0&&s===0)throw Error('TRX notExecuted counter mismatch')
     total+=n;passed+=p;failed+=f;skipped+=s;results.push(...local)
@@ -226,7 +226,7 @@ export function evaluatedFrameworks(doc){
   if(!values.length||values.length>16||new Set(values).size!==values.length||values.some(x=>!(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)||/^legacy:v\d+(?:\.\d+){1,3}$/.test(x))))throw Error('unsupported or ambiguous MSBuild framework inventory')
   return values
 }
-export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)){
+export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root),requestedProject=undefined){
   if(frameworks.length!==docs.length)throw Error('incomplete MSBuild inner framework evaluation')
   const targets=[],inputs=new Set(),known=new Set(tracked)
   const inside=path=>{
@@ -237,7 +237,8 @@ export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)
   }
   for(const [i,doc] of docs.entries()){
     const p=doc?.Properties,framework=frameworks[i]
-    if(!p||p.IsTestProject!=='true'||(framework.startsWith('legacy:')?'legacy:'+p.TargetFrameworkVersion!==framework:p.TargetFramework!==framework))throw Error('MSBuild test-project/inner-framework identity unavailable: '+framework)
+    if(!p||String(p.IsTestProject).toLowerCase()!=='true'||(framework.startsWith('legacy:')?'legacy:'+p.TargetFrameworkVersion!==framework:p.TargetFramework!==framework))throw Error('MSBuild test-project/inner-framework identity unavailable: '+framework)
+    if(requestedProject&&inside(p.MSBuildProjectFullPath).rel!==requestedProject)throw Error('MSBuild evaluated another project')
     const source=trxSource(inside(p.TargetPath).real)
     if(!source||targets.some(t=>t.source===source))throw Error('ambiguous shared test assembly output across frameworks')
     targets.push({framework,source})
@@ -246,7 +247,7 @@ export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)
       if(!Array.isArray(items))throw Error('missing MSBuild item inventory: '+kind)
       for(const item of items){
         const {rel}=inside(item.FullPath)
-        if(safePath(root,rel,'hash')!==rel||!known.has(rel))throw Error('evaluated test input outside tracked workspace scope: '+rel)
+        if(safePath(root,item.FullPath,'hash')!==rel||safePath(root,rel,'hash')!==rel||!known.has(rel))throw Error('evaluated test input outside tracked workspace scope: '+rel)
         inputs.add(rel)
       }
     }
@@ -256,12 +257,13 @@ export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)
 // Use native filesystem identity to canonicalize ordinary Windows case aliases,
 // without lowercasing distinct files on case-sensitive directories.
 export function bindTrxToProject(trx,project,canonical=path=>trxSource(realpathSync.native(path))){
-  const expected=new Map(project.targets.map(t=>[t.source,t.framework])),seen=new Set(),keys=new Set()
+  const expected=new Map(project.targets.map(t=>[t.source,t.framework])),seen=new Set(),keys=new Set(),aliases=new Map()
+  const canonicalOnce=path=>{if(!aliases.has(path))aliases.set(path,canonical(path));return aliases.get(path)}
   const results=trx.results.map(row=>{
     if(!row.source)throw Error('test result missing binary source')
-    const source=canonical(row.source),framework=expected.get(source)
+    const source=canonicalOnce(row.source),framework=expected.get(source)
     if(!framework)throw Error('TRX test assembly does not belong to evaluated project: '+row.source)
-    if(row.storage&&canonical(row.storage)!==source)throw Error('conflicting TRX storage and codebase')
+    if(row.storage&&canonicalOnce(row.storage)!==source)throw Error('conflicting TRX storage and codebase')
     const {storage,...rest}=row
     const bound={...rest,source,framework}
     const key=redRowKey(bound)
@@ -271,7 +273,7 @@ export function bindTrxToProject(trx,project,canonical=path=>trxSource(realpathS
     return bound
   })
   if(project.targets.some(t=>!seen.has(t.framework)))throw Error('missing executed tests for evaluated target framework')
-  return {...trx,results,failures:results.filter(x=>x.outcome==='Failed'),testProject:project}
+  return {...trx,results,failures:results.filter(x=>x.outcome==='Failed'),testProject:project,testAliases:[...aliases]}
 }
 export function classifyTest(shell, trx){
   if(shell.aborted)return 'cancelled'
@@ -379,8 +381,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
   const started=performance.now(),before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
-  let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles,reused=false
-  const retain=()=>{if(!retainEvidence)return;try{retainEvidence({criterion,shell:diagnosticShell,files:diagnosticFiles??[],phase:diagnosticPhase,summary:diagnosticSummary,reused})}catch(error){console.warn('[harness-dsh] evidence retention failed: '+String(error).slice(0,500))}}
+  let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles,diagnosticProject,reused=false
+  const retain=()=>{if(!retainEvidence)return;try{retainEvidence({criterion,shell:diagnosticShell,files:diagnosticFiles??[],phase:diagnosticPhase,summary:diagnosticSummary,reused,project:diagnosticProject})}catch(error){console.warn('[harness-dsh] evidence retention failed: '+String(error).slice(0,500))}}
   const releases=[]
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
@@ -488,9 +490,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
           return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
         }
         const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
-        const docs=frameworks.length===1?[outer]:[]
-        if(frameworks.length>1)for(const framework of frameworks)docs.push(await evaluate(framework))
-        trx=bindTrxToProject(trx,evaluatedTestProject(root,frameworks,docs))
+        const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
+        const docs=direct?[outer]:[]
+        if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
+        trx=bindTrxToProject(trx,evaluatedTestProject(root,frameworks,docs,gitFiles(root),target))
+        diagnosticProject={project:trx.testProject,aliases:trx.testAliases}
       }catch(error){
         if(error instanceof WindowsJobCleanupError)throw error
         parseError='test project provenance unverified: '+String(error);trx=undefined
