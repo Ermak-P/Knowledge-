@@ -88,10 +88,13 @@ async function lifecycleCases(core,check){
     f.edit();await status(f,a,'blocked')
   })
   function scenario(opts={}){
-    const f=fixture(core),events=[],calls=[],signal={aborted:false},counts=new Map()
+    const f=fixture(core),events=[],calls=[],signal={aborted:false},counts=new Map(),codingCalls=[]
+    let fingerprintCalls=0
+    f.book.fingerprint=()=>{fingerprintCalls++;return f.fingerprint()}
     const tasks=opts.tasks??[f.task('a'),f.task('b')]
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false
     const host={
+      ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       scaffoldCheck:async()=>{scaffoldChecks++;return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',compileErrors:[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
       progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host'})},
@@ -102,16 +105,16 @@ async function lifecycleCases(core,check){
         if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);qualityFixed=!opts.persistentQuality;return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.observedRed){calls.push('observed-correction:'+s.task.id);check.equal(extra.observedRed.failures[0].message,'actual exception');return {structured:{verdict:'pass',detail:'corrected',expectedFailures:[{name:opts.renameOnCorrection?'Other':'T',message:opts.inventMessage?'fabricated':'actual exception'}]}}}
         if(role==='planning')return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||counts.get(key)===1)?{questions:['Missing requirement?']}: {})}}
-        if(role==='coding'){if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}f.edit()}
+        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit()}
         if(role==='verification')return {structured:{verdict:'pass',detail:'reviewed',criteria:s.task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'expected matches actual',paths:[c.target]}))},observedPaths:s.task.criteria.map(c=>c.target),fingerprint:f.fingerprint(),producer:{agentId:'verifier'}}
         if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint()}}
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T',message:'expected'}]}}
       },
       testQuality:()=>opts.quality&&!qualityFixed?[{path:'Tests/aTests.cs',line:1,kind:'broad-exception',detail:'specific exception required'}]:[],
-      baseline:async()=>({comparable:true,newProject:opts.apiCompile&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}),rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.observedMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED message mismatch; missing=0; message-mismatch=1',repairKind:opts.outcomeMismatch?'test':'contract',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){check.equal(expected[0].message,'actual exception');return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest']}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}]};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED'}},green:async(s)=>{calls.push('green:'+s.task.id);return {status:opts.green?.(s)??'pass',reason:'green'}},checkTdd:()=>opts.tddCurrent!==false
+      baseline:async()=>({comparable:true,newProject:opts.apiCompile&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}),rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.observedMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED message mismatch; missing=0; message-mismatch=1',repairKind:opts.outcomeMismatch?'test':'contract',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){check.equal(expected[0].message,'actual exception');return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest']}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}]};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED',recovered:opts.recovered===true,redDiagnostic:opts.redDiagnostic}},green:async(s)=>{calls.push('green:'+s.task.id);if(opts.greenResult)return opts.greenResult(s);if(opts.captureGreen)await f.capture(s,'pass',{role:'host'});return {status:opts.green?.(s)??'pass',reason:'green',...(opts.exposeSnapshot?{run:{fingerprint:f.fingerprint()}}:{})}},checkTdd:()=>opts.tddCurrent!==false
     }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
-    return {f,events,calls,counts,execute}
+    return {f,events,calls,counts,codingCalls,fingerprintCalls:()=>fingerprintCalls,execute}
   }
   await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
     const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
@@ -219,6 +222,73 @@ async function lifecycleCases(core,check){
     check.equal(x.counts.get('testing:a'),1)
     check.equal(x.calls.filter(c=>c==='quality-rebaseline:a').length,1)
     check.equal(x.calls.indexOf('quality-rebaseline:a')<x.calls.indexOf('actual-red'),true)
+  })
+  const failure=(name='Calculate_InvalidRightOperandReportsError',message='Expected false, actual true',signature='same')=>({classifier:'test_failure',failed:1,passed:11,failures:[{name,message}],signature})
+  await run('Coding stage modes and actual GREEN repair evidence',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const detail=failure()
+    const x=scenario({tasks,trackCoding:true,scaffold:true,greenResult:s=>s.attempts===1?{status:'fail',reason:'GREEN test_failure: '+detail.failures[0].message,failure:detail}:{status:'pass',reason:'green'}})
+    check.equal((await x.execute()).status,'completed')
+    check.deepEqual(x.codingCalls.map(c=>c.mode),['scaffold','implementation','repair'])
+    check.equal(x.codingCalls[1].redVerified,true)
+    check.deepEqual(x.codingCalls[2].repairEvidence.failures,detail.failures)
+    check.equal(x.codingCalls[2].repairEvidence.source,'GREEN')
+    check.equal(x.calls.filter(c=>c==='green:a').length,2)
+  })
+  await run('no-op after failed GREEN skips rerun and retains actual failure',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)],detail=failure()
+    const x=scenario({tasks,trackCoding:true,noChange:e=>e.mode==='repair',greenResult:()=>({status:'fail',reason:'GREEN test_failure: '+detail.failures[0].name,failure:detail})})
+    const r=await x.execute()
+    check.equal(r.status,'blocked');check.match(r.reason,/Coding made no changes/)
+    check.equal(x.calls.filter(c=>c==='green:a').length,1)
+    check.deepEqual(r.lastFailure.failures,detail.failures)
+    check.equal(x.counts.get('reviewing:root'),undefined)
+  })
+  await run('first no-op after RED gets one concrete repair, not another test execution',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)],detail=failure('T','NotImplementedException')
+    const good=scenario({tasks,trackCoding:true,redDiagnostic:detail,noChange:e=>e.mode==='implementation'})
+    check.equal((await good.execute()).status,'completed')
+    check.deepEqual(good.codingCalls.map(c=>c.mode),['implementation','repair'])
+    check.equal(good.codingCalls[1].repairEvidence.source,'RED')
+    check.equal(good.calls.filter(c=>c==='green:a').length,1)
+    const bad=scenario({tasks,trackCoding:true,redDiagnostic:detail,noChange:()=>true})
+    const r=await bad.execute()
+    check.equal(r.status,'blocked');check.equal(bad.calls.filter(c=>c==='green:a').length,0)
+    check.equal(bad.codingCalls.length,2)
+    check.deepEqual(r.lastFailure.failures,detail.failures)
+  })
+  await run('same trusted GREEN failures stop repeated repair; changed failures retain final diagnostic',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const repeated=scenario({tasks,trackCoding:true,greenResult:()=>({status:'fail',reason:'GREEN test_failure; same assertion',failure:failure()})})
+    const r=await repeated.execute()
+    check.equal(r.status,'blocked');check.match(r.reason,/repeated GREEN failure/);check.equal(r.lastFailure.repeats,2)
+    check.equal(repeated.calls.filter(c=>c==='green:a').length,2)
+    const changed=scenario({tasks,trackCoding:true,greenResult:s=>({status:'fail',reason:'GREEN test_failure; actual '+s.attempts,failure:failure('T','actual '+s.attempts,'sig-'+s.attempts)})})
+    const last=await changed.execute()
+    check.equal(last.status,'blocked');check.match(last.reason,/last trusted failure: GREEN test_failure; actual 3/)
+    check.equal(last.lastFailure.failures[0].message,'actual 3')
+    check.equal(changed.calls.filter(c=>c==='green:a').length,3)
+  })
+  await run('recovered RED starts Coding in repair mode with observed failures',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)],detail=failure()
+    const x=scenario({tasks,trackCoding:true,recovered:true,redDiagnostic:detail})
+    check.equal((await x.execute()).status,'completed')
+    check.equal(x.codingCalls[0].mode,'repair');check.equal(x.codingCalls[0].repairEvidence.source,'recovered-RED')
+    check.deepEqual(x.codingCalls[0].repairEvidence.failures,detail.failures)
+  })
+  await run('unchanged refactor does not rerun GREEN; final acceptance still checks evidence',async()=>{
+    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
+    const x=scenario({tasks,trackCoding:true,noChange:e=>e.mode==='refactor',captureGreen:true,exposeSnapshot:true})
+    check.equal((await x.execute()).status,'completed')
+    check.equal(x.calls.filter(c=>c==='green:a').length,1)
+    check.equal(x.counts.get('reviewing:root'),1)
+  })
+  await run('trusted GREEN snapshot schedules missing semantic work without redundant scans',async()=>{
+    const f=fixture(core),task=f.task('a','test',true),tasks=[{...task,criteria:[...task.criteria,{id:'semantic',kind:'review',target:'a.cs',desc:'review actual behavior'}]}]
+    const normal=scenario({tasks,captureGreen:true}),fast=scenario({tasks,captureGreen:true,exposeSnapshot:true})
+    check.equal((await normal.execute()).status,'completed');check.equal((await fast.execute()).status,'completed')
+    check.equal(normal.fingerprintCalls()-fast.fingerprintCalls(),2)
+    check.equal(fast.counts.get('verification:a'),1);check.equal(fast.counts.get('reviewing:root'),1)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
