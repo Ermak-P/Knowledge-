@@ -26,6 +26,36 @@ export function inspectTestSource(path,source){
     for(const m of code.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add(m,'uncontrolled-culture','Pin the required culture in the test or pass an explicit culture to the API; restore ambient culture in finally/teardown. Test the actual parsing and output.')
   }
+  // Target recognizable error assertions in individual attributed tests.
+  const tests=[...code.matchAll(/^\s*\[(?:TestMethod|Fact|Test)(?:Attribute)?(?:\([^\]\r\n]*\))?\]/gm)]
+  for(let i=0;i<tests.length;i++){
+    const start=tests[i].index,body=code.slice(start,tests[i+1]?.index??code.length)
+    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero)\w*\s*\(/i.test(body)
+    if(!errorIntent)continue
+    const negative=/\bAssert\s*\.\s*IsFalse\s*\(\s*(\w+)\.ToString\s*\(\s*\)\.Contains\s*\(/.exec(body)
+    if(negative&&/\bnew\s+(?:System\.IO\.)?StringWriter\s*\(/.test(body)&&/\bAssert\s*\.\s*AreNotEqual\s*\(\s*0\s*,/.test(body)){
+      const output=negative[1]
+      const positive=[
+        'IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\.ToString',
+        'Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*'+output+'\\.ToString',
+        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*'+output+'\\.ToString',
+        'Assert\\s*\\.\\s*AreEqual\\s*\\([^;\\r\\n]*,\\s*'+output+'\\.ToString',
+        output+'\\.ToString\\s*\\(\\s*\\)\\.Should\\s*\\(\\s*\\)\\.(?:NotBeNullOrWhiteSpace|NotBeEmpty|Be|Contain)\\s*\\('
+      ].some(p=>new RegExp(p,'i').test(body))
+      if(!positive)add({index:start+negative.index},'missing-observable-error','A nonzero exit code plus absence of an echoed input passes even with empty output. Assert a meaningful error line or diagnostic on the actual output stream.')
+    }
+    const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(body)
+    if(weak){
+      const expr=weak[1].replace('.','\\.')
+      const positive=[
+        'IsNullOrWhiteSpace\\s*\\(\\s*'+expr,
+        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*'+expr,
+        expr+'\\.Should\\s*\\(\\s*\\)\\.(?:NotBeNullOrWhiteSpace|NotBeEmpty|Be|Contain)\\s*\\(',
+        'Assert\\s*\\.\\s*AreEqual\\s*\\([^;\\r\\n]*,\\s*'+expr
+      ].some(p=>new RegExp(p,'i').test(body))
+      if(!positive)add({index:start+weak.index},'empty-error-message','A non-null string can still be empty. Assert a nonblank meaningful diagnostic when error reporting is required.')
+    }
+  }
   return issues
 }
 export function inspectAssignedTests(root,paths){
