@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.TestPlatform.VsTestConsole.TranslationLayer"><HintPath>$(MSBuildToolsPath)/Microsoft.TestPlatform.VsTestConsole.TranslationLayer.dll</HintPath></Reference>
+    <Reference Include="Microsoft.VisualStudio.TestPlatform.ObjectModel"><HintPath>$(MSBuildToolsPath)/Microsoft.VisualStudio.TestPlatform.ObjectModel.dll</HintPath></Reference>
+  </ItemGroup>
+  <Target Name="RequireInstalledVSTest" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(MSBuildToolsPath)/Microsoft.TestPlatform.VsTestConsole.TranslationLayer.dll')" Text="Installed SDK does not expose VSTest TranslationLayer; qualification unavailable." />
+    <Error Condition="!Exists('$(MSBuildToolsPath)/Microsoft.VisualStudio.TestPlatform.ObjectModel.dll')" Text="Installed SDK does not expose VSTest ObjectModel." />
+  </Target>
+</Project>
