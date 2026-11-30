@@ -397,5 +397,5 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
   const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
   assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
-  assert.ok(manifests.some(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw GREEN evidence')
+  assert.ok(manifests.filter(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))).length>=2,'missing actual GREEN evidence before and after refactor')
 })
