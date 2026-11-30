@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject, rolePrompt } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 
@@ -61,6 +61,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         files.write('Tests/probe.txt','test fixture');version++
         structured={verdict:'pass',detail:'tests inspected',expectedFailures:[]}
       }else if(role==='verification'){
+        assert.equal(deny(child,'harness_run_check',{criterion_id:'exists'}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
         emit(exec(child,'read',{file_path:'Src/value.txt'}),files.read('Src/value.txt'))
         structured={verdict:'pass',detail:'verified',criteria:[{id:'semantic',verdict:'pass',detail:'actual matches expected',paths:['Src/value.txt']}]}
@@ -349,4 +350,14 @@ test('Testing uses established exact-line assertion recipes and scaffold uses ex
   assert.match(rolePrompt('testing','RED-repair'),/CS1061/)
   assert.match(rolePrompt('coding','scaffold'),/TextReader\/TextWriter\/StringReader\/StringWriter require System\.IO/)
   assert.match(rolePrompt('coding','scaffold'),/ImplicitUsings/)
+})
+
+test('Coding diagnostic budget is bounded per activation and counts cached requests',()=>{
+  const a={checkCalls:0,testCalls:0}
+  assert.equal(reserveCodingCheck(a,'test'),true);assert.equal(reserveCodingCheck(a,'test'),true)
+  assert.equal(reserveCodingCheck(a,'test'),false)
+  assert.equal(reserveCodingCheck(a,'build'),true);assert.equal(reserveCodingCheck(a,'file'),false)
+  assert.deepEqual(a,{checkCalls:3,testCalls:2})
+  assert.equal(reserveCodingCheck({checkCalls:0,testCalls:0},'test'),true)
+  assert.match(rolePrompt('verification'),/Never return build\/test\/file verdicts or execute deterministic checks/)
 })
