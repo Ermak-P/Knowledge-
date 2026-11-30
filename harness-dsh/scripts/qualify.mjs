@@ -35,6 +35,8 @@ const suite=(name,files,allowedSkip)=>{
 }
 try{
   console.log('Qualification artifacts: '+dir)
+  report.commit=command('git-head','git',['rev-parse','HEAD']).stdout.trim()
+  report.dirty=command('git-status','git',['status','--porcelain']).stdout.trim().length>0
   const sdk=command('sdk','dotnet',['--version']).stdout.trim()
   if(!/^10\./.test(sdk))throw Error('The checked-in qualification fixture requires .NET 10 SDK, selected '+sdk)
   report.sdk=sdk
@@ -50,7 +52,8 @@ try{
   if(values.Properties?.TargetFramework!=='net10.0'||!values.Items?.Compile?.some(item=>String(item.Identity).endsWith('Calculator.cs')))throw Error('Unexpected evaluated SDK fixture properties/items')
   const probe=join(root,'qualification','SdkProbe','SdkProbe.csproj')
   command('sdk-probe','dotnet',['run','--project',probe,'--configuration','Release','--disable-build-servers'])
-  report.status=process.platform==='win32'&&process.arch==='x64'?'qualified-native-windows-testkit':'qualified-native-testkit-other-platform'
+  report.status=report.dirty?'passed-dirty-checkout-not-qualified':process.platform==='win32'&&process.arch==='x64'?'qualified-native-windows-testkit':'qualified-native-testkit-other-platform'
+  if(report.dirty)process.exitCode=1
   // Installed Desktop is a separate runtime; this label deliberately does not claim Desktop qualification.
 }catch(error){
   report.status='failed';report.reason=String(error);console.error(report.reason);process.exitCode=1
