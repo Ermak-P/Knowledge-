@@ -27,3 +27,18 @@ test('private retained evidence preserves raw TRX bytes and checksums, refuses w
   assert.equal(collector.capture(check).status,'limit')
   assert.ok(collector.stats().bytes<=100)
 })
+
+test('retained RED contract names the exact check range and is omitted when no check ran',t=>{
+  const base=mkdtempSync(join(tmpdir(),'dsh-contract-test-'));t.after(()=>rmSync(base,{recursive:true,force:true}))
+  const collector=createCheckEvidence(base)
+  const expected=[{name:'A.Tests.Case',message:'NotImplementedException'}]
+  const result={valid:true,reason:'verified'}
+  const common={taskId:'task',expected,baselineFailures:[],baselineRows:[],result}
+  collector.contract({...common,firstCheck:0,lastCheck:0})
+  assert.equal(existsSync(join(collector.directory,'red-contract-0001.json')),false)
+  collector.capture({criterion:{id:'test',kind:'test',target:'Tests.csproj'},phase:'test_failure',shell:{exitCode:1}})
+  collector.contract({...common,firstCheck:0,lastCheck:1})
+  const contract=JSON.parse(readFileSync(join(collector.directory,'red-contract-0001.json'),'utf8'))
+  assert.equal(contract.lastCheck,1);assert.deepEqual(contract.expected,expected)
+  assert.equal(existsSync(join(collector.directory,'0001','manifest.json')),true)
+})
