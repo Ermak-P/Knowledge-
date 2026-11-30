@@ -2,6 +2,7 @@
 // A character budget avoids pretending that deltas are tokenizer tokens.
 export const roleOutputLimits=Object.freeze({planning:4096,coding:8192,testing:8192,verification:4096,reviewing:4096})
 export function createAgentProgress(role,stop,{textLimit=8192,repetitionLimit=24}={}){
+  let lastAction=null,actionStreak=0,peakActionStreak=0
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
   const counts=new Map()
   const halt=r=>{if(!reason){reason=r;stop(r)}}
@@ -28,12 +29,19 @@ export function createAgentProgress(role,stop,{textLimit=8192,repetitionLimit=24
       tail=combined.slice(-32)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
     },
-    tool(name,success){
+    tool(name,success,identity){
+      // Inspired by action/observation cycle detection. Only consecutive
+      // identical settled actions count; a changed result resets the streak.
+      const repeatable=identity&&(!success||['read','glob','grep'].includes(name))
+      const key=repeatable?JSON.stringify([name,success,identity]):null
+      actionStreak=key&&key===lastAction?actionStreak+1:key?1:0;lastAction=key
+      peakActionStreak=Math.max(peakActionStreak,actionStreak)
+      if(key&&actionStreak>=(success?4:3))halt(success?'repeated identical read observation':'repeated identical tool failure')
       toolResults++;if(success)successfulTools++;else failedTools++;if(success&&['write','edit'].includes(name))writes++
       // Reset only on completed tools; a stream of tool arguments is not progress.
       continuous=0;tail='';counts.clear()
     },
-    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakContinuous,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
+    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakContinuous,peakActionStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
   }
 }
 export function recoverableAgentStop(reason){return ['max-tokens','agent-no-progress'].includes(reason)}
