@@ -56,6 +56,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   return {
     quality,
+    codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     checkTdd(s,red){return testDigest(s)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     async baseline(s,signal){
       const target=testCriterion(s).target
@@ -118,7 +119,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
 
       if(!includesResults(resultNames(run),expected.map(e=>e.name)))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:expected.map(e=>e.name),...(recovering?{recoveryDiagnostic:greenFailure(run)}:{})}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redExpected:expected.map(e=>e.name),redDiagnostic:greenFailure(run)}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
