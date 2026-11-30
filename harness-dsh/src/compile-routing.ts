@@ -1,14 +1,26 @@
 // Deliberately conservative source inspection. Not a C# binder.
 export function publicApiFacts(path,source){
   if(typeof source!=='string'||source.length>131072)return []
-  const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,' ')
+  // Keep braces in actual code only; this is a bounded lexical hint.
+  const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,' ')
   const namespaces=[...code.matchAll(/\bnamespace\s+([\w.]+)\s*[;{]/g)]
-  const types=[...code.matchAll(/\bpublic\s+(?:(?:static|sealed|abstract|partial|readonly)\s+)*(?:class|struct|record(?:\s+class|\s+struct)?)\s+(\w+)/g)]
-  // Ambiguous/nested/partial declarations are not proof of a missing member.
-  if(namespaces.length>1||types.length!==1||/\bpartial\s+(?:class|struct|record)\b/.test(code))return []
-  const ns=namespaces[0]?.[1],type=types[0][1],qualifiedName=(ns?ns+'.':'')+type
-  const members=[...new Set([...code.matchAll(/\bpublic\s+(?:(?:static|virtual|override|async|sealed|new)\s+)*(?:[\w.]+(?:<[^;{}()]+>)?(?:\[\])?\??)\s+(\w+)\s*\(/g)].map(m=>m[1]))]
-  return [{path,type,qualifiedName,members}]
+  if(namespaces.length>1||/\bpartial\s+(?:class|struct|record)\b/.test(code))return []
+  const ns=namespaces[0]?.[1],facts=[]
+  const types=[...code.matchAll(/\bpublic\s+(?:(?:static|sealed|abstract|readonly)\s+)*(?:class|struct|record(?:\s+class|\s+struct)?)\s+(\w+)[^;{}]*\{/g)]
+  let lastEnd=-1
+  for(const t of types){
+    if(t.index<lastEnd)return [] // nested public types are ambiguous
+    const start=t.index+t[0].length
+    let depth=1,i=start
+    for(;i<code.length&&depth;i++){if(code[i]==='{')depth++;else if(code[i]==='}')depth--}
+    if(depth)return []
+    lastEnd=i
+    const body=code.slice(start,i-1),type=t[1],qualifiedName=(ns?ns+'.':'')+type
+    if(/\b(?:class|struct|record|interface)\s+\w+/.test(body))return []
+    const members=[...new Set([...body.matchAll(/\bpublic\s+(?:(?:static|virtual|override|async|sealed|new)\s+)*(?:[\w.]+(?:<[^;{}()]+>)?(?:\[\])?\??)\s+(\w+)\s*\(/g)].map(m=>m[1]))]
+    facts.push({path,type,qualifiedName,members})
+  }
+  return facts
 }
 export function compileOwner(errors,apis,requirements,readLine){
   if(!errors?.length)return {owner:'testing',reason:'no located compiler diagnostics'}
