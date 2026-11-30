@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from '../src/compile-routing.ts'
@@ -1043,4 +1044,45 @@ test('frozen evaluated test inputs cannot be changed by Coding or substituted at
   assert.equal((await controller.green(state,red,signal)).status,'pass')
   run={classifier:'test_failure',results:[row],failures:[row],testProject:{...testProject,inputs:[app,linked,source]}}
   assert.match((await controller.red(state,base,expected,signal)).reason,/overlaps Coding scope/)
+})
+
+
+test('post-GREEN refactor guard seals real Git inputs and admits only existing production sources',async t=>{
+  const scenarios=[
+    {name:'unchanged',changed:false},
+    {name:'scoped source edit',changed:true,edit:({write})=>write('App/Engine.cs','public class Engine { public int Add(int x) { return x; } }')},
+    {name:'stale GREEN',before:({write})=>write('App/Engine.cs','changed before entry'),error:/current trusted GREEN/,notCalled:true},
+    {name:'invalid RED',prepare:({red})=>{red.valid=false},error:/not eligible/,notCalled:true},
+    {name:'missing GREEN',prepare:({state})=>{state.greenPassed=false},error:/not eligible/,notCalled:true},
+    {name:'unsafe paths',prepare:({paths})=>paths.push('Tests/Unit.cs'),error:/not eligible/,notCalled:true},
+    {name:'unavailable outside snapshot',prepare:({controls})=>{controls.unavailable=true},error:/scope fingerprint unavailable/,notCalled:true},
+    {name:'linked test edit',edit:({write})=>write('Shared/Assertions.cs','changed assertions'),error:/frozen tests changed/},
+    {name:'unrelated source edit',edit:({write})=>write('Other/Unrelated.cs','changed'),error:/outside refactor scope/},
+    {name:'new out of scope source',edit:({write})=>write('App/New.cs','new file'),error:/outside refactor scope/},
+    {name:'project edit',edit:({write})=>write('App/App.csproj','<Project changed="true"/>'),error:/outside refactor scope/},
+    {name:'source removal',edit:({root})=>rmSync(join(root,'App/Engine.cs')),error:/deleted assigned source/},
+    {name:'friend grant',edit:({write})=>write('App/Engine.cs','[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Tests")]'),error:/friend-assembly declarations/},
+    {name:'cancellation',edit:({abort})=>abort.abort(),error:/frozen tests changed/}
+  ]
+  for(const scenario of scenarios)await t.test(scenario.name,async st=>{
+    const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-refactor-')));st.after(()=>rmSync(root,{recursive:true,force:true}))
+    execFileSync('git',['init','-q'],{cwd:root})
+    const write=(p,content)=>{mkdirSync(join(root,...p.split('/').slice(0,-1)),{recursive:true});writeFileSync(join(root,p),content)}
+    const project='Tests/Tests.csproj',source='Tests/Unit.cs',linked='Shared/Assertions.cs',app='App/Engine.cs'
+    for(const [p,content] of [[project,'<Project/>'],[source,'// test'],[linked,'// linked assertions'],[app,'public class Engine { public int Add(int x) => x; }'],['App/Program.cs','// program'],['App/App.csproj','<Project/>'],['Other/Unrelated.cs','// unrelated']])write(p,content)
+    const criterion={kind:'test',target:project},state={greenPassed:true,task:{codingFiles:[app,'App/Program.cs','App/App.csproj','App/Missing.cs'],testFiles:[project,source],criteria:[criterion]}}
+    const controls={unavailable:false},abort=new AbortController()
+    const fp=(ignore=[])=>controls.unavailable&&ignore.length?{available:false,tree:null}:{available:true,tree:hashFiles(root,gitFiles(root).filter(p=>!ignore.includes('./'+p)))}
+    const controller=tddController(root,[project],async()=>{throw Error('refactor must not invoke SDK checks itself')},fp,(a,b)=>a.tree===b.tree?'same':'different')
+    const paths=controller.refactorPaths(state)
+    assert.deepEqual(paths,[app,'App/Program.cs'])
+    const testProject={inputs:[source,linked],targets:[]}
+    const red={valid:true,testProject,testPatchHash:hashFiles(root,[...testInputFiles(root,[project]),...state.task.testFiles,...testProject.inputs]),commandHash:createHash('sha256').update(JSON.stringify(criterion)).digest('hex')}
+    const snapshot=fp(),context={root,write,state,red,paths,controls,abort}
+    scenario.prepare?.(context);scenario.before?.(context)
+    let calls=0
+    const action=()=>controller.runRefactor(state,red,paths,snapshot,async()=>{calls++;scenario.edit?.(context);return {structured:{verdict:'pass'}}},abort.signal)
+    if(scenario.error){await assert.rejects(action,scenario.error);assert.equal(calls,scenario.notCalled?0:1)}
+    else {assert.equal((await action()).changed,scenario.changed);assert.equal(calls,1);assert.equal(controller.checkTdd(state,red),true)}
+  })
 })
