@@ -95,7 +95,7 @@ try{
     const complete=events.run.Completed&&!events.run.Aborted&&!events.run.Canceled&&!events.run.Overflow&&events.run.Errors.length===0
     const parity=complete&&expectedMatch&&same(inventory(rows),inventory(fromTrx))&&new Set(rows.map(r=>r.key)).size===rows.length
     const idCollisions=rows.length-new Set(rows.map(r=>r.id)).size
-    report.cases.push({fixture:c.fixture,adapter:c.adapter,tfm:metadata[0].Tfm,actualFramework:metadata[0].Framework,executorUris:[...new Set(events.run.Rows.map(r=>r.Identity.Adapter))],scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,sourceSet:digest(c.sources.map(norm)),eventInventory:digest(rows.map(r=>r.key)),trxInventory:digest(trxRows.map(redRowKey)),events:output,trx:results})
+    report.cases.push({fixture:c.fixture,adapter:c.adapter,tfm:metadata[0].Tfm,actualFramework:metadata[0].Framework,executorUris:[...new Set(events.run.Rows.map(r=>r.Identity.Adapter))],scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,sourceSet:digest(c.sources.map(norm)),eventInventory:digest(rows.map(r=>r.key)),eventIdInventory:digest(rows.map(r=>JSON.stringify([r.key,r.id]))),trxInventory:digest(trxRows.map(redRowKey)),events:output,trx:results})
     save()
     if(!parity)throw Error('Event/TRX identity or outcome mismatch: case '+i)
   }
@@ -113,7 +113,8 @@ try{
     const all=[...red,...green]
     const reference=red[0]
     const stable=all.every(c=>c.sourceSet===reference.sourceSet&&c.eventInventory===reference.eventInventory&&c.trxInventory===reference.trxInventory)
-    report.redGreenPairs.push({group,status:stable?'stable':'mismatch'})
+    const adapterIdsStable=all.every(c=>c.eventIdInventory===reference.eventIdInventory)
+    report.redGreenPairs.push({group,status:stable?'stable':'mismatch',adapterIdsStable})
     if(!stable)throw Error('RED/GREEN identity inventory changed: '+group)
   }
   report.status='supplied-cases-parity-only'
