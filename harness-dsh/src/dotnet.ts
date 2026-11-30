@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
 import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
+import { windowsProcessFailure } from './run-failure.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -188,7 +189,7 @@ export function testDiagnosticSummary(parseError,classifier,trx,exitCode,text,sh
   const auditCount=warnings.filter(l=>/\bNU1900\b/.test(l)).length
   const notes=[...flags, ...(warnings.length?['distinct warnings='+warnings.length+(auditCount?' (NU1900='+auditCount+')':'')]:[])]
   const detail=(fatal.length?fatal:rest.slice(-8)).map(l=>l.slice(0,550)).join('\n').slice(0,950)
-  return [counts,parseError&&String(parseError).slice(0,180),...notes,detail||(!fatal.length?'No fatal diagnostic captured in SDK output.':''),!fatal.length&&warnings.length?'Example warning: '+warnings.at(-1).slice(0,240):''].filter(Boolean).join('\n').slice(0,1500)
+  return [windowsProcessFailure(text),counts,parseError&&String(parseError).slice(0,180),...notes,detail||(!fatal.length?'No fatal diagnostic captured in SDK output.':''),!fatal.length&&warnings.length?'Example warning: '+warnings.at(-1).slice(0,240):''].filter(Boolean).join('\n').slice(0,1500)
 }
 function infrastructureFailure(shell){
   return shell.aborted||shell.timedOut||shell.signal||shell.sandbox?.denied||shell.sandbox?.runnerFailed||
