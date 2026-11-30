@@ -25,7 +25,7 @@ function mockProjectEvaluation(spec,root){
     const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
     writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
   }
-  const doc={Properties:{TargetFramework:'net10.0',TargetFrameworks:'',TargetFrameworkVersion:'v10.0',TargetPath:join(root,'Fixture.Tests.dll'),IsTestProject:'true',MSBuildProjectFullPath:join(root,'AppTests.csproj')},Items:{Compile:[],EmbeddedResource:[],AdditionalFiles:[],AnalyzerConfigFiles:[],Content:[],None:[]}}
+  const doc={Properties:{TargetFramework:'net10.0',TargetFrameworks:'',TargetFrameworkVersion:'v10.0',TargetPath:join(root,'Fixture.Tests.dll'),IsTestProject:'true',MSBuildProjectFullPath:join(root,'AppTests.csproj')},Items:{Compile:[],EmbeddedResource:[],AdditionalFiles:[],AnalyzerConfigFiles:[]}}
   return {result:async()=>({exitCode:0,timedOut:false,aborted:false,signal:null,stdout:{text:JSON.stringify(doc)},stderr:{text:''}})}
 }
 
@@ -1002,7 +1002,7 @@ test('actual filesystem: evaluated MSBuild Compile inputs include linked files a
   mkdirSync(join(root,'Tests'));mkdirSync(join(root,'Shared'))
   for(const p of ['Tests/Tests.csproj','Tests/Tests.cs','Shared/Assertions.cs','a.dll','b.dll'])writeFileSync(join(root,p),'fixture')
   const project='Tests/Tests.csproj',inputs=['Shared/Assertions.cs','Tests/Tests.cs']
-  const doc=(framework,binary)=>({Properties:{TargetFramework:framework,TargetPath:join(root,binary),IsTestProject:'True',MSBuildProjectFullPath:join(root,project)},Items:{Compile:inputs.map(p=>({FullPath:join(root,p)})),EmbeddedResource:[],AdditionalFiles:[],AnalyzerConfigFiles:[],Content:[],None:[]}})
+  const doc=(framework,binary)=>({Properties:{TargetFramework:framework,TargetPath:join(root,binary),IsTestProject:'True',MSBuildProjectFullPath:join(root,project)},Items:{Compile:inputs.map(p=>({FullPath:join(root,p)})),EmbeddedResource:[],AdditionalFiles:[],AnalyzerConfigFiles:[]}})
   const frameworks=['net8.0','net10.0']
   const good=evaluatedTestProject(root,frameworks,[doc(frameworks[0],'a.dll'),doc(frameworks[1],'b.dll')],undefined,project)
   assert.deepEqual(good.inputs,inputs)
