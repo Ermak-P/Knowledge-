@@ -105,3 +105,12 @@ test('invalid entry point and no-op scaffold repairs terminate with precise fina
   assert.equal(compile.failureClass,'csharp-compilation-failed')
   assert.match(compile.recommendedAction,/Do not inspect files or invoke any further tools/)
 })
+
+test('DSH schema incompatibility and missing planned criterion targets are reported as distinct host defects',()=>{
+  const native='JsonSchemaError: unsupported JSON schema: schema.properties.expectedFailures.items.properties.caseCount.minimum is not a supported keyword'
+  assert.equal(failureClass(native),'unsupported-dsh-output-schema')
+  assert.equal(failureClass('Error: unsupported DSH output schema: testingSchema.properties.expectedFailures.items.properties.caseCount.maximum is not a supported keyword'),'unsupported-dsh-output-schema')
+  assert.match(blockedResult('run','testing',native).recommendedAction,/Harness\/DSH compatibility defect/)
+  const missing='Error: criterion target does not exist or belong to the current or earlier task: Calculator/Calculator.cs (task calculator-app, criterion api-review)'
+  assert.equal(failureClass(missing),'invalid-plan-scope')
+})
