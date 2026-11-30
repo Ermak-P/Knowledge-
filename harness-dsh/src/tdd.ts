@@ -16,16 +16,17 @@ const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run
 export function redMismatch(expected,baseFailures,run){
   const failures=run.failures??[],results=run.results??[]
   const names=new Set(failures.map(f=>f.name))
-  const missing=expected.filter(e=>!names.has(e.name)).map(e=>e.name)
-  const passed=missing.filter(name=>results.some(r=>r.name===name&&r.outcome==='Passed'))
+  const notFailed=expected.filter(e=>!names.has(e.name)).map(e=>e.name)
+  const passed=notFailed.filter(name=>results.some(r=>r.name===name&&r.outcome==='Passed'))
+  const missing=notFailed.filter(name=>!results.some(r=>r.name===name))
   const messageMismatch=[...new Set([...expected.filter(e=>names.has(e.name)&&!failures.some(f=>f.name===e.name&&f.message.includes(e.message))).map(e=>e.name),...failures.filter(f=>!baseFailures.includes(f.name)&&expected.some(e=>e.name===f.name)&&!expected.some(e=>e.name===f.name&&f.message.includes(e.message))).map(f=>f.name)])]
   const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!expected.some(e=>e.name===f.name)).map(f=>f.name)
-  if(!missing.length&&!messageMismatch.length&&!unexpected.length)return null
+  if(!notFailed.length&&!messageMismatch.length&&!unexpected.length)return null
   const evidenceComplete=failures.length<=256&&results.length>0&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000&&['Passed','Failed'].includes(r.outcome))
-  const evidence={missing,passed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome}))}
+  const evidence={missing,passed,notFailed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome}))}
   const counts='expected='+expected.length+'; failed='+failures.length+'; missing='+missing.length+'; passed-expected='+passed.length+'; message-mismatch='+messageMismatch.length+'; unexpected='+unexpected.length
-  const examples=[messageMismatch.length?'message mismatches: '+messageMismatch.slice(0,4).join(', '):'',missing.length?'missing failures: '+missing.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
-  const repairKind=missing.length||unexpected.length?'test':'contract'
+  const examples=[messageMismatch.length?'message mismatches: '+messageMismatch.slice(0,4).join(', '):'',missing.length?'not discovered: '+missing.slice(0,4).join(', '):'',passed.length?'unexpectedly passed: '+passed.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
+  const repairKind=notFailed.length||unexpected.length?'test':'contract'
   const reason='RED '+(repairKind==='contract'?'message mismatch':'test outcome mismatch')+'; '+counts+'; '+examples
   // Do not send an incomplete or excessive evidence set to a correction agent.
   return {reason, ...(evidenceComplete&&JSON.stringify(evidence).length<=64000?{repairKind,evidence}:{})}
@@ -49,6 +50,16 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&baselineTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
       const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message}))}:{}
       return {baselineResults:resultNames(run),...recoveryEvidence,comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+    },
+    async repairTests(s,repair,signal){
+      const paths=s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))
+      if(signal.aborted||!paths.length)throw Error('RED test-source repair has no eligible paths')
+      const outside=()=>fingerprint(paths.map(p=>'./'+p))
+      const before=outside()
+      if(!before?.available||!before.tree)throw Error('RED test-source repair fingerprint unavailable')
+      const result=await repair()
+      if(signal.aborted||compare(before,outside())!=='same')throw Error('inputs outside assigned test-source repair changed')
+      return result
     },
     async rebaselineAfterQualityRepair(s,base,signal){
       if(!base.recoveryFailures?.length||testDigest(s)===base.baselineTestHash)return base
