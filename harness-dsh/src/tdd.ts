@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { verifyRed, redExpectationError } from './reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync } from 'node:fs'
@@ -9,28 +9,42 @@ import { resolve } from 'node:path'
 import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
-const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([f.name,f.message])).sort())
+const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
 const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
-const methodInventory=run=>(run.results??[]).filter(r=>r.method).map(r=>JSON.stringify([r.method,r.name])).sort()
+const methodInventory=run=>(run.results??[]).map(redRowKey).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
 const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?hash(run.failures.map(f=>[f.name,f.message])):null})
 // Compare names separately from messages; never infer missing tests from truncated previews.
 export function redMismatch(expected,baseFailures,run){
   const failures=run.failures??[],results=run.results??[]
-  const matches=(e,r)=>e.caseCount!==undefined?r.method===e.name:r.name===e.name
-  // Explicit method selectors are expanded only via TRX test definitions,
-  // never a display-name prefix or stripping parentheses from arbitrary text.
-  for(const e of expected.filter(e=>e.caseCount!==undefined)){
-    const rows=results.filter(r=>matches(e,r))
-    if(rows.length!==e.caseCount)return {reason:'RED parameterized inventory mismatch: '+e.name+' expected='+e.caseCount+' observed='+rows.length+' (exact TRX method identity required)'}
-    if(rows.some(r=>r.outcome!=='Failed'))return {reason:'RED parameterized case unexpectedly did not fail: '+e.name}
-    if(rows.some(r=>expected.filter(x=>matches(x,r)).length!==1))return {reason:'RED overlapping expected test selectors: '+e.name}
+  const resolved=resolveRedSelectors(expected,results)
+  if(resolved.reason)return {reason:resolved.reason}
+  const byKey=new Map()
+  for(const f of failures){
+    const key=redRowKey(f)
+    if(byKey.has(key))return {reason:'RED ambiguous duplicate failed row identity: '+key}
+    byKey.set(key,f)
   }
-  const notFailed=expected.filter(e=>!failures.some(f=>matches(e,f))).map(e=>e.name)
-  const passed=expected.filter(e=>notFailed.includes(e.name)&&results.some(r=>matches(e,r)&&r.outcome==='Passed')).map(e=>e.name)
-  const missing=expected.filter(e=>notFailed.includes(e.name)&&!results.some(r=>matches(e,r))).map(e=>e.name)
-  const messageMismatch=[...new Set([...expected.filter(e=>failures.some(f=>matches(e,f))&&failures.some(f=>matches(e,f)&&!f.message.includes(e.message))).map(e=>e.name)])]
-  const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!expected.some(e=>matches(e,f))).map(f=>f.name)
+  const selectedKeys=new Set(),notFailed=[],passed=[],missing=[],messageMismatch=[]
+  for(const {entry:e,indexes} of resolved.selected){
+    const rows=indexes.map(i=>results[i])
+    if(e.caseCount!==undefined&&rows.some(r=>r.outcome!==undefined&&r.outcome!=='Failed'))return {reason:'RED parameterized case unexpectedly did not fail: '+e.name}
+    if(!rows.length){missing.push(e.name);notFailed.push(e.name);continue}
+    for(const row of rows){
+      const key=redRowKey(row)
+      if(selectedKeys.has(key)||results.filter(r=>redRowKey(r)===key).length!==1)return {reason:'RED ambiguous duplicate executed row identity: '+key}
+      selectedKeys.add(key)
+      const failure=byKey.get(key)
+      if(!failure||row.outcome!==undefined&&row.outcome!=='Failed'){
+        notFailed.push(e.name)
+        if(row.outcome==='Passed')passed.push(e.name)
+      }else if(typeof failure.message!=='string'||!failure.message.includes(e.message))messageMismatch.push(e.name)
+    }
+  }
+  // Historical failures may be exempt only by their exact frozen display
+  // names; an alias must never evade the stricter existing-RED recovery.
+  if(resolved.selected.some(({entry,indexes})=>indexes.some(i=>baseFailures.includes(results[i].name)&&entry.name!==results[i].name)))return {reason:'RED existing baseline failures require exact observed display names for recovery'}
+  const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!selectedKeys.has(redRowKey(f))).map(f=>f.name)
   if(!notFailed.length&&!messageMismatch.length&&!unexpected.length)return null
   const evidenceComplete=failures.length<=256&&results.length>0&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000&&['Passed','Failed'].includes(r.outcome))
   const evidence={missing,passed,notFailed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000),...(f.method?{method:f.method}:{})})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome,...(r.method?{method:r.method}:{})}))}
@@ -102,8 +116,8 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const run=await check(s,testCriterion(s),signal)
       const failures=run.failures??[]
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&baselineTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
-      const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message}))}:{}
-      return {baselineResults:resultNames(run),...recoveryEvidence,comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+      const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...(f.method?{method:f.method}:{})}))}:{}
+      return {baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...recoveryEvidence,comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
     },
     async repairTests(s,repair,signal){
       const paths=s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))
@@ -119,7 +133,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(!base.recoveryFailures?.length||testDigest(s)===base.baselineTestHash)return base
       if(signal.aborted||!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same'||hash(testCriterion(s))!==base.baselineCommandHash)throw Error('production or command changed during test quality repair')
       const next=await this.baseline(s,signal)
-      if(!next.comparable||!next.recoveryFailures?.length||!includesResults(next.baselineResults,base.baselineResults)||!base.baselineFailureRows.every(old=>next.baselineFailureRows.some(f=>f.name===old.name&&f.message===old.message))||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('test quality repair did not preserve original baseline failures and inventory')
+      if(!next.comparable||!next.recoveryFailures?.length||!includesResults(next.baselineResults,base.baselineResults)||!includesResults(next.baselineCaseInventory??[],base.baselineCaseInventory??[])||!base.baselineFailureRows.every(old=>next.baselineFailureRows.some(f=>redRowKey(f)===redRowKey(old)&&f.message===old.message))||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('test quality repair did not preserve original baseline failures and inventory')
       return next
     },
     async red(s,base,expected,signal){
@@ -145,17 +159,19 @@ export function tddController(root,testProjects,check,fingerprint,compare){
         return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash,compileRoute:routeCompile(s,compileErrors)}:{})}
       }
       const failures=run.failures??[]
-      if(!includesResults(resultNames(run),base.baselineResults??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
-      if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
+      if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
+      if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)||hash(methodInventory(run))!==hash(base.baselineCaseInventory??methodInventory(run))))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
       const mismatch=redMismatch(expected,base.failures,run)
       if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash}
       // An existing baseline failure may not silently change into an unrelated failure.
-      if(base.baselineFailureRows?.some(old=>!failures.some(f=>f.name===old.name&&f.message===old.message)))return {valid:false,reason:'original baseline failure was not preserved during RED'}
+      if(base.baselineFailureRows?.some(old=>!failures.some(f=>redRowKey(f)===redRowKey(old)&&f.message===old.message)))return {valid:false,reason:'original baseline failure was not preserved during RED'}
 
-      const exactExpected=expected.flatMap(e=>e.caseCount!==undefined?(run.results??[]).filter(r=>r.method===e.name).map(r=>r.name):[e.name])
+      const selection=resolveRedSelectors(expected,run.results??[])
+      if(selection.reason)return {valid:false,reason:selection.reason}
+      const exactExpected=selection.selected.flatMap(({indexes})=>indexes.map(i=>run.results[i].name))
       if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:expected.some(e=>e.caseCount!==undefined)?methodInventory(run):[],redExpected:exactExpected,redDiagnostic:greenFailure(run)}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run)}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
