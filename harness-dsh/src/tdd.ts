@@ -15,11 +15,12 @@ const methodInventory=run=>(run.results??[]).map(redRowKey).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
 const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?hash(run.failures.map(f=>[f.name,f.message])):null})
 // Compare names separately from messages; never infer missing tests from truncated previews.
-export function redMismatch(expected,baseFailures,run){
+export function redMismatch(expected,baseFailures,run,baselineRows){
   const failures=run.failures??[],results=run.results??[]
   const resolved=resolveRedSelectors(expected,results)
   if(resolved.reason)return {reason:resolved.reason}
-  const byKey=new Map()
+  const byKey=new Map(),executedCounts=new Map()
+  for(const row of results){const key=redRowKey(row);executedCounts.set(key,(executedCounts.get(key)??0)+1)}
   for(const f of failures){
     const key=redRowKey(f)
     if(byKey.has(key))return {reason:'RED ambiguous duplicate failed row identity: '+key}
@@ -32,7 +33,7 @@ export function redMismatch(expected,baseFailures,run){
     if(!rows.length){missing.push(e.name);notFailed.push(e.name);continue}
     for(const row of rows){
       const key=redRowKey(row)
-      if(selectedKeys.has(key)||results.filter(r=>redRowKey(r)===key).length!==1)return {reason:'RED ambiguous duplicate executed row identity: '+key}
+      if(selectedKeys.has(key)||executedCounts.get(key)!==1)return {reason:'RED ambiguous duplicate executed row identity: '+key}
       selectedKeys.add(key)
       const failure=byKey.get(key)
       if(!failure||row.outcome!==undefined&&row.outcome!=='Failed'){
@@ -44,7 +45,8 @@ export function redMismatch(expected,baseFailures,run){
   // Historical failures may be exempt only by their exact frozen display
   // names; an alias must never evade the stricter existing-RED recovery.
   if(resolved.selected.some(({entry,indexes})=>indexes.some(i=>baseFailures.includes(results[i].name)&&entry.name!==results[i].name)))return {reason:'RED existing baseline failures require exact observed display names for recovery'}
-  const unexpected=failures.filter(f=>!baseFailures.includes(f.name)&&!selectedKeys.has(redRowKey(f))).map(f=>f.name)
+  const historicalKeys=baselineRows?new Set(baselineRows.map(redRowKey)):null
+  const unexpected=failures.filter(f=>!(historicalKeys?historicalKeys.has(redRowKey(f)):baseFailures.includes(f.name))&&!selectedKeys.has(redRowKey(f))).map(f=>f.name)
   if(!notFailed.length&&!messageMismatch.length&&!unexpected.length)return null
   const evidenceComplete=failures.length<=256&&results.length>0&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000&&['Passed','Failed'].includes(r.outcome))
   const evidence={missing,passed,notFailed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000),...(f.method?{method:f.method}:{})})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome,...(r.method?{method:r.method}:{})}))}
@@ -149,7 +151,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const run=await check(s,testCriterion(s),signal)
       if(signal.aborted||testDigest(s)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
       if(run.classifier==='test_pass'){
-        const mismatch=redMismatch(expected,base.failures,run)
+        const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
         // A fully passing suite is never RED. Do not invite the model to force
         // failures in already satisfied behavior without a distinct planned case.
         return {valid:false,reason:'RED requires actual failing tests; test_pass; '+(mismatch?.reason??'no failures'),testPatchHash,commandHash}
@@ -161,7 +163,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const failures=run.failures??[]
       if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
       if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)||hash(methodInventory(run))!==hash(base.baselineCaseInventory??methodInventory(run))))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
-      const mismatch=redMismatch(expected,base.failures,run)
+      const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
       if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash}
       // An existing baseline failure may not silently change into an unrelated failure.
       if(base.baselineFailureRows?.some(old=>!failures.some(f=>redRowKey(f)===redRowKey(old)&&f.message===old.message)))return {valid:false,reason:'original baseline failure was not preserved during RED'}
