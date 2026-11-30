@@ -569,11 +569,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const apiRequirements=s.task.criteria.filter(c=>c.kind==='review'&&scaffoldPaths.includes(c.target))
         if(scaffoldPaths.length){
           let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'
-          let writable=scaffoldPaths
+          let writable=scaffoldPaths,accessRepair=false
           for(let attempt=0;attempt<2;attempt++){
             const beforeRepair=attempt>0?(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)):undefined
+            const friendsBefore=accessRepair?host.friendGrantDigest?.(s):undefined
             const scaffold=await child('coding',s,{task:scaffoldTask(s.task,writable),apiRequirements,mode:'scaffold',writablePaths:writable,repair:scaffoldRepair},resultSchema)
             if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
+            if(friendsBefore!==undefined&&host.friendGrantDigest(s)!==friendsBefore)throw Error('scaffold API repair changed friend-assembly declarations')
             if(beforeRepair!==undefined&&beforeRepair===(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)))throw Error('scaffold compilation repair made no changes; compilation not repeated; '+scaffoldRepair)
             progress('scaffold-build',s.task)
             const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
@@ -583,7 +585,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               progress('scaffold-api-validation',s.task,JSON.stringify(issues))
               const paths=[...new Set(issues.map(i=>i.path))]
               if(attempt!==0||issues.some(i=>!i.repairable)||paths.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('inaccessible scaffold test API: '+JSON.stringify(issues))
-              writable=paths
+              writable=paths;accessRepair=true
               scaffoldRepair='Repair only the proven accessibility defects in these assigned scaffold files. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
               continue
             }
