@@ -61,10 +61,10 @@ export function accessibilityIssues(task,apis,friends=[]){
     const declarations=reviews.filter(c=>c.target===a.path)
     // Direct-call intent must be established independently from actual source.
     for(const m of a.methods??[]){
-      if(m.name==='Main')continue
+      if(m.name==='Main'||(a.methods??[]).filter(x=>x.name===m.name).length!==1)continue
       const qualified=a.qualifiedName.replace(/\./g,'\\.')
       const explicit=declarations.some(c=>new RegExp('\\b'+qualified+'\\.'+m.name+'\\s*\\(').test(c.desc??''))
-      const direct=testReviews.some(c=>new RegExp('\\b(?:'+qualified+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
+      const direct=testReviews.some(c=>! /\b(?:process integration|reflection|black.box)\b/i.test(c.desc??'')&&new RegExp('\\b(?:'+qualified+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
       if(!explicit&&!direct)continue
       const publicType=a.access==='public',publicMember=m.access==='public'
       if(publicType&&publicMember)continue
@@ -91,7 +91,7 @@ export function compileOwner(errors,apis,requirements,readLine,friends=[]){
       const planned=requirements.filter(c=>c.target===a.path||!c.target)
       const intended=call&&planned.some(c=>new RegExp('\\b(?:'+escaped+'\\.)?'+call[1]+'\\s*\\(').test(String(c.desc??'')))
       if(intended&&methods.length===1&&a.access==='internal'&&methods[0].access==='public'&&!friends.length&&!plannedInternalType(planned,a.type))return {owner:'coding',path:a.path,reason:'planned API '+a.qualifiedName+'.'+call[1]+' is on an internal type; correct accessibility within assigned scaffold'}
-      if(intended&&a.access!=='public')return {owner:'blocked',reason:'inaccessible planned API '+a.qualifiedName+'; frozen access contract or friend assembly requires review, not namespace edits'}
+      if(intended&&(a.access!=='public'||methods.length===1&&methods[0].access!=='public'))return {owner:'blocked',reason:'inaccessible planned API '+a.qualifiedName+'; frozen access contract or friend assembly requires review, not namespace edits'}
       return {owner:'testing',reason:'inspect actual type/member accessibility and binding; do not assume InternalsVisibleTo'}
     }
     if(e.code!=='CS0117')return {owner:'testing',reason:'test-source compiler diagnostic'}
