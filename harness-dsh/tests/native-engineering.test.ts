@@ -1,7 +1,7 @@
 import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -311,4 +311,69 @@ test('read-only mask retains inherited preset reads and scoped structured output
   restrictReadOnlyTools(ctx,writer,new Set(),false,true)
   assert.deepEqual(ctx.tools.definitions(writer).map(t=>t.name).sort(),['edit','glob','grep','read','structured_output','write'])
   await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
+})
+
+
+test('qualification: greenfield Calculator, mixed TRX identities, plan correction and full lifecycle', {timeout:300000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'},async t=>{
+  const tmp=realpathSync(mkdtempSync(join(tmpdir(),'dsh-qualify-calculator-')))
+  const root=join(tmp,'workspace'),evidence=join(tmp,'evidence')
+  mkdirSync(root);mkdirSync(evidence)
+  copyOfflineDotnetFixture(root)
+  execFileSync('git',['init','-q'],{cwd:root})
+  const ctx=new Context()
+  t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
+  const harness=await mountRuntime(ctx,tmp)
+  const app='Calculator/Calculator.csproj',source='Calculator/Program.cs',project='CalculatorTests/CalculatorTests.csproj',testSource='CalculatorTests/CalculatorTests.cs'
+  mkdirSync(join(root,'Calculator'));mkdirSync(join(root,'CalculatorTests'))
+  const fixtureProject=readFileSync(join(root,'ArithmeticTests','ArithmeticTests.csproj'),'utf8').replace('../App/App.csproj','../Calculator/Calculator.csproj')
+  const appXml='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>'
+  const stub='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) => throw new System.NotImplementedException(); }'
+  const implementation='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) { var a=input.ReadLine(); var op=input.ReadLine(); var b=input.ReadLine(); if(!decimal.TryParse(a,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var left)||!decimal.TryParse(b,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var right)){output.WriteLine("Invalid number");return 1;} if(op=="/"&&right==0){output.WriteLine("Division by zero");return 1;} decimal result; try {result=op switch {"+"=>left+right,"-"=>left-right,"*"=>left*right,"/"=>left/right,_=>throw new System.ArgumentException()};} catch(System.ArgumentException){output.WriteLine("Unsupported operation");return 1;} output.WriteLine(result.ToString(System.Globalization.CultureInfo.InvariantCulture)); return 0; } }'
+  const tests=[
+    'using Xunit; using System.IO; namespace Qualification.Tests;',
+    'public class CalculatorTests {',
+    '[Theory] [InlineData("2","+","3","5")] [InlineData("5","-","2","3")] [InlineData("3","*","4","12")] [InlineData("8","/","2","4")]',
+    'public void Operations(string left,string op,string right,string expected) { var writer=new StringWriter(); Assert.Equal(0,global::Qualification.Program.Run(new StringReader(left+"\\n"+op+"\\n"+right+"\\n"),writer)); Assert.Equal(expected,writer.ToString().Trim()); }',
+    '[Fact] public void InvalidInput() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("abc\\n+\\n2\\n"),writer)); Assert.Equal("Invalid number",writer.ToString().Trim()); }',
+    '[Fact] public void DivisionByZero() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n/\\n0\\n"),writer)); Assert.Equal("Division by zero",writer.ToString().Trim()); }',
+    '[Fact] public void UnsupportedOperation() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n?\\n2\\n"),writer)); Assert.Equal("Unsupported operation",writer.ToString().Trim()); }','}'
+  ].join('\n')
+  const plan={id:'calculator',objective:'Create a C# console calculator',codingFiles:[app,source],testFiles:[project,testSource],tdd:true,criteria:[
+    {id:'build',kind:'build',target:app,desc:'Build the console app'},
+    {id:'test',kind:'test',target:project,desc:'Execute all calculator tests'},
+    {id:'api',kind:'review',target:source,desc:'public static int Main(string[] args) delegates to public static int Qualification.Program.Run(TextReader input, TextWriter output)'},
+    {id:'coverage',kind:'review',target:testSource,desc:'Directly test Qualification.Program.Run(TextReader, TextWriter) for all four operations and specified errors'}
+  ]}
+  const bad={...plan,criteria:plan.criteria.map(c=>c.id==='api'?{...c,desc:'public static int Main(string[] args, TextReader input, TextWriter output)'}:c)}
+  const write=(file_path,content)=>['write',{file_path,content}]
+  const read=file_path=>['read',{file_path}]
+  const expectedFailures=['Operations','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{}),message:'NotImplementedException'}))
+  const script=new Script([
+    ['harness_run',{}],output({tasks:[bad]}),output({tasks:[plan]}),
+    write(app,appXml),write(source,stub),output(pass),
+    write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
+    read(source),write(source,implementation),output(pass),
+    read(source),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
+    read(source),read(testSource),output({...pass,issues:[]}),[]
+  ])
+  ctx.llm.registerAdapter(['script'],script)
+  const results=[]
+  ctx.on('tools/result',(exec,result)=>{if(exec.name==='harness_run')results.push(result)})
+  await ctx.plugin(Loader)
+  await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  await ctx.loader.await()
+  const parent=await harness.create('calculator-qualification-root',{provider:'script',model:'script'},{cwd:root})
+  parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'Create a console calculator with +, -, *, / and error messages for bad input, unsupported operator and division by zero.'}]}))
+  await parent.whenIdle()
+  assert.equal(results.length,1)
+  assert.equal(results[0].isError,false,JSON.stringify(results[0]))
+  const result=JSON.parse(results[0].value)
+  assert.equal(result.status,'completed',JSON.stringify(result))
+  assert.deepEqual(result.tasks,[{id:'calculator',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
+  assert.equal(script.steps.length,0)
+  assert.equal(readFileSync(join(root,source),'utf8'),implementation)
+  assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
+  const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
+  assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
+  assert.ok(manifests.some(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw GREEN evidence')
 })
