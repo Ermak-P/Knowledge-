@@ -56,6 +56,29 @@ export function isTestPath(path: string, projects: string[]) {
 export function isControlFile(p: string) {
   return /(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
 }
+// Narrow Git's inventory before transferring thousands of irrelevant paths.
+// Preserve tracked/deleted and untracked nonignored paths, then apply the
+// original authoritative predicates. Fall back for unsupported pathspecs.
+export function testInputFiles(root,projects,{full=false}={}){
+  const filter=paths=>paths.filter(p=>isTestPath(p,projects)||isControlFile(p))
+  const all=()=>filter(gitFiles(root))
+  if(full)return all()
+  const patterns=['test/**','tests/**','test.csproj','tests.csproj','.props','.targets','.runsettings','.sln','.slnx'].map(s=>':(glob,icase)**/*'+s)
+    .concat(['Directory.Build.*','Directory.Packages.props','global.json','NuGet.Config','.gitignore','.gitattributes','.gitmodules'].map(s=>':(glob,icase)**/'+s))
+  for(const project of projects){
+    // Avoid assumptions about Unicode case folding or command-line limits.
+    if(typeof project!=='string'||/[^\x20-\x7e]|\\/.test(project)||project.split('/').some(s=>!s||s==='.'||s==='..'))return all()
+    const dir=dirname(project).replaceAll('\\','/')
+    if(dir==='.')return all()
+    if(!isTestPath(dir+'/__inventory_probe__.cs',[]))patterns.push(':(icase,literal)'+dir+'/')
+  }
+  const specs=[...new Set(patterns)]
+  if(specs.length>128||specs.join(' ').length>12000)return all()
+  try{
+    const paths=execFileSync('git',['ls-files','-z','--cached','--others','--exclude-standard','--',...specs],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0').filter(Boolean)
+    return filter([...new Set(paths)])
+  }catch{return all()}
+}
 export function controlFiles(plan): string[] {
   return [...new Set(plan.flatMap(t=>[...t.codingFiles,...t.testFiles]).filter(isControlFile))].sort() as string[]
 }

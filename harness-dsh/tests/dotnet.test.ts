@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { testInputFiles, summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from '../src/compile-routing.ts'
@@ -935,4 +935,24 @@ test('TRX run-level failures, empty constituent TFM and inconsistent counters ca
   const caseSensitive=doc('C:\\Fixture\\TESTS.dll')
   assert.notEqual(redRowKey(good.results[0]),redRowKey(parse([caseSensitive]).results[0]))
   assert.equal(parse([doc(),caseSensitive]).total,2)
+})
+
+
+test('targeted test inventory equals the full Git inventory for tracked, deleted, renamed, ignored and untracked inputs',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-test-inventory-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true})
+  git('init','-q')
+  const files=['Root.cs','Tests/A.cs','src/SomeTest/Case.cs','src/MoreTESTS/More.cs','src/Other/Check.cs','src/Other/ProjectTests.csproj','src/Other/Sibling.data','src/Another/Case.cs','src/Arbitrary/Directory.Build.custom','Directory.Packages.props','src/global.json','src/Settings.RUNSETTINGS','.gitignore','src/Tools/CandidateTests.csproj','src/Tools/Notes.txt','src/Ünit/Check.cs']
+  for(const p of files){mkdirSync(join(root,...p.split('/').slice(0,-1)),{recursive:true});writeFileSync(join(root,p),p==='.gitignore'?'ignored/\n':'input')}
+  git('add','--all')
+  rmSync(join(root,'Tests','A.cs'))
+  mkdirSync(join(root,'src','FreshTests'),{recursive:true});writeFileSync(join(root,'src','FreshTests','New.cs'),'new')
+  mkdirSync(join(root,'ignored','Tests'),{recursive:true});writeFileSync(join(root,'ignored','Tests','No.cs'),'ignored')
+  writeFileSync(join(root,'src','Other','New.data'),'new')
+  git('mv','src/MoreTESTS/More.cs','src/MoreTESTS/Renamed.cs')
+  for(const projects of [['src/Other/ProjectTests.csproj'],['RootTests.csproj'],['src/Ünit/ProjectTests.csproj'],[]]){
+    assert.deepEqual(testInputFiles(root,projects).sort(),testInputFiles(root,projects,{full:true}).sort())
+  }
+  const inventory=testInputFiles(root,['src/Other/ProjectTests.csproj'])
+  assert.ok(inventory.includes('Tests/A.cs'));assert.ok(inventory.includes('src/FreshTests/New.cs'));assert.ok(inventory.includes('src/Other/New.data'));assert.ok(!inventory.includes('ignored/Tests/No.cs'))
 })

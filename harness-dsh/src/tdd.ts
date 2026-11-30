@@ -6,7 +6,7 @@ import { existsSync, statSync, readFileSync } from 'node:fs'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
-import { gitFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
+import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -78,7 +78,7 @@ export function greenFailureReason(detail){
 }
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
-  const testDigest=s=>hashFiles(root,[...gitFiles(root).filter(p=>isTestPath(p,testProjects)||isControlFile(p)),...s.task.testFiles])
+  const testDigest=s=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles])
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
