@@ -67,3 +67,33 @@ The general c8 reports are separate (coverage/unit, coverage/library, coverage/n
 - End-to-end Calculator, multiple-class tasks, real local-model runs, E1-E10 and measured performance on the 38,000-file repository.
 
 100% line or branch coverage cannot prove absence of errors. Do not waive these gates or declare production-ready based on the isolated suite.
+
+
+## Additional real-filesystem coverage: storage and lock boundaries
+
+The eight cases in `tests/safety-storage.test.ts` supplement the previous 121 new cases (129 added cases in total relative to the base commit). They run actual Git and local filesystem operations, without replacing the production filesystem or process interfaces.
+
+- Six independent concurrent processes: exactly one lock acquisition, five explicit denials, abandoned lock remains held.
+- Ancient lock timestamps, malformed owner JSON, and a released handle attempting to release a successor's lock.
+- Scratch-directory fallback with a junction/symlink and a non-directory candidate; all-unsafe and non-Git fixtures refuse to create scratch output.
+- Canonical diagnostic directory containment, including an alias into the workspace and a similarly named sibling directory.
+- Exact UTF-8 byte budget, 100-TRX boundary, explicit omissions, oversized RED contract rejection and contract count limit.
+
+Verified using actual Node 22.16.0 on Linux. All three source files and three original test files were checked against their Git blob SHA; the new test file's Git blob SHA is `6224bd1e515e49b5431a3b391e799d4633e21669`, identical to the executed local file.
+
+A/B comparison: the baseline is only the three original storage suites from main (7 cases); the after-run adds the eight new storage cases (15 cases). Both runs passed with zero failures, cancellations or skips. This controlled comparison does not include the separate safety-filesystem suite already added earlier.
+
+| Module | Lines before / after | Branches before | Branches after | Functions after |
+| --- | ---: | ---: | ---: | ---: |
+| check-evidence.ts | 100% / 100% | 85.11% | 93.10% | 100% |
+| workspace-check-temp.ts | 94% / 94% | 80.65% | 90.63% | 100% |
+| workspace-lock.ts | 100% / 100% | 70.00% | 81.82% | 100% |
+| Combined | 97.79% / 97.79% | 81.82% | 91.09% | 100% |
+
+Reproduce from harness-dsh:
+
+```powershell
+node --experimental-strip-types --experimental-test-coverage --test-coverage-include="src/workspace-lock.ts" --test-coverage-include="src/check-evidence.ts" --test-coverage-include="src/workspace-check-temp.ts" --test tests/workspace-lock.test.ts tests/workspace-check-temp.test.ts tests/check-evidence.test.ts tests/safety-storage.test.ts
+```
+
+All eight new cases are registered in the normal test and unit coverage commands. Production sources remain unchanged. These results cover real Linux filesystem and process behavior, not Windows NTFS or the DSH sandbox. Uncovered error branches still exist, including filesystem errors during lock creation and exceptional Git scratch paths; the complete project-wide coverage and native qualification remain open.
