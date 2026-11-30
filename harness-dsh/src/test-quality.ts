@@ -19,42 +19,64 @@ export function inspectTestSource(path,source){
     add(m,'broad-exception','Assert the specific documented exception or observable error, not Exception; a NotImplementedException scaffold must not satisfy the assertion.')
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Be\s*\(\s*(-?\d+\.\d{1,12}[dDfF]?)\s*[,)]/g))
     if(nonBinaryFraction(m[1]))add(m,'floating-equality','For floating-point arithmetic use a justified numeric tolerance (BeApproximately / Within); use exact equality for exact decimal or integral semantics.')
-  for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*"[-+]?\d+(?:[.,]\d+)?"\s*[,)]/g))
-    add(m,'numeric-substring','Verify the complete result line or parse and compare the actual numeric output; a substring can match an incorrect value or a prompt.')
-  const culture=/\b(?:InvariantCulture|CurrentCulture\s*=|CurrentUICulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|Culture\s*\(|CultureInfo\.GetCultureInfo\s*\()/
-  if(!culture.test(code)){
-    for(const m of code.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
-      add(m,'uncontrolled-culture','Pin the required culture in the test or pass an explicit culture to the API; restore ambient culture in finally/teardown. Test the actual parsing and output.')
-  }
-  // Target recognizable error assertions in individual attributed tests.
+  // Only block a numeric Contain when the receiver is demonstrably a string.
+  // Unknown/custom return types and collections must reach the real compiler.
   const tests=[...code.matchAll(/^\s*\[(?:TestMethod|Fact|Test)(?:Attribute)?(?:\([^\]\r\n]*\))?\]/gm)]
-  for(let i=0;i<tests.length;i++){
-    const start=tests[i].index,body=code.slice(start,tests[i+1]?.index??code.length)
-    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero)\w*\s*\(/i.test(body)
+  const testAt=index=>{const t=tests.filter(t=>t.index<=index).at(-1);return t?code.slice(t.index,index).match(/\b(?:void|Task)\s+(\w+)\s*\(/)?.[1]??'':' '}
+  const localPrefix=index=>{const t=tests.filter(t=>t.index<=index).at(-1);return code.slice(t?.index??0,index)}
+  for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*"[-+]?\d+(?:[.,]\d+)?"\s*[,)]/g)){
+    const prefix=localPrefix(m.index),receiver=prefix.slice(prefix.lastIndexOf(';')+1).trim()
+    const id=/^(\w+)$/.exec(receiver)?.[1]
+    const knownString=/\.ToString\s*\(\s*\)\s*$/.test(receiver)||/^"(?:\\.|[^"\\])*"$/.test(receiver)||
+      !!id&&new RegExp('\\b(?:string|String|System\\.String)\\s+'+id+'\\s*(?:=|;)').test(prefix)||
+      !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)\\s*;').test(prefix)
+    if(knownString)add(m,'numeric-substring','Verify an entire result line using string.Split and collection membership, or parse and compare the numeric result; substring matching can accept a larger value.')
+  }
+  const culture=/\b(?:InvariantCulture|CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|Culture\s*\(|SetCultureAttribute\s*\()/
+  // A fixture used in a different test is not evidence that this console
+  // scenario runs under that culture. Recognize explicit per-test or setup use.
+  const setupCulture=/\[(?:SetUp|TestInitialize|OneTimeSetUp|SetCulture)(?:Attribute)?(?:\([^\]]*\))?\][\s\S]{0,1200}?(?:CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|new\s+CultureFixture\b)/.test(code)
+    ||/\[(?:SetCulture|SetCultureAttribute)\s*\(/.test(code.slice(0,tests[0]?.index??0))
+  const fixtureDeclared=/\bclass\s+CultureFixture\b[\s\S]*?\b(?:CurrentCulture|DefaultThreadCurrentCulture)\s*=/.test(code)
+  const sections=tests.length?tests.map((t,i)=>({start:t.index,body:code.slice(t.index,tests[i+1]?.index??code.length)})):[{start:0,body:code}]
+  for(const {start,body} of sections){
+    const scenarioBody=body.split(/\n\s*(?:private|internal|public)\s+(?:sealed\s+)?class\s+/)[0]
+    const pinned=setupCulture||culture.test(scenarioBody)||fixtureDeclared&&/\b(?:new\s+CultureFixture\s*\(|CultureFixture\s+\w+\s*=\s*new\s*\()/.test(scenarioBody)
+    if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
+      add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
+    if(!tests.length)continue
+    const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero)\w*\s*\(/i.test(scenarioBody)
     if(!errorIntent)continue
-    const negative=/\bAssert\s*\.\s*IsFalse\s*\(\s*(\w+)\.ToString\s*\(\s*\)\.Contains\s*\(/.exec(body)
-    if(negative&&/\bnew\s+(?:System\.IO\.)?StringWriter\s*\(/.test(body)&&/\bAssert\s*\.\s*AreNotEqual\s*\(\s*0\s*,/.test(body)){
-      const output=negative[1]
-      const positive=[
-        '(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+output+'\\.ToString',
-        'Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*'+output+'\\.ToString',
-        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*'+output+'\\.ToString',
-        'Assert\\s*\\.\\s*AreEqual\\s*\\([^;\\r\\n]*,\\s*'+output+'\\.ToString',
-        output+'\\.ToString\\s*\\(\\s*\\)\\.Should\\s*\\(\\s*\\)\\.(?:NotBeNullOrWhiteSpace|NotBeEmpty|Be|Contain)\\s*\\('
-      ].some(p=>new RegExp(p,'i').test(body))
-      if(!positive)add({index:start+negative.index},'missing-observable-error','A nonzero exit code plus absence of an echoed input passes even with empty output. Assert a meaningful error line or diagnostic on the actual output stream.')
+    // Recognize writer/alias output assertions. Mere nonemptiness, a nonzero
+    // exit code or absence of a success value also accept a prompt-only output.
+    const writers=[...scenarioBody.matchAll(/\b(?:var|StringWriter)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringWriter\s*\(/g)].map(m=>m[1])
+    const meaningful=expr=>{
+      const e=expr.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&').replace(/\\\./g,'\\s*\\.\\s*')
+      const literal='"(?:\\\\.|[^"\\\\])*[A-Za-z\\u00C0-\\uFFFF](?:\\\\.|[^"\\\\])*"'
+      return [
+        e+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:Be|Contain|StartWith|EndWith|Match|MatchRegex)\\s*\\(\\s*'+literal,
+        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*(?:'+e+'\\s*,\\s*'+literal+'|'+literal+'\\s*,\\s*'+e+')',
+        'Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*'+e+'\\s*\\.\\s*Contains\\s*\\(\\s*'+literal,
+        'Assert\\s*\\.\\s*AreEqual\\s*\\(\\s*'+literal+'\\s*,\\s*'+e,
+        'Assert\\s*\\.\\s*That\\s*\\(\\s*'+e+'\\s*,\\s*(?:Does\\.Contain|Is\\.EqualTo)\\s*\\(\\s*'+literal
+      ].some(p=>new RegExp(p,'i').test(scenarioBody))
     }
-    const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(body)
-    if(weak){
-      const expr=weak[1].replace('.','\\.')
-      const positive=[
-        '(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+expr,
-        'StringAssert\\s*\\.\\s*(?:Contains|StartsWith|Matches)\\s*\\(\\s*'+expr,
-        expr+'\\.Should\\s*\\(\\s*\\)\\.(?:NotBeNullOrWhiteSpace|NotBeEmpty|Be|Contain)\\s*\\(',
-        'Assert\\s*\\.\\s*AreEqual\\s*\\([^;\\r\\n]*,\\s*'+expr
-      ].some(p=>new RegExp(p,'i').test(body))
-      if(!positive)add({index:start+weak.index},'empty-error-message','A non-null string can still be empty. Assert a nonblank meaningful diagnostic when error reporting is required.')
+    for(const writer of writers){
+      const aliases=[...scenarioBody.matchAll(new RegExp('\\b(?:var|string|String)\\s+(\\w+)\\s*=\\s*'+writer+'\\.ToString\\s*\\(\\s*\\)','g'))].map(m=>m[1])
+      const exprs=[writer+'.ToString()',...aliases]
+      const observed=exprs.some(e=>scenarioBody.includes(e))
+      const weak=exprs.some(e=>{const re=e.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');return new RegExp(re+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(|Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*'+re+'\\s*\\.\\s*Contains\\s*\\(','i').test(scenarioBody)})
+      if(observed&&weak&&!exprs.some(meaningful))add({index:start},'missing-observable-error','Assert the documented error content, not only nonempty output, absence of a result or an exit code; prompts alone must not pass.')
     }
+    const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(scenarioBody)
+    if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
+      add({index:start+weak.index},'empty-error-message','A non-null string can still be empty. Assert a nonblank meaningful diagnostic when error reporting is required.')
+  }
+  // Stable identity ignores line movement during repair. Same-method same-kind
+  // findings are counted, not mistaken for new findings when shifted.
+  for(const issue of issues){
+    const index=code.split('\n').slice(0,issue.line-1).join('\n').length+(issue.line>1?1:0)
+    issue.scope=testAt(index)
   }
   return issues
 }
