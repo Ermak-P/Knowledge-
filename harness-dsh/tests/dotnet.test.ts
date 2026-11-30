@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { summarizeTrx, classifyTest, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
-import { tddController } from '../src/tdd.ts'
+import { tddController, redMismatch } from '../src/tdd.ts'
+import { inspectTestSource } from '../src/test-quality.ts'
 import { verifyRed, redExpectationError } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
@@ -457,4 +458,43 @@ test('interrupted TDD reuses only unchanged, reproduced existing RED and require
   assert.equal(vanished.status,'blocked');assert.match(vanished.reason,/did not execute all frozen RED tests/)
   run={classifier:'test_pass',failures:[],results:failed.map(x=>({...x,outcome:'Passed'}))}
   assert.equal((await controller.green(state,red,signal)).status,'pass')
+})
+
+
+test('Calculator archive test quality: broad exceptions, float exactness, numeric substring and ambient culture',()=>{
+  const bad=String.raw`act.Should().Throw<Exception>();
+engine.Calculate(0.1, 0.2, '+').Should().Be(0.3);
+output.ToString().Should().Contain("5");
+var input = new StringReader("-12.5\n-1.5\n-\n");`
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',bad).map(x=>x.kind),['broad-exception','floating-equality','numeric-substring','uncontrolled-culture'])
+  const good=String.raw`// act.Should().Throw<Exception>();
+/* output.Should().Contain("5"); */
+act.Should().Throw<DivideByZeroException>();
+engine.Calculate(0.1, 0.2, '+').Should().BeApproximately(0.3, 1e-12);
+engine.Calculate(9.0, 2.0, '/').Should().Be(4.5);
+decimalResult.Should().Be(0.3m);
+var previous = CultureInfo.CurrentCulture;
+try {
+  CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+  var input = new StringReader("-12.5\n-1.5\n-\n");
+  resultLine.Should().Be("-11");
+} finally { CultureInfo.CurrentCulture = previous; }`
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',good),[])
+})
+
+test('RED mismatch identifies messages separately from names and passing tests',()=>{
+  const rows=[{name:'Calculate_Addition_ReturnsSum',outcome:'Failed',message:'System.NotImplementedException : The method or operation is not implemented.'},{name:'Calculate_DivisionByZero_Throws',outcome:'Passed',message:''}]
+  const run={classifier:'test_failure',failures:[rows[0]],results:rows}
+  const expected=[{name:rows[0].name,message:'Method not implemented.'}]
+  const mismatch=redMismatch(expected,[],run)
+  assert.equal(mismatch.repairKind,'contract');assert.deepEqual(mismatch.evidence.missing,[]);assert.deepEqual(mismatch.evidence.messageMismatch,[rows[0].name]);assert.match(mismatch.reason,/missing=0; passed-expected=0; message-mismatch=1/)
+  assert.equal(redMismatch([{name:rows[0].name,message:'NotImplementedException'}],[],run),null)
+  const outcome=redMismatch([...expected,{name:rows[1].name,message:'NotImplementedException'}],[],run)
+  assert.equal(outcome.repairKind,'test');assert.deepEqual(outcome.evidence.passed,[rows[1].name])
+  const unknown=redMismatch([{name:'Missing',message:'failure'}],[],run)
+  assert.equal(unknown.repairKind,'test');assert.deepEqual(unknown.evidence.missing,['Missing']);assert.deepEqual(unknown.evidence.unexpected,[rows[0].name])
+  const long={...run,failures:[{...rows[0],message:'x'.repeat(1001)}]}
+  assert.equal(redMismatch(expected,[],long).evidence,undefined)
+  const duplicate={...run,failures:[rows[0],{...rows[0],message:'unrelated exception'}]}
+  assert.ok(redMismatch([{name:rows[0].name,message:'NotImplementedException'}],[],duplicate))
 })
