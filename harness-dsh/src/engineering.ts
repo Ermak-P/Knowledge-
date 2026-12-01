@@ -8,7 +8,7 @@ import { EvidenceBook, runEngineering } from './lifecycle.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
-import { handoffJournal } from './handoff-state.ts'
+import { handoffJournal, handoffStage } from './handoff-state.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
@@ -532,7 +532,7 @@ export function mountEngineering(ctx,config,libs,xml){
         let activation
         let disposal
         let handoffOutcome={status:'blocked',detail:'Agent did not return a validated result'}
-        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,reason:extra.repair??extra.mode??''})
+        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery,reason:extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??'')})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const scaffold=role==='coding'&&extra.mode==='scaffold'
