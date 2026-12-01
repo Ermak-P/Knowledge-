@@ -37,10 +37,10 @@ export function mintDefectProof(live,diagnosis,{proofId,now,ttlMs=300000},hash){
   if(invalid)throw Error(invalid)
   return proof
 }
-export function checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint},hash){
-  if(!string(runId)||!string(taskId)||!string(sourceFingerprint)||closure?.qualified!==true||!digest(closure.identity)||!digest(commandHash)||!Array.isArray(externalInputs)||externalInputs.some(x=>!string(x?.id)||!digest(x.sha256))||new Set(externalInputs.map(x=>x.id)).size!==externalInputs.length)throw Error('checkpoint closure not qualified')
+export function checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint,observedOnly=false},hash){
+  if(!string(runId)||!string(taskId)||!string(sourceFingerprint)||(closure?.qualified!==true&&!(observedOnly&&closure?.qualified===false))||!digest(closure.identity)||!digest(commandHash)||!Array.isArray(externalInputs)||externalInputs.some(x=>!string(x?.id)||!digest(x.sha256))||new Set(externalInputs.map(x=>x.id)).size!==externalInputs.length)throw Error('checkpoint closure not qualified')
   if(!Array.isArray(entries)||!validPaths(entries.map(e=>e.path))||entries.some(e=>e.kind!=='missing'&&(e.kind!=='file'||!digest(e.sha256)||!Number.isSafeInteger(e.bytes)||e.bytes<0)))throw Error('invalid checkpoint entries')
-  const manifest={schemaVersion:1,runId,taskId,sourceFingerprint,closureIdentity:closure.identity,commandHash,entries:entries.map(e=>e.kind==='missing'?{path:e.path,kind:'missing'}:{path:e.path,kind:'file',bytes:e.bytes,sha256:e.sha256}).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0),externalInputs:[...externalInputs].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)}
+  const manifest={schemaVersion:1,runId,taskId,sourceFingerprint,closureIdentity:closure.identity,...(closure.qualified===false?{replayEligible:false,qualification:'source-inventory-only'}:{}),commandHash,entries:entries.map(e=>e.kind==='missing'?{path:e.path,kind:'missing'}:{path:e.path,kind:'file',bytes:e.bytes,sha256:e.sha256}).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0),externalInputs:[...externalInputs].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)}
   return {manifest,checkpointHash:hash(canonical(manifest))}
 }
 export function validateReplay(oldContract,newContract){
