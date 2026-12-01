@@ -501,10 +501,13 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     const after=fresh()
     if(signal.aborted||compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
-    const classifier=classifyTest(shell,trx)
+    const initialClassifier=classifyTest(shell,trx)
+    const compileErrors=initialClassifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
+    // A compiler failure is neither an executed failing test nor an infrastructure failure.
+    // Keep the outcome unverified: it must never satisfy the test evidence gate.
+    const classifier=compileErrors.length?'compile_failure':initialClassifier
     diagnosticPhase=classifier;diagnosticSummary=testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
-    const compileErrors=classifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
     return {kind:'test',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,classifier,...(trx??{}),summary:diagnosticSummary,fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
   }catch(e){
     if(e instanceof WindowsJobCleanupError){
