@@ -57,6 +57,34 @@ export function resolveRedSelectors(expected,rows){
 }
 export function redRowKey(row){return JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.framework??null,row.method??null,row.name])}
 
+// A fixture name is not a method selector. Propose exact-method corrections
+// only from complete execution evidence; never relax a real method count.
+export function proposeClassSelectorCorrection(expected,rows,failures){
+  if(!Array.isArray(expected)||!Array.isArray(rows)||!Array.isArray(failures)||!rows.length||rows.length>1024||failures.length>256)return null
+  if(rows.some(r=>typeof r.method!=='string'||!r.method||!['Passed','Failed'].includes(r.outcome))||new Set(rows.map(redRowKey)).size!==rows.length)return null
+  const failed=new Map(failures.map(r=>[redRowKey(r),r]))
+  if(failed.size!==failures.length||rows.filter(r=>r.outcome==='Failed').length!==failed.size||rows.some(r=>r.outcome==='Failed'&&!failed.has(redRowKey(r))))return null
+  const next=[],replacements=[]
+  for(const entry of expected){
+    if(entry.caseCount===undefined||rows.some(r=>r.method===entry.name)){next.push(entry);continue}
+    const prefix=entry.name+'.'
+    const members=rows.filter(r=>r.method.startsWith(prefix)&&/^\w+$/.test(r.method.slice(prefix.length)))
+    if(members.length<entry.caseCount||!members.length||members.some(r=>r.outcome!=='Failed'||typeof failed.get(redRowKey(r))?.message!=='string'||!failed.get(redRowKey(r)).message.includes(entry.message)))return null
+    const counts=new Map()
+    for(const r of members)counts.set(r.method,(counts.get(r.method)??0)+1)
+    const entries=[...counts].sort(([a],[b])=>a.localeCompare(b)).map(([name,caseCount])=>({name,message:entry.message,...(caseCount>1?{caseCount}:{})}))
+    next.push(...entries)
+    replacements.push({original:entry,entries,observedCount:members.length})
+  }
+  if(!replacements.length||redExpectationError(next))return null
+  const resolved=resolveRedSelectors(next,rows)
+  if(resolved.reason)return null
+  const selected=new Set(resolved.selected.flatMap(({indexes})=>indexes.map(i=>redRowKey(rows[i]))))
+  if(selected.size!==failed.size||[...failed.keys()].some(key=>!selected.has(key)))return null
+  if(resolved.selected.some(({entry,indexes})=>!indexes.length||indexes.some(i=>rows[i].outcome!=='Failed'||!failed.get(redRowKey(rows[i]))?.message?.includes(entry.message))))return null
+  return {expectedFailures:next,replacements}
+}
+
 export interface RedVerificationFacts {
   testPatchHash: string
   commandHash: string
