@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from './reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey, proposeClassSelectorCorrection } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
@@ -19,7 +19,12 @@ const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run
 export function redMismatch(expected,baseFailures,run,baselineRows){
   const failures=run.failures??[],results=run.results??[]
   const resolved=resolveRedSelectors(expected,results)
-  if(resolved.reason)return {reason:resolved.reason}
+  if(resolved.reason){
+    const correction=resolved.reason.startsWith('RED parameterized inventory mismatch:')&&!baseFailures.length?proposeClassSelectorCorrection(expected,results,failures):null
+    const complete=correction&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000)
+    const evidence=complete?{failures:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)})),results:results.map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)}))}:null
+    return {reason:resolved.reason,...(evidence&&JSON.stringify({evidence,correction}).length<=64000?{repairKind:'selector',evidence,correction}:{})}
+  }
   const byKey=new Map(),executedCounts=new Map()
   for(const row of results){const key=redRowKey(row);executedCounts.set(key,(executedCounts.get(key)??0)+1)}
   for(const f of failures){
