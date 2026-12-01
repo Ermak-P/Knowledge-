@@ -63,7 +63,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     const bytes=readRegular(join(manifests,hash+'.json'),Math.min(maxBytes,8*1024*1024))
     if(sha(bytes)!==hash)throw Error('checkpoint manifest corrupted')
     const manifest=JSON.parse(bytes.toString('utf8'))
-    const validated=checkpointManifest({runId:manifest.runId,taskId:manifest.taskId,closure:{qualified:true,identity:manifest.closureIdentity},entries:manifest.entries,externalInputs:manifest.externalInputs,commandHash:manifest.commandHash},sha)
+    const validated=checkpointManifest({runId:manifest.runId,taskId:manifest.taskId,closure:{qualified:true,identity:manifest.closureIdentity},entries:manifest.entries,externalInputs:manifest.externalInputs,commandHash:manifest.commandHash,sourceFingerprint:manifest.sourceFingerprint},sha)
     if(validated.checkpointHash!==hash)throw Error('checkpoint manifest invalid')
     return manifest
   }
@@ -71,8 +71,13 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
   const readAttempts=dir=>readdirSync(dir).sort().map(name=>{
     if(!/^attempt-[12]$/.test(name))throw Error('unknown repair journal entry')
     const folder=join(dir,name);plain(folder,true)
-    const reservation=JSON.parse(readRegular(join(folder,'reservation.json'),1024*1024).toString('utf8'))
+    const reservationBytes=readRegular(join(folder,'reservation.json'),1024*1024)
+    const reservation=JSON.parse(reservationBytes.toString('utf8'))
+    const proofBytes=readRegular(join(folder,'proof.json'),1024*1024)
+    const proof=JSON.parse(proofBytes.toString('utf8'))
+    if(reservation.schemaVersion!==1||!hex(reservation.proofHash)||!hex(reservation.defectSignature)||sha(proofBytes)!==reservation.proofHash||reservation.proofId!==proof.proofId||reservation.taskId!==proof.taskId||reservation.contractId!==proof.testContractId)throw Error('corrupt repair reservation')
     const terminal=existsSync(join(folder,'terminal.json'))?JSON.parse(readRegular(join(folder,'terminal.json'),1024*1024).toString('utf8')):null
+    if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==sha(reservationBytes)||!['rejected','published','cancelled'].includes(terminal.status)))throw Error('corrupt repair terminal state')
     return {folder,reservation,terminal}
   })
   return {
@@ -90,7 +95,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       }
       if(signal?.aborted||current(fresh)!==before)throw Error('checkpoint inputs changed or cancelled')
       checked()
-      const {manifest,checkpointHash}=checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash},sha)
+      const {manifest,checkpointHash}=checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint:before},sha)
       const data=canonical(manifest)
       if(Buffer.byteLength(data)>Math.min(maxBytes,8*1024*1024))throw Error('checkpoint manifest exceeds limit')
       const file=join(manifests,checkpointHash+'.json')
@@ -136,13 +141,15 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       const folder=join(dir,'attempt-'+(attempts.length+1))
       mkdirSync(folder) // exclusive, persistent reservation
       const reservation={schemaVersion:1,proofId:proof.proofId,proofHash:sha(canonical(proof)),defectSignature,createdAt:now,taskId:proof.taskId,contractId:proof.testContractId}
-      durableNew(join(folder,'reservation.json'),canonical(reservation))
+      durableNew(join(folder,'proof.json'),canonical(proof))
+      const reservationBytes=canonical(reservation)
+      durableNew(join(folder,'reservation.json'),reservationBytes)
       return {attempt:attempts.length+1,finish(status){
         checked()
         // This ledger records a terminal status; it never authorizes or
         // performs publication, which requires the qualified native adapter.
         if(!['rejected','published','cancelled'].includes(status))throw Error('invalid repair terminal status')
-        durableNew(join(folder,'terminal.json'),canonical({schemaVersion:1,status}))
+        durableNew(join(folder,'terminal.json'),canonical({schemaVersion:1,status,reservationHash:sha(reservationBytes)}))
       }}
     },
     inspect(runId,taskId){
