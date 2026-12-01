@@ -16,8 +16,9 @@ export function relativeInput(path){
 const validPaths=paths=>exactList(paths)&&paths.every(relativeInput)&&new Set(paths.map(p=>p.toLowerCase())).size===paths.length
 const identityFields=['runId','taskId','testContractId','checkpointId','checkpointHash','frozenTestHash','commandHash','workspaceFingerprint','verifierIdentity']
 export function validateDefectProof(proof,live,hash,now){
+  if(!live||!['criterionIds','failedIdentities','testPaths','productionPaths','evidenceArtifacts'].every(k=>Array.isArray(live[k])))return 'missing trusted live proof context'
   if(proof?.schemaVersion!==1||!string(proof.proofId)||!string(proof.justification)||proof.justification.length>8000)return 'invalid proof identity'
-  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(proof.createdAt)||!Number.isSafeInteger(proof.expiresAt)||proof.createdAt>now||proof.expiresAt<=now||proof.expiresAt-proof.createdAt>300000)return 'expired or invalid proof lifetime'
+  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(proof.createdAt)||!Number.isSafeInteger(proof.expiresAt)||proof.createdAt>now||proof.expiresAt<=now||proof.expiresAt-proof.createdAt>1800000)return 'expired or invalid proof lifetime'
   if(identityFields.some(k=>!string(proof[k])||proof[k]!==live[k]))return 'stale or foreign proof'
   if(['checkpointHash','frozenTestHash','commandHash','evidenceHash'].some(k=>!digest(proof[k])))return 'invalid evidence digest'
   if(!exactList(proof.criterionIds)||proof.criterionIds.some(k=>!live.criterionIds.includes(k))||!exactList(proof.testIdentities)||proof.testIdentities.some(k=>!live.failedIdentities.includes(k)))return 'unbound criterion or test identity'
@@ -28,10 +29,18 @@ export function validateDefectProof(proof,live,hash,now){
   if(proof.verifierIdentity===live.testingIdentity||proof.verifierIdentity===live.codingIdentity||live.independentVerifier!==true)return 'non-independent verifier'
   return null
 }
-export function checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash},hash){
-  if(!string(runId)||!string(taskId)||closure?.qualified!==true||!digest(closure.identity)||!digest(commandHash)||!Array.isArray(externalInputs)||externalInputs.some(x=>!string(x?.id)||!digest(x.sha256))||new Set(externalInputs.map(x=>x.id)).size!==externalInputs.length)throw Error('checkpoint closure not qualified')
+// Only the host may mint this object from its verified context. The model
+// supplies a diagnosis, not fingerprints, identities, expiry or artifacts.
+export function mintDefectProof(live,diagnosis,{proofId,now,ttlMs=300000},hash){
+  const proof={schemaVersion:1,proofId,createdAt:now,expiresAt:now+ttlMs,...Object.fromEntries(identityFields.map(k=>[k,live[k]])),defectKind:'test-defect',evidenceType:diagnosis.evidenceType,criterionIds:[...diagnosis.criterionIds],testIdentities:[...diagnosis.testIdentities],authorizedPaths:[...diagnosis.authorizedPaths],justification:diagnosis.justification,evidenceArtifacts:JSON.parse(canonical(live.evidenceArtifacts)),evidenceHash:hash(canonical(live.evidenceArtifacts))}
+  const invalid=validateDefectProof(proof,live,hash,now)
+  if(invalid)throw Error(invalid)
+  return proof
+}
+export function checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint},hash){
+  if(!string(runId)||!string(taskId)||!string(sourceFingerprint)||closure?.qualified!==true||!digest(closure.identity)||!digest(commandHash)||!Array.isArray(externalInputs)||externalInputs.some(x=>!string(x?.id)||!digest(x.sha256))||new Set(externalInputs.map(x=>x.id)).size!==externalInputs.length)throw Error('checkpoint closure not qualified')
   if(!Array.isArray(entries)||!validPaths(entries.map(e=>e.path))||entries.some(e=>e.kind!=='missing'&&(e.kind!=='file'||!digest(e.sha256)||!Number.isSafeInteger(e.bytes)||e.bytes<0)))throw Error('invalid checkpoint entries')
-  const manifest={schemaVersion:1,runId,taskId,closureIdentity:closure.identity,commandHash,entries:entries.map(e=>e.kind==='missing'?{path:e.path,kind:'missing'}:{path:e.path,kind:'file',bytes:e.bytes,sha256:e.sha256}).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0),externalInputs:[...externalInputs].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)}
+  const manifest={schemaVersion:1,runId,taskId,sourceFingerprint,closureIdentity:closure.identity,commandHash,entries:entries.map(e=>e.kind==='missing'?{path:e.path,kind:'missing'}:{path:e.path,kind:'file',bytes:e.bytes,sha256:e.sha256}).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0),externalInputs:[...externalInputs].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)}
   return {manifest,checkpointHash:hash(canonical(manifest))}
 }
 export function validateReplay(oldContract,newContract){
