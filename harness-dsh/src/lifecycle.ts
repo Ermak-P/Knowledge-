@@ -724,7 +724,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             // coverage has been independently accepted and the suite frozen.
             if(host.coverageReview?.(s)){
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
-              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.fingerprint??null,red.failureEvidence??null]):undefined
+              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic},resultSchema)
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
@@ -732,6 +732,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
                   if(production.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('independent test review did not inspect every assigned production C# source')
                   if(!red.failureEvidence?.groups?.length)throw Error('independent test review missing actual RED causes')
+                  if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same')throw Error('independent test review evidence stale since RED')
                 }
                 if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
                 if(reviewed.structured.verdict!=='pass'){
