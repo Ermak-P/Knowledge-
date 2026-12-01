@@ -1,6 +1,7 @@
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis } from './test-review-policy.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -313,7 +314,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema})){
+  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -462,7 +463,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
+    check();progress(role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -477,6 +478,30 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
     s.greenPassed=false
     progress('green-failure',s.task,g.reason)
+  }
+  const diagnose=async(s,g)=>{
+    // Production composition opts into this route. Host-neutral historical
+    // fixtures can still exercise the legacy loop without a real TRX oracle.
+    if(!host.independentGreenDiagnosis)return g.reason
+    const route=classifyGreen(g,s.task)
+    if(route==='production-defect')return g.reason
+    if(route!=='review')throw Error('GREEN diagnosis unavailable: '+g.reason)
+    const evidence=greenDiagnosticInput(g)
+    if(!evidence)throw Error('GREEN diagnosis: incomplete actual failure evidence; '+g.reason)
+    if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
+    const reviewed=await child('verification',s,{...taskPrompt(s),mode:'green-diagnosis',request,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[]},greenDiagnosisSchema)
+    const invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
+    if(invalid)throw Error(invalid)
+    if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale')
+    const d=reviewed.structured
+    if(d.classification!=='production-defect'){
+      // Frozen tests must remain immutable until a qualified isolated
+      // replay/transaction adapter is available. Do not downgrade a defect
+      // report to an ordinary Coding repair.
+      throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)':''))
+    }
+    s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
+    return d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
     progress('verification',s.task)
@@ -509,7 +534,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         check()
         const result=await host.check(s,c,signal)
         check()
-        if(s.red&&c.kind==='test'&&result?.failure){rememberGreen(s,result);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+result.reason)}
+        if(s.red&&c.kind==='test'&&result?.failure){rememberGreen(s,result);if(host.independentGreenDiagnosis&&result.outcome==='fail')await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason});if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+result.reason)}
         if(c.kind==='build'&&result?.outcome==='fail'){
           gate=await evaluate()
           return {...gate,status:'fail'}
@@ -708,6 +733,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic},resultSchema)
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
+                if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
+                  const production=s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
+                  if(production.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('independent test review did not inspect every assigned production C# source')
+                  if(!red.failureEvidence?.groups?.length)throw Error('independent test review missing actual RED causes')
+                }
                 if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
                 if(reviewed.structured.verdict!=='pass'){
                   if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
@@ -819,7 +849,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
         if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
-        if(g.status==='fail'){s.greenPassed=false;reason=failGreen(g);continue}
+        if(g.status==='fail'){s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]
