@@ -15,7 +15,7 @@ const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
 const methodInventory=run=>(run.results??[]).map(redRowKey).sort()
 const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
 const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?failureDigest(run.failures):null})
-// Compare names separately from messages; never infer missing tests from truncated previews.
+// The RED contract identifies tests only. Actual failure messages are diagnostic evidence, not predicted acceptance criteria.
 export function redMismatch(expected,baseFailures,run,baselineRows){
   const failures=run.failures??[],results=run.results??[]
   const resolved=resolveRedSelectors(expected,results)
@@ -32,7 +32,7 @@ export function redMismatch(expected,baseFailures,run,baselineRows){
     if(byKey.has(key))return {reason:'RED ambiguous duplicate failed row identity: '+key}
     byKey.set(key,f)
   }
-  const selectedKeys=new Set(),notFailed=[],passed=[],missing=[],messageMismatch=[]
+  const selectedKeys=new Set(),notFailed=[],passed=[],missing=[]
   for(const {entry:e,indexes} of resolved.selected){
     const rows=indexes.map(i=>results[i])
     if(e.caseCount!==undefined&&rows.some(r=>r.outcome!==undefined&&r.outcome!=='Failed'))return {reason:'RED parameterized case unexpectedly did not fail: '+e.name}
@@ -45,7 +45,7 @@ export function redMismatch(expected,baseFailures,run,baselineRows){
       if(!failure||row.outcome!==undefined&&row.outcome!=='Failed'){
         notFailed.push(e.name)
         if(row.outcome==='Passed')passed.push(e.name)
-      }else if(typeof failure.message!=='string'||!failure.message.includes(e.message))messageMismatch.push(e.name)
+      }
     }
   }
   // Historical failures may be exempt only by their exact frozen display
@@ -53,15 +53,29 @@ export function redMismatch(expected,baseFailures,run,baselineRows){
   if(resolved.selected.some(({entry,indexes})=>indexes.some(i=>baseFailures.includes(results[i].name)&&entry.name!==results[i].name)))return {reason:'RED existing baseline failures require exact observed display names for recovery'}
   const historicalKeys=baselineRows?new Set(baselineRows.map(redRowKey)):null
   const unexpected=failures.filter(f=>!(historicalKeys?historicalKeys.has(redRowKey(f)):baseFailures.includes(f.name))&&!selectedKeys.has(redRowKey(f))).map(f=>f.name)
-  if(!notFailed.length&&!messageMismatch.length&&!unexpected.length)return null
+  if(!notFailed.length&&!unexpected.length)return null
   const evidenceComplete=failures.length<=256&&results.length>0&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000&&['Passed','Failed'].includes(r.outcome))
-  const evidence={missing,passed,notFailed,messageMismatch,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000),...identityFields(f)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)}))}
-  const counts='expected='+expected.length+'; failed='+failures.length+'; missing='+missing.length+'; passed-expected='+passed.length+'; message-mismatch='+messageMismatch.length+'; unexpected='+unexpected.length
-  const examples=[messageMismatch.length?'message mismatches: '+messageMismatch.slice(0,4).join(', '):'',missing.length?'not discovered: '+missing.slice(0,4).join(', '):'',passed.length?'unexpectedly passed: '+passed.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
-  const repairKind=notFailed.length||unexpected.length?'test':'contract'
-  const reason='RED '+(repairKind==='contract'?'message mismatch':'test outcome mismatch')+'; '+counts+'; '+examples
+  const evidence={missing,passed,notFailed,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000),...identityFields(f)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)}))}
+  const counts='expected='+expected.length+'; failed='+failures.length+'; missing='+missing.length+'; passed-expected='+passed.length+'; unexpected='+unexpected.length
+  const examples=[missing.length?'not discovered: '+missing.slice(0,4).join(', '):'',passed.length?'unexpectedly passed: '+passed.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
+  const repairKind='test'
+  const reason='RED test outcome mismatch; '+counts+'; '+examples
   // Do not send an incomplete or excessive evidence set to a correction agent.
   return {reason, ...(evidenceComplete&&JSON.stringify(evidence).length<=64000?{repairKind,evidence}:{})}
+}
+// Group real failure diagnostics without losing any failed test identities.
+export function redFailureEvidence(failures){
+  if(!Array.isArray(failures)||!failures.length)return null
+  const groups=new Map(),seen=new Set()
+  for(const row of failures){
+    const key=redRowKey(row)
+    if(seen.has(key)||typeof row.name!=='string'||!row.name.trim()||typeof row.message!=='string'||!row.message.trim())return null
+    seen.add(key)
+    if(!groups.has(row.message))groups.set(row.message,[])
+    groups.get(row.message).push({name:row.name,...identityFields(row)})
+  }
+  const evidence={failed:failures.length,groups:[...groups].map(([message,tests])=>({message,tests}))}
+  return JSON.stringify(evidence).length<=64000?evidence:null
 }
 // Trusted TRX data, not an agent's prediction or a console-output guess.
 export function greenFailure(run){
@@ -232,8 +246,10 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(selection.reason)return {valid:false,reason:selection.reason}
       const exactExpected=selection.selected.flatMap(({indexes})=>indexes.map(i=>run.results[i].name))
       if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
+      const failureEvidence=redFailureEvidence(failures)
+      if(!failureEvidence)return {valid:false,reason:'RED actual failure cause evidence unavailable or exceeds review budget'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run)}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run),failureEvidence}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
