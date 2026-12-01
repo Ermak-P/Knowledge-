@@ -665,8 +665,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           // Review behavioral coverage before RED freezes the tests. The
           // verifier is read-only and cannot replace actual RED/GREEN evidence.
           if(host.coverageReview?.(s)){
-            const digest=host.testSourceDigest?.(s)
-            if(digest===undefined||digest!==coverageCheckedDigest){
+            const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
+            const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest]):undefined
+            if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
               const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,expectedFailures:expected},resultSchema)
               const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
               if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
@@ -680,7 +681,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                 expectedAfterScaffold=repaired.structured.expectedFailures
                 continue
               }
-              coverageCheckedDigest=digest
+              coverageCheckedDigest=reviewKey
             }
           }
           progress('red-verification',s.task)
