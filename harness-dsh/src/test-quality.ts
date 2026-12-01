@@ -131,6 +131,22 @@ export function inspectTestSource(path,source){
         add(matches[0],'shifted-eof-input','Skipping null input elements shifts subsequent values. Stop the input stream at the first missing value; EOF scenarios must use only preceding lines.')
     }
   }
+  // A prompt-order test can pass vacuously if its assertions exist only
+  // inside the reader callback. Recognize the narrow exit-code-only idiom
+  // from the archived session, not arbitrary custom assertion frameworks.
+  for(const {start,body} of sections){
+    const method=/\b(?:void|Task)\s+(\w*(?:Prompt\w*(?:Before|Order)|(?:Before|Order)\w*Prompt)\w*)\s*\([^)]*\)\s*\{/.exec(body)
+    if(!method)continue
+    const testBody=body.slice(method.index+method[0].length).split(/\r?\n\s*\}/)[0]
+    const reader=/\bvar\s+(\w+)\s*=\s*new\s+(\w*Reader)\s*\(/.exec(testBody)
+    if(!reader||reader[2]==='StringReader')continue
+    const call=new RegExp('\\bvar\\s+(\\w+)\\s*=\\s*[\\w:.]+\\.Run\\s*\\(\\s*'+reader[1]+'\\s*,\\s*\\w+\\s*\\)\\s*;').exec(testBody)
+    if(!call)continue
+    const after=testBody.slice(call.index+call[0].length)
+    const assertions=[...after.matchAll(/\bAssert\s*\.\s*\w+\s*\([^;]*\)\s*;/g)]
+    if(assertions.length===1&&new RegExp('^Assert\\s*\\.\\s*AreEqual\\s*\\(\\s*0\\s*,\\s*'+call[1]+'\\s*\\)\\s*;$').test(assertions[0][0]))
+      add({index:start+method.index},'vacuous-prompt-order','A reader callback cannot prove prompt order when no reads occur. After Run, assert the exact required read count or complete ordered input trace and the actual result, in addition to the exit code.')
+  }
   // Stable identity ignores line movement during repair. Same-method same-kind
   // findings are counted, not mistaken for new findings when shifted.
   for(let i=0;i<issues.length;i++)issues[i].scope=testAt(positions[i])
