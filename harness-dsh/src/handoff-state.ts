@@ -27,10 +27,10 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
       while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
     },
     phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase))r.lastWorkPhase=r.phase;r.taskId=p.taskId??null;r.detail=text(p.detail);changed(r)},
-    enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false}){
+    enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false,repairAttempt=null,diagnosticCodes=[]}){
       const r=runs.get(id);if(!r)return
       const previous=r.steps.at(-1)
-      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,stage:text(stage,80),retry:retry===true,taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
+      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,stage:text(stage,80),retry:retry===true,repairAttempt:Number.isInteger(repairAttempt)&&repairAttempt>0?repairAttempt:null,diagnosticCodes:[...new Set((Array.isArray(diagnosticCodes)?diagnosticCodes:[]).filter(c=>typeof c==='string'&&/^[A-Z]+\d+$/.test(c)))].slice(0,8),taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
       if(r.steps.length>maxSteps){r.steps.shift();r.truncated=true}
       changed(r)
     },
