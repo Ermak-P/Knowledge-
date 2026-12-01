@@ -7,7 +7,7 @@ import {mkdtempSync,mkdirSync,realpathSync,readFileSync,writeFileSync,existsSync
 import {tmpdir} from 'node:os'
 import {join,relative,sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {Context} from '@deepseek-ai/cordis'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import LocalBash from '@deepseek-ai/dsh-bash-local'
@@ -18,7 +18,8 @@ import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {runCheck,createWorkspaceFingerprint,createTrxParser,gitFiles,hashFiles} from '../src/dotnet.ts'
 import {acquireWorkspaceLock} from '../src/workspace-lock.ts'
 import {openTddStore} from '../src/tdd-checkpoint-store.ts'
-import {validateReplay,canonical} from '../src/systematic-tdd-policy.ts'
+import {validateReplay,canonical,mintDefectProof} from '../src/systematic-tdd-policy.ts'
+import {controlledTestRepair} from '../src/controlled-test-repair.ts'
 import {verifyRed} from '../src/reprolab/red-verifier.ts'
 import {verifyGreen} from '../src/reprolab/green-verifier.ts'
 import {redMismatch} from '../src/tdd.ts'
@@ -85,7 +86,7 @@ async function replayScenario(t,s,ctx,externalInputs){
   const fresh=freshOf(root)
   const check=async(work,fp,kind='test',extra={})=>{
     const start=performance.now()
-    const result=await runCheck(ctx,{session:{}},work,{...criterion,kind,...extra},fp,stalegreen.compareFingerprints,createTrxParser(xml),new AbortController().signal,120000,()=>{cleanupConfirmed=false})
+    const result=await runCheck(ctx,{session:{}},work,{...criterion,kind,...extra},fp,stalegreen.compareFingerprints,createTrxParser(xml),t.signal,120000,()=>{cleanupConfirmed=false})
     if(result.cleanupIncomplete)cleanupConfirmed=false
     return {result,elapsedMs:Math.round(performance.now()-start)}
   }
@@ -96,48 +97,98 @@ async function replayScenario(t,s,ctx,externalInputs){
   const baseline=await check(root,fresh)
   actual(baseline.result,'test_failure')
   const oldContract=contract(root,baseline.result)
-  const preRed=capture(root,fresh,'pre-red')
+  const preRed=capture(root,fresh,'contract')
   const baselineState=snapshot(root,files)
   writeFileSync(join(root,subject),productionSource(s.implementation))
   const failedGreen=await check(root,fresh)
   actual(failedGreen.result,'test_failure')
-  const current=capture(root,fresh,'candidate')
+  const current=capture(root,fresh,'contract')
   const originalState=snapshot(root,files),originalFingerprint=fresh()
   const verifyExternal=items=>canonical(items)===canonical(externalInputs)&&canonical(feedInputs())===canonical(externalInputs.filter(e=>e.id.startsWith('nuget:')))
-  const control=store.materialize({checkpointHash:preRed.checkpointHash,workspace:root,stagingParent,verifyExternal}).staging
-  const candidate=store.materialize({checkpointHash:current.checkpointHash,workspace:root,stagingParent,verifyExternal}).staging
-  for(const dir of [control,candidate]){
-    git(dir,'init','-q')
-    assert.equal(existsSync(join(dir,removed)),false)
-    assert.equal(readFileSync(join(dir,newFile),'utf8'),'namespace SystematicFixture; public static class NewlyCreated { public const int Offset = 3; }')
+  const evidenceArtifacts=[
+    {id:'actual-failed-green',sha256:sha(JSON.stringify(failedGreen.result))},
+    {id:'requirement',sha256:sha(s.requirement)},
+    {id:'pre-red',sha256:preRed.checkpointHash}
+  ]
+  const live=()=>({runId:s.id,taskId:'contract',testContractId:sha(canonical(oldContract)),checkpointId:preRed.checkpointHash,checkpointHash:preRed.checkpointHash,frozenTestHash:sha(readFileSync(join(root,testPath))),commandHash,workspaceFingerprint:fresh().tree,verifierIdentity:'fixture-independent-oracle',testingIdentity:'fixture-defective-test-author',codingIdentity:'fixture-correct-implementation-author',independentVerifier:true,criterionIds:['contract'],failedIdentities:contract(root,failedGreen.result).testIdentities.filter(id=>JSON.parse(id)[3]==='SystematicQualification.ContractTests.Contract'),testPaths:[testPath],productionPaths:[subject],evidenceArtifacts})
+  const proof=mintDefectProof(live(),{evidenceType:'requirement-contradiction',criterionIds:['contract'],testIdentities:live().failedIdentities,authorizedPaths:[testPath],justification:s.requirement},{proofId:randomUUID(),now:Date.now(),ttlMs:20*60*1000},sha)
+  let control,candidate,controlFresh,candidateFresh,compilation,repeatRed,repeatGreen
+  const receipt=(kind,key,evidence,extra)=>({kind,candidateHash:key,evidenceHash:sha(JSON.stringify(evidence)),verified:true,...extra})
+  const candidateHash=()=>sha(readFileSync(join(candidate,testPath)))
+  const assertScope=()=>{
+    equalOutside(control,baselineState,[testPath]);equalOutside(candidate,originalState,[testPath])
+    equalOutside(root,originalState)
+    assert.equal(stalegreen.compareFingerprints(originalFingerprint,fresh()),'same')
+    assert.equal(sha(readFileSync(join(control,testPath))),candidateHash())
   }
-  equalOutside(control,baselineState)
-  equalOutside(candidate,originalState)
-  for(const dir of [control,candidate])writeFileSync(join(dir,testPath),testSource(s,true))
-  const controlFresh=freshOf(control),candidateFresh=freshOf(candidate)
-  const compilation=await check(control,controlFresh,'build',{semanticAnalysis:true})
-  assert.equal(compilation.result.outcome,'pass',compilation.result.summary)
-  assert.ok(compilation.result.semanticCompilation?.outputs?.digest,'prepared compilation receipt missing')
-  const repeatRed=await check(control,controlFresh,'test',{preparedCompilation:compilation.result})
-  actual(repeatRed.result,'test_failure')
-  const testPatchHash=hashFiles(control,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json'])
-  const red=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:{kind:repeatRed.result.classifier,matchedTests:repeatRed.result.results.map(r=>r.name),summary:repeatRed.result.summary,fingerprint:sha(canonical(repeatRed.result.failures))}})
-  assert.equal(red.verdict,'valid_red')
-  assert.equal(validateReplay(oldContract,contract(control,repeatRed.result)),null)
-  // Deterministic independent fixture review: compare with the separately
-  // authored requirement and expected corrected assertion, not a passing run.
-  assert.equal(readFileSync(join(control,testPath),'utf8'),testSource(s,true),s.requirement)
-  assert.equal(readFileSync(join(candidate,testPath),'utf8'),testSource(s,true),s.requirement)
-  equalOutside(control,baselineState,[testPath])
-  equalOutside(candidate,originalState,[testPath])
-  const repeatGreen=await check(candidate,candidateFresh)
-  actual(repeatGreen.result,'test_pass')
-  assert.equal(validateReplay(oldContract,contract(candidate,repeatGreen.result)),null)
-  assert.equal(verifyGreen({red:{testPatchHash,commandHash,fingerprint:red.fingerprint},green:{testPatchHash:hashFiles(candidate,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json']),commandHash,classifier:{kind:repeatGreen.result.classifier,matchedTests:repeatGreen.result.results.map(r=>r.name),summary:repeatGreen.result.summary,fingerprint:null}}}).verdict,'valid_green')
-  equalOutside(root,originalState)
-  equalOutside(control,baselineState,[testPath])
-  equalOutside(candidate,originalState,[testPath])
-  assert.equal(stalegreen.compareFingerprints(originalFingerprint,fresh()),'same')
+  const adapter={
+    qualified:true, // ONLY the known synthetic fixture closure.
+    async stage(){
+      control=store.materialize({checkpointHash:preRed.checkpointHash,workspace:root,stagingParent,verifyExternal,signal:t.signal}).staging
+      candidate=store.materialize({checkpointHash:current.checkpointHash,workspace:root,stagingParent,verifyExternal,signal:t.signal}).staging
+      for(const dir of [control,candidate]){
+        git(dir,'init','-q')
+        assert.equal(existsSync(join(dir,removed)),false)
+        assert.equal(readFileSync(join(dir,newFile),'utf8'),'namespace SystematicFixture; public static class NewlyCreated { public const int Offset = 3; }')
+      }
+      equalOutside(control,baselineState);equalOutside(candidate,originalState)
+      controlFresh=freshOf(control);candidateFresh=freshOf(candidate)
+      return {isolated:true,checkpointHash:preRed.checkpointHash}
+    },
+    async repair(_staging,paths){
+      assert.deepEqual(paths,[testPath])
+      for(const dir of [control,candidate])writeFileSync(join(dir,testPath),testSource(s,true))
+      assertScope()
+      return {candidateHash:candidateHash(),paths}
+    },
+    async analyze(_staging,key){
+      compilation=await check(control,controlFresh,'build',{semanticAnalysis:true})
+      assert.equal(compilation.result.outcome,'pass',compilation.result.summary)
+      assert.ok(compilation.result.semanticCompilation?.outputs?.digest,'prepared compilation receipt missing')
+      assertScope();assert.equal(candidateHash(),key)
+      return receipt('semantic',key,compilation.result,{status:'pass'})
+    },
+    async red(_staging,key){
+      repeatRed=await check(control,controlFresh,'test',{preparedCompilation:compilation.result})
+      actual(repeatRed.result,'test_failure')
+      const testPatchHash=hashFiles(control,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json'])
+      const verified=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:{kind:repeatRed.result.classifier,matchedTests:repeatRed.result.results.map(r=>r.name),summary:repeatRed.result.summary,fingerprint:sha(canonical(repeatRed.result.failures))}})
+      assert.equal(verified.verdict,'valid_red')
+      assert.equal(validateReplay(oldContract,contract(control,repeatRed.result)),null)
+      assertScope()
+      return receipt('red',key,repeatRed.result,{status:'valid_red',checkpointHash:preRed.checkpointHash,contract:contract(control,repeatRed.result),testPatchHash,redFingerprint:verified.fingerprint})
+    },
+    async review(_staging,key,red){
+      // Independent, authored fixture oracle, NOT a mock model approval.
+      assert.equal(readFileSync(join(control,testPath),'utf8'),testSource(s,true),s.requirement)
+      assert.equal(readFileSync(join(candidate,testPath),'utf8'),testSource(s,true),s.requirement)
+      assert.equal(validateReplay(oldContract,red.contract),null)
+      assertScope()
+      return receipt('review',key,{requirement:s.requirement,test:testSource(s,true),red:red.evidenceHash},{status:'pass',redEvidenceHash:red.evidenceHash,independent:true,requirementsPreserved:true,assertionsPreserved:true})
+    },
+    async green(_staging,key){
+      repeatGreen=await check(candidate,candidateFresh)
+      actual(repeatGreen.result,'test_pass')
+      assert.equal(validateReplay(oldContract,contract(candidate,repeatGreen.result)),null)
+      const redHash=hashFiles(control,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json'])
+      assert.equal(verifyGreen({red:{testPatchHash:redHash,commandHash,fingerprint:sha(canonical(repeatRed.result.failures))},green:{testPatchHash:hashFiles(candidate,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json']),commandHash,classifier:{kind:repeatGreen.result.classifier,matchedTests:repeatGreen.result.results.map(r=>r.name),summary:repeatGreen.result.summary,fingerprint:null}}}).verdict,'valid_green')
+      assertScope()
+      return receipt('green',key,repeatGreen.result,{status:'valid_green',contract:contract(candidate,repeatGreen.result)})
+    },
+    async prepare(_staging,data){
+      assertScope()
+      const artifact={version:1,fixture:s.id,checkpoint:preRed.checkpointHash,path:testPath,previousHash:proof.frozenTestHash,candidateHash:data.candidateHash,content:readFileSync(join(candidate,testPath),'utf8'),red:data.red.evidenceHash,review:data.review.evidenceHash,green:data.green.evidenceHash}
+      const text=canonical(artifact)
+      writeFileSync(join(base,'prepared-repair.json'),text,{flag:'wx'})
+      return {candidateHash:data.candidateHash,artifactHash:sha(text),liveWorkspaceUnchanged:true}
+    },
+    async dispose(){/* The test owns the disposable trees and cleans them in after(). */}
+  }
+  const prepared=await controlledTestRepair({adapter,store,proof,oldContract,live,hash:sha,signal:t.signal,defectSignature:sha(canonical([s.id,s.requirement])),mode:'prepare-only'})
+  assert.equal(prepared.status,'prepared',prepared.reason)
+  assert.equal(store.inspect(s.id,'contract')[0].terminal.status,'prepared')
+  assert.equal(store.pendingRepairs().length,0)
+  assertScope()
   // Requirement-derived deterministic property checks, separate from the
   // frozen repair contract. They do not authorize a repair or change a suite.
   if(s.property){
