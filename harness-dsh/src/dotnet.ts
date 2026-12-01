@@ -400,7 +400,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(ctx.shell.sandboxMode!==undefined&&!policy)return unknown('native sandbox policy missing')
     // A private receipt from this run may avoid another SDK process, but
     // only after a fresh full workspace seal and exact criterion/policy match.
-    const cached=reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
+    const semanticBuild=criterion.kind==='build'&&criterion.semanticAnalysis===true
+    const cached=semanticBuild?undefined:reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
     if(cached){reused=true;diagnosticPhase='reused';diagnosticSummary=cached.summary;return cached}
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
@@ -436,7 +437,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         policy=refreshed
       }
     }
-    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp)
+    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild)
+    else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'
     else if(criterion.kind==='test')command+=' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
@@ -452,10 +454,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       const after=fresh()
       if(signal.aborted)return unknown('check cancelled during freshness validation')
       if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
+      if(semanticBuild&&(shell.stdout?.truncated||shell.stderr?.truncated||/\b(?:AD0001|AD0002|CS8032|CS8034|CS9057|CS8784|CS8785)\b/.test(text)))return unknown('semantic compilation diagnostics incomplete or analyzer failed to load/execute')
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
-      return {kind:'build',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(compileErrors.length?{compileErrors}:{})}
+      return {kind:'build',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(semanticBuild?{semanticCompilation:{scope:'project-configured compiler and analyzers',completeConsole:true,outcome}}:{}),...(compileErrors.length?{compileErrors}:{})}
     }
     let trx,parseError=''
     try{
