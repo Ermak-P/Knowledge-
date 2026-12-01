@@ -142,12 +142,14 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   const updatedCode=good.replace('left + right','left == 10 && right == 5 ? 16 : left + right')
   const refactored=updatedCode.replace('left == 10 && right == 5','(left, right) == (10, 5)')
   const workflow=recovery?[
-    readFile(testFile),output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers',message:'NotImplementedException'}]}),
+    readFile(testFile),output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
+    readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,good),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
-    output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase',message:'Expected: 16'}]}),
+    output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
+    readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,updatedCode),output(pass),
     readFile(source),codeFile(source,refactored),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
@@ -366,7 +368,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const bad={...plan,criteria:plan.criteria.map(c=>c.id==='api'?{...c,desc:'public static int Main(string[] args, TextReader input, TextWriter output)'}:c)}
   const write=(file_path,content)=>['write',{file_path,content}]
   const read=file_path=>['read',{file_path}]
-  const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{}),message:'NotImplementedException'}))
+  const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{})} ))
   const script=new Script([
     ['harness_run',{}],output({tasks:[bad]}),output({tasks:[plan]}),
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
