@@ -601,12 +601,45 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
-        if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest
+        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest
+        let compileRepairs=0,lastCompileCounts=null
+        const registerCompile=errors=>{
+          const counts=new Map()
+          for(const e of errors){
+            const key=JSON.stringify([e.path,e.code,String(e.message??'').replace(/\s+\[[^\]]+\.csproj\]\s*$/i,'').trim()])
+            counts.set(key,(counts.get(key)??0)+1)
+          }
+          if(compileRepairs>=3)throw Error('RED compilation repair limit reached: '+JSON.stringify(errors))
+          if(lastCompileCounts){
+            const prior=[...lastCompileCounts.values()].reduce((a,b)=>a+b,0)
+            const persistent=[...counts].reduce((n,[k,v])=>n+Math.min(v,lastCompileCounts.get(k)??0),0)
+            if(persistent>=prior)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(errors))
+          }
+          compileRepairs++;lastCompileCounts=counts
+        }
+        const compileRepairPayload=(errors,routeReason)=>({errors,attempt:compileRepairs,routeReason,instruction:'Repair only the reported compilation defects in the exact assigned test source files. Address all diagnostics in one edit. For CS0115/CS0508 inspect the exact base method signature and return type. For synchronous TextReader fixtures prefer a minimal StringReader subclass overriding only ReadLine() and calling base.ReadLine() on that StringReader; do not override async methods unless required. TextReader.ReadAsync(char[], int, int, CancellationToken) does not exist; the cancellation overload takes Memory<char> and returns ValueTask<int> on frameworks exposing it. ReadLineAsync(CancellationToken) returns ValueTask<string?> on frameworks exposing it. Remove unnecessary invalid overrides rather than add guessed APIs. Add explicit using directives when implicit imports are unconfirmed. For CS1061 use established APIs, never guessed extension methods; for namespace/type shadowing use actual global::Namespace.Type.Member; for CS0122 inspect actual accessibility and never assume InternalsVisibleTo or bypass with reflection. Preserve every test name, case, assertion intention and data. Do not change production or project controls.'})
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
-        const repairTests=extra=>{const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema);return host.repairTests?host.repairTests(s,repair,signal):repair()}
+        const repairTests=extra=>{
+          const paths=extra.compileRepair?.errors?.map(e=>e.path)
+          const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema)
+          return host.repairTests?host.repairTests(s,repair,signal,paths?[...new Set(paths)]:undefined):repair()
+        }
+        // Do not confuse a broken existing test project with a new project.
+        // Restore compilation in assigned test sources, then get real baseline evidence.
+        while(!baseline.comparable&&baseline.compileErrors?.length&&baseline.compileRoute?.owner==='testing'){
+          registerCompile(baseline.compileErrors)
+          progress('baseline-compile-repair',s.task,baseline.reason)
+          const before=host.testSourceDigest?.(s)
+          const repaired=await repairTests({baselineCompileRepair:true,compileRepair:compileRepairPayload(baseline.compileErrors,baseline.compileRoute.reason),expectedFailures:[],baselineFailures:[]})
+          if(repaired.structured.verdict!=='pass'||before!==undefined&&before===host.testSourceDigest?.(s))throw Error('TDD baseline compilation repair failed or made no changes: '+baseline.reason)
+          progress('tdd-baseline',s.task)
+          baseline=await host.baseline(s,signal)
+          check()
+        }
+        if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
+        lastCompileCounts=null
         // A moved line is not a new defect. Permit one further repair only
         // if the earlier findings made measurable progress and new findings
         // remain. Bound the whole pre-RED loop independently.
@@ -632,7 +665,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
           expectedAfterScaffold=repaired.structured.expectedFailures
         }
-        for(let attempt=0;attempt<7;attempt++){
+        for(let attempt=0;attempt<10;attempt++){
           check()
           let expected=expectedAfterScaffold
           expectedAfterScaffold=undefined
@@ -662,32 +695,34 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
           if(invalid)throw Error('invalid RED contract: '+invalid)
           if(!requiredExpected.every(key=>expected.some(e=>selectorKey(e)===key)))throw Error('invalid RED contract: repair omitted an originally expected failing test')
-          // Review behavioral coverage before RED freezes the tests. The
-          // verifier is read-only and cannot replace actual RED/GREEN evidence.
-          if(host.coverageReview?.(s)){
-            const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
-            const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest]):undefined
-            if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
-              const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,expectedFailures:expected},resultSchema)
-              const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
-              if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
-              if(reviewed.structured.verdict!=='pass'){
-                if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
-                coverageRepairUsed=true;preserveExpected(expected)
-                progress('red-test-coverage-repair',s.task,reviewed.structured.detail)
-                const repaired=await repairTests({coverageIssues:reviewed.structured.detail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
-                if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
-                if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
-                expectedAfterScaffold=repaired.structured.expectedFailures
-                continue
-              }
-              coverageCheckedDigest=reviewKey
-            }
-          }
           progress('red-verification',s.task)
           const red=await host.red(s,baseline,expected,signal)
           if(red.valid){
             if(requiredInventory.length&&(!Array.isArray(red.redResults)||!preservesTestInventory(red.redResults,requiredInventory)))throw Error('RED repair removed previously executed tests')
+            // Review only a runnable RED suite. Coding is still blocked until
+            // coverage has been independently accepted and the suite frozen.
+            if(host.coverageReview?.(s)){
+              const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
+              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest]):undefined
+              if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
+                const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,expectedFailures:expected},resultSchema)
+                const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
+                if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
+                if(reviewed.structured.verdict!=='pass'){
+                  if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
+                  coverageRepairUsed=true;preserveExpected(expected)
+                  if(Array.isArray(red.redResults))preserveInventory(red.redResults.map(name=>({name})))
+                  progress('red-test-coverage-repair',s.task,reviewed.structured.detail)
+                  const repaired=await repairTests({coverageIssues:reviewed.structured.detail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
+                  if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
+                  if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
+                  expectedAfterScaffold=repaired.structured.expectedFailures
+                  continue
+                }
+                coverageCheckedDigest=reviewKey
+              }
+            }
+            if(host.coverageReview?.(s)&&host.checkTdd&&!host.checkTdd(s,red))throw Error('RED inputs changed during coverage review')
             s.red=red;break
           }
           // Only real complete execution evidence can drive a correction.
@@ -718,7 +753,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             expectedAfterScaffold=next
             continue
           }
-          if(!red.compileErrors?.length||attempt===6)throw Error('invalid RED: '+red.reason)
+          if(!red.compileErrors?.length||attempt===9)throw Error('invalid RED: '+red.reason)
           // A missing member in a test can be a missing scaffold API, not a bad assertion.
           // Only a genuinely new test project with source files scaffolded in this run
           // is eligible. Never rebase an existing regression baseline.
@@ -736,9 +771,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             expectedAfterScaffold=expected
             continue
           }
-          if(testRepairUsed||red.compileRoute?.owner==='coding')throw Error('invalid RED: '+red.reason+'; '+(red.compileRoute?.reason??'test compilation repair exhausted'))
-          testRepairUsed=true
-          const compileRepair={errors:red.compileErrors,routeReason:red.compileRoute?.reason??'Inspect test binding; missing production API is not established.',instruction:'Repair only the reported compilation defects in the assigned test source files. Read each affected file once, use built-in BCL and established assertion APIs, and consolidate changes into one coherent edit per affected file. Never replace an unresolved member with another guessed extension method. For namespace/type shadowing use the actual declared global::Namespace.Type.Member. For CS0122, global:: never changes accessibility; inspect actual declarations and only source-attributed friend candidates. Never assume InternalsVisibleTo, alter production or use reflection to bypass a required direct API. Preserve every test name, assertion intention and data value. Return the expected genuinely failing tests.'}
+          if(red.compileRoute?.owner==='coding')throw Error('invalid RED: '+red.reason+'; '+(red.compileRoute?.reason??'test compilation repair not authorized'))
+          registerCompile(red.compileErrors)
+          progress('red-compile-repair',s.task,red.reason)
+          const compileRepair=compileRepairPayload(red.compileErrors,red.compileRoute?.reason??'Inspect test binding; missing production API is not established.')
           preserveExpected(expected)
           const beforeCompileRepair=host.testSourceDigest?.(s)
           const repaired=await repairTests({compileRepair,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
