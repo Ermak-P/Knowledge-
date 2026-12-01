@@ -1316,3 +1316,20 @@ test('xUnit RunInfo failure notifications are correlated, never blindly ignored'
   Object.assign(run.ResultSummary.Counters,{'@_total':2,'@_executed':2,'@_failed':2})
   assert.throws(()=>parse(ambiguous),/run-level infrastructure/)
 })
+
+
+test('xUnit failure correlation handles real XML attributes and escaped parameter names',async()=>{
+  const xml=await import('fast-xml-parser')
+  const {createTrxParser}=await import('../src/dotnet.ts')
+  // Minimal anonymized shape from the native TRX reports. Preserve the
+  // discrepancy between a quoted display name in Text and XML attributes.
+  const raw='<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'+
+    '<Results><UnitTestResult testId="one" testName="Fixture.Tests.Case(value: &quot;a &amp; b&quot;)" outcome="Failed"><Output><ErrorInfo><Message>Expected 5; actual 6</Message></ErrorInfo></Output></UnitTestResult></Results>'+
+    '<TestDefinitions><UnitTest id="one" storage="C:\\Fixture\\Tests.dll"><TestMethod codeBase="C:\\Fixture\\Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="Fixture.Tests" name="Case"/></UnitTest></TestDefinitions>'+
+    '<ResultSummary outcome="Failed"><Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" notRunnable="0" disconnected="0" inProgress="0" pending="0"/>'+
+    '<RunInfos><RunInfo outcome="Error"><Text>[xUnit.net 00:00:00.12]     Fixture.Tests.Case(value: "a &amp; b") [FAIL]</Text></RunInfo></RunInfos></ResultSummary></TestRun>'
+  const parse=createTrxParser(xml)
+  assert.equal(classifyTest({exitCode:1},summarizeTrx([parse(raw)],{requireIdentity:true})),'test_failure')
+  assert.throws(()=>summarizeTrx([parse(raw.replace('</RunInfos>','<RunInfo outcome="Error"><Text>Test host process crashed</Text></RunInfo></RunInfos>'))],{requireIdentity:true}),/run-level infrastructure/)
+  assert.throws(()=>parse('<!DOCTYPE TestRun [<!ENTITY x "injected">]>'+raw),/invalid or unsafe/)
+})
