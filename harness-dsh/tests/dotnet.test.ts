@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
+import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../src/compile-routing.ts'
@@ -1221,4 +1221,16 @@ test('RED actual causes are grouped with all identities, not model-predicted str
   assert.equal(redFailureEvidence([{name:'A',message:''}]),null)
   assert.equal(redFailureEvidence([rows[0],rows[0]]),null)
   assert.equal(redFailureEvidence([{name:'A',message:'x'.repeat(64001)}]),null)
+})
+
+test('fingerprint diagnostics distinguish test content, file inventory and native metadata changes',()=>{
+  const before=new Map([['Tests/A.cs','a'],['Tests/B.cs','b'],['Tests/Missing.cs','missing']])
+  const after=new Map([['Tests/A.cs','c'],['Tests/Missing.cs','d']])
+  assert.equal(describeInputChanges(before,after),'3 path(s): content changed: Tests/A.cs; removed: Tests/B.cs; added: Tests/Missing.cs')
+  const a=Buffer.alloc(128),b=Buffer.alloc(128)
+  b.writeBigUInt64LE(7n,48) // write time only
+  assert.equal(describeSealChanges({strategy:'directory',paths:['A.cs','B.cs'],records:a},{strategy:'directory',paths:['A.cs','C.cs'],records:b}),'3 path(s): metadata changed (write time): A.cs; removed: B.cs; added: C.cs')
+  assert.equal(describeSealChanges({strategy:'legacy',paths:['A.cs'],records:['old']},{strategy:'legacy',paths:['A.cs'],records:['new']}),'1 path(s): metadata changed: A.cs')
+  assert.equal(describeSealChanges({strategy:'directory',paths:['A.cs','B.cs'],records:a},{strategy:'directory',paths:['A.cs','B.cs'],records:Buffer.from(a)}),'')
+  assert.match(describeFingerprintDifference({available:true,tree:'old'},{available:false,reason:'budget exhausted'}),/fingerprint unavailable: budget exhausted/)
 })
