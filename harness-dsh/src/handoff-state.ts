@@ -1,3 +1,16 @@
+// Host-derived activation purpose; permission roles remain unchanged.
+export function handoffStage(role,extra={}){
+  const mode=extra.mode
+  if(role==='planning')return extra.correction?'plan-correction':'planning'
+  if(role==='coding')return mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):mode==='repair'?'coding-repair':'implementation'
+  if(role==='testing'){
+    if(mode==='RED-repair')return extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.coverageIssues?'coverage-repair':extra.qualityIssues?'quality-repair':extra.observedRed?'red-outcome-repair':'red-repair'
+    return mode==='RED-contract'?'red-contract':mode==='RED'?'test-authoring':'test-assessment'
+  }
+  if(role==='verification')return mode==='test-coverage'?'coverage-review':mode==='semantic-correction'?'verification-correction':'verification'
+  return role
+}
+
 // Passive, bounded host facts. No model calls, workspace writes or task authority.
 export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={}){
   const runs=new Map()
@@ -8,16 +21,16 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
     get revision(){return revision},
     start({runId,sessionId,workspace}){
       const now=clock()
-      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',taskId:null,detail:'',steps:[],totalSteps:0,truncated:false}
+      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',taskId:null,detail:'',steps:[],totalSteps:0,truncated:false}
       runs.set(runId,r)
       revision++
       while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
     },
-    phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);r.taskId=p.taskId??null;r.detail=text(p.detail);changed(r)},
-    enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason=''}){
+    phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase))r.lastWorkPhase=r.phase;r.taskId=p.taskId??null;r.detail=text(p.detail);changed(r)},
+    enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false}){
       const r=runs.get(id);if(!r)return
       const previous=r.steps.at(-1)
-      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
+      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,stage:text(stage,80),retry:retry===true,taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
       if(r.steps.length>maxSteps){r.steps.shift();r.truncated=true}
       changed(r)
     },
