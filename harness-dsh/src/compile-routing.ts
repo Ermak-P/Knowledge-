@@ -1,5 +1,5 @@
 // Deliberately conservative source inspection. Not a C# binder.
-export function publicApiFacts(path,source){
+export function publicApiFacts(path,source,includeModifiers=false){
   if(typeof source!=='string'||source.length>131072||source.includes('"""'))return []
   // Keep braces in actual code only; this is a bounded lexical hint.
   const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,' ')
@@ -24,7 +24,7 @@ export function publicApiFacts(path,source){
     for(const m of body.matchAll(/\b(public|internal|private|protected)(?:\s+(internal|protected|private))?\s+(?:(?:static|virtual|override|async|sealed|new)\s+)*(?:[\w.]+(?:<[^;{}()]+>)?(?:\[\])?\??)\s+(\w+)\s*\(/g)){
       let level=0
       for(const ch of body.slice(0,m.index)){if(ch==='{')level++;if(ch==='}')level--}
-      if(level===0)methods.push({name:m[3],access:[m[1],m[2]].filter(Boolean).join(' ')})
+      if(level===0)methods.push({name:m[3],access:[m[1],m[2]].filter(Boolean).join(' '),...(includeModifiers?{isStatic:/\bstatic\b/.test(m[0])}:{})})
     }
     const members=[...new Set(methods.filter(m=>m.access==='public').map(m=>m.name))]
     facts.push({path,type,qualifiedName,access:t[1]??'internal',members,methods})
@@ -122,4 +122,21 @@ export function compileOwner(errors,apis,requirements,readLine,friends=[]){
   })
   if(routes.some(r=>r.owner==='blocked'))return {owner:'blocked',reason:routes.map(r=>r.reason).join('; ')}
   return routes.every(r=>r.owner==='coding')?{owner:'coding',reason:routes.map(r=>r.reason).join('; '),paths:[...new Set(routes.map(r=>r.path))]}:{owner:'testing',reason:routes.map(r=>r.reason).join('; ')}
+}
+
+// Only report a proven contradiction in a simple, uniquely identified source
+// declaration. This is not a Roslyn symbol binder and deliberately abstains
+// for overloads, partial/nested types, conditional declarations or unclear prose.
+export function explicitApiModifierIssues(task,apis){
+  const issues=[]
+  for(const criterion of task.criteria.filter(c=>['file','review'].includes(c.kind)&&/\.cs$/i.test(c.target))){
+    for(const declaration of String(criterion.desc??'').matchAll(/\b(?:(public|internal|private|protected)\s+)?static\s+(?:async\s+)?[\w.]+(?:<[^>()]+>)?(?:\[\])?\s+([\w.]+)\s*\(/g)){
+      const [,access,name]=declaration
+      const candidates=apis.filter(a=>a.path===criterion.target).flatMap(a=>(a.methods??[]).filter(m=>name===m.name||name===a.type+'.'+m.name||name===a.qualifiedName+'.'+m.name).map(m=>({a,m})))
+      if(candidates.length!==1)continue
+      const {a,m}=candidates[0]
+      if(m.isStatic===false||access&&m.access!==access)issues.push({path:a.path,type:a.qualifiedName,member:m.name,criterionId:criterion.id,expected:([access,'static'].filter(Boolean).join(' ')),actual:m.access+(m.isStatic?' static':' instance'),reason:'explicit planned API modifier mismatch',repairable:true})
+    }
+  }
+  return issues.slice(0,20)
 }
