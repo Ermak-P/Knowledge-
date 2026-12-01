@@ -462,7 +462,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role,state?.task)
+    check();progress(role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -577,7 +577,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           for(let attempt=0;attempt<2;attempt++){
             const beforeRepair=attempt>0?(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)):undefined
             const friendsBefore=accessRepair?host.friendGrantDigest?.(s):undefined
-            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,writable),apiRequirements,mode:'scaffold',writablePaths:writable,repair:scaffoldRepair},resultSchema)
+            const scaffold=await child('coding',s,{task:scaffoldTask(s.task,writable),apiRequirements,mode:'scaffold',scaffoldRepair:attempt>0,writablePaths:writable,repair:scaffoldRepair},resultSchema)
             if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
             if(friendsBefore!==undefined&&host.friendGrantDigest(s)!==friendsBefore)throw Error('scaffold API repair changed friend-assembly declarations')
             if(beforeRepair!==undefined&&beforeRepair===(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)))throw Error('scaffold compilation repair made no changes; compilation not repeated; '+scaffoldRepair)
@@ -765,7 +765,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(!scaffoldRecoveryUsed&&baseline.newProject===true&&sourcePaths.length&&host.repairScaffold&&red.compileRoute?.owner==='coding'){
             scaffoldRecoveryUsed=true
             baseline=await host.repairScaffold(s,baseline,red,sourcePaths,async()=>{
-              const repaired=await child('coding',s,{task:scaffoldTask(s.task,sourcePaths),apiRequirements,mode:'scaffold',writablePaths:sourcePaths,repair:'Inspect the existing assigned test sources and scaffold. Resolve only verified missing or inaccessible planned production API declarations reported by the compiler and compileRoute. Do not change a frozen explicit access modifier, add friend grants, or expand write scope. If the tests refer to the wrong type/member, return blocked rather than creating an unrelated API. Add only compile-ready signatures and behavior-free stubs; preserve existing behavior, test intentions and all expected RED failures. Never edit tests or implement requested behavior. '+JSON.stringify({errors:red.compileErrors,route:red.compileRoute}),expectedFailures:expected},resultSchema)
+              const repaired=await child('coding',s,{task:scaffoldTask(s.task,sourcePaths),apiRequirements,mode:'scaffold',scaffoldRepair:true,writablePaths:sourcePaths,repair:'Inspect the existing assigned test sources and scaffold. Resolve only verified missing or inaccessible planned production API declarations reported by the compiler and compileRoute. Do not change a frozen explicit access modifier, add friend grants, or expand write scope. If the tests refer to the wrong type/member, return blocked rather than creating an unrelated API. Add only compile-ready signatures and behavior-free stubs; preserve existing behavior, test intentions and all expected RED failures. Never edit tests or implement requested behavior. '+JSON.stringify({errors:red.compileErrors,route:red.compileRoute}),expectedFailures:expected},resultSchema)
               if(repaired.structured.verdict!=='pass')throw Error('TDD scaffold API repair failed: '+repaired.structured.detail)
             },signal)
             expectedAfterScaffold=expected
