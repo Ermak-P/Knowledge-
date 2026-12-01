@@ -83,9 +83,9 @@ async function replayScenario(t,s,ctx,externalInputs){
   const files=gitFiles(root).sort()
   assert.ok(files.includes(removed)&&files.includes(newFile),'dirty/deleted/untracked inventory missing')
   const fresh=freshOf(root)
-  const check=async(work,fp,kind='test')=>{
+  const check=async(work,fp,kind='test',extra={})=>{
     const start=performance.now()
-    const result=await runCheck(ctx,{session:{}},work,{...criterion,kind},fp,stalegreen.compareFingerprints,createTrxParser(xml),new AbortController().signal,120000,()=>{cleanupConfirmed=false})
+    const result=await runCheck(ctx,{session:{}},work,{...criterion,kind,...extra},fp,stalegreen.compareFingerprints,createTrxParser(xml),new AbortController().signal,120000,()=>{cleanupConfirmed=false})
     if(result.cleanupIncomplete)cleanupConfirmed=false
     return {result,elapsedMs:Math.round(performance.now()-start)}
   }
@@ -115,7 +115,10 @@ async function replayScenario(t,s,ctx,externalInputs){
   equalOutside(candidate,originalState)
   for(const dir of [control,candidate])writeFileSync(join(dir,testPath),testSource(s,true))
   const controlFresh=freshOf(control),candidateFresh=freshOf(candidate)
-  const repeatRed=await check(control,controlFresh)
+  const compilation=await check(control,controlFresh,'build',{semanticAnalysis:true})
+  assert.equal(compilation.result.outcome,'pass',compilation.result.summary)
+  assert.ok(compilation.result.semanticCompilation?.outputs?.digest,'prepared compilation receipt missing')
+  const repeatRed=await check(control,controlFresh,'test',{preparedCompilation:compilation.result})
   actual(repeatRed.result,'test_failure')
   const testPatchHash=hashFiles(control,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json'])
   const red=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:{kind:repeatRed.result.classifier,matchedTests:repeatRed.result.results.map(r=>r.name),summary:repeatRed.result.summary,fingerprint:sha(canonical(repeatRed.result.failures))}})
@@ -143,7 +146,7 @@ async function replayScenario(t,s,ctx,externalInputs){
     assert.equal(property.result.classifier,'test_pass',property.result.summary)
     assert.ok(property.result.results.some(r=>r.method==='SystematicQualification.RequirementProperties.Property'))
   }
-  t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:true,scope:'synthetic native replay; no live publication'}))
+  t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:true,scope:'synthetic native replay; no live publication'}))
 }
 
 test('systematic TDD: actual DSH SDK/TRX replay for five .NET task types', {timeout:20*60*1000},async t=>{
