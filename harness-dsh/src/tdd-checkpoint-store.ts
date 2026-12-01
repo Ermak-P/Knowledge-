@@ -77,7 +77,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     const proof=JSON.parse(proofBytes.toString('utf8'))
     if(reservation.schemaVersion!==1||!hex(reservation.proofHash)||!hex(reservation.defectSignature)||sha(proofBytes)!==reservation.proofHash||reservation.proofId!==proof.proofId||reservation.taskId!==proof.taskId||reservation.contractId!==proof.testContractId)throw Error('corrupt repair reservation')
     const terminal=existsSync(join(folder,'terminal.json'))?JSON.parse(readRegular(join(folder,'terminal.json'),1024*1024).toString('utf8')):null
-    if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==sha(reservationBytes)||!['rejected','published','cancelled'].includes(terminal.status)))throw Error('corrupt repair terminal state')
+    if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==sha(reservationBytes)||!['rejected','published','cancelled','prepared'].includes(terminal.status)))throw Error('corrupt repair terminal state')
     return {folder,reservation,terminal}
   })
   return {
@@ -137,7 +137,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       if(checkpoint.replayEligible===false||proof.checkpointId!==proof.checkpointHash||checkpoint.runId!==proof.runId||checkpoint.taskId!==proof.taskId||checkpoint.commandHash!==proof.commandHash)throw Error('proof checkpoint is unqualified or belongs to a different contract')
       if(!hex(defectSignature))throw Error('invalid trusted defect signature')
       const dir=taskDir(proof.runId,proof.taskId),attempts=readAttempts(dir)
-      if(attempts.some(a=>!a.terminal||!['rejected','published','cancelled'].includes(a.terminal.status)))throw Error('unfinished test repair; manual recovery required')
+      if(attempts.some(a=>!a.terminal||!['rejected','published','cancelled','prepared'].includes(a.terminal.status)))throw Error('unfinished test repair; manual recovery required')
       if(attempts.some(a=>a.reservation.proofId===proof.proofId))throw Error('defect proof already consumed')
       if(attempts.some(a=>a.reservation.defectSignature===defectSignature))throw Error('same test defect repeated without progress')
       if(attempts.length>=2)throw Error('controlled test repair limit reached')
@@ -151,7 +151,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
         checked()
         // This ledger records a terminal status; it never authorizes or
         // performs publication, which requires the qualified native adapter.
-        if(!['rejected','published','cancelled'].includes(status))throw Error('invalid repair terminal status')
+        if(!['rejected','published','cancelled','prepared'].includes(status))throw Error('invalid repair terminal status')
         durableNew(join(folder,'terminal.json'),canonical({schemaVersion:1,status,reservationHash:sha(reservationBytes)}))
       }}
     },
