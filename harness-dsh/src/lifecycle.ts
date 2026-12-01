@@ -499,7 +499,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // Frozen tests must remain immutable until a qualified isolated
       // replay/transaction adapter is available. Do not downgrade a defect
       // report to an ordinary Coding repair.
-      throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)':''))
+      throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)'+(s.red?.checkpoint?.reason?'; '+s.red.checkpoint.reason:''):''))
     }
     return d.detail
   }
@@ -750,7 +750,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               }
             }
             if(host.coverageReview?.(s)&&host.checkTdd&&!host.checkTdd(s,red))throw Error('RED inputs changed during coverage review')
-            s.red=red;break
+            if(host.captureCheckpoint){
+              const checkpoint=await host.captureCheckpoint(s,red,signal)
+              check()
+              if(host.checkTdd&&!host.checkTdd(s,red))throw Error('RED test contract changed during checkpoint')
+              s.red={...red,checkpoint}
+            }else s.red=red
+            break
           }
           // Only real complete execution evidence can drive a correction.
           // Selector corrections are read-only. Outcome defects need scoped
