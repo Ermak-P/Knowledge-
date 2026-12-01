@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
-import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
@@ -1174,4 +1174,20 @@ return base.ReadLine();
   const fixed=source.replace('if (first is not null) lines.Add(first);','if (first is null) return; lines.Add(first);').replace('public AssertingReader(string[] lines)','public AssertingReader(string[] lines, StringWriter writer)').replace('_snapshot = new StringWriter();','_snapshot = writer;')
   const good=inspectTestSource('Tests/CalculatorTests.cs',fixed).map(x=>x.kind)
   assert.ok(!good.includes('isolated-prompt-writer')&&!good.includes('shifted-eof-input'))
+})
+
+test('failed fractional inputs identify incompatible explicit numeric style without changing evidence',()=>{
+  const failure={classifier:'test_failure',failures:[{name:'CalcTests.Run_Adds_Decimals',message:'expected 0 actual 1'}]}
+  const tests=[{path:'Tests/CalcTests.cs',source:'public void Run_Adds_Decimals() { Run("1.5", "2.25", "+"); }'}]
+  const source='// parse\nif(!decimal.TryParse(line, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value)) return null;'
+  const production=[{path:'App/Calc.cs',source}]
+  const hints=numericParsingHints(production,tests,failure)
+  assert.equal(hints.length,1);assert.equal(hints[0].line,2);assert.equal(hints[0].path,'App/Calc.cs')
+  assert.deepEqual(hints[0].flags,['AllowLeadingSign']);assert.equal(hints[0].examples[0].input,'1.5')
+  assert.match(hints[0].detail,/AllowDecimalPoint/)
+  assert.deepEqual(numericParsingHints([{path:'App/Calc.cs',source:source.replace('NumberStyles.AllowLeadingSign','NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint')}],tests,failure),[])
+  assert.deepEqual(numericParsingHints([{path:'App/Calc.cs',source:'// '+source.slice(source.indexOf('if('))}],tests,failure),[])
+  assert.deepEqual(numericParsingHints(production,tests,{...failure,classifier:'infra_failure'}),[])
+  assert.deepEqual(numericParsingHints(production,tests,{...failure,failures:[{name:'Other'}]}),[])
+  assert.deepEqual(numericParsingHints(production,[{...tests[0],source:'public void Run_Adds_Decimals() { Run("1", "2", "+"); }'}],failure),[])
 })
