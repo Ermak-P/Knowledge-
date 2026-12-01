@@ -140,3 +140,24 @@ export function explicitApiModifierIssues(task,apis){
   }
   return issues.slice(0,20)
 }
+
+// Only inspect freshly scaffolded files, and only explicitly planned public
+// methods with a literal success/default body. Never rewrite existing code.
+export function scaffoldDefaultStubIssues(task,sources){
+  const issues=[]
+  for(const {path,source} of sources){
+    if(typeof source!=='string'||source.length>131072||source.includes('"""')||/^\s*#/m.test(source))continue
+    const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,' ')
+    const requirements=task.criteria.filter(c=>['file','review'].includes(c.kind)&&c.target===path)
+    const apis=publicApiFacts(path,source,true)
+    for(const api of apis)for(const member of api.methods??[]){
+      if(member.access!=='public'||member.name==='Main'||api.methods.filter(m=>m.name===member.name).length!==1||apis.filter(a=>a.methods?.some(m=>m.name===member.name)).length!==1)continue
+      const name=member.name
+      if(!requirements.some(c=>new RegExp('\\bpublic\\s+(?:(?:static|async|virtual)\\s+)*[\\w.]+(?:<[^>]+>)?(?:\\[\\])?\\??\\s+(?:[\\w.]+\\.)?'+name+'\\s*\\(').test(c.desc??'')))continue
+      const value='(?:[-+]?0(?:\\.0+)?[mMdDfFlLuU]*|false|null|default(?:\\s*\\([^()]+\\))?)'
+      const body=new RegExp('\\bpublic\\s+(?:(?:static|virtual|async)\\s+)*[\\w.]+(?:<[^>]+>)?(?:\\[\\])?\\??\\s+'+name+'\\s*\\([^()]*\\)\\s*(?:\\{\\s*return\\s+'+value+'\\s*;\\s*\\}|=>\\s*'+value+'\\s*;)').exec(code)
+      if(body)issues.push({path,type:api.qualifiedName,member:name,line:code.slice(0,body.index).split('\n').length,kind:'scaffold-default-success-stub',reason:'New planned behavior is represented by a default/success return, which can accidentally satisfy RED. Replace only this unimplemented body with throw new System.NotImplementedException(); preserve the signature and actual Main delegation.',repairable:true})
+    }
+  }
+  return issues.slice(0,20)
+}
