@@ -144,6 +144,7 @@ export function mountEngineering(ctx,config,libs,xml){
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace),s=libs.s
   const checkEvidenceBase=evidenceBase(root,config.checkEvidenceDirectory)
+  if(config.experimentalSemanticCompilation!==undefined&&typeof config.experimentalSemanticCompilation!=='boolean')throw Error('invalid experimentalSemanticCompilation')
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
   const fingerprintStrategy=config.fingerprintStrategy??'auto'
@@ -411,7 +412,13 @@ export function mountEngineering(ctx,config,libs,xml){
       log(run,{taskId:state.task.id,phase:'check:'+c.kind,detail:JSON.stringify(diagnostic(value))})
       return value
     }
-    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints)
+    const semanticCheck=config.experimentalSemanticCompilation===true?async(state,criterion,checkSignal)=>{
+      host.progress({phase:'semantic-compilation',taskId:state.task.id,detail:'Project-configured compiler and analyzers (experimental)'})
+      const compiled=await checkRaw(state,{id:'semantic-compilation',kind:'build',target:criterion.target,semanticAnalysis:true},checkSignal)
+      host.progress({phase:'red-verification',taskId:state.task.id,detail:compiled.summary})
+      return compiled
+    }:undefined
+    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck)
     run.repairHints=tdd.repairHints
     const greenCheck=async(state,red,checkSignal)=>{
       const g=await tdd.green(state,red,checkSignal,checkCurrent)
