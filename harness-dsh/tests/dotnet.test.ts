@@ -10,7 +10,7 @@ import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFramewor
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues } from '../src/compile-routing.ts'
-import { verifyRed, redExpectationError, redRowKey } from '../src/reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
 
@@ -1127,4 +1127,51 @@ test('explicit static API contract in a file or review criterion detects instanc
   assert.deepEqual(explicitApiModifierIssues(task,correct),[])
   const overloaded=publicApiFacts(path,'namespace Calculator; public class Calculator { public static int Run(TextReader input, TextWriter output) => 0; public int Run(string value) => 0; }',true)
   assert.deepEqual(explicitApiModifierIssues(task,overloaded),[])
+})
+
+test('class-as-method RED contract proposes only exact executed identities without reducing counts',()=>{
+  const fixture='Calculator.UnitTests.CalculatorTests'
+  const rows=Array.from({length:17},(_,i)=>({name:'Test'+i,method:fixture+'.Test'+i,source:'tests.dll',framework:'net10.0',adapter:'nunit',outcome:'Failed',message:'NotImplementedException'}))
+  const expected=[{name:fixture,caseCount:16,message:'NotImplementedException'}]
+  const correction=proposeClassSelectorCorrection(expected,rows,rows)
+  assert.equal(correction.expectedFailures.length,17)
+  assert.equal(correction.replacements[0].observedCount,17)
+  assert.equal(redMismatch(expected,[],{results:rows,failures:rows}).repairKind,'selector')
+  assert.equal(redMismatch(correction.expectedFailures,[],{results:rows,failures:rows}),null)
+  assert.equal(proposeClassSelectorCorrection(expected,rows.slice(0,15),rows.slice(0,15)),null)
+  assert.equal(proposeClassSelectorCorrection([{...expected[0],name:rows[0].method}],rows,rows),null)
+  assert.equal(proposeClassSelectorCorrection(expected,[...rows,{...rows[0],name:'Unrelated',method:'Other.Fixture.Unrelated'}],[...rows,{...rows[0],name:'Unrelated',method:'Other.Fixture.Unrelated'}]),null)
+  const passed=[{...rows[0],outcome:'Passed'},...rows.slice(1)]
+  assert.equal(proposeClassSelectorCorrection(expected,passed,rows.slice(1)),null)
+  assert.equal(proposeClassSelectorCorrection(expected,rows.map(({method,...r})=>r),rows),null)
+  assert.equal(proposeClassSelectorCorrection(expected,rows,[...rows.slice(1),{...rows[0],message:'unrelated failure'}]),null)
+})
+test('archive prompt-reader and EOF helper defects are reported before Coding',()=>{
+  const source=`using System.IO;
+class CalculatorTests {
+[Test]
+public void Run_Handles_End_Of_Input() { }
+private static void Input(string? first,string? second) {
+var lines = new List<string>();
+if (first is not null) lines.Add(first);
+if (second is not null) lines.Add(second);
+var input = new StringReader(string.Join(Environment.NewLine, lines));
+}
+private sealed class AssertingReader : StringReader {
+private readonly StringWriter _snapshot;
+public AssertingReader(string[] lines) : base(string.Join(Environment.NewLine, lines)) {
+_snapshot = new StringWriter();
+}
+public override string? ReadLine() {
+var snapshot = _snapshot.ToString();
+return base.ReadLine();
+}
+}
+}`
+  const kinds=inspectTestSource('Tests/CalculatorTests.cs',source).map(x=>x.kind)
+  assert.ok(kinds.includes('isolated-prompt-writer'))
+  assert.ok(kinds.includes('shifted-eof-input'))
+  const fixed=source.replace('if (first is not null) lines.Add(first);','if (first is null) return; lines.Add(first);').replace('public AssertingReader(string[] lines)','public AssertingReader(string[] lines, StringWriter writer)').replace('_snapshot = new StringWriter();','_snapshot = writer;')
+  const good=inspectTestSource('Tests/CalculatorTests.cs',fixed).map(x=>x.kind)
+  assert.ok(!good.includes('isolated-prompt-writer')&&!good.includes('shifted-eof-input'))
 })
