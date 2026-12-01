@@ -15,7 +15,7 @@ const unique=a=>Array.isArray(a)&&a.every(nonblank)&&new Set(a).size===a.length
 export function classifyGreen(g,task){
   if(g?.status==='pass')return 'pass'
   if(g?.status!=='fail'||!g.run?.fingerprint?.available||!nonblank(g.run.fingerprint.tree))return 'blocked'
-  if(g.failure?.classifier==='compile_failure'){
+  if(g.failure?.classifier==='compile_failure'&&g.run.classifier==='compile_failure'){
     const errors=g.failure.compileErrors
     return Array.isArray(errors)&&errors.length&&errors.every(e=>task.codingFiles.includes(e.path))?'production-defect':'blocked'
   }
