@@ -9,7 +9,7 @@ export const scenarios=[
     'public static int Run(int a, int b) => a+b;',
     'Assert.Equal(6, Subject.Run(2,3));',
     'Assert.Equal(5, Subject.Run(2,3));',
-    'for (int a=-8;a<=8;a++) for (int b=-8;b<=8;b++) Assert.Equal(Subject.Run(a,b),Subject.Run(b,a));'),
+    'for (int a=-8;a<=8;a++) for (int b=-8;b<=8;b++) Assert.Equal(a+b,Subject.Run(a,b));'),
   task('parser','Diagnostics must contain the fragment Invalid in at least one output line.',
     'public static string[] Run(string input) => throw new System.NotImplementedException();',
     'public static string[] Run(string input) => new[] { "Invalid input: "+input };',
