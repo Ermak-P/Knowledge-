@@ -1,82 +1,70 @@
-# Systematic TDD implementation checkpoint
+# Systematic TDD — implementation and qualification state
 
-Status: partial implementation, not final acceptance. The architecture approval
-does not establish native compatibility. TDD-01 remains partially measured
-(see WINDOWS-2026-12-01.md). No new custom Roslyn rules or package dependencies.
+This supersedes the earlier implementation checkpoint. Architecture approval
+is not native acceptance. No changes to main or the user's local IPM workspace.
 
-## Changes
+| Item | Implementation | Remaining qualification or implementation |
+|---|---|---|
+| TDD-01 | Existing analyzer qualification runner and Windows results (WINDOWS-2026-12-01.md). | Missing analyzer packages and inconclusive cases; no invented coverage. |
+| TDD-02 | SDK-only C# SemanticModel/IOperation fact collector; scoped SARIF parser; experimental prepared compilation reuses sealed test outputs in no-build RED. | Compile/run actual fact collector with installed SDK, integrate facts into production review; prove analyzer execution and complete external input provenance. |
+| TDD-03 | Existing read-only Verification reviews actual requirements and scoped RED evidence. | Native DSH qualification. |
+| TDD-04 | Independent diagnosis routes actual GREEN failures; uncertain/test defects block. | Native DSH qualification. |
+| TDD-05 | Optional persistent source checkpoint captured before Coding. Dirty/new/deleted input replay in authored fixtures. | Complete arbitrary MSBuild closure; observed-only production checkpoints deliberately cannot replay. |
+| TDD-06 | Single-use proof reservation, persistent journal, restart detection across run IDs, staged analyze/RED/review/GREEN/prepare protocol in native fixture suite. | Native restricted Testing activation, transactional publication and dependent receipt invalidation in live workspaces. |
+| TDD-07 | Bounded cache policy, binary seal and reuse within RED. | Evaluated compiler/SDK/package/reference/import identities before cross-run semantic cache reuse. |
+| TDD-08 | Optional mutation eligibility policy. | Actual Stryker integration; local tool not found in supplied Windows inventory. |
+| TDD-09 | Requirement-derived deterministic property checks in calculator and JSON fixtures. | Optional FsCheck integration; local package not found in supplied Windows inventory. |
+| TDD-10 | Five native .NET scenarios with real process execution, TRX, checkpoints, prepared compilation, proof validation, replay and timing. | Execute native suite; compare measured results with baseline; independent review and Windows acceptance. |
 
-- TDD-02: experimental pre-RED build using the existing trusted .NET runner
-  and project-configured compiler/analyzers. Enable explicitly with
-  `experimentalSemanticCompilation: true`. Unavailable/incomplete output,
-  analyzer-load failure, compilation failure and stale inputs prevent RED.
-  This is NOT a complete SemanticModel/IOperation adapter, does not prove
-  individual analyzers ran, and may add a build. Default remains disabled
-  pending Windows qualification and completion of TDD-01.
-- TDD-03: existing read-only Verification receives actual TRX messages and
-  bounded stack traces, checks expected values, assertion semantics and
-  reachability of GREEN; observed existing assigned production and test
-  files and the original RED workspace fingerprint are required. No extra
-  role in the successful path.
-- TDD-04: actual trusted scoped production compile failures remain routed to
-  Coding; ambiguous GREEN failures get independent read-only Verification.
-  Diagnosis binds criteria, all failed identities, observed test and
-  production paths, and the live fingerprint. Non-production/uncertain
-  findings stop rather than silently editing frozen tests. A test defect
-  is blocked until the native repair adapter is qualified.
-- TDD-05: host-side content-addressed checkpoint store, missing-file records,
-  bounded copy and isolated empty staging materialization. Caller must
-  supply a qualified complete MSBuild closure and verified external
-  inputs. It does not discover transitive inputs, build isolated worktrees
-  or authorize replay itself. File permissions and arbitrary external
-  dependencies are not yet reproduced. Not connected to production.
-- TDD-06: proof mint/validation policy, persisted proof and single-use
-  reservation, maximum two cycles, repeated-defect detection, blocked
-  interrupted journal, orchestration for staged semantic analysis,
-  repeated RED, independent review, GREEN and publication. No native
-  publication adapter, no live test writes, no automatic rollback.
-  Adapter must provide actual independent evidence, process isolation,
-  atomic compare-and-swap publication and dependent receipt invalidation.
-  Store assumes existing cooperative workspace lock; native disk/crash
-  durability and cross-process Windows behavior still need qualification.
-- TDD-07: bounded semantic receipt cache policy covering all nine
-  compilation provenance components. No cache used in production until
-  actual evaluated input collection exists.
-- TDD-08/09: optional mutation eligibility and requirement-bound property
-  planning policies; no live Stryker/FsCheck invocation. No packages
-  installed or promoted to required. Independent review is not a
-  mathematical proof of non-tautology.
-- TDD-10: tests/systematic-tdd-policy.test.ts,
-  tests/tdd-checkpoint-store.test.ts and lifecycle regressions. Full
-  multi-task .NET benchmarks and native Windows acceptance remain open.
+## Opt-in configuration
 
-## Validation
+- `experimentalSemanticCompilation: true`: pre-RED compilation with existing
+  compiler/analyzers, exact source and prepared output identity checked before
+  and after no-build execution. Default remains disabled pending qualification.
+  This is not a full external-input seal or proof every analyzer executed.
+- `experimentalCheckpointDirectory`: explicitly selected existing absolute
+  directory outside the managed workspace. Per-workspace checkpoints contain
+  source contents; protect the storage. `checkpointLimits` bounds capture.
+  Observed source inventories never confer replay eligibility. An unresolved
+  repair journal blocks a new run instead of assuming rollback.
+- Neither switch enables live writes to frozen tests.
 
-`npm run test:systematic-tdd` (or run the underlying Node command without npm
-installation). Existing native DSH and acceptance suites remain required.
+## Upstream reuse
 
-Executed isolated JavaScript policy/lifecycle cases using repository source
-with imports stripped and injected test doubles: 9 policy tests (92
-assertions), 56 lifecycle scenarios. These are not native Node test runner
-results, real filesystem execution, real DSH, Roslyn or Windows tests.
-Added but not executed: four native filesystem tests. Browser module and
-new host policy/store modules parsed. Git checkout unavailable in the
-execution container (DNS failure), SDK absent. No claim of speedup.
+Reviewed actual sources of dsh-reprolab at
+[bdf332e](https://github.com/yuttfu/dsh-reprolab/tree/bdf332e37b19fbe50e2377ad8911e6d600d44d30):
+`src/git/baseline.ts` (`freezeDirtyBaseline`) handles tracked differences and
+explicit untracked inputs; `src/git/workspace-manager.ts` forbids overlapping
+test/fix changes with the frozen dirty baseline. The latter is not directly
+compatible with replaying changes to an already-dirty scaffold/test tree.
+Existing vendored pure RED/GREEN verifiers remain reused. The upstream DSH
+dependency versions differ; native runtime compatibility is unverified.
+The dsh-red-green adapter remains unqualified.
 
-## Remaining acceptance blockers
+## Tests
 
-1. Complete the analyzer qualification and reuse comparison with the exact
-   installed DSH/Roslyn versions; decide blocking analyzer rules.
-2. Qualify the experimental compiler build; implement evaluated semantic
-   provenance and use existing compiler results without redundant work.
-3. Native complete dependency closure and isolated replay adapter
-   (including dirty/new/deleted inputs, imports, references, toolchain
-   and package identity). Qualify existing dsh-reprolab first.
-4. Native restricted Testing activation in staging and transactional
-   publication; recovery, cancellation and dependent evidence invalidation.
-5. Integrate cache with actual input provenance, optional mutation/property
-   tools where available, and compare complete tasks across project types.
-6. Full regression, Windows/offline acceptance and independent DeepSeek
-   implementation review.
+From harness-dsh on a checkout with the installed dependencies and .NET 10 SDK:
 
-No modifications to main or the user's local IPM workspace.
+    npm run test:systematic-tdd
+    npm run test:systematic-native
+
+The native suite uses the existing checked-in offline test feed and disposable
+synthetic projects. It does not publish to the user's workspace or require
+Stryker/FsCheck. The deterministic oracle is authored with each fixture and
+does not pretend to be an independent LLM judgment of arbitrary code.
+
+Executed here on actual Node v22.16.0: four semantic/output tests (4 passed)
+with real filesystem reads and writes. SARIF parser inputs in these tests
+are synthetic; this does not prove that the SDK analyzer runs. Earlier
+implementation checkpoint: 9 policy tests / 92 assertions and 56 lifecycle
+scenarios with injected test doubles, not an actual DSH execution.
+New checkpoint tests, actual compiler fact collector, and native five-task
+suite not executed in this environment. No SDK or installed DSH native
+dependencies available, and checkout DNS failure. No measured speedup claim.
+
+## Acceptance
+
+Do not mark TDD-01 through TDD-10 complete or merge based on these results.
+The remaining implementation work, not merely testing, is identified in the
+table. In particular automatic publication of repaired frozen tests is not
+enabled. No new required package dependencies.
