@@ -357,13 +357,13 @@ function infrastructureFailure(shell){
 }
 function quote(p: string){if(/[\r\n"$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isSymbolicLink()?[]:e.isDirectory()?trxFiles(join(dir,e.name)):/\.trx$/i.test(e.name)?[join(dir,e.name)]:[])}
-export function hashFiles(root: string, paths: string[]) {
+export function hashFiles(root: string, paths: string[], snapshot?: Map<string,string>) {
   const hash=createHash('sha256')
   for(const p of [...new Set(paths)].sort()){
     try{safePath(root,p,'hash')}catch(error){throw Error('cannot hash workspace input '+String(JSON.stringify(p)).slice(0,500)+': '+String(error))}hash.update(JSON.stringify(p))
     const path=resolve(root,p)
-    if(existsSync(path)){const st=lstatSync(path);if(!st.isFile())throw Error('not a file: '+p);hash.update(createHash('sha256').update(readFileSync(path)).digest())}
-    else hash.update('missing')
+    if(existsSync(path)){const st=lstatSync(path);if(!st.isFile())throw Error('not a file: '+p);const bytes=createHash('sha256').update(readFileSync(path)).digest();hash.update(bytes);snapshot?.set(p,bytes.toString('hex'))}
+    else {hash.update('missing');snapshot?.set(p,'missing')}
   }
   return hash.digest('hex')
 }
@@ -450,7 +450,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
       const after=fresh()
-      if(signal.aborted||compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
+      if(signal.aborted)return unknown('check cancelled during freshness validation')
+      if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
       const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
@@ -500,7 +501,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       }
     }
     const after=fresh()
-    if(signal.aborted||compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check')
+    if(signal.aborted)return unknown('check cancelled during freshness validation')
+      if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
     const initialClassifier=classifyTest(shell,trx)
     const compileErrors=initialClassifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
     // A compiler failure is neither an executed failing test nor an infrastructure failure.
@@ -530,6 +532,54 @@ export function createTrxParser(xml) {
 
 // Supplement stalegreen's Git-content snapshot with file identity and change times.
 // Git can hide changes to assume-unchanged and skip-worktree entries.
+// Retain only run-local, weakly referenced diagnostic data. Never serialize
+// per-file metadata into a public receipt or reuse it as acceptance evidence.
+const sealDetails=new WeakMap()
+export function describeSealChanges(before,after,limit=5){
+  if(!before||!after)return ''
+  if(before.strategy!==after.strategy)return 'seal strategy changed'
+  const changes=[]
+  let i=0,j=0,count=0
+  const fields=['presence','volume','file identity','attributes','size','creation time','write time','change time']
+  while(i<before.paths.length||j<after.paths.length){
+    const a=before.paths[i],b=after.paths[j]
+    let change
+    if(a===undefined||b!==undefined&&b<a){change='added: '+b;j++}
+    else if(b===undefined||a<b){change='removed: '+a;i++}
+    else{
+      if(before.records instanceof Uint8Array&&after.records instanceof Uint8Array){
+        const x=before.records.subarray(i*64,i*64+64),y=after.records.subarray(j*64,j*64+64)
+        const changed=[]
+        for(let k=0;k<8;k++)if(!x.subarray(k*8,k*8+8).every((v,n)=>v===y[k*8+n]))changed.push(fields[k])
+        if(changed.length)change='metadata changed ('+changed.join(', ')+'): '+a
+      }else if(before.records[i]!==after.records[j])change='metadata changed: '+a
+      i++;j++
+    }
+    if(change){count++;if(changes.length<limit)changes.push(change)}
+  }
+  return count?count+' path(s): '+changes.join('; ')+(count>changes.length?'; more omitted':''):''
+}
+export function describeFingerprintDifference(before,after){
+  if(!before?.available||!before.tree||!after?.available||!after.tree)return 'fingerprint unavailable: '+String(!before?.available?before?.reason??'before snapshot':after?.reason??'after snapshot').slice(0,1200)
+  if(before.tree===after.tree)return 'comparison rejected identical tree digests'
+  const a=sealDetails.get(before),b=sealDetails.get(after)
+  if(a&&b){
+    const content=a.content!==b.content?'content digest changed':'content digest unchanged'
+    const paths=describeSealChanges(a.seal,b.seal)
+    return content+(paths?'; '+paths:a.seal.digest!==b.seal.digest?'; metadata seal changed (path detail unavailable)':'')
+  }
+  return 'tree digest changed (per-path evidence unavailable)'
+}
+export function describeInputChanges(before,after,limit=5){
+  const paths=[...new Set([...before.keys(),...after.keys()])].sort()
+  const differences=[]
+  for(const path of paths){
+    const a=before.get(path),b=after.get(path)
+    if(a===b)continue
+    differences.push((a===undefined||a==='missing'?'added: ':b===undefined||b==='missing'?'removed: ':'content changed: ')+path)
+  }
+  return differences.length?differences.length+' path(s): '+differences.slice(0,limit).join('; ')+(differences.length>limit?'; more omitted':''):'digest changed (path detail unavailable)'
+}
 function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy){
   const checkBudget=()=>{
     const remaining=budgetMs-(performance.now()-started)
@@ -610,13 +660,13 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
       metrics.sealStrategy=strategy==='auto'?'native':strategy
       finishHidden()
       checkBudget()
-      return createHash('sha256').update('dsh-native-seal-v1\0').update(input).update(result.stdout).digest('hex')
+      return {digest:createHash('sha256').update('dsh-native-seal-v1\0').update(input).update(result.stdout).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout}
     }
     if(result.status!==3||['native','combined','parallel','directory'].includes(strategy))throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
   metrics.sealStrategy='legacy'
   metrics.operation='legacy-seal'
-  const hash=createHash('sha256')
+  const hash=createHash('sha256'),records=[]
   for(const path of sorted){
     checkBudget()
     metrics.sealPathsInspected++
@@ -626,11 +676,12 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
       if(error.code!=='ENOENT')throw error
     }
     if(stat&&(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path))throw Error('workspace input is not a regular in-tree file: '+path)
-    hash.update(JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])]))
+    const record=JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])])
+    records.push(record);hash.update(record)
   }
   finishHidden()
   checkBudget()
-  return hash.digest('hex')
+  return {digest:hash.digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records}
   }finally{if(hiddenWorker)void hiddenWorker.terminate().catch(()=>{})}
 }
 
@@ -656,10 +707,12 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
       metrics.stage='seal-after'
       const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy))
       metrics.stage='compare';metrics.operation='compare-seals'
-      if(seal!==after)throw Error('workspace changed during fingerprint')
+      if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
       if(performance.now()-started>=budgetMs)throw budgetError()
       metrics.stage='complete';metrics.available=true
-      return {...fp,tree:fp.tree+':'+seal}
+      const result={...fp,tree:fp.tree+':'+seal.digest}
+      sealDetails.set(result,{content:fp.tree,seal:after})
+      return result
     }catch(error){
       metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)
       return {available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
