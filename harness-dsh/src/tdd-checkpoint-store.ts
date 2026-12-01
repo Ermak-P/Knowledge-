@@ -15,7 +15,7 @@ function plain(path,dir=false){
   return s
 }
 function privateDir(path){
-  if(!existsSync(path))mkdirSync(path)
+  if(!existsSync(path))mkdirSync(path,{mode:0o700})
   plain(path,true)
   if(realpathSync.native(path)!==path)throw Error('noncanonical checkpoint directory')
   return path
@@ -63,7 +63,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     const bytes=readRegular(join(manifests,hash+'.json'),Math.min(maxBytes,8*1024*1024))
     if(sha(bytes)!==hash)throw Error('checkpoint manifest corrupted')
     const manifest=JSON.parse(bytes.toString('utf8'))
-    const validated=checkpointManifest({runId:manifest.runId,taskId:manifest.taskId,closure:{qualified:true,identity:manifest.closureIdentity},entries:manifest.entries,externalInputs:manifest.externalInputs,commandHash:manifest.commandHash,sourceFingerprint:manifest.sourceFingerprint},sha)
+    const validated=checkpointManifest({runId:manifest.runId,taskId:manifest.taskId,closure:{qualified:manifest.replayEligible!==false,identity:manifest.closureIdentity},observedOnly:manifest.replayEligible===false,entries:manifest.entries,externalInputs:manifest.externalInputs,commandHash:manifest.commandHash,sourceFingerprint:manifest.sourceFingerprint},sha)
     if(validated.checkpointHash!==hash)throw Error('checkpoint manifest invalid')
     return manifest
   }
@@ -81,9 +81,9 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     return {folder,reservation,terminal}
   })
   return {
-    capture({workspace,runId,taskId,closure,paths,externalInputs,commandHash,fresh,signal}){
+    capture({workspace,runId,taskId,closure,paths,externalInputs,commandHash,fresh,signal,observedOnly=false}){
       checked();if(signal?.aborted)throw Error('checkpoint cancelled')
-      if(closure?.qualified!==true||!hex(closure.identity)||!Array.isArray(paths)||paths.length<1||paths.length>maxFiles||paths.some(p=>!relativeInput(p))||new Set(paths.map(p=>p.toLowerCase())).size!==paths.length)throw Error('complete qualified closure required')
+      if((closure?.qualified!==true&&!(observedOnly&&closure?.qualified===false))||!hex(closure.identity)||!Array.isArray(paths)||paths.length<1||paths.length>maxFiles||paths.some(p=>!relativeInput(p))||new Set(paths.map(p=>p.toLowerCase())).size!==paths.length)throw Error('complete qualified closure required')
       const source=realpathSync.native(workspace),before=current(fresh),entries=[]
       let total=0
       for(const path of paths){
@@ -95,7 +95,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       }
       if(signal?.aborted||current(fresh)!==before)throw Error('checkpoint inputs changed or cancelled')
       checked()
-      const {manifest,checkpointHash}=checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint:before},sha)
+      const {manifest,checkpointHash}=checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint:before,observedOnly},sha)
       const data=canonical(manifest)
       if(Buffer.byteLength(data)>Math.min(maxBytes,8*1024*1024))throw Error('checkpoint manifest exceeds limit')
       const file=join(manifests,checkpointHash+'.json')
@@ -105,8 +105,9 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     // Fresh empty directory only; no overlay onto a real repository.
     materialize({checkpointHash,workspace,stagingParent,verifyExternal,signal}){
       const manifest=load(checkpointHash)
+      if(manifest.replayEligible===false)throw Error('checkpoint contains observed repository inputs only; complete build closure not qualified')
       const source=realpathSync.native(workspace),parent=realpathSync.native(stagingParent)
-      if(parent===source||inside(source,parent)||parent===root||inside(root,parent)||inside(parent,source))throw Error('checkpoint replay parent overlaps workspace or storage')
+      if(parent===source||inside(source,parent)||parent===root||inside(root,parent)||inside(parent,source)||inside(parent,root))throw Error('checkpoint replay parent overlaps workspace or storage')
       if(typeof verifyExternal!=='function'||verifyExternal(manifest.externalInputs)!==true)throw Error('checkpoint external inputs not reproduced')
       if(signal?.aborted)throw Error('checkpoint replay cancelled')
       const staging=mkdtempSync(join(parent,'harness-red-'))
@@ -132,6 +133,8 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       checked()
       const invalid=validateDefectProof(proof,live,sha,now)
       if(invalid)throw Error(invalid)
+      const checkpoint=load(proof.checkpointHash)
+      if(checkpoint.replayEligible===false||proof.checkpointId!==proof.checkpointHash||checkpoint.runId!==proof.runId||checkpoint.taskId!==proof.taskId||checkpoint.commandHash!==proof.commandHash)throw Error('proof checkpoint is unqualified or belongs to a different contract')
       if(!hex(defectSignature))throw Error('invalid trusted defect signature')
       const dir=taskDir(proof.runId,proof.taskId),attempts=readAttempts(dir)
       if(attempts.some(a=>!a.terminal||!['rejected','published','cancelled'].includes(a.terminal.status)))throw Error('unfinished test repair; manual recovery required')
@@ -151,6 +154,17 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
         if(!['rejected','published','cancelled'].includes(status))throw Error('invalid repair terminal status')
         durableNew(join(folder,'terminal.json'),canonical({schemaVersion:1,status,reservationHash:sha(reservationBytes)}))
       }}
+    },
+    // Never forget unfinished transactions just because a new run ID was minted.
+    pendingRepairs(){
+      checked()
+      const pending=[]
+      for(const name of readdirSync(journal)){
+        if(!hex(name))throw Error('unknown repair journal directory')
+        const dir=join(journal,name);plain(dir,true)
+        for(const row of readAttempts(dir))if(!row.terminal)pending.push({taskId:row.reservation.taskId,proofId:row.reservation.proofId})
+      }
+      return pending
     },
     inspect(runId,taskId){
       checked()
