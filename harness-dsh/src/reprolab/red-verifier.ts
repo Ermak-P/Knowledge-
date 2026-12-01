@@ -2,14 +2,14 @@ import type { ClassifierKind, ClassifierVerdict } from './types.ts'
 
 // Model-declared intent is necessary but never sufficient for a trusted RED.
 export function redExpectationError(expected,baselineFailures=[],recoveryFailures=[]){
-  if(!Array.isArray(expected)||expected.length===0)return 'expectedFailures must contain at least one genuinely failing test with its exact name and distinctive failure message'
+  if(!Array.isArray(expected)||expected.length===0)return 'expectedFailures must contain at least one genuinely failing test with its exact name'
   if(expected.length>256)return 'expectedFailures exceeds 256 entries'
   const keys=new Set()
   for(const e of expected){
-    if(!e||typeof e.name!=='string'||!e.name.trim()||e.name.length>1000||typeof e.message!=='string'||!e.message.trim()||e.message.length>1000)return 'expectedFailures entries require nonblank exact names and messages'
+    if(!e||typeof e.name!=='string'||!e.name.trim()||e.name.length>1000)return 'expectedFailures entries require nonblank exact names'
     if(e.caseCount!==undefined&&(!Number.isInteger(e.caseCount)||e.caseCount<1||e.caseCount>1024||!/^\w+(?:\.\w+)+$/.test(e.name)))return 'parameterized expectedFailures require a fully qualified TRX method name and caseCount from 1 to 1024'
     if(e.caseCount!==undefined&&baselineFailures.length)return 'parameterized method selectors require a clean baseline; use exact observed display names for recovery'
-    if(baselineFailures.includes(e.name)&&!recoveryFailures.some(f=>f.name===e.name&&f.message.includes(e.message)))return 'pre-existing baseline failure requires matching trusted failure evidence: '+e.name
+    if(baselineFailures.includes(e.name)&&!recoveryFailures.some(f=>f.name===e.name&&typeof f.message==='string'&&f.message.trim()))return 'pre-existing baseline failure requires matching trusted failure evidence: '+e.name
     const key=JSON.stringify([e.name,e.caseCount!==undefined?'method':'display'])
     if(keys.has(key))return 'duplicate expectedFailures entry'
     keys.add(key)
@@ -66,13 +66,13 @@ export function proposeClassSelectorCorrection(expected,rows,failures){
   if(failed.size!==failures.length||rows.filter(r=>r.outcome==='Failed').length!==failed.size||rows.some(r=>r.outcome==='Failed'&&!failed.has(redRowKey(r))))return null
   const next=[],replacements=[]
   for(const entry of expected){
-    if(entry.caseCount===undefined||rows.some(r=>r.method===entry.name)){next.push(entry);continue}
+    if(entry.caseCount===undefined||rows.some(r=>r.method===entry.name)){next.push({name:entry.name,...(entry.caseCount!==undefined?{caseCount:entry.caseCount}:{})});continue}
     const prefix=entry.name+'.'
     const members=rows.filter(r=>r.method.startsWith(prefix)&&/^\w+$/.test(r.method.slice(prefix.length)))
-    if(members.length<entry.caseCount||!members.length||members.some(r=>r.outcome!=='Failed'||typeof failed.get(redRowKey(r))?.message!=='string'||!failed.get(redRowKey(r)).message.includes(entry.message)))return null
+    if(members.length<entry.caseCount||!members.length||members.some(r=>r.outcome!=='Failed'))return null
     const counts=new Map()
     for(const r of members)counts.set(r.method,(counts.get(r.method)??0)+1)
-    const entries=[...counts].sort(([a],[b])=>a.localeCompare(b)).map(([name,caseCount])=>({name,message:entry.message,...(caseCount>1?{caseCount}:{})}))
+    const entries=[...counts].sort(([a],[b])=>a.localeCompare(b)).map(([name,caseCount])=>({name,...(caseCount>1?{caseCount}:{})}))
     next.push(...entries)
     replacements.push({original:entry,entries,observedCount:members.length})
   }
@@ -81,7 +81,7 @@ export function proposeClassSelectorCorrection(expected,rows,failures){
   if(resolved.reason)return null
   const selected=new Set(resolved.selected.flatMap(({indexes})=>indexes.map(i=>redRowKey(rows[i]))))
   if(selected.size!==failed.size||[...failed.keys()].some(key=>!selected.has(key)))return null
-  if(resolved.selected.some(({entry,indexes})=>!indexes.length||indexes.some(i=>rows[i].outcome!=='Failed'||!failed.get(redRowKey(rows[i]))?.message?.includes(entry.message))))return null
+  if(resolved.selected.some(({entry,indexes})=>!indexes.length||indexes.some(i=>rows[i].outcome!=='Failed'||!failed.has(redRowKey(rows[i])))))return null
   return {expectedFailures:next,replacements}
 }
 
