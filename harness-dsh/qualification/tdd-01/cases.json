@@ -95,11 +95,11 @@
     },
     {
       "id": "NUNIT-STRING-TYPE",
-      "defect": "string constraint applied to numeric result",
+      "defect": "string-specific StartsWith constraint applied to numeric actual",
       "profile": "nunit",
       "rule": "NUnit2024",
-      "bad": "Assert.That(42, Does.Contain(\"4\"));",
-      "good": "Assert.That(\"42\", Does.Contain(\"4\"));"
+      "bad": "int actual = int.Parse(\"42\"); Assert.That(actual, Does.StartWith(\"4\"));",
+      "good": "string actual = \"42\"; Assert.That(actual, Does.StartWith(\"4\"));"
     },
     {
       "id": "XUNIT-EXPECTED",
@@ -112,11 +112,11 @@
     },
     {
       "id": "XUNIT-COLLECTION",
-      "defect": "boolean membership instead of collection assertion",
+      "defect": "Enumerable.Contains instead of collection assertion",
       "profile": "xunit",
       "rule": "xUnit2017",
-      "bad": "var values = new[] { 1, 2 }; Assert.True(values.Contains(2));",
-      "good": "var values = new[] { 1, 2 }; Assert.Contains(2, values);"
+      "bad": "var values = new[] { \"foo\", \"bar\" }; Assert.True(System.Linq.Enumerable.Contains(values, \"foo\"));",
+      "good": "var values = new[] { \"foo\", \"bar\" }; Assert.Contains(\"foo\", values);"
     },
     {
       "id": "XUNIT-BLOCKING",
