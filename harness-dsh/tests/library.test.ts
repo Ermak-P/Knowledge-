@@ -93,7 +93,11 @@ test('real Git freshness and upstream gate reject old, replaced and interrupted 
   edit('.gitignore','**/obj/\n')
   await capture(task)
   await gate(task,'pass')
-  const shell={resolve:x=>x,async execute(){
+  const shell={resolve:x=>x,async execute(spec){
+    if(process.platform==='win32'){
+      const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
+      writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
+    }
     edit('App.cs','changed during build')
     return {result:async()=>({exitCode:0})}
   }}
