@@ -462,7 +462,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='coding'&&extra.mode==='refactor'?'refactor':role,state?.task)
+    check();progress(role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -570,7 +570,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       if(s.task.tdd&&!s.red){
         const scaffoldPaths=host.scaffoldPaths?.(s)??[]
-        const apiRequirements=s.task.criteria.filter(c=>c.kind==='review'&&scaffoldPaths.includes(c.target))
+        const apiRequirements=s.task.criteria.filter(c=>['review','file'].includes(c.kind)&&scaffoldPaths.includes(c.target))
         if(scaffoldPaths.length){
           let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'
           let writable=scaffoldPaths,accessRepair=false
@@ -590,7 +590,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               const paths=[...new Set(issues.map(i=>i.path))]
               if(attempt!==0||issues.some(i=>!i.repairable)||paths.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('inaccessible scaffold test API: '+JSON.stringify(issues))
               writable=paths;accessRepair=true
-              scaffoldRepair='Repair only the proven accessibility defects in these assigned scaffold files. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
+              scaffoldRepair='Repair only the proven accessibility or explicit API signature/modifier defects in these assigned scaffold files. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
               continue
             }
             if(attempt!==0||!built.compileErrors?.length)throw Error('TDD scaffold build failed: '+built.summary)
@@ -602,7 +602,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[]
+        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,testRepairUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
@@ -662,6 +662,27 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
           if(invalid)throw Error('invalid RED contract: '+invalid)
           if(!requiredExpected.every(key=>expected.some(e=>selectorKey(e)===key)))throw Error('invalid RED contract: repair omitted an originally expected failing test')
+          // Review behavioral coverage before RED freezes the tests. The
+          // verifier is read-only and cannot replace actual RED/GREEN evidence.
+          if(host.coverageReview?.(s)){
+            const digest=host.testSourceDigest?.(s)
+            if(digest===undefined||digest!==coverageCheckedDigest){
+              const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,expectedFailures:expected},resultSchema)
+              const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
+              if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
+              if(reviewed.structured.verdict!=='pass'){
+                if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
+                coverageRepairUsed=true;preserveExpected(expected)
+                progress('red-test-coverage-repair',s.task,reviewed.structured.detail)
+                const repaired=await repairTests({coverageIssues:reviewed.structured.detail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
+                if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
+                if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
+                expectedAfterScaffold=repaired.structured.expectedFailures
+                continue
+              }
+              coverageCheckedDigest=digest
+            }
+          }
           progress('red-verification',s.task)
           const red=await host.red(s,baseline,expected,signal)
           if(red.valid){
@@ -745,6 +766,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage'},testingSchema)
         if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
       }
+      const apiContradictions=host.apiContractIssues?.(s)??[]
+      if(apiContradictions.length){
+        reason='Explicit API contract mismatch: '+JSON.stringify(apiContradictions)
+        progress('api-contract-repair',s.task,reason)
+        continue
+      }
       if(s.red){
         progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
@@ -762,7 +789,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               verify:async()=>{
                 s.greenPassed=false;book.beginAttempt(s)
                 progress('refactor-verification',s.task)
-                return host.green(s,s.red,signal)
+                const verified=await host.green(s,s.red,signal)
+                if(verified.status==='pass'){
+                  const issues=host.apiContractIssues?.(s)??[]
+                  if(issues.length)return {...verified,status:'fail',reason:'Refactor changed explicit API contract: '+JSON.stringify(issues)}
+                }
+                return verified
               },
               repair:async(evidence)=>{
                 progress('refactor-repair',s.task,JSON.stringify(evidence))
