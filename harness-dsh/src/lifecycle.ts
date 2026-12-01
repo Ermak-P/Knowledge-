@@ -494,13 +494,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(invalid)throw Error(invalid)
     if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale')
     const d=reviewed.structured
+    s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     if(d.classification!=='production-defect'){
       // Frozen tests must remain immutable until a qualified isolated
       // replay/transaction adapter is available. Do not downgrade a defect
       // report to an ordinary Coding repair.
       throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)':''))
     }
-    s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     return d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
@@ -726,10 +726,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
               const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.fingerprint??null,red.failureEvidence??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
-                const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic},resultSchema)
+                const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic},resultSchema)
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
                 if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
-                  const production=s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
+                  const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
                   if(production.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('independent test review did not inspect every assigned production C# source')
                   if(!red.failureEvidence?.groups?.length)throw Error('independent test review missing actual RED causes')
                 }
@@ -829,7 +829,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         continue
       }
       if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
-      if(coded.structured.verdict!=='pass')throw Error('Coding did not complete: '+coded.structured.detail)
+      if(coded.structured.verdict!=='pass'){
+        if(s.red&&host.independentGreenDiagnosis&&host.hasFailedCodingCheck?.(s)){
+          const g=await host.green(s,s.red,signal)
+          check()
+          if(g.status==='fail'){rememberGreen(s,g);reason=await diagnose(s,g);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason);continue}
+          if(g.status==='blocked')throw Error(g.reason)
+        }
+        throw Error('Coding did not complete: '+coded.structured.detail)
+      }
       if(!s.task.tdd&&(s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
         const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage'},testingSchema)
         if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
