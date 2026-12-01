@@ -3,9 +3,9 @@
 // actual test execution, source-change comparison and atomic publication.
 import { validateReplay, validateDefectProof } from './systematic-tdd-policy.ts'
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
-const steps=['stage','repair','analyze','red','review','green','publish','dispose']
-export async function controlledTestRepair({adapter,store,proof,oldContract,live,hash,clock=Date.now,signal,defectSignature}){
-  if(adapter?.qualified!==true||steps.some(k=>typeof adapter[k]!=='function')||typeof live!=='function')return {status:'blocked',reason:'isolated replay/publication adapter not qualified'}
+const steps=['stage','repair','analyze','red','review','green','dispose']
+export async function controlledTestRepair({adapter,store,proof,oldContract,live,hash,clock=Date.now,signal,defectSignature,mode='publish'}){
+  if(!['publish','prepare-only'].includes(mode)||adapter?.qualified!==true||[...steps,mode==='publish'?'publish':'prepare'].some(k=>typeof adapter[k]!=='function')||typeof live!=='function')return {status:'blocked',reason:'isolated replay/publication adapter not qualified'}
   let reservation,staging,published=false,publicationStarted=false
   const guard=()=>{
     if(signal?.aborted)throw Error('controlled test repair cancelled')
@@ -41,6 +41,13 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
     // Publication must be a native, transactional compare-and-swap operation;
     // checking a fingerprint here alone does not protect concurrent writes.
     const before=guard()
+    if(mode==='prepare-only'){
+      const prepared=await adapter.prepare(staging,{candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,review,green,signal})
+      guard()
+      if(prepared?.candidateHash!==key||!hex(prepared.artifactHash)||prepared.liveWorkspaceUnchanged!==true)throw Error('prepared candidate artifact unverified')
+      reservation.finish('prepared')
+      return {status:'prepared',contract:red.contract,candidateHash:key,artifactHash:prepared.artifactHash}
+    }
     publicationStarted=true
     const result=await adapter.publish(staging,{candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,review,green,signal})
     if(result?.committed!==true||result.candidateHash!==key||result.receiptsInvalidated!==true)throw Error('publication or receipt invalidation uncertain; manual recovery required')
