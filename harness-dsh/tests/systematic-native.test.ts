@@ -17,6 +17,7 @@ import * as xml from 'fast-xml-parser'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {runCheck,createWorkspaceFingerprint,createTrxParser,gitFiles,hashFiles} from '../src/dotnet.ts'
 import {acquireWorkspaceLock} from '../src/workspace-lock.ts'
+import {createCheckEvidence,evidenceBase} from '../src/check-evidence.ts'
 import {openTddStore} from '../src/tdd-checkpoint-store.ts'
 import {validateReplay,canonical,mintDefectProof} from '../src/systematic-tdd-policy.ts'
 import {controlledTestRepair} from '../src/controlled-test-repair.ts'
@@ -84,9 +85,11 @@ async function replayScenario(t,s,ctx,externalInputs){
   const files=gitFiles(root).sort()
   assert.ok(files.includes(removed)&&files.includes(newFile),'dirty/deleted/untracked inventory missing')
   const fresh=freshOf(root)
+  const retained=createCheckEvidence(evidenceBase(root,process.env.DSH_QUALIFICATION_EVIDENCE))
+  if(retained)t.diagnostic('TRX evidence: '+retained.directory)
   const check=async(work,fp,kind='test',extra={})=>{
     const start=performance.now()
-    const result=await runCheck(ctx,{session:{}},work,{...criterion,kind,...extra},fp,stalegreen.compareFingerprints,createTrxParser(xml),t.signal,120000,()=>{cleanupConfirmed=false})
+    const result=await runCheck(ctx,{session:{}},work,{...criterion,kind,...extra},fp,stalegreen.compareFingerprints,createTrxParser(xml),t.signal,120000,()=>{cleanupConfirmed=false},undefined,retained?.capture)
     if(result.cleanupIncomplete)cleanupConfirmed=false
     return {result,elapsedMs:Math.round(performance.now()-start)}
   }
