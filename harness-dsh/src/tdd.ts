@@ -155,7 +155,7 @@ export function collectionOutputHints(failure){
   }
   return hints
 }
-export function tddController(root,testProjects,check,fingerprint,compare){
+export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project,snapshot)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])],snapshot)
   const sameProject=(a,b)=>hash(a??null)===hash(b??null)
@@ -247,8 +247,21 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const commandHash=hash(testCriterion(s))
       const recovering=expected.some(e=>base.failures.includes(e.name))
       if(recovering&&(!base.baselineFailureHash||testPatchHash!==base.baselineTestHash||commandHash!==base.baselineCommandHash))return {valid:false,reason:'existing RED requires unchanged baseline test inputs and command'}
+      let semanticReceipt
+      if(semanticCheck){
+        const compiled=await semanticCheck(s,testCriterion(s),signal)
+        if(signal.aborted)return {valid:false,reason:'semantic compilation cancelled'}
+        if(!compiled?.fingerprint?.available||!compiled.semanticCompilation?.completeConsole||!['pass','fail'].includes(compiled.outcome))return {valid:false,reason:'semantic compilation unverified: '+String(compiled?.summary??'missing evidence').slice(0,1200)}
+        if(compiled.outcome==='fail'){
+          const compileErrors=scopedCompileRepair(compiled.compileErrors,s.task.testFiles)
+          return {valid:false,reason:'semantic compilation failed: '+String(compiled.summary??'compiler/analyzer error').slice(0,1200),...(compileErrors.length?{compileErrors,testPatchHash,testProject:initialProject,compileRoute:routeCompile(s,compileErrors)}:{})}
+        }
+        if(testDigest(s,initialProject)!==testPatchHash||compare(beforeProduction,production(s))!=='same')return {valid:false,reason:'inputs changed during semantic compilation'}
+        semanticReceipt=compiled
+      }
       const run=await check(s,testCriterion(s),signal)
       if(signal.aborted)return {valid:false,reason:'RED cancelled during execution'}
+      if(semanticReceipt&&compare(semanticReceipt.fingerprint,run.fingerprint)!=='same')return {valid:false,reason:'semantic compilation evidence stale before RED acceptance'}
       const afterInputs=new Map(),afterTestHash=testDigest(s,initialProject,afterInputs)
       const afterProduction=production(s),changes=[]
       if(afterTestHash!==testPatchHash)changes.push('test inputs: '+describeInputChanges(beforeInputs,afterInputs))
@@ -283,7 +296,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const failureEvidence=redFailureEvidence(failures)
       if(!failureEvidence)return {valid:false,reason:'RED actual failure cause evidence unavailable or exceeds review budget'}
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run),failureEvidence}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run),failureEvidence,...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}: {})}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
