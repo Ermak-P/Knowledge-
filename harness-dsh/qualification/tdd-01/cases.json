@@ -50,7 +50,7 @@
       "analyzer": "FluentAssertions.Analyzers",
       "prefix": "FAA",
       "license": "MIT (analyzer; verify installed package separately from assertion library)",
-      "source": "https://github.com/fluentassertions/fluentassertions.analyzers",
+      "source": "https://github.com/fluentassertions/fluentassertions.analyzers/blob/main/docs/FluentAssertionsAnalyzer.md",
       "using": "using FluentAssertions;",
       "attribute": "",
       "test": ""
@@ -73,7 +73,8 @@
       "profile": "mstest",
       "rule": "MSTEST0017",
       "bad": "int actual = int.Parse(\"5\"); Assert.AreEqual(actual, 5);",
-      "good": "int actual = int.Parse(\"5\"); Assert.AreEqual(5, actual);"
+      "good": "int actual = int.Parse(\"5\"); Assert.AreEqual(5, actual);",
+      "canary": true
     },
     {
       "id": "MSTEST-SIGNATURE",
@@ -89,7 +90,8 @@
       "profile": "nunit",
       "rule": "NUnit2009",
       "bad": "int actual = int.Parse(\"5\"); Assert.That(actual, Is.EqualTo(actual));",
-      "good": "int actual = int.Parse(\"5\"); Assert.That(actual, Is.EqualTo(5));"
+      "good": "int actual = int.Parse(\"5\"); Assert.That(actual, Is.EqualTo(5));",
+      "canary": true
     },
     {
       "id": "NUNIT-STRING-TYPE",
@@ -105,7 +107,8 @@
       "profile": "xunit",
       "rule": "xUnit2000",
       "bad": "int actual = int.Parse(\"5\"); Assert.Equal(actual, 5);",
-      "good": "int actual = int.Parse(\"5\"); Assert.Equal(5, actual);"
+      "good": "int actual = int.Parse(\"5\"); Assert.Equal(5, actual);",
+      "canary": true
     },
     {
       "id": "XUNIT-COLLECTION",
@@ -122,6 +125,15 @@
       "rule": "xUnit1031",
       "bad": "var value = Task.Run(() => 5).Result; Assert.Equal(5, value);",
       "goodDeclaration": "public async Task Probe() { var value = await Task.Run(() => 5); Assert.Equal(5, value); }"
+    },
+    {
+      "id": "FA-CANARY",
+      "defect": "documented analyzer canary: prefer specific StartWith assertion",
+      "profile": "fluent",
+      "rule": "FAA0001",
+      "bad": "string actual = \"actual\"; actual.StartsWith(\"act\").Should().BeTrue();",
+      "good": "string actual = \"actual\"; actual.Should().StartWith(\"act\");",
+      "canary": true
     },
     {
       "id": "FA-LINE-FRAGMENT",
@@ -145,8 +157,8 @@
       "defect": "broad exception accepts scaffold",
       "profile": "fluent",
       "rule": null,
-      "bad": "Action act = () => throw new NotImplementedException(); act.Should().Throw<Exception>();",
-      "good": "Action act = () => throw new NotImplementedException(); act.Should().ThrowExactly<NotImplementedException>();"
+      "bad": "Action act = () => throw new ArgumentException(); act.Should().Throw<Exception>();",
+      "good": "Action act = () => throw new ArgumentException(); act.Should().ThrowExactly<ArgumentException>();"
     },
     {
       "id": "FA-FLOAT",
@@ -226,7 +238,8 @@
       "profile": "compiler",
       "rule": "CS0117",
       "bad": "_ = Math.NotARealMethod(1);",
-      "good": "_ = Math.Abs(-1);"
+      "good": "_ = Math.Abs(-1);",
+      "canary": true
     },
     {
       "id": "CS-OVERRIDE",
