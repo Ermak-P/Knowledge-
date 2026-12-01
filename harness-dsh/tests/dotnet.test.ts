@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
-import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints } from '../src/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
@@ -348,8 +348,8 @@ test('archive regression: reject shared SDK project directories and missing test
 })
 
 test('RED contract rejects empty, malformed, duplicate and pre-existing expectations',()=>{
-  const good=[{name:'T',message:'expected'}]
-  for(const bad of [[],null,[null],[{name:' ',message:'expected'}],[{name:'T',message:' '}],[...good,...good]])assert.ok(redExpectationError(bad))
+  const good=[{name:'T'}]
+  for(const bad of [[],null,[null],[{name:' ',message:'expected'}],[...good,...good]])assert.ok(redExpectationError(bad))
   assert.ok(redExpectationError(good,['T']))
   assert.equal(redExpectationError(good,[]),null)
 })
@@ -464,7 +464,7 @@ test('interrupted TDD reuses only unchanged, reproduced existing RED and require
   assert.ok(redExpectationError(expected,baseline.failures))
   assert.equal(redExpectationError(expected,baseline.failures,baseline.recoveryFailures),null)
   assert.ok(redExpectationError(expected.slice(0,1),baseline.failures,baseline.recoveryFailures))
-  assert.ok(redExpectationError([{name:'Add',message:'unrelated assertion'},expected[1]],baseline.failures,baseline.recoveryFailures))
+  assert.equal(redExpectationError([{name:'Add',message:'unrelated assertion'},expected[1]],baseline.failures,baseline.recoveryFailures),null)
   assert.ok(redExpectationError([...expected,{name:'New',message:'failure'}],baseline.failures,baseline.recoveryFailures))
   writeFileSync(join(root,tests),'changed tests')
   assert.match((await controller.red(state,baseline,expected,signal)).reason,/unchanged baseline/);assert.equal(checks,1)
@@ -505,19 +505,19 @@ try {
   assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',good),[])
 })
 
-test('RED mismatch identifies messages separately from names and passing tests',()=>{
+test('RED mismatch ignores predicted messages and retains exact names and outcomes',()=>{
   const rows=[{name:'Calculate_Addition_ReturnsSum',outcome:'Failed',message:'System.NotImplementedException : The method or operation is not implemented.'},{name:'Calculate_DivisionByZero_Throws',outcome:'Passed',message:''}]
   const run={classifier:'test_failure',failures:[rows[0]],results:rows}
   const expected=[{name:rows[0].name,message:'Method not implemented.'}]
-  const mismatch=redMismatch(expected,[],run)
-  assert.equal(mismatch.repairKind,'contract');assert.deepEqual(mismatch.evidence.missing,[]);assert.deepEqual(mismatch.evidence.messageMismatch,[rows[0].name]);assert.match(mismatch.reason,/missing=0; passed-expected=0; message-mismatch=1/)
+  assert.equal(redMismatch(expected,[],run),null)
+  assert.equal(redMismatch([{name:rows[0].name}],[],run),null)
   assert.equal(redMismatch([{name:rows[0].name,message:'NotImplementedException'}],[],run),null)
   const outcome=redMismatch([...expected,{name:rows[1].name,message:'NotImplementedException'}],[],run)
   assert.equal(outcome.repairKind,'test');assert.deepEqual(outcome.evidence.passed,[rows[1].name]);assert.deepEqual(outcome.evidence.missing,[])
   const unknown=redMismatch([{name:'Missing',message:'failure'}],[],run)
   assert.equal(unknown.repairKind,'test');assert.deepEqual(unknown.evidence.missing,['Missing']);assert.deepEqual(unknown.evidence.unexpected,[rows[0].name])
   const long={...run,failures:[{...rows[0],message:'x'.repeat(1001)}]}
-  assert.equal(redMismatch(expected,[],long).evidence,undefined)
+  assert.equal(redMismatch([{name:'Missing'}],[],long).evidence,undefined)
   const duplicate={...run,failures:[rows[0],{...rows[0],message:'unrelated exception'}]}
   assert.ok(redMismatch([{name:rows[0].name,message:'NotImplementedException'}],[],duplicate))
 })
@@ -541,10 +541,8 @@ test('actual RED mismatch is repairable only on trusted executed test rows and a
   const quality=await controller.red(state,baseline,bad,signal)
   assert.equal(quality.valid,false);assert.equal(quality.qualityIssues[0].kind,'floating-equality');assert.equal(checks,0)
   await controller.repairTests(state,()=>writeFileSync(join(root,source),'engine.Calculate(0.1, 0.2, \'+\').Should().BeApproximately(0.3, 1e-12);'),signal)
-  const mismatch=await controller.red(state,baseline,bad,signal)
-  assert.equal(mismatch.valid,false);assert.equal(mismatch.repairKind,'contract');assert.equal(checks,1)
-  const good=[{name:row.name,message:'NotImplementedException'}]
-  const red=await controller.red(state,baseline,good,signal);assert.equal(red.valid,true,red.reason);assert.equal(checks,2)
+  const red=await controller.red(state,baseline,[{name:row.name}],signal);assert.equal(red.valid,true,red.reason);assert.equal(checks,1)
+  assert.equal(red.failureEvidence.groups[0].message,row.message)
   await assert.rejects(()=>controller.repairTests(state,()=>writeFileSync(join(root,app),'unauthorized change'),signal),/outside assigned test-source repair changed/)
 })
 
@@ -734,7 +732,7 @@ test('archive CS0117 is a test binding defect, not a missing public API',()=>{
   assert.deepEqual(compileOwner(absent,facts,[{desc:'Calculator.Calculator.Missing()'}],()=> 'global::Calculator.Calculator.Missing();').paths,['Calculator/Program.cs'])
 })
 
-test('parameterized RED requires exact TRX identity, all expected rows, and their failure messages',()=>{
+test('parameterized RED requires exact TRX identity and all expected rows, not predicted messages',()=>{
   const method='Calculator.UnitTests.CalculatorTests.Run_ValidOperations'
   const mk=(names)=>summarizeTrx([{TestRun:{TestDefinitions:{UnitTest:names.map((name,i)=>({'@_id':'id'+i,TestMethod:{'@_className':'Calculator.UnitTests.CalculatorTests','@_name':'Run_ValidOperations'}}))},Results:{UnitTestResult:names.map((name,i)=>({'@_testId':'id'+i,'@_testName':name,'@_outcome':'Failed',Output:{ErrorInfo:{Message:'System.NotImplementedException'}}}))},ResultSummary:{Counters:{'@_total':names.length,'@_passed':0,'@_failed':names.length}}}}])
   const run=mk(['Run_ValidOperations (+,1,2)','Run_ValidOperations (-,5,2)'])
@@ -744,7 +742,7 @@ test('parameterized RED requires exact TRX identity, all expected rows, and thei
   assert.match(redMismatch([{...expected[0],caseCount:3}],[],run).reason,/inventory mismatch/)
   assert.match(redMismatch(expected,[],{...run,results:run.results.map(({method,...r})=>r)}).reason,/inventory mismatch/)
   assert.match(redMismatch(expected,[],{...run,results:run.results.map((r,i)=>i===0?{...r,outcome:'Passed'}:r)}).reason,/unexpectedly did not fail/)
-  assert.equal(redMismatch([{...expected[0],message:'wrong message'}],[],run).repairKind,'contract')
+  assert.equal(redMismatch([{...expected[0],message:'wrong message'}],[],run),null)
   assert.match(redMismatch([...expected,{name:run.results[0].name,message:'NotImplementedException'}],[],run).reason,/overlapping/)
   assert.match(redExpectationError([{...expected[0],caseCount:0}],[]),/caseCount/)
   assert.match(redExpectationError(expected,['existing failure']),/clean baseline/)
@@ -1144,7 +1142,7 @@ test('class-as-method RED contract proposes only exact executed identities witho
   const passed=[{...rows[0],outcome:'Passed'},...rows.slice(1)]
   assert.equal(proposeClassSelectorCorrection(expected,passed,rows.slice(1)),null)
   assert.equal(proposeClassSelectorCorrection(expected,rows.map(({method,...r})=>r),rows),null)
-  assert.equal(proposeClassSelectorCorrection(expected,rows,[...rows.slice(1),{...rows[0],message:'unrelated failure'}]),null)
+  assert.equal(proposeClassSelectorCorrection(expected,rows,[...rows.slice(1),{...rows[0],message:'different actual diagnostic'}]).expectedFailures.length,17)
 })
 test('archive prompt-reader and EOF helper defects are reported before Coding',()=>{
   const source=`using System.IO;
@@ -1213,4 +1211,14 @@ public void Run_PromptsBeforeEachRead()
   assert.ok(inspectTestSource('Tests/Calc.cs',source).some(x=>x.kind==='vacuous-prompt-order'))
   const fixed=source.replace('Assert.AreEqual(0, exitCode);','Assert.AreEqual(0, exitCode); Assert.AreEqual(3, input.ReadCount);')
   assert.ok(!inspectTestSource('Tests/Calc.cs',fixed).some(x=>x.kind==='vacuous-prompt-order'))
+})
+
+test('RED actual causes are grouped with all identities, not model-predicted strings',()=>{
+  const rows=[{name:'A',message:'NotImplementedException'},{name:'B',message:'Assertion failed'},{name:'C',message:'NotImplementedException'}]
+  const evidence=redFailureEvidence(rows)
+  assert.equal(evidence.failed,3)
+  assert.deepEqual(evidence.groups,[{message:'NotImplementedException',tests:[{name:'A'},{name:'C'}]},{message:'Assertion failed',tests:[{name:'B'}]}])
+  assert.equal(redFailureEvidence([{name:'A',message:''}]),null)
+  assert.equal(redFailureEvidence([rows[0],rows[0]]),null)
+  assert.equal(redFailureEvidence([{name:'A',message:'x'.repeat(64001)}]),null)
 })
