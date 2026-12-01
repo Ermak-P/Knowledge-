@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
-import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from '../src/compile-routing.ts'
+import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
@@ -375,8 +375,8 @@ test('trusted check keeps actual compiler error despite noisy warnings and never
   const ctx={shell:{resolve:x=>x,async execute(spec){assert.equal(spec.stdoutMaxBytes,256*1024);if(process.platform==='win32'){const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1];writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')}return {result:async()=>({exitCode:1,timedOut:false,aborted:false,signal:null,stdout:{text:output,truncated},stderr:{text:''}})}}}}
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different',signal=new AbortController().signal
   const check=()=>runCheck(ctx,{session:{}},root,{kind:'test',target:'AppTests.csproj'},fp,compare,()=>{throw Error('unexpected TRX')},signal)
-  const result=await check();assert.equal(result.outcome,'unverified');assert.match(result.summary,/CS0182/);assert.equal(result.compileErrors[0].path,'Tests.cs')
-  truncated=true;const incomplete=await check();assert.equal(incomplete.outcome,'unverified');assert.match(incomplete.summary,/stdout truncated/);assert.equal(incomplete.compileErrors,undefined)
+  const result=await check();assert.equal(result.outcome,'unverified');assert.equal(result.classifier,'compile_failure');assert.match(result.summary,/CS0182/);assert.equal(result.compileErrors[0].path,'Tests.cs')
+  truncated=true;const incomplete=await check();assert.equal(incomplete.outcome,'unverified');assert.equal(incomplete.classifier,'infra_failure');assert.match(incomplete.summary,/stdout truncated/);assert.equal(incomplete.compileErrors,undefined)
 })
 
 
@@ -1063,7 +1063,12 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     {name:'project edit',edit:({write})=>write('App/App.csproj','<Project changed="true"/>'),error:/outside refactor scope/},
     {name:'source removal',edit:({root})=>rmSync(join(root,'App/Engine.cs')),error:/deleted assigned source/},
     {name:'friend grant',edit:({write})=>write('App/Engine.cs','[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Tests")]'),error:/friend-assembly declarations/},
-    {name:'cancellation',edit:({abort})=>abort.abort(),error:/frozen tests changed/}
+    {name:'cancellation',edit:({abort})=>abort.abort(),error:/frozen tests changed/},
+    {name:'compiler regression repaired',recovery:'repair',changed:true},
+    {name:'two failed repairs restore exact checkpoint',recovery:'rollback',changed:true},
+    {name:'infrastructure failure rolls back without agent repair',recovery:'infra',changed:true},
+    {name:'scope drift during repair blocks rollback',recovery:'scope',error:/outside refactor scope/},
+    {name:'rollback cannot accept a failed fresh GREEN',recovery:'rollback-fail',error:/rollback verification failed/}
   ]
   for(const scenario of scenarios)await t.test(scenario.name,async st=>{
     const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-refactor-')));st.after(()=>rmSync(root,{recursive:true,force:true}))
@@ -1081,9 +1086,45 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     const red={valid:true,testProject,testPatchHash:hashFiles(root,[...testInputFiles(root,[project]),...state.task.testFiles,...testProject.inputs]),commandHash:createHash('sha256').update(JSON.stringify(criterion)).digest('hex')}
     const snapshot=fp(),context={root,write,state,red,paths,controls,abort}
     scenario.prepare?.(context);scenario.before?.(context)
-    let calls=0
-    const action=()=>controller.runRefactor(state,red,paths,snapshot,async()=>{calls++;scenario.edit?.(context);return {structured:{verdict:'pass'}}},abort.signal)
+    let calls=0,repairs=0,checks=0
+    const original=readFileSync(join(root,app)),untouched=readFileSync(join(root,'App/Program.cs'))
+    const recovery=scenario.recovery?{
+      verify:async()=>{
+        checks++
+        const value=readFileSync(join(root,app),'utf8')
+        if(scenario.recovery!=='rollback-fail'&&(value==='fixed'||value===original.toString()))return {status:'pass',run:{classifier:'test_pass',fingerprint:fp()}}
+        if(scenario.recovery==='infra')return {status:'blocked',reason:'test host unavailable',run:{classifier:'infra_failure',fingerprint:fp()}}
+        return {status:'fail',reason:'CS0177',run:{classifier:'compile_failure',fingerprint:fp(),compileErrors:[{path:app,code:'CS0177'}]}}
+      },
+      repair:async evidence=>{
+        repairs++
+        assert.equal(evidence.compileErrors[0].code,'CS0177')
+        if(scenario.recovery==='scope')write('Other/Unrelated.cs','do not overwrite')
+        write(app,scenario.recovery==='repair'?'fixed':'still broken '.repeat(repairs+1))
+        return {structured:{verdict:'pass'}}
+      }
+    }:undefined
+    const action=()=>controller.runRefactor(state,red,paths,snapshot,async()=>{calls++;scenario.edit?.(context);if(recovery)write(app,'broken source longer than original '.repeat(5));return {structured:{verdict:'pass'}}},abort.signal,recovery)
     if(scenario.error){await assert.rejects(action,scenario.error);assert.equal(calls,scenario.notCalled?0:1)}
-    else {assert.equal((await action()).changed,scenario.changed);assert.equal(calls,1);assert.equal(controller.checkTdd(state,red),true)}
+    else {
+      const result=await action();assert.equal(result.changed,scenario.changed);assert.equal(calls,1);assert.equal(controller.checkTdd(state,red),true)
+      if(recovery){
+        assert.equal(result.verifiedGreen.status,'pass')
+        assert.deepEqual(readFileSync(join(root,'App/Program.cs')),untouched)
+        if(scenario.recovery==='repair'){assert.equal(repairs,1);assert.equal(checks,2);assert.equal(readFileSync(join(root,app),'utf8'),'fixed')}
+        else {assert.equal(result.rolledBack,true);assert.equal(repairs,scenario.recovery==='infra'?0:2);assert.equal(checks,scenario.recovery==='infra'?2:4);assert.deepEqual(readFileSync(join(root,app)),original)}
+      }
+    }
   })
+})
+
+test('explicit static API contract in a file or review criterion detects instance substitution',()=>{
+  const path='Calculator.cs',task={criteria:[{id:'api',kind:'file',target:path,desc:'Calculator.cs declares public static int Run(TextReader, TextWriter)'}]}
+  const actual=publicApiFacts(path,'namespace Calculator; public class Calculator { public int Run(TextReader input, TextWriter output) => 0; }',true)
+  assert.equal(explicitApiModifierIssues(task,actual).length,1)
+  assert.equal(explicitApiModifierIssues(task,actual)[0].actual,'public instance')
+  const correct=publicApiFacts(path,'namespace Calculator; public class Calculator { public static int Run(TextReader input, TextWriter output) => 0; }',true)
+  assert.deepEqual(explicitApiModifierIssues(task,correct),[])
+  const overloaded=publicApiFacts(path,'namespace Calculator; public class Calculator { public static int Run(TextReader input, TextWriter output) => 0; public int Run(string value) => 0; }',true)
+  assert.deepEqual(explicitApiModifierIssues(task,overloaded),[])
 })
