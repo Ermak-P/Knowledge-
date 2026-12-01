@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../src/dotnet.ts'
-import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence } from '../src/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence, collectionOutputHints } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
@@ -1233,4 +1233,47 @@ test('fingerprint diagnostics distinguish test content, file inventory and nativ
   assert.equal(describeSealChanges({strategy:'legacy',paths:['A.cs'],records:['old']},{strategy:'legacy',paths:['A.cs'],records:['new']}),'1 path(s): metadata changed: A.cs')
   assert.equal(describeSealChanges({strategy:'directory',paths:['A.cs','B.cs'],records:a},{strategy:'directory',paths:['A.cs','B.cs'],records:Buffer.from(a)}),'')
   assert.match(describeFingerprintDifference({available:true,tree:'old'},{available:false,reason:'budget exhausted'}),/fingerprint unavailable: budget exhausted/)
+})
+
+test('console error fragment membership and nonblank prompt snapshots are detected before RED',()=>{
+  const source=`[Test]
+public void Run_InvalidSecondOperand_WritesErrorMessage()
+{
+  var output = new StringWriter();
+  Run(new StringReader("1\nbad"), output);
+  var lines = output.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+  lines.Should().Contain("Invalid");
+}
+[Test]
+public void Run_PromptIsWrittenBeforeEachRead()
+{
+  var writer = new StringWriter();
+  var input = new PromptOrderingReader("1\n2\n+\n", writer);
+  Run(input, writer);
+  input.Snapshots.Should().HaveCount(3);
+  input.Snapshots[0].Should().NotBeNullOrWhiteSpace();
+  input.Snapshots[1].Should().NotBeNullOrWhiteSpace();
+  input.Snapshots[2].Should().NotBeNullOrWhiteSpace();
+}`
+  const issues=inspectTestSource('Tests/Calc.cs',source)
+  assert.deepEqual(issues.map(x=>x.kind),['error-line-membership','prompt-snapshots-nonblank'])
+  const fixed=source.replace('lines.Should().Contain("Invalid");','lines.Should().Contain(line => line.Contains("Invalid input", StringComparison.OrdinalIgnoreCase));')
+    .replace('input.Snapshots[0].Should().NotBeNullOrWhiteSpace();','input.Snapshots[0].Should().Contain("First number:").And.NotContain("Second number:");')
+    .replace('input.Snapshots[1].Should().NotBeNullOrWhiteSpace();','input.Snapshots[1].Should().Contain("Second number:").And.NotContain("Operation:");')
+    .replace('input.Snapshots[2].Should().NotBeNullOrWhiteSpace();','input.Snapshots[2].Should().Contain("Operation:");')
+  assert.deepEqual(inspectTestSource('Tests/Calc.cs',fixed),[])
+  assert.deepEqual(inspectTestSource('Tests/Calc.cs',source.replace('lines.Should().Contain("Invalid");','lines.Should().Contain("Invalid input: a decimal number is expected.");')).map(x=>x.kind),['prompt-snapshots-nonblank'])
+})
+test('GREEN output hints distinguish exact line equality from substrings and numeric equivalence',()=>{
+  const failure={classifier:'test_failure',failures:[
+    {name:'Invalid',message:'Expected lines {"First number: ", "Invalid input: a decimal number is expected.", ""} to contain "Invalid".'},
+    {name:'Overflow',message:'Expected lines {"Invalid input: numeric overflow."} to contain "Overflow".'},
+    {name:'Numeric',message:'Expected lines {"First number: ", "4.0", ""} to contain "4".'},
+    {name:'Large',message:'Expected lines {"79228162514264337593543950335.0"} to contain "79228162514264337593543950335".'},
+    {name:'NotEqual',message:'Expected lines {"14"} to contain "4".'},
+    {name:'ActualEqual',message:'Expected lines {"4"} to contain "4".'},
+    {name:'Truncated',message:'Expected lines {"Invalid ...} to contain "Invalid".'}
+  ]}
+  assert.deepEqual(collectionOutputHints(failure).map(x=>[x.test,x.kind]),[['Invalid','output-line-membership-mismatch'],['Overflow','output-line-membership-mismatch'],['Numeric','numeric-output-format-mismatch'],['Large','numeric-output-format-mismatch']])
+  assert.deepEqual(collectionOutputHints({...failure,classifier:'infra_failure'}),[])
 })
