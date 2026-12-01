@@ -106,6 +106,31 @@ export function inspectTestSource(path,source){
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
       add({index:start+weak.index},'empty-error-message','A non-null string can still be empty. Assert a nonblank meaningful diagnostic when error reporting is required.')
   }
+  // A reader's privately allocated writer cannot observe the actual CLI
+  // output unless that writer is exposed or passed to the application.
+  for(const declaration of code.matchAll(/\bclass\s+(\w+)\s*:\s*(?:System\.IO\.)?StringReader\b/g)){
+    const body=code.slice(declaration.index)
+    if(!/\boverride\s+string\??\s+ReadLine\s*\(/.test(body))continue
+    for(const field of body.matchAll(/\bprivate\s+(?:readonly\s+)?(?:System\.IO\.)?StringWriter\s+(\w+)\s*(?:;|=\s*new\s+(?:System\.IO\.)?StringWriter\s*\()/g)){
+      const name=field[1],references=[...code.matchAll(new RegExp('\\b'+name+'\\b','g'))]
+      const allocated=new RegExp('\\b'+name+'\\s*=\\s*new\\s+(?:System\\.IO\\.)?StringWriter\\s*\\(').test(body)
+      const snapshots=[...body.matchAll(new RegExp('\\b'+name+'\\s*\\.\\s*ToString\\s*\\(','g'))]
+      // Only report the narrow, proven isolated-field idiom. If another
+      // reference could expose the writer, leave the question to review.
+      if(allocated&&snapshots.length&&references.length===snapshots.length+(/=/.test(field[0])?1:2))
+        add({index:declaration.index+field.index},'isolated-prompt-writer','The reader snapshots its own private StringWriter, not the writer supplied to the application. Inject and share the same writer; assert each actual prompt before reading.')
+    }
+  }
+  // Skipping null operands in a list shifts later inputs into the missing
+  // position, so a supposedly EOF-at-first/second test reads the wrong data.
+  if(/\b(?:void|Task)\s+\w*(?:End_?Of_?Input|EOF)\w*\s*\(/i.test(code)){
+    const skips=[...code.matchAll(/\bif\s*\(\s*(\w+)\s+is\s+not\s+null\s*\)\s*(\w+)\.Add\s*\(\s*\1\s*\)\s*;/g)]
+    for(const list of new Set(skips.map(m=>m[2]))){
+      const matches=skips.filter(m=>m[2]===list)
+      if(matches.length>=2&&new RegExp('new\\s+(?:System\\.IO\\.)?StringReader\\s*\\(\\s*string\\.Join\\s*\\([^;]*,\\s*'+list+'\\s*\\)').test(code))
+        add(matches[0],'shifted-eof-input','Skipping null input elements shifts subsequent values. Stop the input stream at the first missing value; EOF scenarios must use only preceding lines.')
+    }
+  }
   // Stable identity ignores line movement during repair. Same-method same-kind
   // findings are counted, not mistaken for new findings when shifted.
   for(let i=0;i<issues.length;i++)issues[i].scope=testAt(positions[i])
