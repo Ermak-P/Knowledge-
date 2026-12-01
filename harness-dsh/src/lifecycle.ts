@@ -584,13 +584,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             progress('scaffold-build',s.task)
             const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
             if(!built||built.outcome==='pass'){
-              const issues=host.scaffoldApiIssues?.(s)??[]
+              const issues=[...(host.scaffoldApiIssues?.(s)??[]),...(host.scaffoldStubIssues?.(s,scaffoldPaths)??[])]
               if(!issues.length)break
               progress('scaffold-api-validation',s.task,JSON.stringify(issues))
               const paths=[...new Set(issues.map(i=>i.path))]
               if(attempt!==0||issues.some(i=>!i.repairable)||paths.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('inaccessible scaffold test API: '+JSON.stringify(issues))
               writable=paths;accessRepair=true
-              scaffoldRepair='Repair only the proven accessibility or explicit API signature/modifier defects in these assigned scaffold files. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
+              scaffoldRepair='Repair only the proven accessibility, explicit API signature/modifier or default-success scaffold stub defects in these assigned scaffold files. For an explicitly identified new placeholder replace its body with throw new System.NotImplementedException(); preserve Main delegation. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
               continue
             }
             if(attempt!==0||!built.compileErrors?.length)throw Error('TDD scaffold build failed: '+built.summary)
