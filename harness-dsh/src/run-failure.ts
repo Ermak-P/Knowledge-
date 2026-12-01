@@ -32,6 +32,7 @@ export function failureClass(reason) {
   if(/criterion target does not exist or belong to the current or earlier task|build target must exist or be created|test target is not a discovered or planned|reviews protected file .* outside its writable scope|invalid new test project layout|Coding scope contains tests|Testing scope contains production file|C# changes require|planning cannot return both tasks and clarification/i.test(text))return 'invalid-plan-scope'
   if(/workspace already locked|lock ownership|record Harness lock ownership|workspace lock retained/i.test(text))return 'workspace-lock'
   if(/workspace changed during fingerprint/i.test(text))return 'concurrent-workspace-change'
+  if(/(?:inputs changed during RED|production changed before RED)/i.test(text))return /fingerprint unavailable/i.test(text)?'fingerprint-unavailable':'concurrent-workspace-change'
   if(/unsupported Git index state|Git-ignored .NET input|not a regular in-tree file/i.test(text))return 'unsupported-workspace-state'
   const processFailure=windowsProcessFailure(text)
   if(processFailure)return processFailure
