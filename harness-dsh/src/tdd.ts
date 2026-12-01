@@ -81,6 +81,39 @@ export function greenFailureReason(detail){
   const first=detail.failures.slice(0,3).map(f=>f.name.slice(0,220)+': '+f.message.slice(0,300)).join('; ')
   return 'GREEN '+detail.classifier+'; passed='+String(detail.passed??'unknown')+'; failed='+detail.failed+(first?'; '+first:'')+(detail.omitted?'; omitted failures='+detail.omitted:'')
 }
+// Advisory diagnosis only: never authorize a source edit or replace actual test evidence.
+export function numericParsingHints(productionSources,testSources,failure){
+  if(failure?.classifier!=='test_failure'||!Array.isArray(failure.failures)||!failure.failures.length)return []
+  const examples=[]
+  for(const row of failure.failures.slice(0,40)){
+    const name=String(row.name??'').split('(')[0].split('.').at(-1)
+    if(!/^\w+$/.test(name))continue
+    for(const {path,source} of testSources){
+      if(typeof source!=='string'||source.length>131072)continue
+      const method=new RegExp('\\b(?:void|Task)\\s+'+name+'\\s*\\([^)]*\\)\\s*\\{').exec(source)
+      if(!method)continue
+      const body=source.slice(method.index+method[0].length,method.index+method[0].length+2000).split(/\r?\n\s*\[/)[0]
+      const literal=/"([-+]?\d+\.\d+)"/.exec(body)
+      if(literal)examples.push({test:name,path,input:literal[1]})
+      if(examples.length>=4)break
+    }
+    if(examples.length>=4)break
+  }
+  if(!examples.length)return []
+  const hints=[]
+  for(const {path,source} of productionSources){
+    if(typeof source!=='string'||source.length>131072)continue
+    const code=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.replace(/[^\r\n]/g,' '))
+    for(const m of code.matchAll(/\b(?:decimal|Decimal|double|Double|float|Single)\s*\.\s*(?:TryParse|Parse)\s*\(\s*\w+\s*,\s*((?:(?:System\.Globalization\.)?NumberStyles\.\w+\s*(?:\|\s*)?)+)\s*,/g)){
+      const names=[...m[1].matchAll(/NumberStyles\.(\w+)/g)].map(x=>x[1])
+      const integerOnly=new Set(['None','Integer','AllowLeadingSign','AllowTrailingSign','AllowLeadingWhite','AllowTrailingWhite','AllowThousands','AllowParentheses'])
+      if(!names.length||!names.every(n=>integerOnly.has(n)))continue
+      hints.push({kind:'numeric-style-missing-decimal-point',path,line:code.slice(0,m.index).split('\n').length,flags:names,examples,detail:'Observed failed tests contain fractional literals, but this explicit parsing style does not permit a decimal point. Trace actual data and early returns; if this call handles the failing input, add NumberStyles.AllowDecimalPoint while preserving required culture and other restrictions. Do not enable AllowThousands merely to accept fractions.'})
+      if(hints.length>=6)return hints
+    }
+  }
+  return hints
+}
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])])
@@ -90,6 +123,12 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
   const quality=s=>inspectAssignedTests(root,s.task.testFiles)
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
+  const repairHints=(s,failure)=>{
+    if(failure?.classifier!=='test_failure'||!failure.failures?.length)return []
+    // Bounded assigned sources only, no workspace inventory or extra SDK run.
+    const sources=paths=>paths.filter(p=>/\.cs$/i.test(p)).slice(0,24).map(path=>({path,source:readSource(path)}))
+    return numericParsingHints(sources(s.task.codingFiles),sources(s.task.testFiles),failure)
+  }
   const apiFacts=s=>s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p)))
   const friendFacts=s=>{
     const project=testCriterion(s)?.target
@@ -111,6 +150,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
     quality,
+    repairHints,
     apiFacts,
     friendFacts,
     friendGrantDigest,
