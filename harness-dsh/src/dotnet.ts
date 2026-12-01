@@ -191,9 +191,9 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     const local=rows.map(row=>{
       const name=row['@_testName'],outcome=row['@_outcome']
       if(typeof name!=='string'||!name||!['Passed','Failed','NotExecuted','Skipped'].includes(outcome))throw Error('unsupported or incomplete test result')
-      const msg=row.Output?.ErrorInfo?.Message
+      const msg=row.Output?.ErrorInfo?.Message,stack=row.Output?.ErrorInfo?.StackTrace
       const fact=definitions.get(row['@_testId'])
-      const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...fact}
+      const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(typeof stack==='string'&&stack.trim()?{stackTrace:stack.slice(0,4000)}:{}),...(typeof msg==='string'&&msg.length>2000||typeof stack==='string'&&stack.length>4000?{diagnosticTruncated:true}:{}),...fact}
       if(requireIdentity&&['Passed','Failed'].includes(outcome)){
         if(!fact?.method||!fact.source||!fact.adapter)throw Error('TRX executed test lacks exact method, binary source or adapter identity: '+name)
         const key=redRowKey(result)
