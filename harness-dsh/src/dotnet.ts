@@ -13,6 +13,7 @@ import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-r
 import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
+import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -401,7 +402,14 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     // A private receipt from this run may avoid another SDK process, but
     // only after a fresh full workspace seal and exact criterion/policy match.
     const semanticBuild=criterion.kind==='build'&&criterion.semanticAnalysis===true
-    const cached=semanticBuild?undefined:reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
+    const prepared=criterion.kind==='test'?criterion.preparedCompilation:undefined
+    const outputSeal=project=>sealCompiledOutputs(root,project,{budgetMs:Math.min(30000,Math.max(1,timeoutMs-(performance.now()-started)))})
+    if(prepared){
+      const reason=validatePreparedCompilation(prepared,criterion,before,compare,outputSeal)
+      if(reason)return unknown(reason)
+      if(prepared.policyMode!==(policy?.mode??null))return unknown('prepared compilation sandbox policy changed')
+    }
+    const cached=semanticBuild||prepared?undefined:reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
     if(cached){reused=true;diagnosticPhase='reused';diagnosticSummary=cached.summary;return cached}
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
@@ -411,7 +419,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(process.arch!=='x64'||!existsSync(helper))return unknown('Windows x64 .NET job supervisor unavailable; update the complete checkout')
       if(createHash('sha256').update(readFileSync(helper)).digest('hex')!=='62030ba65b359192515f835469667b4e5c8960a5ab0137aa05749de65fad95e3')return unknown('Windows .NET job supervisor checksum mismatch')
     }
-    if(criterion.kind==='test'||windows){
+    if(criterion.kind==='test'||semanticBuild||windows){
       // Native Windows Desktop workspace-write can deny writes to %TEMP% even
       // when a temporary writable root was registered. Use only an already
       // Git-ignored in-workspace scratch location; never expand sandbox rights.
@@ -437,10 +445,38 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         policy=refreshed
       }
     }
-    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild)
+    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared)
     else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'
-    else if(criterion.kind==='test')command+=' --logger trx --results-directory '+quote(temp)
+    else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
+    const evaluateProject=async()=>{
+      let evaluationIndex=0
+      const evaluate=async framework=>{
+        const remaining=Math.floor(timeoutMs-(performance.now()-started))
+        if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
+        let evalControl,evalCommand='dotnet msbuild '+quote(path)+' '+msbuildEvaluationArgs(quote,framework)
+        if(windows){
+          evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
+          evalControl=realpathSync.native(evalControl)
+          if(confined&&releases.length){
+            releases.push(sandboxPolicy.registerWritableRoot(agent.session,evalControl))
+            const refreshed=sandboxPolicy.resolve({session:agent.session})
+            if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
+            policy=refreshed
+          }
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',path,temp,framework)
+        }
+        const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
+        const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
+        if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
+        return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
+      }
+      const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
+      const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
+      const docs=direct?[outer]:[]
+      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
+      return evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
+    }
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell
     if(criterion.kind==='test'&&temp&&retainEvidence){try{diagnosticFiles=trxFiles(temp)}catch{}}
@@ -451,14 +487,19 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(signal.aborted||shell.aborted){diagnosticPhase='cancelled';return {...unknown('check cancelled'),classifier:'cancelled'}}
     const text=String(shell.stdout?.text??'')+'\n'+String(shell.stderr?.text??'')
     if(criterion.kind==='build'){
+      if(semanticBuild&&(shell.stdout?.truncated||shell.stderr?.truncated||/\b(?:AD0001|AD0002|CS8032|CS8034|CS9057|CS8784|CS8785)\b/.test(text)))return unknown('semantic compilation diagnostics incomplete or analyzer failed to load/execute')
+      const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
+      let preparedOutputs
+      if(semanticBuild&&outcome==='pass'){
+        const project=await evaluateProject()
+        preparedOutputs={project,outputs:outputSeal(project)}
+      }
       const after=fresh()
       if(signal.aborted)return unknown('check cancelled during freshness validation')
       if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
-      if(semanticBuild&&(shell.stdout?.truncated||shell.stderr?.truncated||/\b(?:AD0001|AD0002|CS8032|CS8034|CS9057|CS8784|CS8785)\b/.test(text)))return unknown('semantic compilation diagnostics incomplete or analyzer failed to load/execute')
-      const outcome=infrastructureFailure(shell)?'unverified':shell.exitCode===0?'pass':'fail'
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
-      return {kind:'build',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(semanticBuild?{semanticCompilation:{scope:'project-configured compiler and analyzers',completeConsole:true,outcome}}:{}),...(compileErrors.length?{compileErrors}:{})}
+      return {kind:'build',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,summary:text.slice(-4000),fingerprint:after,...(semanticBuild?{semanticCompilation:{scope:'project-configured compiler and analyzers',completeConsole:true,outcome,target,...preparedOutputs}}:{}),...(compileErrors.length?{compileErrors}:{})}
     }
     let trx,parseError=''
     try{
@@ -471,37 +512,16 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     // so package-provided project properties and imports are available.
     if(['test_pass','test_failure'].includes(classifyTest(shell,trx))){
       try{
-        let evaluationIndex=0
-        const evaluate=async framework=>{
-          const remaining=Math.floor(timeoutMs-(performance.now()-started))
-          if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
-          let evalControl,evalCommand='dotnet msbuild '+quote(path)+' '+msbuildEvaluationArgs(quote,framework)
-          if(windows){
-            evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
-            evalControl=realpathSync.native(evalControl)
-            if(confined&&releases.length){
-              releases.push(sandboxPolicy.registerWritableRoot(agent.session,evalControl))
-              const refreshed=sandboxPolicy.resolve({session:agent.session})
-              if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
-              policy=refreshed
-            }
-            evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',path,temp,framework)
-          }
-          const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
-          const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
-          if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
-          return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
-        }
-        const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
-        const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
-        const docs=direct?[outer]:[]
-        if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
-        trx=bindTrxToProject(trx,evaluatedTestProject(root,frameworks,docs,gitFiles(root),target))
+        trx=bindTrxToProject(trx,await evaluateProject())
         diagnosticProject={project:trx.testProject,aliases:trx.testAliases}
       }catch(error){
         if(error instanceof WindowsJobCleanupError)throw error
         parseError='test project provenance unverified: '+String(error);trx=undefined
       }
+    }
+    if(prepared){
+      if(!trx?.testProject||JSON.stringify(trx.testProject)!==JSON.stringify(prepared.semanticCompilation.project))return unknown('prepared compilation project provenance changed or unavailable')
+      if(outputSeal(trx.testProject).digest!==prepared.semanticCompilation.outputs.digest)return unknown('prepared test binaries changed during execution')
     }
     const after=fresh()
     if(signal.aborted)return unknown('check cancelled during freshness validation')
