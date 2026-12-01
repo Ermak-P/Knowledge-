@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 1,
+  "description": "Candidate versions for qualification, not product dependencies or claims about IPM. Override with a separately reviewed profile for the actual offline feed.",
+  "targetFramework": "net10.0",
+  "profiles": {
+    "mstest": {
+      "packages": {
+        "MSTest.TestFramework": "3.8.3",
+        "MSTest.Analyzers": "3.8.3"
+      },
+      "analyzer": "MSTest.Analyzers",
+      "prefix": "MSTEST",
+      "license": "MIT (verify installed package)",
+      "source": "https://learn.microsoft.com/dotnet/core/testing/mstest-analyzers/overview",
+      "using": "using Microsoft.VisualStudio.TestTools.UnitTesting;",
+      "attribute": "[TestClass]",
+      "test": "[TestMethod]"
+    },
+    "nunit": {
+      "packages": {
+        "NUnit": "3.14.0",
+        "NUnit.Analyzers": "4.6.0"
+      },
+      "analyzer": "NUnit.Analyzers",
+      "prefix": "NUnit",
+      "license": "MIT (verify installed package)",
+      "source": "https://docs.nunit.org/articles/nunit-analyzers/NUnit-Analyzers.html",
+      "using": "using NUnit.Framework;",
+      "attribute": "[TestFixture]",
+      "test": "[Test]"
+    },
+    "xunit": {
+      "packages": {
+        "xunit": "2.9.3",
+        "xunit.analyzers": "1.18.0"
+      },
+      "analyzer": "xunit.analyzers",
+      "prefix": "xUnit",
+      "license": "Apache-2.0 (verify installed package)",
+      "source": "https://xunit.net/xunit.analyzers/rules/",
+      "using": "using Xunit;",
+      "attribute": "",
+      "test": "[Fact]"
+    },
+    "fluent": {
+      "packages": {
+        "FluentAssertions": "6.12.2",
+        "FluentAssertions.Analyzers": "0.34.1"
+      },
+      "analyzer": "FluentAssertions.Analyzers",
+      "prefix": "FAA",
+      "license": "MIT (analyzer; verify installed package separately from assertion library)",
+      "source": "https://github.com/fluentassertions/fluentassertions.analyzers",
+      "using": "using FluentAssertions;",
+      "attribute": "",
+      "test": ""
+    },
+    "compiler": {
+      "packages": {},
+      "analyzer": null,
+      "prefix": "CS",
+      "license": "MIT (Roslyn; SDK distribution separately)",
+      "source": "https://learn.microsoft.com/dotnet/csharp/language-reference/compiler-messages/",
+      "using": "",
+      "attribute": "",
+      "test": ""
+    }
+  },
+  "cases": [
+    {
+      "id": "MSTEST-ORDER",
+      "defect": "expected/actual argument order",
+      "profile": "mstest",
+      "rule": "MSTEST0017",
+      "bad": "int actual = int.Parse(\"5\"); Assert.AreEqual(actual, 5);",
+      "good": "int actual = int.Parse(\"5\"); Assert.AreEqual(5, actual);"
+    },
+    {
+      "id": "MSTEST-SIGNATURE",
+      "defect": "invalid test method signature",
+      "profile": "mstest",
+      "rule": "MSTEST0003",
+      "badDeclaration": "public int Probe() { return 1; }",
+      "goodDeclaration": "public void Probe() { Assert.AreEqual(1, 1); }"
+    },
+    {
+      "id": "NUNIT-SELF",
+      "defect": "asserting the same value",
+      "profile": "nunit",
+      "rule": "NUnit2009",
+      "bad": "int actual = int.Parse(\"5\"); Assert.That(actual, Is.EqualTo(actual));",
+      "good": "int actual = int.Parse(\"5\"); Assert.That(actual, Is.EqualTo(5));"
+    },
+    {
+      "id": "NUNIT-STRING-TYPE",
+      "defect": "string constraint applied to numeric result",
+      "profile": "nunit",
+      "rule": "NUnit2024",
+      "bad": "Assert.That(42, Does.Contain(\"4\"));",
+      "good": "Assert.That(\"42\", Does.Contain(\"4\"));"
+    },
+    {
+      "id": "XUNIT-EXPECTED",
+      "defect": "expected/actual argument order",
+      "profile": "xunit",
+      "rule": "xUnit2000",
+      "bad": "int actual = int.Parse(\"5\"); Assert.Equal(actual, 5);",
+      "good": "int actual = int.Parse(\"5\"); Assert.Equal(5, actual);"
+    },
+    {
+      "id": "XUNIT-COLLECTION",
+      "defect": "boolean membership instead of collection assertion",
+      "profile": "xunit",
+      "rule": "xUnit2017",
+      "bad": "var values = new[] { 1, 2 }; Assert.True(values.Contains(2));",
+      "good": "var values = new[] { 1, 2 }; Assert.Contains(2, values);"
+    },
+    {
+      "id": "XUNIT-BLOCKING",
+      "defect": "blocking asynchronous task",
+      "profile": "xunit",
+      "rule": "xUnit1031",
+      "bad": "var value = Task.Run(() => 5).Result; Assert.Equal(5, value);",
+      "goodDeclaration": "public async Task Probe() { var value = await Task.Run(() => 5); Assert.Equal(5, value); }"
+    },
+    {
+      "id": "FA-LINE-FRAGMENT",
+      "defect": "collection equality mistaken for substring matching; specification requires diagnostic fragment",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "var lines = new[] { \"Invalid input: a decimal number is expected.\" }; lines.Should().Contain(\"Invalid\");",
+      "good": "var lines = new[] { \"Invalid input: a decimal number is expected.\" }; lines.Should().Contain(line => line.Contains(\"Invalid\", StringComparison.OrdinalIgnoreCase));"
+    },
+    {
+      "id": "FA-EXACT-LINE",
+      "defect": "negative control: exact line membership explicitly required",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "var lines = new[] { \"Invalid\" }; lines.Should().Contain(\"Invalid\");",
+      "good": "var lines = new[] { \"Invalid\" }; lines.Should().Contain(\"Invalid\");",
+      "control": true
+    },
+    {
+      "id": "FA-BROAD-EXCEPTION",
+      "defect": "broad exception accepts scaffold",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "Action act = () => throw new NotImplementedException(); act.Should().Throw<Exception>();",
+      "good": "Action act = () => throw new NotImplementedException(); act.Should().ThrowExactly<NotImplementedException>();"
+    },
+    {
+      "id": "FA-FLOAT",
+      "defect": "binary floating-point exactness",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "double actual = 0.1 + 0.2; actual.Should().Be(0.3);",
+      "good": "double actual = 0.1 + 0.2; actual.Should().BeApproximately(0.3, 1e-12);"
+    },
+    {
+      "id": "FA-NUMERIC-STRING",
+      "defect": "numeric substring accepts larger value",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "string actual = \"14\"; actual.Should().Contain(\"4\");",
+      "good": "string actual = \"14\"; decimal.Parse(actual, CultureInfo.InvariantCulture).Should().Be(4m);"
+    },
+    {
+      "id": "FA-NUMERIC-FORMAT",
+      "defect": "equal decimal values formatted differently; requirement is numeric value",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "var lines = new[] { \"4.0\" }; lines.Should().Contain(\"4\");",
+      "good": "var lines = new[] { \"4.0\" }; decimal.Parse(lines.Single(), CultureInfo.InvariantCulture).Should().Be(4m);"
+    },
+    {
+      "id": "FA-WRONG-VALUE",
+      "defect": "incorrect expected arithmetic value despite type-correct assertion",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "int actual = 2 + 3; actual.Should().Be(6);",
+      "good": "int actual = 2 + 3; actual.Should().Be(5);"
+    },
+    {
+      "id": "FA-CULTURE",
+      "defect": "ambient culture affects decimal parsing",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "decimal.Parse(\"1.5\").Should().Be(1.5m);",
+      "good": "decimal.Parse(\"1.5\", CultureInfo.InvariantCulture).Should().Be(1.5m);"
+    },
+    {
+      "id": "FA-EMPTY-DIAGNOSTIC",
+      "defect": "nonblank prompts satisfy error check",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "string output = \"Number:\"; output.Should().NotBeEmpty();",
+      "good": "string output = \"Number:\"; output.Should().Contain(\"Invalid input\");"
+    },
+    {
+      "id": "FA-PROMPT-ORDER",
+      "defect": "nonblank snapshots do not establish prompt before each read",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "var snapshots = new[] { \"First:\", \"First:\", \"First:\" }; snapshots.Should().HaveCount(3); foreach (var item in snapshots) item.Should().NotBeNullOrWhiteSpace();",
+      "good": "var snapshots = new[] { \"First:\", \"First:Second:\", \"First:Second:Operation:\" }; snapshots.Should().HaveCount(3); snapshots[0].Should().Contain(\"First:\").And.NotContain(\"Second:\"); snapshots[1].Should().Contain(\"Second:\").And.NotContain(\"Operation:\"); snapshots[2].Should().Contain(\"Operation:\");"
+    },
+    {
+      "id": "FA-EOF",
+      "defect": "skipping null shifts subsequent inputs",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "string?[] input = { \"1\", null, \"+\" }; using var reader = new StringReader(string.Join(\"\\n\", input.Where(x => x != null))); reader.ReadLine().Should().Be(\"1\");",
+      "good": "string?[] input = { \"1\", null, \"+\" }; using var reader = new StringReader(string.Join(\"\\n\", input.TakeWhile(x => x != null))); reader.ReadLine().Should().Be(\"1\"); reader.ReadLine().Should().BeNull();"
+    },
+    {
+      "id": "FA-OVERFLOW",
+      "defect": "out-of-range input is not arithmetic overflow",
+      "profile": "fluent",
+      "rule": null,
+      "bad": "Action act = () => decimal.Parse(\"79228162514264337593543950336\", CultureInfo.InvariantCulture); act.Should().Throw<OverflowException>();",
+      "good": "decimal operand = decimal.MaxValue; Action act = () => { _ = operand * 2m; }; act.Should().Throw<OverflowException>();"
+    },
+    {
+      "id": "CS-API",
+      "defect": "unknown member",
+      "profile": "compiler",
+      "rule": "CS0117",
+      "bad": "_ = Math.NotARealMethod(1);",
+      "good": "_ = Math.Abs(-1);"
+    },
+    {
+      "id": "CS-OVERRIDE",
+      "defect": "incorrect virtual override",
+      "profile": "compiler",
+      "rule": "CS0115",
+      "badDeclaration": "public override string ReadLine() => \"\";",
+      "goodDeclaration": "public string ReadLine() => \"\";"
+    },
+    {
+      "id": "CS-OUT",
+      "defect": "unassigned out parameter",
+      "profile": "compiler",
+      "rule": "CS0177",
+      "badDeclaration": "public bool TryRead(out decimal value) { return false; }",
+      "goodDeclaration": "public bool TryRead(out decimal value) { value = 0; return false; }"
+    },
+    {
+      "id": "CS-ACCESS",
+      "defect": "private member inaccessible across types",
+      "profile": "compiler",
+      "rule": "CS0122",
+      "extra": "public class Subject { private static int Read() => 1; public static int ReadPublic() => Read(); }",
+      "bad": "_ = Subject.Read();",
+      "good": "_ = Subject.ReadPublic();"
+    },
+    {
+      "id": "CS-ENTRYPOINT",
+      "defect": "illegal Main signature",
+      "profile": "compiler",
+      "rule": "CS5001",
+      "outputType": "Exe",
+      "badDeclaration": "public static int Main(TextReader input) => 0;",
+      "goodDeclaration": "public static int Main(string[] args) => 0;"
+    }
+  ]
+}
