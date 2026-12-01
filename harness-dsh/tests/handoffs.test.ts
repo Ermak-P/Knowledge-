@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { createHandoffJournal } from '../src/handoff-state.ts'
+import { createHandoffJournal, handoffStage } from '../src/handoff-state.ts'
 import { mountHandoffs } from '../src/handoffs.ts'
 
 test('handoffs preserve actual order, repair reasons, task attempts and final host authority',()=>{
@@ -75,4 +75,21 @@ test('awaiting user decisions are not misreported as blocked',()=>{
     assert.equal(j.snapshot().runs[0].status,status)
     assert.notEqual(j.snapshot().runs[0].endedAt,null)
   }
+})
+
+test('handoff purpose distinguishes repeated role activations and retains failed host phase',()=>{
+  const j=createHandoffJournal();j.start({runId:'r',sessionId:'lead',workspace:'repo'})
+  const activations=[['coding',{mode:'scaffold'}],['testing',{mode:'RED'}],['testing',{mode:'RED-repair',qualityIssues:[{}]}],['testing',{mode:'RED-repair',compileRepair:{errors:[{code:'CS0115'}]}}],['verification',{mode:'test-coverage'}],['coding',{mode:'refactor',repairEvidence:{}}]]
+  for(const [i,[role,extra]] of activations.entries()){
+    j.enter('r',{agentId:'a'+i,role,stage:handoffStage(role,extra),taskId:'calculator',attempt:1})
+    j.leave('r','a'+i,{status:'pass'})
+  }
+  j.phase('r',{phase:'red-verification',taskId:'calculator',detail:'CS0508'})
+  j.phase('r',{phase:'blocked',taskId:null,detail:'CS0508'})
+  j.finish('r','blocked','CS0508')
+  const r=j.snapshot().runs[0]
+  assert.deepEqual(r.steps.map(s=>s.stage),['scaffold','test-authoring','quality-repair','red-compile-repair','coverage-review','refactor-repair'])
+  assert.deepEqual(r.steps.map(s=>s.order),[1,2,3,4,5,6])
+  assert.equal(r.lastWorkPhase,'red-verification')
+  assert.equal(r.status,'blocked')
 })
