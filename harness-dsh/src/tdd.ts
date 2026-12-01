@@ -259,7 +259,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         if(testDigest(s,initialProject)!==testPatchHash||compare(beforeProduction,production(s))!=='same')return {valid:false,reason:'inputs changed during semantic compilation'}
         semanticReceipt=compiled
       }
-      const run=await check(s,testCriterion(s),signal)
+      const run=await check(s,semanticReceipt?{...testCriterion(s),preparedCompilation:semanticReceipt}:testCriterion(s),signal)
       if(signal.aborted)return {valid:false,reason:'RED cancelled during execution'}
       if(semanticReceipt&&compare(semanticReceipt.fingerprint,run.fingerprint)!=='same')return {valid:false,reason:'semantic compilation evidence stale before RED acceptance'}
       const afterInputs=new Map(),afterTestHash=testDigest(s,initialProject,afterInputs)
