@@ -3,7 +3,7 @@
 // closure and supply trusted freshness checks. Never publish to live sources.
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, readdirSync, rmSync } from 'node:fs'
-import { resolve, relative, isAbsolute, join, dirname, sep } from 'node:path'
+import { resolve, relative, isAbsolute, join, dirname, basename, sep } from 'node:path'
 import { canonical, relativeInput, checkpointManifest, validateDefectProof } from './systematic-tdd-policy.ts'
 
 const sha=data=>createHash('sha256').update(data).digest('hex')
@@ -53,8 +53,13 @@ function current(fresh){
 }
 export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFiles=20000}={}){
   if(typeof assertOwned!=='function'||!Number.isSafeInteger(maxBytes)||maxBytes<1||!Number.isSafeInteger(maxFiles)||maxFiles<1)throw Error('invalid checkpoint store configuration')
-  const root=resolve(directory)
-  assertOwned();privateDir(root)
+  // Resolve an existing parent first: Windows TEMP may contain an 8.3 alias.
+  // Do not canonicalize a symlink at the store leaf into an authorized root.
+  const requested=resolve(directory)
+  assertOwned()
+  if(existsSync(requested))plain(requested,true)
+  const root=join(realpathSync.native(dirname(requested)),basename(requested))
+  privateDir(root)
   const blobs=privateDir(join(root,'blobs')),manifests=privateDir(join(root,'checkpoints')),journal=privateDir(join(root,'repairs'))
   const checked=()=>{assertOwned();for(const dir of [root,blobs,manifests,journal]){plain(dir,true);if(realpathSync.native(dir)!==dir)throw Error('checkpoint store path changed')}}
   const saveBlob=(hash,b)=>{const p=join(blobs,hash);try{durableNew(p,b)}catch(e){if(e.code!=='EEXIST')throw e;if(sha(readRegular(p,maxBytes))!==hash)throw Error('checkpoint blob corrupted')}}
