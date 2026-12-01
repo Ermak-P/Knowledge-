@@ -1277,3 +1277,42 @@ test('GREEN output hints distinguish exact line equality from substrings and num
   assert.deepEqual(collectionOutputHints(failure).map(x=>[x.test,x.kind]),[['Invalid','output-line-membership-mismatch'],['Overflow','output-line-membership-mismatch'],['Numeric','numeric-output-format-mismatch'],['Large','numeric-output-format-mismatch']])
   assert.deepEqual(collectionOutputHints({...failure,classifier:'infra_failure'}),[])
 })
+
+
+// Native archive 2026-12-01: the xUnit adapter emitted one Error RunInfo
+// for an actual failed test, while all infrastructure counters were zero.
+test('xUnit RunInfo failure notifications are correlated, never blindly ignored',()=>{
+  const name='Fixture.Tests.Case(value: "a & b")'
+  const escaped='Fixture.Tests.Case(value: &quot;a &amp; b&quot;)'
+  const make=()=>({TestRun:{
+    TestDefinitions:{UnitTest:{'@_id':'one','@_storage':'C:\\Fixture\\Tests.dll',TestMethod:{'@_className':'Fixture.Tests','@_name':'Case','@_codeBase':'C:\\Fixture\\Tests.dll','@_adapterTypeName':'executor://xunit/VsTestRunner3/netcore/'}}},
+    Results:{UnitTestResult:{'@_testId':'one','@_testName':escaped,'@_outcome':'Failed',Output:{ErrorInfo:{Message:'Expected 5; actual 6',StackTrace:'at Fixture.Tests.Case()'}}}},
+    ResultSummary:{'@_outcome':'Failed',Counters:{'@_total':1,'@_executed':1,'@_passed':0,'@_failed':1,'@_error':0,'@_timeout':0,'@_aborted':0,'@_notRunnable':0,'@_disconnected':0,'@_inProgress':0,'@_pending':0,'@_notExecuted':0},RunInfos:{RunInfo:{'@_outcome':'Error',Text:'[xUnit.net 00:00:00.12]     '+name.replaceAll('&','&amp;')+' [FAIL]'}}}
+  }})
+  const parse=doc=>summarizeTrx([doc],{requireIdentity:true})
+  const good=parse(make())
+  assert.equal(classifyTest({exitCode:1},good),'test_failure')
+  assert.equal(classifyTest({exitCode:0},good),'infra_failure')
+  assert.equal(classifyTest({exitCode:1,timedOut:true},good),'timed_out')
+  const attacks=[
+    [r=>r.ResultSummary.RunInfos.RunInfo.Text='testhost crashed',/run-level infrastructure/],
+    [r=>r.ResultSummary.RunInfos.RunInfo.Text+='; testhost crashed',/run-level infrastructure/],
+    [r=>r.ResultSummary.RunInfos.RunInfo.Text='[xUnit.net 00:00:00.12]     Fixture.Tests.Other [FAIL]',/run-level infrastructure/],
+    [r=>r.ResultSummary.RunInfos.RunInfo['@_outcome']='Aborted',/run-level infrastructure/],
+    [r=>r.ResultSummary.RunInfos.RunInfo.Message='separate error',/run-level infrastructure/],
+    [r=>r.ResultSummary.RunInfos.RunInfo=[r.ResultSummary.RunInfos.RunInfo,{...r.ResultSummary.RunInfos.RunInfo}],/run-level infrastructure/],
+    [r=>r.TestDefinitions.UnitTest.TestMethod['@_adapterTypeName']='executor://nunit3testexecutor/',/run-level infrastructure/],
+    [r=>r.Results.UnitTestResult.Output.ErrorInfo.Message='',/run-level infrastructure/],
+    [r=>delete r.ResultSummary.Counters['@_timeout'],/run-level infrastructure/],
+    [r=>r.ResultSummary.Counters['@_error']=1,/infrastructure\/incomplete outcome/],
+    [r=>{r.ResultSummary['@_outcome']='Passed';r.Results.UnitTestResult['@_outcome']='Passed';r.ResultSummary.Counters['@_failed']=0;r.ResultSummary.Counters['@_passed']=1},/run-level infrastructure/],
+    [r=>{r.ResultSummary.RunInfos.RunInfo=[r.ResultSummary.RunInfos.RunInfo,{'@_outcome':'Error',Text:'testhost crashed'}]},/run-level infrastructure/]
+  ]
+  for(const [mutate,error] of attacks){const doc=make();mutate(doc.TestRun);assert.throws(()=>parse(doc),error)}
+  assert.throws(()=>summarizeTrx([make()]),/run-level infrastructure/)
+  const ambiguous=make(),run=ambiguous.TestRun
+  run.TestDefinitions.UnitTest=[run.TestDefinitions.UnitTest,{...run.TestDefinitions.UnitTest,'@_id':'two',TestMethod:{...run.TestDefinitions.UnitTest.TestMethod,'@_name':'Other'}}]
+  run.Results.UnitTestResult=[run.Results.UnitTestResult,{...run.Results.UnitTestResult,'@_testId':'two'}]
+  Object.assign(run.ResultSummary.Counters,{'@_total':2,'@_executed':2,'@_failed':2})
+  assert.throws(()=>parse(ambiguous),/run-level infrastructure/)
+})
