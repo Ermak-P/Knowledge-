@@ -93,3 +93,8 @@ test('handoff purpose distinguishes repeated role activations and retains failed
   assert.equal(r.lastWorkPhase,'red-verification')
   assert.equal(r.status,'blocked')
 })
+
+test('class selector correction is distinguishable from message correction',()=>{
+  assert.equal(handoffStage('testing',{mode:'RED-contract',selectorCorrection:true}),'red-selector-correction')
+  assert.equal(handoffStage('testing',{mode:'RED-contract'}),'red-contract')
+})
