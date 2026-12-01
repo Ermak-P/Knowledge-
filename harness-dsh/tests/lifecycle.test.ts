@@ -536,9 +536,9 @@ async function lifecycleCases(core,check){
     check.ok(existing.calls.lastIndexOf('compile-repair:a')<existing.calls.indexOf('actual-red'))
   })
   await run('class selector correction confirms exact methods read-only and retains executed identities',async()=>{
-    const f=fixture(core),tasks=[f.task('a','test',true)],fixture='Calculator.UnitTests.CalculatorTests'
-    const rows=Array.from({length:17},(_,i)=>({name:'Test'+i,method:fixture+'.Test'+i,outcome:'Failed',message:'NotImplementedException'}))
-    const selectorScenario={rows,expected:[{name:fixture,caseCount:16,message:'NotImplementedException'}],corrected:rows.map(r=>({name:r.method,message:r.message}))}
+    const f=fixture(core),tasks=[f.task('a','test',true)],fixtureName='Calculator.UnitTests.CalculatorTests'
+    const rows=Array.from({length:17},(_,i)=>({name:'Test'+i,method:fixtureName+'.Test'+i,outcome:'Failed',message:'NotImplementedException'}))
+    const selectorScenario={rows,expected:[{name:fixtureName,caseCount:16,message:'NotImplementedException'}],corrected:rows.map(r=>({name:r.method,message:r.message}))}
     const good=scenario({tasks,selectorScenario,coverage:()=> 'pass'})
     check.equal((await good.execute()).status,'completed')
     check.equal(good.calls.filter(c=>c==='selector-correction:a').length,1)
