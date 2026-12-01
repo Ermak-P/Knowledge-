@@ -114,3 +114,8 @@ test('DSH schema incompatibility and missing planned criterion targets are repor
   const missing='Error: criterion target does not exist or belong to the current or earlier task: Calculator/Calculator.cs (task calculator-app, criterion api-review)'
   assert.equal(failureClass(missing),'invalid-plan-scope')
 })
+
+test('RED input drift is classified separately from a generic engineering failure',()=>{
+  assert.equal(failureClass('Error: invalid RED: inputs changed during RED: test inputs: content changed: Tests/A.cs'),'concurrent-workspace-change')
+  assert.equal(failureClass('Error: invalid RED: inputs changed during RED: production/outside-test scope: fingerprint unavailable: budget exhausted'),'fingerprint-unavailable')
+})
