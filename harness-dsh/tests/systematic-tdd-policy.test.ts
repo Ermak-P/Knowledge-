@@ -19,7 +19,7 @@ test('trusted GREEN routing distinguishes compile, test and infrastructure evide
   assert.equal(classifyGreen(g,task),'review')
   assert.equal(classifyGreen({...g,status:'blocked'},task),'blocked')
   assert.equal(classifyGreen({...g,run:{...g.run,fingerprint:{available:false}}},task),'blocked')
-  const compile={...g,failure:{classifier:'compile_failure',compileErrors:[{path:task.codingFiles[0]}]}}
+  const compile={...g,run:{...g.run,classifier:'compile_failure'},failure:{classifier:'compile_failure',compileErrors:[{path:task.codingFiles[0]}]}}
   assert.equal(classifyGreen(compile,task),'production-defect')
   assert.equal(classifyGreen({...compile,failure:{...compile.failure,compileErrors:[{path:task.testFiles[0]}]}},task),'blocked')
   assert.equal(greenDiagnosticInput({...g,run:{...g.run,failed:2}}),null)
