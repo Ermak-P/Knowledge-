@@ -583,11 +583,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   const execute=async(s,reason)=>{
     activeState=s
-    const failGreen=g=>{
-      rememberGreen(s,g)
-      if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason)
-      return g.reason
-    }
     while(s.attempts<maxAttempts){
       check();s.attempts++
       let greenSnapshot
