@@ -164,6 +164,50 @@ function trxSource(value){
   if(value.startsWith('/'))return value
   return null
 }
+// xunit.runner.visualstudio 3.1.4 writes one Error RunInfo per failed
+// display name (observed native TRX, 2026-12-01). That notification is
+// not a separate run-level fault. Correlate it one-to-one; never ignore
+// arbitrary Error messages, other adapters, or infrastructure counters.
+// The XML parser leaves entities unexpanded. Compare a single decoded
+// representation without enabling arbitrary XML entity processing.
+function trxNotificationText(value){
+  return value.replace(/&(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[0-9a-fA-F]{1,6});/g,entity=>{
+    const named={'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'"}
+    if(Object.hasOwn(named,entity))return named[entity]
+    const cp=entity.startsWith('&#x')?parseInt(entity.slice(3,-1),16):Number(entity.slice(2,-1))
+    if(cp<1||cp>0x10ffff||cp>=0xd800&&cp<=0xdfff)throw Error('invalid TRX character reference')
+    return String.fromCodePoint(cp)
+  })
+}
+function validateTrxRunInfos(summary,rows,requireIdentity){
+  const fatal=arr(summary.RunInfos?.RunInfo).filter(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome']))
+  if(!fatal.length)return
+  const counters=summary.Counters
+  const complete=requireIdentity&&summary['@_outcome']==='Failed'&&rows.every(r=>['Passed','Failed'].includes(r.outcome))&&
+    ['error','timeout','aborted','notRunnable','disconnected','inProgress','pending'].every(k=>counters['@_'+k]!==undefined&&integer(counters['@_'+k])===0)&&
+    counters['@_executed']!==undefined&&integer(counters['@_executed'])===rows.length
+  const byName=new Map(),matched=new Set()
+  if(complete)for(const row of rows){
+    const key=trxNotificationText(row.name)
+    if(!byName.has(key))byName.set(key,[])
+    byName.get(key).push(row)
+  }
+  const unexpected=fatal.filter(info=>{
+    if(!complete||info['@_outcome']!=='Error'||typeof info.Text!=='string'||info.Message!==undefined||info.Exception!==undefined||info.StackTrace!==undefined)return true
+    const match=/^\[xUnit\.net \d{2}:\d{2}:\d{2}\.\d{2}\][ \t]+([^\r\n]+) \[FAIL\]$/.exec(trxNotificationText(info.Text).trim())
+    if(!match)return true
+    const candidates=byName.get(match[1])
+    if(candidates?.length!==1)return true
+    const row=candidates[0]
+    if(row.outcome!=='Failed'||row.adapter!=='executor://xunit/VsTestRunner3/netcore/'||!row.method||!row.source||!row.message.trim()||matched.has(row))return true
+    matched.add(row)
+    return false
+  })
+  if(unexpected.length){
+    const details=unexpected.slice(0,3).map(info=>({outcome:info['@_outcome'],text:typeof info.Text==='string'?info.Text.slice(0,600):undefined}))
+    throw Error('TRX run-level infrastructure error: '+JSON.stringify(details))
+  }
+}
 export function summarizeTrx(documents,{requireIdentity=false}={}){
   const executedIdentities=new Set()
   if(!documents.length)throw Error('no fresh TRX results')
@@ -175,11 +219,6 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     if(!counters)throw Error('missing TRX counters')
     const summaryOutcome=run.ResultSummary['@_outcome']
     if(summaryOutcome!==undefined&&!['Completed','Passed','Failed'].includes(summaryOutcome))throw Error('TRX incomplete run summary: '+summaryOutcome)
-    const infrastructureInfos=arr(run.ResultSummary.RunInfos?.RunInfo).filter(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome']))
-    if(infrastructureInfos.length){
-      const details=infrastructureInfos.slice(0,3).map(info=>({outcome:info['@_outcome'],text:typeof info.Text==='string'?info.Text.slice(0,600):undefined,message:typeof info.Message==='string'?info.Message.slice(0,600):undefined}))
-      throw Error('TRX run-level infrastructure error: '+JSON.stringify(details))
-    }
     const rows=arr(run.Results?.UnitTestResult)
     const definitions=new Map()
     for(const d of arr(run.TestDefinitions?.UnitTest)){
@@ -217,6 +256,7 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     if(requireIdentity&&summaryOutcome==='Passed'&&f!==0)throw Error('TRX passed summary contradicts actual result rows')
     if(requireIdentity&&counters['@_executed']!==undefined&&s===0&&integer(counters['@_executed'])!==p+f)throw Error('TRX executed counter mismatch')
     if(requireIdentity&&counters['@_notExecuted']!==undefined&&integer(counters['@_notExecuted'])>0&&s===0)throw Error('TRX notExecuted counter mismatch')
+    validateTrxRunInfos(run.ResultSummary,local,requireIdentity)
     total+=n;passed+=p;failed+=f;skipped+=s;results.push(...local)
   }
   return {total,passed,failed,skipped,failures:results.filter(x=>x.outcome==='Failed'),results}
