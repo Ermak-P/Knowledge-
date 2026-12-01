@@ -6,7 +6,7 @@ import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fst
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
-import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
+import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath, describeFingerprintDifference, describeInputChanges } from './dotnet.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -130,7 +130,7 @@ export function numericParsingHints(productionSources,testSources,failure){
 }
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
-  const testDigest=(s,project)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])])
+  const testDigest=(s,project,snapshot)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])],snapshot)
   const sameProject=(a,b)=>hash(a??null)===hash(b??null)
   const pathKey=p=>process.platform==='win32'?p.toLowerCase():p
   const conflict=(s,project)=>{const writable=new Set(s.task.codingFiles.map(pathKey));return project?.inputs?.find(p=>writable.has(pathKey(p)))}
@@ -207,19 +207,26 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       return next
     },
     async red(s,base,expected,signal){
-      if(!base.productionFingerprint?.available||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'production changed before RED'}
       if(signal.aborted)return {valid:false,reason:'RED cancelled'}
+      const beforeProduction=production(s)
+      if(!base.productionFingerprint?.available||compare(base.productionFingerprint,beforeProduction)!=='same')return {valid:false,reason:'production changed before RED: '+describeFingerprintDifference(base.productionFingerprint,beforeProduction)}
       const issues=quality(s)
       if(issues.length)return {valid:false,reason:'RED test quality failed: '+issues.length+' finding(s)',qualityIssues:issues}
       const invalid=redExpectationError(expected,base.failures,base.recoveryFailures)
       if(invalid)return {valid:false,reason:'invalid RED contract: '+invalid}
       const initialProject=base.baselineTestProject
-      let testPatchHash=testDigest(s,initialProject)
+      const beforeInputs=new Map()
+      let testPatchHash=testDigest(s,initialProject,beforeInputs)
       const commandHash=hash(testCriterion(s))
       const recovering=expected.some(e=>base.failures.includes(e.name))
       if(recovering&&(!base.baselineFailureHash||testPatchHash!==base.baselineTestHash||commandHash!==base.baselineCommandHash))return {valid:false,reason:'existing RED requires unchanged baseline test inputs and command'}
       const run=await check(s,testCriterion(s),signal)
-      if(signal.aborted||testDigest(s,initialProject)!==testPatchHash||compare(base.productionFingerprint,production(s))!=='same')return {valid:false,reason:'inputs changed during RED'}
+      if(signal.aborted)return {valid:false,reason:'RED cancelled during execution'}
+      const afterInputs=new Map(),afterTestHash=testDigest(s,initialProject,afterInputs)
+      const afterProduction=production(s),changes=[]
+      if(afterTestHash!==testPatchHash)changes.push('test inputs: '+describeInputChanges(beforeInputs,afterInputs))
+      if(compare(beforeProduction,afterProduction)!=='same')changes.push('production/outside-test scope: '+describeFingerprintDifference(beforeProduction,afterProduction))
+      if(changes.length)return {valid:false,reason:'inputs changed during RED: '+changes.join('; ')+(run.outcome==='unverified'?'; SDK check: '+String(run.summary??'unverified').slice(0,700):'')}
       const testProject=run.testProject??initialProject
       if(conflict(s,testProject))return {valid:false,reason:'evaluated test input overlaps Coding scope: '+conflict(s,testProject)}
       if(recovering&&!sameProject(initialProject,run.testProject))return {valid:false,reason:'existing RED evaluated test project changed'}
