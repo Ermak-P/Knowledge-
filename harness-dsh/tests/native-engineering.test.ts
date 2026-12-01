@@ -372,6 +372,8 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
+    // Independent read-only coverage review is now before RED.
+    read(source),read(engine),read(testSource),output(pass),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
     read(source),read(engine),write(engine,engineImpl.replace('=> left + right;', '{ return left + right; }')),output(pass),
     read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
