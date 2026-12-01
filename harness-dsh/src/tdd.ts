@@ -254,10 +254,9 @@ export function tddController(root,testProjects,check,fingerprint,compare){
         guard()
         if(digest===hashFiles(root,paths))break
       }
-      // The immediately preceding action/check already sealed outside inputs.
-      // Before rollback take a full live snapshot and recheck it after
-      // reading current bytes. Scope violations/cancellation fail closed.
-      if(signal.aborted)throw Error('refactor cancelled before rollback')
+      // Re-establish the outside seal immediately before rollback, not
+      // merely at the earlier check boundary. Never roll back on scope drift.
+      guard()
       const rollbackFrom=fingerprint()
       if(!rollbackFrom?.available||!rollbackFrom.tree)throw Error('refactor rollback snapshot unavailable')
       const current=saved.map(f=>snapshotFile(f.path))
@@ -268,7 +267,9 @@ export function tddController(root,testProjects,check,fingerprint,compare){
         if(now.mode!==original.mode)throw Error('refactor changed file mode: '+original.path)
       }
       for(let i=0;i<saved.length;i++){
-        const original=saved[i],expected=current[i],fd=openSync(original.target,'r+')
+        const original=saved[i],expected=current[i]
+        if(original.bytes.equals(expected.bytes))continue // do not touch unchanged sources
+        const fd=openSync(original.target,'r+')
         try{
           const st=fstatSync(fd)
           if(!st.isFile()||st.nlink!==1||st.dev!==expected.dev||st.ino!==expected.ino||st.mode!==expected.mode||!readFileSync(fd).equals(expected.bytes))throw Error('refactor rollback source changed: '+original.path)
