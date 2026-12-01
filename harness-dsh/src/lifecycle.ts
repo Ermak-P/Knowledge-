@@ -601,7 +601,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
-        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest
+        let contractCorrectionUsed=false,observedCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[]
         let compileRepairs=0,lastCompileCounts=null
         const registerCompile=errors=>{
           const counts=new Map()
@@ -699,6 +699,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           const red=await host.red(s,baseline,expected,signal)
           if(red.valid){
             if(requiredInventory.length&&(!Array.isArray(red.redResults)||!preservesTestInventory(red.redResults,requiredInventory)))throw Error('RED repair removed previously executed tests')
+            if(requiredCaseInventory.length&&(!Array.isArray(red.redCaseInventory)||!preservesTestInventory(red.redCaseInventory,requiredCaseInventory)))throw Error('RED repair removed previously executed test identities')
             // Review only a runnable RED suite. Coding is still blocked until
             // coverage has been independently accepted and the suite frozen.
             if(host.coverageReview?.(s)){
@@ -728,6 +729,22 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           // Only real complete execution evidence can drive a correction.
           // A message-only mismatch needs no write permissions. Outcome defects
           // need scoped test repair, never automatic acceptance of observed errors.
+          if(red.repairKind==='selector'&&red.correction&&red.evidence&&!selectorCorrectionUsed){
+            selectorCorrectionUsed=true
+            progress('red-selector-correction',s.task,red.reason)
+            const proposed=red.correction.expectedFailures
+            const corrected=await child('testing',s,{...taskPrompt(s),mode:'RED-contract',selectorCorrection:true,reason:red.reason,expectedFailures:expected,proposedExpectedFailures:proposed,selectorReplacements:red.correction.replacements,observedRed:red.evidence,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},testingSchema)
+            const canonical=rows=>JSON.stringify(rows.map(e=>JSON.stringify([e.name,e.caseCount??null,e.message])).sort())
+            const next=corrected.structured.expectedFailures
+            if(corrected.structured.verdict!=='pass'||redExpectationError(next,baseline.failures,baseline.recoveryFailures)||canonical(next)!==canonical(proposed)||s.task.testFiles.filter(p=>/\.cs$/i.test(p)).some(p=>!corrected.observedPaths?.includes(p)))throw Error('invalid RED contract: selector correction must independently confirm all exact observed methods and counts in assigned sources; '+red.reason)
+            const replaced=new Set(red.correction.replacements.map(r=>selectorKey(r.original)))
+            requiredExpected=requiredExpected.filter(key=>!replaced.has(key))
+            preserveExpected(next)
+            preserveInventory(red.evidence.results)
+            requiredCaseInventory=red.evidence.results.map(r=>JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name]))
+            expectedAfterScaffold=next
+            continue
+          }
           if(red.repairKind==='contract'&&red.evidence&&!observedCorrectionUsed){
             observedCorrectionUsed=true
             progress('red-contract-correction',s.task,red.reason)
