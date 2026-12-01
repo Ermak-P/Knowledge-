@@ -3,7 +3,7 @@ import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from '
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
-import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from './compile-routing.ts'
+import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath } from './dotnet.ts'
@@ -101,7 +101,8 @@ export function tddController(root,testProjects,check,fingerprint,compare){
   // compiler invocation would accept it. Compare literal mentions, not an
   // evaluated assembly configuration; unrecognized syntax remains compiler territory.
   const friendGrantDigest=s=>hash(s.task.codingFiles.filter(p=>/\.(cs|csproj|props|targets)$/i.test(p)).map(path=>[path,(readSource(path)??'').split(/\r?\n/).filter(l=>/InternalsVisibleTo/i.test(l))]))
-  const apiIssues=s=>accessibilityIssues(s.task,apiFacts(s),friendFacts(s))
+  const modifierIssues=s=>explicitApiModifierIssues(s.task,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p),true)))
+  const apiIssues=s=>[...accessibilityIssues(s.task,apiFacts(s),friendFacts(s)),...modifierIssues(s)]
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
     quality,
@@ -109,6 +110,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     friendFacts,
     friendGrantDigest,
     apiIssues,
+    modifierIssues,
     routeCompile,
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
@@ -236,10 +238,11 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(!recovery||!changed)return {result,changed}
       let verdict=result,verified
       for(let attempt=0;attempt<=2;attempt++){
-        guard()
         if(verdict?.structured?.verdict!=='pass')break
+        const beforeCheck=hashFiles(root,paths)
         verified=await recovery.verify()
         guard()
+        if(hashFiles(root,paths)!==beforeCheck)throw Error('refactor verification changed assigned sources')
         if(verified.status==='pass')return {result:verdict,changed:true,verifiedGreen:verified}
         // Only complete, scoped compiler evidence or trusted failing tests
         // permit another agent activation. Infrastructure failures are not repairs.
@@ -251,10 +254,10 @@ export function tddController(root,testProjects,check,fingerprint,compare){
         guard()
         if(digest===hashFiles(root,paths))break
       }
-      // Restore only if the cooperative workspace lock is still held, all
-      // outside inputs remain sealed, and the exact files are ordinary files.
-      // Scope violations/cancellation fail closed rather than guessing ownership.
-      guard()
+      // The immediately preceding action/check already sealed outside inputs.
+      // Before rollback take a full live snapshot and recheck it after
+      // reading current bytes. Scope violations/cancellation fail closed.
+      if(signal.aborted)throw Error('refactor cancelled before rollback')
       const rollbackFrom=fingerprint()
       if(!rollbackFrom?.available||!rollbackFrom.tree)throw Error('refactor rollback snapshot unavailable')
       const current=saved.map(f=>snapshotFile(f.path))
