@@ -61,3 +61,20 @@ test('interrupted journal blocks another repair rather than assuming rollback',t
   assert.throws(()=>p.reserve('second','b'),/unfinished/)
   assert.equal(f.store().inspect('r','t')[0].terminal,null)
 })
+
+test('observed repository checkpoint cannot be promoted to replay by a caller',t=>{
+  const f=fixture(t),s=f.store()
+  const cp=s.capture({workspace:f.workspace,runId:'observed',taskId:'t',closure:{qualified:false,identity:hash('inventory')},observedOnly:true,paths:['Src/Parser.cs'],externalInputs:[],commandHash:hash('command'),fresh:()=>({available:true,tree:'original'})})
+  assert.equal(cp.manifest.replayEligible,false)
+  assert.throws(()=>s.materialize({checkpointHash:cp.checkpointHash,workspace:f.workspace,stagingParent:f.stagingParent,verifyExternal:()=>true}),/complete build closure not qualified/)
+})
+test('unsettled reservation is visible across journal reopening and new run IDs',t=>{
+  const f=fixture(t),p=proofFixture(f)
+  assert.deepEqual(f.store().pendingRepairs(),[])
+  const reservation=p.reserve('first','a')
+  assert.deepEqual(f.store().pendingRepairs(),[{taskId:'t',proofId:'first'}])
+  reservation.finish('prepared')
+  assert.deepEqual(f.store().pendingRepairs(),[])
+  assert.equal(f.store().inspect('r','t')[0].terminal.status,'prepared')
+  assert.throws(()=>p.reserve('first','b'),/already consumed/)
+})
