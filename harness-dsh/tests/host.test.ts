@@ -456,3 +456,11 @@ test('root tool mask hides todo_write and list_agents independently, preserves h
     assert.equal(visible.has('list_agents'),true);assert.equal(visible.has('todo_write'),true)
   }
 })
+
+test('Coding repair traces actual input and does not infer stale binaries from repeated failures',()=>{
+  const prompt=rolePrompt('coding','repair')
+  assert.match(prompt,/AllowLeadingSign \| AllowDecimalPoint/)
+  assert.match(prompt,/early returns/)
+  assert.match(prompt,/not evidence of stale binaries/)
+  assert.match(prompt,/sourceHints/)
+})
