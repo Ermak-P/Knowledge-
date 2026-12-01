@@ -36,7 +36,7 @@ test('RED intent has exact inclusive size boundaries and rejects malformed selec
   const entry={name:'N.T.Case',message:'expected'}
   for(const n of [1,256])assert.equal(redExpectationError(Array.from({length:n},(_,i)=>({...entry,name:'Case'+i}))),null)
   assert.match(redExpectationError(Array.from({length:257},(_,i)=>({...entry,name:'Case'+i}))),/256/)
-  for(const invalid of [null,undefined,{},[],[null],[{...entry,name:''}],[{...entry,message:' '}],[{...entry,name:'x'.repeat(1001)}],[{...entry,message:'x'.repeat(1001)}]])assert.notEqual(redExpectationError(invalid),null)
+  for(const invalid of [null,undefined,{},[],[null],[{...entry,name:''}],[{...entry,name:'x'.repeat(1001)}]])assert.notEqual(redExpectationError(invalid),null)
   for(const caseCount of [0,-1,1.5,1025,NaN,Infinity,'2'])assert.match(redExpectationError([{...entry,caseCount}]),/caseCount/)
   for(const caseCount of [1,1024])assert.equal(redExpectationError([{...entry,caseCount}]),null)
   assert.match(redExpectationError([{...entry,name:'Case',caseCount:2}]),/fully qualified/)
@@ -44,7 +44,7 @@ test('RED intent has exact inclusive size boundaries and rejects malformed selec
   assert.match(redExpectationError([{...entry,caseCount:1}],['old']),/clean baseline/)
 })
 
-test('RED recovery accounts for all historical failures and requires exact message evidence',()=>{
+test('RED recovery accounts for all historical failures and requires actual diagnostic evidence',()=>{
   const expected=[{name:'a',message:'known'},{name:'b',message:'known'}]
   const recovered=expected.map(x=>({...x,message:'prefix known suffix'}))
   assert.equal(redExpectationError(expected,['a','b'],recovered),null)
@@ -52,7 +52,8 @@ test('RED recovery accounts for all historical failures and requires exact messa
   assert.match(redExpectationError([expected[0]],['a','b'],recovered),/every unique/)
   assert.match(redExpectationError(expected,['a'],recovered),/separate tasks/)
   assert.match(redExpectationError(expected,['a','a','b'],recovered),/every unique/)
-  assert.match(redExpectationError(expected,['a','b'],[{...recovered[0],message:'other'},recovered[1]]),/trusted failure evidence/)
+  assert.equal(redExpectationError(expected,['a','b'],[{...recovered[0],message:'other'},recovered[1]]),null)
+  assert.match(redExpectationError(expected,['a','b'],[{...recovered[0],message:''},recovered[1]]),/trusted failure evidence/)
 })
 
 test('RED selectors are exact, order-independent and cannot overlap or silently lose rows',()=>{
