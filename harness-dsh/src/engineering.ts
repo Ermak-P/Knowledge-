@@ -5,9 +5,10 @@ import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering } from './lifecycle.ts'
-import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair } from './dotnet.ts'
+import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
+import {openTddStore} from './tdd-checkpoint-store.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
@@ -144,6 +145,9 @@ export function mountEngineering(ctx,config,libs,xml){
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace),s=libs.s
   const checkEvidenceBase=evidenceBase(root,config.checkEvidenceDirectory)
+  const checkpointBase=evidenceBase(root,config.experimentalCheckpointDirectory)
+  const checkpointLimits={maxFiles:config.checkpointMaxFiles??20000,maxBytes:config.checkpointMaxBytes??128*1024*1024}
+  if(!Number.isSafeInteger(checkpointLimits.maxFiles)||checkpointLimits.maxFiles<1||checkpointLimits.maxFiles>100000||!Number.isSafeInteger(checkpointLimits.maxBytes)||checkpointLimits.maxBytes<1||checkpointLimits.maxBytes>2*1024*1024*1024)throw Error('invalid checkpoint budgets')
   if(config.experimentalSemanticCompilation!==undefined&&typeof config.experimentalSemanticCompilation!=='boolean')throw Error('invalid experimentalSemanticCompilation')
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
@@ -380,6 +384,8 @@ export function mountEngineering(ctx,config,libs,xml){
     const signal=AbortSignal.any([exec.signal,abort.signal])
     const projectPaths=discoverProjects(root)
     const retainedEvidence=createCheckEvidence(checkEvidenceBase)
+    const tddStore=checkpointBase?openTddStore(resolve(checkpointBase,'harness-tdd-'+createHash('sha256').update(root).digest('hex').slice(0,32)),lock.assertOwned,checkpointLimits):null
+    if(tddStore?.pendingRepairs().length)throw Error('unfinished controlled test repair exists; inspect persistent journal before starting another run')
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
       run.lock.assertOwned()
@@ -479,6 +485,27 @@ export function mountEngineering(ctx,config,libs,xml){
       scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
       scaffoldApiIssues:tdd.apiIssues,scaffoldStubIssues:tdd.scaffoldStubIssues,apiContractIssues:tdd.modifierIssues,friendGrantDigest:tdd.friendGrantDigest,
       independentGreenDiagnosis:true,
+      ...(tddStore?{captureCheckpoint(state,red,checkSignal){
+        host.progress({phase:'tdd-checkpoint',taskId:state.task.id,detail:'Persist observed repository inputs before Coding'})
+        try{
+          if(checkSignal.aborted||s.compareFingerprints(red.workspaceFingerprint,fresh())!=='same')throw Error('RED workspace changed before checkpoint')
+          const paths=[...new Set([...gitFiles(root),...state.task.codingFiles,...state.task.testFiles])].sort()
+          const identity=createHash('sha256').update(JSON.stringify([state.task.id,paths,red.commandHash])).digest('hex')
+          const captured=tddStore.capture({workspace:root,runId:run.id,taskId:state.task.id,closure:{qualified:false,identity},observedOnly:true,paths,externalInputs:[],commandHash:red.commandHash,fresh:()=>{
+            const fp=fresh()
+            if(s.compareFingerprints(red.workspaceFingerprint,fp)!=='same')throw Error('RED workspace changed during checkpoint')
+            return fp
+          },signal:checkSignal})
+          const result={status:'observed',checkpointHash:captured.checkpointHash,replayEligible:false,reason:'repository inputs persisted; full evaluated MSBuild dependency closure not qualified'}
+          log(run,{phase:'tdd-checkpoint',taskId:state.task.id,detail:JSON.stringify(result)})
+          return result
+        }catch(error){
+          if(checkSignal.aborted)throw error
+          const result={status:'unavailable',replayEligible:false,reason:String(error).slice(0,1200)}
+          log(run,{phase:'tdd-checkpoint',taskId:state.task.id,detail:JSON.stringify(result)})
+          return result
+        }
+      }}:{}),
       reviewProductionPaths:state=>state.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
       hasFailedCodingCheck:state=>[...(run.checkReceipts.get(state)?.values()??[])].some(r=>r.value?.kind==='test'&&r.value.outcome==='fail'),
       coverageReview:state=>state.task.tdd&&state.task.testFiles.some(p=>/\.cs$/i.test(p)),
