@@ -72,7 +72,7 @@ export function redFailureEvidence(failures){
     if(seen.has(key)||typeof row.name!=='string'||!row.name.trim()||typeof row.message!=='string'||!row.message.trim())return null
     seen.add(key)
     if(!groups.has(row.message))groups.set(row.message,[])
-    groups.get(row.message).push({name:row.name,...identityFields(row)})
+    groups.get(row.message).push({name:row.name,...identityFields(row),...(row.stackTrace?{stackTrace:row.stackTrace}:{}),...(row.diagnosticTruncated?{diagnosticTruncated:true}:{})})
   }
   const evidence={failed:failures.length,groups:[...groups].map(([message,tests])=>({message,tests}))}
   return JSON.stringify(evidence).length<=64000?evidence:null
