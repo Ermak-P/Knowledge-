@@ -71,7 +71,7 @@ test('discovery includes untracked and out-of-solution test projects, and denies
 })
 
 test('native shell interface double: timeout cannot pass; valid TRX succeeds',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'harness-dsh-run-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'harness-dsh-run-')));t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
   writeFileSync(join(root,'AppTests.csproj'),'<Project/>')
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
@@ -224,7 +224,7 @@ test('new declared test project has no historical baseline, but must produce rea
   const root=mkdtempSync(join(tmpdir(),'dsh-new-tdd-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
   const target='CalcTests.csproj',testFiles=[target,'CalcTests/Test.cs']
-  const state={task:{testFiles,criteria:[{kind:'test',target}]}}
+  const state={task:{codingFiles:[],testFiles,criteria:[{kind:'test',target}]}}
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
   let checks=0,pass=false
   const controller=tddController(root,[target],async()=>{
@@ -274,7 +274,7 @@ test('TDD hashing permits legal shell-sensitive Git names without relaxing comma
 test('RED infrastructure diagnostics never authorize implementation',async t=>{
   const root=mkdtempSync(join(tmpdir(),'dsh-red-infra-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
-  const target='CalcTests.csproj',state={task:{testFiles:[target],criteria:[{kind:'test',target}]}}
+  const target='CalcTests.csproj',state={task:{codingFiles:[],testFiles:[target],criteria:[{kind:'test',target}]}}
   const fp=()=>({available:true,tree:'unchanged'}),compare=(a,b)=>a.tree===b.tree?'same':'different'
   const controller=tddController(root,[target],async()=>({outcome:'unverified',summary:'native sandbox grant unavailable',exitCode:null}),fp,compare)
   const signal=new AbortController().signal
@@ -453,7 +453,7 @@ test('interrupted TDD reuses only unchanged, reproduced existing RED and require
   execFileSync('git',['init','-q'],{cwd:root})
   const project='CalculatorTests.csproj',tests='CalculatorTests.cs'
   writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,tests),'original tests')
-  const state={task:{testFiles:[project,tests],criteria:[{kind:'test',target:project}]}}
+  const state={task:{codingFiles:[],testFiles:[project,tests],criteria:[{kind:'test',target:project}]}}
   const expected=[{name:'Add',message:'NotImplementedException'},{name:'Divide',message:'NotImplementedException'}]
   const failed=expected.map(x=>({name:x.name,outcome:'Failed',message:'System.'+x.message+': stub'}))
   let run={classifier:'test_failure',failures:failed,results:failed},checks=0
@@ -529,7 +529,7 @@ test('actual RED mismatch is repairable only on trusted executed test rows and a
   const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
   mkdirSync(join(root,'Tests'));mkdirSync(join(root,'App'))
   writeFileSync(join(root,app),'stub')
-  const state={task:{testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const state={task:{codingFiles:[app],testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
   const row={name:'Calculate_Addition',outcome:'Failed',message:'System.NotImplementedException : The method or operation is not implemented.'}
   let run={classifier:'test_failure',results:[row],failures:[row]},checks=0
   const fp=(ignore=[])=>({available:true,tree:hashFiles(root,[project,source,app].filter(p=>!ignore.includes('./'+p)))})
@@ -552,7 +552,7 @@ test('quality recovery may rebaseline existing tests only when original failures
   mkdirSync(join(root,'Tests'));mkdirSync(join(root,'App'))
   const project='Tests/CalculatorTests.csproj',source='Tests/CalculatorTests.cs',app='App/Engine.cs'
   writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,source),'act.Should().Throw<Exception>();');writeFileSync(join(root,app),'stub')
-  const state={task:{testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
+  const state={task:{codingFiles:[app],testFiles:[project,source],criteria:[{kind:'test',target:project}]}}
   const add={name:'Add',outcome:'Failed',message:'System.NotImplementedException'}
   const div={name:'Divide',outcome:'Passed',message:''}
   let run={classifier:'test_failure',results:[add,div],failures:[add]}
