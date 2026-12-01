@@ -106,6 +106,31 @@ export function inspectTestSource(path,source){
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))
       add({index:start+weak.index},'empty-error-message','A non-null string can still be empty. Assert a nonblank meaningful diagnostic when error reporting is required.')
   }
+  // Narrow, source-backed console assertion checks. A string[] produced by
+  // Split is not a string: Contain("Invalid") tests whole-element equality.
+  // Do not guess arbitrary collection types or reject exact full messages.
+  for(const {start,body} of sections){
+    if(!tests.length)continue
+    const scenario=body.split(/\n\s*(?:private|internal|public)\s+(?:sealed\s+)?class\s+/)[0]
+    if(/\b(?:void|Task)\s+\w*(?:ErrorMessage|ErrorOutput|WritesError|ReportsError)\w*\s*\(/i.test(scenario)){
+      for(const binding of scenario.matchAll(/\b(?:var|string\s*\[\s*\])\s+(\w+)\s*=\s*\w+\.ToString\s*\(\s*\)\s*\.Split\s*\([^;]*\)\s*;/g)){
+        const alias=binding[1]
+        const assertion=new RegExp('\\b'+alias+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*Contain\\s*\\(\\s*"((?:Invalid|Error|Unsupported|Overflow|zero|exception))"\\s*\\)\\s*;','gi')
+        for(const match of scenario.slice(binding.index+binding[0].length).matchAll(assertion))
+          add({index:start+binding.index+binding[0].length+match.index},'error-line-membership','Split returns a string collection. Contain("'+match[1]+'") demands a whole line equal to that single word, not a diagnostic containing it. Check the specific required error phrase with a line predicate and appropriate ordinal comparison; if an exact single-word message is explicitly required, make the exact equality predicate intentional. Do not weaken to prompt-only or generic nonempty output.')
+      }
+    }
+    const prompt=/\b(?:void|Task)\s+\w*Prompt\w*(?:Before|Order)\w*\s*\(/i.test(scenario)
+    if(prompt){
+      const counts=[...scenario.matchAll(/\b(\w+)\.(\w+)\.Should\s*\(\s*\)\s*\.HaveCount\s*\(\s*(\d+)\s*\)/g)]
+      for(const count of counts){
+        const prefix=count[1]+'.'+count[2],escaped=prefix.replaceAll('.','\\.')
+        const checks=[...scenario.matchAll(new RegExp(escaped+'\\s*\\[\\s*(\\d+)\\s*\\]\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*NotBeNullOrWhiteSpace\\s*\\(\\s*\\)\\s*;','g'))]
+        if(Number(count[3])>=2&&Number(count[3])<=20&&new Set(checks.map(m=>m[1])).size===Number(count[3])&&!new RegExp(escaped+'\\s*\\[\\s*\\d+\\s*\\]\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:Contain|EndWith|Be|StartWith)\\s*\\(').test(scenario))
+          add({index:start+checks[0].index},'prompt-snapshots-nonblank','Nonblank snapshots plus the read count do not prove that each prompt preceded its own read. Assert the specific prompt in each snapshot and the absence of later prompts, or assert the newly appended text between successive snapshots. Retain the exact read count.')
+      }
+    }
+  }
   // A reader's privately allocated writer cannot observe the actual CLI
   // output unless that writer is exposed or passed to the application.
   for(const declaration of code.matchAll(/\bclass\s+(\w+)\s*:\s*(?:System\.IO\.)?StringReader\b/g)){
