@@ -116,6 +116,7 @@ async function lifecycleCases(core,check){
       },
       ...(opts.trackTestRepair?{testSourceDigest:()=>String(testVersion)}:{}),
       scaffoldApiIssues:()=>opts.accessIssues?.(scaffoldChecks)??[],
+      scaffoldStubIssues:()=>opts.stubIssues?.(scaffoldChecks)??[],
       friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
       scaffoldCheck:async(s,paths)=>{scaffoldChecks++;calls.push('scaffold-check');check.deepEqual(paths,opts.scaffoldPaths??['a.cs']);return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',summary:'compiler error',compileErrors:opts.scaffoldErrors??[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
       progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
@@ -548,6 +549,17 @@ async function lifecycleCases(core,check){
       const bad=scenario({tasks,selectorScenario,...badOptions})
       check.equal((await bad.execute()).status,'blocked');check.equal(bad.calls.includes('coding:a'),false)
     }
+  })
+  await run('new default-return scaffold is repaired by Coding before Testing',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,scaffold:true,stubIssues:n=>n===1?[{path:'a.cs',kind:'scaffold-default-success-stub',repairable:true}]:[]})
+    check.equal((await x.execute()).status,'completed')
+    check.deepEqual(x.codingCalls.map(c=>c.mode),['scaffold','scaffold','implementation'])
+    check.match(x.codingCalls[1].repair,/NotImplementedException/)
+    check.ok(x.calls.lastIndexOf('scaffold:a')<x.calls.indexOf('testing:a'))
+    const bad=scenario({tasks,scaffold:true,stubIssues:()=>[{path:'a.cs',kind:'scaffold-default-success-stub',repairable:true}]})
+    check.equal((await bad.execute()).status,'blocked')
+    check.equal(bad.calls.includes('testing:a'),false)
   })
   return cases
 }
