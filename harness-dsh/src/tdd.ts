@@ -215,7 +215,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const same=(a,b)=>a?.available&&a.tree&&b?.available&&b.tree&&compare(a,b)==='same'
       const eligible=this.refactorPaths(s),frozen=new Set([...s.task.testFiles,...(red?.testProject?.inputs??[])].map(pathKey))
       if(signal.aborted||!red?.valid||!s.greenPassed||!paths.length||paths.some(p=>!eligible.includes(p)||frozen.has(pathKey(p)))||new Set(paths).size!==paths.length)throw Error('refactor not eligible')
-      if(!this.checkTdd(s,red)||!same(greenSnapshot,fingerprint()))throw Error('refactor requires current trusted GREEN')
+      if(!this.checkTdd(s,red))throw Error('refactor requires current trusted GREEN')
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside(),beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
       if(!before?.available||!before.tree)throw Error('refactor scope fingerprint unavailable')
@@ -228,18 +228,28 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       }
       const saved=recovery?paths.map(snapshotFile):[]
       if(saved.reduce((n,f)=>n+f.bytes.length,0)>32*1024*1024)throw Error('refactor checkpoint exceeds budget')
+      if(recovery){
+        const digest=createHash('sha256')
+        for(const file of [...saved].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0))digest.update(JSON.stringify(file.path)).update(createHash('sha256').update(file.bytes).digest())
+        if(digest.digest('hex')!==beforeFiles)throw Error('refactor checkpoint inputs changed while capturing')
+      }
+      // Establish current GREEN after capturing, not before a potentially
+      // long outside-scope fingerprint and checkpoint read.
+      if(!same(greenSnapshot,fingerprint()))throw Error('refactor requires current trusted GREEN')
       const guard=()=>{
         if(signal.aborted||!this.checkTdd(s,red)||!same(before,outside()))throw Error('inputs outside refactor scope or frozen tests changed')
         if(paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
       }
       const result=await refactor()
       guard()
-      const changed=beforeFiles!==hashFiles(root,paths)
+      let knownDigest=hashFiles(root,paths)
+      const changed=beforeFiles!==knownDigest
       if(!recovery||!changed)return {result,changed}
       let verdict=result,verified
       for(let attempt=0;attempt<=2;attempt++){
         if(verdict?.structured?.verdict!=='pass')break
         const beforeCheck=hashFiles(root,paths)
+        if(beforeCheck!==knownDigest)throw Error('refactor sources changed before verification')
         verified=await recovery.verify()
         guard()
         if(hashFiles(root,paths)!==beforeCheck)throw Error('refactor verification changed assigned sources')
@@ -248,19 +258,23 @@ export function tddController(root,testProjects,check,fingerprint,compare){
         // permit another agent activation. Infrastructure failures are not repairs.
         const errors=scopedCompileRepair(verified.run?.compileErrors,paths)
         const repairable=verified.status==='fail'&&(verified.run?.classifier==='test_failure'||(verified.run?.classifier==='compile_failure'&&errors.length>0))
-        if(!repairable||attempt===2||!same(verified.run?.fingerprint,fingerprint()))break
+        if(!repairable||attempt===2)break
+        if(!same(verified.run?.fingerprint,fingerprint()))throw Error('refactor failure evidence is stale; rollback not authorized')
         const digest=hashFiles(root,paths)
+        if(digest!==knownDigest)throw Error('refactor sources changed before repair')
         verdict=await recovery.repair({attempt:attempt+1,reason:verified.reason,compileErrors:errors,failures:verified.failure?.failures??[]})
         guard()
-        if(digest===hashFiles(root,paths))break
+        knownDigest=hashFiles(root,paths)
+        if(digest===knownDigest)break
       }
       // Re-establish the outside seal immediately before rollback, not
       // merely at the earlier check boundary. Never roll back on scope drift.
       guard()
+      if(hashFiles(root,paths)!==knownDigest)throw Error('refactor sources changed before rollback')
       const rollbackFrom=fingerprint()
       if(!rollbackFrom?.available||!rollbackFrom.tree)throw Error('refactor rollback snapshot unavailable')
       const current=saved.map(f=>snapshotFile(f.path))
-      if(!same(rollbackFrom,fingerprint()))throw Error('refactor rollback inputs changed')
+      if(hashFiles(root,paths)!==knownDigest||!same(rollbackFrom,fingerprint()))throw Error('refactor rollback inputs changed')
       for(let i=0;i<saved.length;i++){
         const original=saved[i],now=snapshotFile(original.path),expected=current[i]
         if(now.target!==expected.target||now.dev!==expected.dev||now.ino!==expected.ino||now.mode!==expected.mode||!now.bytes.equals(expected.bytes))throw Error('refactor rollback source changed: '+original.path)
