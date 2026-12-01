@@ -1,4 +1,5 @@
 import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
+import {createCheckEvidence,evidenceBase} from '../src/check-evidence.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,7 +27,9 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
   const parser=createTrxParser(xml)
   const fresh=createWorkspaceFingerprint(root,stalegreen)
-  const check=(kind,target,options={})=>runCheck(ctx,{session:{}},root,{kind,target},fresh,stalegreen.compareFingerprints,options.parser??parser,options.signal??new AbortController().signal,options.timeout??120000)
+  const retained=createCheckEvidence(evidenceBase(root,process.env.DSH_QUALIFICATION_EVIDENCE))
+  if(retained)t.diagnostic('TRX evidence: '+retained.directory)
+  const check=(kind,target,options={})=>runCheck(ctx,{session:{}},root,{kind,target},fresh,stalegreen.compareFingerprints,options.parser??parser,options.signal??new AbortController().signal,options.timeout??120000,undefined,undefined,retained?.capture)
   const solution='Acceptance.sln'
   const arithmetic=projects[0]
   const production=join(root,'App','Calculator.cs')
