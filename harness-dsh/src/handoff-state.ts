@@ -7,7 +7,7 @@ export function handoffStage(role,extra={}){
     if(mode==='RED-repair')return extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.coverageIssues?'coverage-repair':extra.qualityIssues?'quality-repair':extra.observedRed?'red-outcome-repair':'red-repair'
     return mode==='RED-contract'?(extra.selectorCorrection?'red-selector-correction':'red-contract'):mode==='RED'?'test-authoring':'test-assessment'
   }
-  if(role==='verification')return mode==='test-coverage'?'coverage-review':mode==='semantic-correction'?'verification-correction':'verification'
+  if(role==='verification')return mode==='green-diagnosis'?'green-diagnosis':mode==='test-coverage'?'coverage-review':mode==='semantic-correction'?'verification-correction':'verification'
   return role
 }
 
