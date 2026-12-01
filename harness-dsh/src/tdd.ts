@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from './reprolab/red-verifier.ts'
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
-import { existsSync, statSync, readFileSync } from 'node:fs'
+import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
@@ -167,7 +167,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
         return {valid:false,reason:'RED requires actual failing tests; test_pass; '+(mismatch?.reason??'no failures'),testPatchHash,commandHash}
       }
       if(run.classifier!=='test_failure'){
-        const compileErrors=run.classifier==='infra_failure'?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
+        const compileErrors=['compile_failure','infra_failure'].includes(run.classifier)?scopedCompileRepair(run.compileErrors,s.task.testFiles):[]
         return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash,testProject,compileRoute:routeCompile(s,compileErrors)}:{})}
       }
       const failures=run.failures??[]
@@ -209,7 +209,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     refactorPaths(s){
       return s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)&&existsSync(resolve(root,p)))
     },
-    async runRefactor(s,red,paths,greenSnapshot,refactor,signal){
+    async runRefactor(s,red,paths,greenSnapshot,refactor,signal,recovery){
       const same=(a,b)=>a?.available&&a.tree&&b?.available&&b.tree&&compare(a,b)==='same'
       const eligible=this.refactorPaths(s),frozen=new Set([...s.task.testFiles,...(red?.testProject?.inputs??[])].map(pathKey))
       if(signal.aborted||!red?.valid||!s.greenPassed||!paths.length||paths.some(p=>!eligible.includes(p)||frozen.has(pathKey(p)))||new Set(paths).size!==paths.length)throw Error('refactor not eligible')
@@ -217,10 +217,78 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside(),beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
       if(!before?.available||!before.tree)throw Error('refactor scope fingerprint unavailable')
+      // A bounded, in-memory checkpoint contains only the approved existing sources.
+      // Never reset Git, modify frozen tests, or overwrite files outside this transaction.
+      const snapshotFile=p=>{
+        const target=resolve(root,safePath(root,p,'hash')),st=lstatSync(target)
+        if(!st.isFile()||st.nlink!==1||st.size>8*1024*1024)throw Error('unsafe refactor checkpoint source: '+p)
+        return {path:p,target,bytes:readFileSync(target),mode:st.mode,dev:st.dev,ino:st.ino}
+      }
+      const saved=recovery?paths.map(snapshotFile):[]
+      if(saved.reduce((n,f)=>n+f.bytes.length,0)>32*1024*1024)throw Error('refactor checkpoint exceeds budget')
+      const guard=()=>{
+        if(signal.aborted||!this.checkTdd(s,red)||!same(before,outside()))throw Error('inputs outside refactor scope or frozen tests changed')
+        if(paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
+      }
       const result=await refactor()
-      if(signal.aborted||!this.checkTdd(s,red)||!same(before,outside()))throw Error('inputs outside refactor scope or frozen tests changed')
-      if(paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
-      return {result,changed:beforeFiles!==hashFiles(root,paths)}
+      guard()
+      const changed=beforeFiles!==hashFiles(root,paths)
+      if(!recovery||!changed)return {result,changed}
+      let verdict=result,verified
+      for(let attempt=0;attempt<=2;attempt++){
+        guard()
+        if(verdict?.structured?.verdict!=='pass')break
+        verified=await recovery.verify()
+        guard()
+        if(verified.status==='pass')return {result:verdict,changed:true,verifiedGreen:verified}
+        // Only complete, scoped compiler evidence or trusted failing tests
+        // permit another agent activation. Infrastructure failures are not repairs.
+        const errors=scopedCompileRepair(verified.run?.compileErrors,paths)
+        const repairable=verified.status==='fail'&&(verified.run?.classifier==='test_failure'||(verified.run?.classifier==='compile_failure'&&errors.length>0))
+        if(!repairable||attempt===2||!same(verified.run?.fingerprint,fingerprint()))break
+        const digest=hashFiles(root,paths)
+        verdict=await recovery.repair({attempt:attempt+1,reason:verified.reason,compileErrors:errors,failures:verified.failure?.failures??[]})
+        guard()
+        if(digest===hashFiles(root,paths))break
+      }
+      // Restore only if the cooperative workspace lock is still held, all
+      // outside inputs remain sealed, and the exact files are ordinary files.
+      // Scope violations/cancellation fail closed rather than guessing ownership.
+      guard()
+      const rollbackFrom=fingerprint()
+      if(!rollbackFrom?.available||!rollbackFrom.tree)throw Error('refactor rollback snapshot unavailable')
+      const current=saved.map(f=>snapshotFile(f.path))
+      if(!same(rollbackFrom,fingerprint()))throw Error('refactor rollback inputs changed')
+      for(let i=0;i<saved.length;i++){
+        const original=saved[i],now=snapshotFile(original.path),expected=current[i]
+        if(now.target!==expected.target||now.dev!==expected.dev||now.ino!==expected.ino||now.mode!==expected.mode||!now.bytes.equals(expected.bytes))throw Error('refactor rollback source changed: '+original.path)
+        if(now.mode!==original.mode)throw Error('refactor changed file mode: '+original.path)
+      }
+      for(let i=0;i<saved.length;i++){
+        const original=saved[i],expected=current[i],fd=openSync(original.target,'r+')
+        try{
+          const st=fstatSync(fd)
+          if(!st.isFile()||st.nlink!==1||st.dev!==expected.dev||st.ino!==expected.ino||st.mode!==expected.mode||!readFileSync(fd).equals(expected.bytes))throw Error('refactor rollback source changed: '+original.path)
+          // Read advances the descriptor; truncate and use an explicit offset.
+          ftruncateSync(fd,0)
+          let offset=0
+          while(offset<original.bytes.length){
+            const written=writeSync(fd,original.bytes,offset,original.bytes.length-offset,offset)
+            if(written<=0)throw Error('refactor rollback write failed: '+original.path)
+            offset+=written
+          }
+        }finally{closeSync(fd)}
+      }
+      for(const original of saved){
+        const now=snapshotFile(original.path)
+        if(!now.bytes.equals(original.bytes))throw Error('refactor checkpoint restoration mismatch: '+original.path)
+      }
+      guard()
+      if(hashFiles(root,paths)!==beforeFiles)throw Error('refactor checkpoint digest mismatch')
+      verified=await recovery.verify()
+      guard()
+      if(verified.status!=='pass')throw Error('refactor rollback verification failed: '+verified.reason)
+      return {result,changed:true,verifiedGreen:verified,rolledBack:true}
     },
     async green(s,red,signal,checkGreen=check){
       if(signal.aborted||testDigest(s,red.testProject)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
@@ -229,6 +297,13 @@ export function tddController(root,testProjects,check,fingerprint,compare){
       if(['test_pass','test_failure'].includes(run.classifier)&&!sameProject(red.testProject,run.testProject))return {status:'blocked',reason:'GREEN evaluated test project/inputs differ from RED',run}
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),red.redCaseInventory??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=testDigest(s,red.testProject),afterCommandHash=hash(testCriterion(s))
+      if(run.classifier==='compile_failure'){
+        const errors=scopedCompileRepair(run.compileErrors,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)))
+        const trusted=errors.length>0&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree
+        const reason='GREEN compile_failure: '+String(run.summary??'compiler diagnostics').slice(0,1200)
+        const failure=trusted?{classifier:'compile_failure',compileErrors:errors,failures:[],passed:null,failed:0,signature:hash(errors),exitCode:run.exitCode}:undefined
+        return {status:trusted?'fail':'blocked',reason,run,...(failure?{failure}:{})}
+      }
       const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
       // No historical tests existed for a new project. Require actual GREEN,
       // but do not manufacture a historical regression run.
