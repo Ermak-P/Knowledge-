@@ -1,0 +1,154 @@
+// Persistent, bounded checkpoint and single-use proof reservation.
+// NOT an isolated build adapter: the caller must qualify the complete input
+// closure and supply trusted freshness checks. Never publish to live sources.
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, readdirSync, rmSync } from 'node:fs'
+import { resolve, relative, isAbsolute, join, dirname, sep } from 'node:path'
+import { canonical, relativeInput, checkpointManifest, validateDefectProof } from './systematic-tdd-policy.ts'
+
+const sha=data=>createHash('sha256').update(data).digest('hex')
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
+const inside=(root,p)=>{const r=relative(root,p);return r!==''&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)}
+function plain(path,dir=false){
+  const s=lstatSync(path)
+  if(s.isSymbolicLink()||(dir?!s.isDirectory():!s.isFile()||s.nlink!==1))throw Error('checkpoint path is not a private regular '+(dir?'directory':'file')+': '+path)
+  return s
+}
+function privateDir(path){
+  if(!existsSync(path))mkdirSync(path)
+  plain(path,true)
+  if(realpathSync.native(path)!==path)throw Error('noncanonical checkpoint directory')
+  return path
+}
+function durableNew(path,data){
+  const fd=openSync(path,'wx',0o600)
+  try{writeFileSync(fd,data);fsyncSync(fd)}finally{closeSync(fd)}
+}
+function readRegular(path,maxBytes){
+  const st=plain(path)
+  if(st.size>maxBytes)throw Error('checkpoint evidence exceeds limit')
+  const b=readFileSync(path)
+  if(b.length!==st.size)throw Error('checkpoint file changed during read')
+  return b
+}
+function checkedPath(root,p){
+  if(!relativeInput(p))throw Error('invalid checkpoint relative path')
+  const parts=p.split('/')
+  let cursor=root
+  for(const [i,name] of parts.entries()){
+    cursor=join(cursor,name)
+    if(!inside(root,cursor))throw Error('checkpoint path escapes root')
+    let st
+    try{st=lstatSync(cursor)}catch(error){if(error.code==='ENOENT')return {path:join(root,...parts),missing:true};throw error}
+    const last=i===parts.length-1
+    if(st.isSymbolicLink()||(!last&&!st.isDirectory())||(last&&(!st.isFile()||st.nlink!==1)))throw Error('unsupported checkpoint path: '+p)
+    if(realpathSync.native(cursor)!==cursor)throw Error('noncanonical checkpoint path: '+p)
+  }
+  return {path:cursor,missing:false}
+}
+function current(fresh){
+  const value=fresh()
+  if(!value?.available||typeof value.tree!=='string'||!value.tree)throw Error('checkpoint freshness unavailable')
+  return value.tree
+}
+export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFiles=20000}={}){
+  if(typeof assertOwned!=='function'||!Number.isSafeInteger(maxBytes)||maxBytes<1||!Number.isSafeInteger(maxFiles)||maxFiles<1)throw Error('invalid checkpoint store configuration')
+  const root=resolve(directory)
+  assertOwned();privateDir(root)
+  const blobs=privateDir(join(root,'blobs')),manifests=privateDir(join(root,'checkpoints')),journal=privateDir(join(root,'repairs'))
+  const checked=()=>{assertOwned();for(const dir of [root,blobs,manifests,journal]){plain(dir,true);if(realpathSync.native(dir)!==dir)throw Error('checkpoint store path changed')}}
+  const saveBlob=(hash,b)=>{const p=join(blobs,hash);try{durableNew(p,b)}catch(e){if(e.code!=='EEXIST')throw e;if(sha(readRegular(p,maxBytes))!==hash)throw Error('checkpoint blob corrupted')}}
+  const load=(hash)=>{
+    checked();if(!hex(hash))throw Error('invalid checkpoint ID')
+    const bytes=readRegular(join(manifests,hash+'.json'),Math.min(maxBytes,8*1024*1024))
+    if(sha(bytes)!==hash)throw Error('checkpoint manifest corrupted')
+    const manifest=JSON.parse(bytes.toString('utf8'))
+    const validated=checkpointManifest({runId:manifest.runId,taskId:manifest.taskId,closure:{qualified:true,identity:manifest.closureIdentity},entries:manifest.entries,externalInputs:manifest.externalInputs,commandHash:manifest.commandHash},sha)
+    if(validated.checkpointHash!==hash)throw Error('checkpoint manifest invalid')
+    return manifest
+  }
+  const taskDir=(runId,taskId)=>privateDir(join(journal,sha(canonical([runId,taskId]))))
+  const readAttempts=dir=>readdirSync(dir).sort().map(name=>{
+    if(!/^attempt-[12]$/.test(name))throw Error('unknown repair journal entry')
+    const folder=join(dir,name);plain(folder,true)
+    const reservation=JSON.parse(readRegular(join(folder,'reservation.json'),1024*1024).toString('utf8'))
+    const terminal=existsSync(join(folder,'terminal.json'))?JSON.parse(readRegular(join(folder,'terminal.json'),1024*1024).toString('utf8')):null
+    return {folder,reservation,terminal}
+  })
+  return {
+    capture({workspace,runId,taskId,closure,paths,externalInputs,commandHash,fresh,signal}){
+      checked();if(signal?.aborted)throw Error('checkpoint cancelled')
+      if(closure?.qualified!==true||!hex(closure.identity)||!Array.isArray(paths)||paths.length<1||paths.length>maxFiles||paths.some(p=>!relativeInput(p))||new Set(paths.map(p=>p.toLowerCase())).size!==paths.length)throw Error('complete qualified closure required')
+      const source=realpathSync.native(workspace),before=current(fresh),entries=[]
+      let total=0
+      for(const path of paths){
+        if(signal?.aborted)throw Error('checkpoint cancelled')
+        const file=checkedPath(source,path)
+        if(file.missing){entries.push({path,kind:'missing'});continue}
+        const bytes=readRegular(file.path,maxBytes-total);total+=bytes.length
+        const sha256=sha(bytes);saveBlob(sha256,bytes);entries.push({path,kind:'file',sha256,bytes:bytes.length})
+      }
+      if(signal?.aborted||current(fresh)!==before)throw Error('checkpoint inputs changed or cancelled')
+      checked()
+      const {manifest,checkpointHash}=checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash},sha)
+      const data=canonical(manifest)
+      if(Buffer.byteLength(data)>Math.min(maxBytes,8*1024*1024))throw Error('checkpoint manifest exceeds limit')
+      const file=join(manifests,checkpointHash+'.json')
+      try{durableNew(file,data)}catch(e){if(e.code!=='EEXIST'||sha(readRegular(file,maxBytes))!==checkpointHash)throw e}
+      return {checkpointId:checkpointHash,checkpointHash,manifest,sourceFingerprint:before}
+    },
+    // Fresh empty directory only; no overlay onto a real repository.
+    materialize({checkpointHash,workspace,stagingParent,verifyExternal,signal}){
+      const manifest=load(checkpointHash)
+      const source=realpathSync.native(workspace),parent=realpathSync.native(stagingParent)
+      if(parent===source||inside(source,parent)||parent===root||inside(root,parent)||inside(parent,source))throw Error('checkpoint replay parent overlaps workspace or storage')
+      if(typeof verifyExternal!=='function'||verifyExternal(manifest.externalInputs)!==true)throw Error('checkpoint external inputs not reproduced')
+      if(signal?.aborted)throw Error('checkpoint replay cancelled')
+      const staging=mkdtempSync(join(parent,'harness-red-'))
+      let total=0
+      try{
+        for(const e of manifest.entries){
+          if(signal?.aborted)throw Error('checkpoint replay cancelled')
+          if(e.kind==='missing')continue
+          const b=readRegular(join(blobs,e.sha256),maxBytes-total);total+=b.length
+          if(b.length!==e.bytes||sha(b)!==e.sha256)throw Error('checkpoint blob corrupted')
+          const path=join(staging,...e.path.split('/'))
+          if(!inside(staging,path))throw Error('invalid replay path')
+          mkdirSync(dirname(path),{recursive:true})
+          durableNew(path,b)
+        }
+        checked();if(signal?.aborted||verifyExternal(manifest.externalInputs)!==true)throw Error('checkpoint replay cancelled or external inputs changed')
+        return {staging,manifest}
+      }catch(error){rmSync(staging,{recursive:true,force:true});throw error}
+    },
+    // Reserve before granting any repair capability. Interrupted reservation,
+    // unknown terminal state and partial files deliberately block recovery.
+    reserve({proof,live,now,defectSignature}){
+      checked()
+      const invalid=validateDefectProof(proof,live,sha,now)
+      if(invalid)throw Error(invalid)
+      if(!hex(defectSignature))throw Error('invalid trusted defect signature')
+      const dir=taskDir(proof.runId,proof.taskId),attempts=readAttempts(dir)
+      if(attempts.some(a=>!a.terminal||!['rejected','published','cancelled'].includes(a.terminal.status)))throw Error('unfinished test repair; manual recovery required')
+      if(attempts.some(a=>a.reservation.proofId===proof.proofId))throw Error('defect proof already consumed')
+      if(attempts.some(a=>a.reservation.defectSignature===defectSignature))throw Error('same test defect repeated without progress')
+      if(attempts.length>=2)throw Error('controlled test repair limit reached')
+      const folder=join(dir,'attempt-'+(attempts.length+1))
+      mkdirSync(folder) // exclusive, persistent reservation
+      const reservation={schemaVersion:1,proofId:proof.proofId,proofHash:sha(canonical(proof)),defectSignature,createdAt:now,taskId:proof.taskId,contractId:proof.testContractId}
+      durableNew(join(folder,'reservation.json'),canonical(reservation))
+      return {attempt:attempts.length+1,finish(status){
+        checked()
+        // This ledger records a terminal status; it never authorizes or
+        // performs publication, which requires the qualified native adapter.
+        if(!['rejected','published','cancelled'].includes(status))throw Error('invalid repair terminal status')
+        durableNew(join(folder,'terminal.json'),canonical({schemaVersion:1,status}))
+      }}
+    },
+    inspect(runId,taskId){
+      checked()
+      try{return readAttempts(taskDir(runId,taskId)).map(({reservation,terminal})=>({reservation,terminal}))}
+      catch(error){throw Error('repair journal requires recovery: '+String(error))}
+    }
+  }
+}
