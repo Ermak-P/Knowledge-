@@ -175,7 +175,11 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
     if(!counters)throw Error('missing TRX counters')
     const summaryOutcome=run.ResultSummary['@_outcome']
     if(summaryOutcome!==undefined&&!['Completed','Passed','Failed'].includes(summaryOutcome))throw Error('TRX incomplete run summary: '+summaryOutcome)
-    if(arr(run.ResultSummary.RunInfos?.RunInfo).some(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome'])))throw Error('TRX run-level infrastructure error')
+    const infrastructureInfos=arr(run.ResultSummary.RunInfos?.RunInfo).filter(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome']))
+    if(infrastructureInfos.length){
+      const details=infrastructureInfos.slice(0,3).map(info=>({outcome:info['@_outcome'],text:typeof info.Text==='string'?info.Text.slice(0,600):undefined,message:typeof info.Message==='string'?info.Message.slice(0,600):undefined}))
+      throw Error('TRX run-level infrastructure error: '+JSON.stringify(details))
+    }
     const rows=arr(run.Results?.UnitTestResult)
     const definitions=new Map()
     for(const d of arr(run.TestDefinitions?.UnitTest)){
@@ -227,6 +231,7 @@ export function evaluatedFrameworks(doc){
   return values
 }
 export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root),requestedProject=undefined){
+  root=realpathSync.native(root)
   if(frameworks.length!==docs.length)throw Error('incomplete MSBuild inner framework evaluation')
   const targets=[],inputs=new Set(),known=new Set(tracked)
   const inside=path=>{
