@@ -22,6 +22,7 @@ export function failureClass(reason) {
   if(/^(?:Error: )?GREEN test_failure;/i.test(text))return 'green-test-failure'
   if(/\b(?:GREEN compile_failure|RED requires actual failing tests; compile_failure)\b/i.test(text))return 'csharp-compilation-failed'
   if(/^(?:Error: )?(?:invalid RED: )?RED test quality failed/i.test(text))return 'red-test-quality-failed'
+  if(/^(?:Error: )?(?:invalid RED: )?RED parameterized inventory mismatch/i.test(text))return 'red-test-inventory-changed'
   if(/^(?:Error: )?(?:invalid RED: )?RED message mismatch/i.test(text))return 'red-message-mismatch'
   if(/^(?:Error: )?(?:invalid RED: )?RED test outcome mismatch/i.test(text))return 'red-test-outcome-mismatch'
   if(/^(?:Error: )?invalid RED contract/i.test(text))return 'invalid-red-contract'
