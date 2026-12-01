@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints } from '../src/tdd.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
-import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues } from '../src/compile-routing.ts'
+import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
@@ -1190,4 +1190,27 @@ test('failed fractional inputs identify incompatible explicit numeric style with
   assert.deepEqual(numericParsingHints(production,tests,{...failure,classifier:'infra_failure'}),[])
   assert.deepEqual(numericParsingHints(production,tests,{...failure,failures:[{name:'Other'}]}),[])
   assert.deepEqual(numericParsingHints(production,[{...tests[0],source:'public void Run_Adds_Decimals() { Run("1", "2", "+"); }'}],failure),[])
+})
+
+test('new scaffold default success values cannot accidentally satisfy RED',()=>{
+  const path='Calculator.cs'
+  const task={criteria:[{kind:'review',target:path,desc:'public static decimal Calculate(decimal left, decimal right, char op); public static int Run(TextReader input, TextWriter output); public static int Main(string[] args)'}]}
+  const source='public class Calculator { public static decimal Calculate(decimal left, decimal right, char op) { return 0m; } public static int Run(TextReader input, TextWriter output) => 0; public static int Main(string[] args) => Run(Console.In, Console.Out); public static int Unrelated() => 0; }'
+  assert.deepEqual(scaffoldDefaultStubIssues(task,[{path,source}]).map(x=>x.member),['Calculate','Run'])
+  const fixed=source.replace('return 0m;','throw new System.NotImplementedException();').replace('=> 0;','=> throw new System.NotImplementedException();')
+  assert.deepEqual(scaffoldDefaultStubIssues(task,[{path,source:fixed}]),[])
+  assert.deepEqual(scaffoldDefaultStubIssues({criteria:[]},[{path,source}]),[])
+})
+test('prompt callback with only an exit code assertion is vacuous when Run reads nothing',()=>{
+  const source=`[TestMethod]
+public void Run_PromptsBeforeEachRead()
+{
+  var writer = new PromptTrackingWriter(new StringWriter());
+  var input = new PromptOrderingReader("1", writer);
+  var exitCode = Calculator.Program.Run(input, writer);
+  Assert.AreEqual(0, exitCode);
+}`
+  assert.ok(inspectTestSource('Tests/Calc.cs',source).some(x=>x.kind==='vacuous-prompt-order'))
+  const fixed=source.replace('Assert.AreEqual(0, exitCode);','Assert.AreEqual(0, exitCode); Assert.AreEqual(3, input.ReadCount);')
+  assert.ok(!inspectTestSource('Tests/Calc.cs',fixed).some(x=>x.kind==='vacuous-prompt-order'))
 })
