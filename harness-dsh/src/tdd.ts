@@ -128,6 +128,33 @@ export function numericParsingHints(productionSources,testSources,failure){
   }
   return hints
 }
+// Advisory only: check exact collection assertion semantics against actual
+// FluentAssertions output. Never infer stale binaries or rewrite frozen tests.
+// Parse only an unambiguous quoted-string collection; abstain on truncation.
+export function collectionOutputHints(failure){
+  if(failure?.classifier!=='test_failure'||!Array.isArray(failure.failures))return []
+  const hints=[]
+  for(const row of failure.failures.slice(0,40)){
+    const m=/^Expected (?:[\w.]+) \{((?:"(?:\\.|[^"\\])*"(?:,\s*)?)*)\} to contain ("(?:\\.|[^"\\])*")\.$/.exec(String(row.message??'').trim())
+    if(!m)continue
+    let values,expected
+    try{values=JSON.parse('['+m[1]+']');expected=JSON.parse(m[2])}catch{continue}
+    if(!expected||values.includes(expected))continue
+    const decimalKey=v=>{
+      if(typeof v!=='string'||!/^[-+]?\d+(?:\.\d+)?$/.test(v))return null
+      const negative=v.startsWith('-'),[whole,fraction='']=v.replace(/^[-+]/,'').split('.')
+      const integer=whole.replace(/^0+(?=\d)/,''),decimal=fraction.replace(/0+$/,'')
+      return (negative&&(integer!=='0'||decimal)?'-':'')+integer+(decimal?'.'+decimal:'')
+    }
+    const key=decimalKey(expected)
+    const numeric=key!==null?values.find(v=>decimalKey(v)===key):undefined
+    const fragment=key===null?values.find(v=>typeof v==='string'&&v.toLowerCase().includes(expected.toLowerCase())):undefined
+    if(numeric!==undefined)hints.push({kind:'numeric-output-format-mismatch',test:row.name,expected,actual:numeric,detail:'Collection membership uses exact string equality. The numeric values are equal, but formatting differs. Check the frozen output contract: if exact canonical text is required, format the value accordingly (for decimal, G29 with InvariantCulture where suitable). If only numeric value is specified, the test is over-specific; do not change unrelated production code or claim stale binaries. Report the test defect for a new pre-RED repair.'})
+    else if(fragment!==undefined)hints.push({kind:'output-line-membership-mismatch',test:row.name,expected,actual:fragment,detail:'Collection membership requires a whole element equal to the expected text, not a substring within an element. The captured output already contains the expected fragment. Check the explicit output contract and report an over-specific frozen test if no exact-line requirement exists. Never reduce meaningful diagnostics to single words just to satisfy a defective assertion.'})
+    if(hints.length>=12)break
+  }
+  return hints
+}
 export function tddController(root,testProjects,check,fingerprint,compare){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project,snapshot)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])],snapshot)
@@ -141,7 +168,7 @@ export function tddController(root,testProjects,check,fingerprint,compare){
     if(failure?.classifier!=='test_failure'||!failure.failures?.length)return []
     // Bounded assigned sources only, no workspace inventory or extra SDK run.
     const sources=paths=>paths.filter(p=>/\.cs$/i.test(p)).slice(0,24).map(path=>({path,source:readSource(path)}))
-    return numericParsingHints(sources(s.task.codingFiles),sources(s.task.testFiles),failure)
+    return [...collectionOutputHints(failure),...numericParsingHints(sources(s.task.codingFiles),sources(s.task.testFiles),failure)]
   }
   const apiFacts=s=>s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p)))
   const friendFacts=s=>{
