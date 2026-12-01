@@ -758,11 +758,25 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(trigger&&paths.length){
             if(!host.runRefactor)throw Error('trusted refactor guard unavailable')
             s.refactored=true;progress('refactor',s.task,trigger)
-            const refined=await host.runRefactor(s,s.red,paths,greenSnapshot,()=>child('coding',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true},resultSchema),signal)
+            const recovery={
+              verify:async()=>{
+                s.greenPassed=false;book.beginAttempt(s)
+                progress('refactor-verification',s.task)
+                return host.green(s,s.red,signal)
+              },
+              repair:async(evidence)=>{
+                progress('refactor-repair',s.task,JSON.stringify(evidence))
+                return child('coding',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true,repairEvidence:evidence,repair:'Repair only the verified regression introduced by refactoring. Preserve frozen tests, API and behavior; no further cleanup.'},resultSchema)
+              }
+            }
+            const refined=await host.runRefactor(s,s.red,paths,greenSnapshot,()=>child('coding',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true},resultSchema),signal,recovery)
             check()
-            if(refined.result?.structured?.verdict!=='pass')throw Error('refactor blocked: '+String(refined.result?.structured?.detail??'no successful verdict'))
-            greenSnapshot=undefined
-            if(!refined.changed){
+            if(refined.verifiedGreen){
+              if(refined.verifiedGreen.status!=='pass')throw Error('refactor transaction returned unverified GREEN')
+              s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=refined.verifiedGreen.run?.fingerprint
+              if(refined.rolledBack)progress('refactor-rollback',s.task,'Restored checkpoint and verified GREEN again.')
+            }else if(refined.result?.structured?.verdict!=='pass')throw Error('refactor blocked: '+String(refined.result?.structured?.detail??'no successful verdict'))
+            else if(!refined.changed){
               progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
             }else{
               // Invalidate all earlier receipts, including build/semantic checks.
