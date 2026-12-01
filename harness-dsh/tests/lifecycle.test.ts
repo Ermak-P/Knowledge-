@@ -96,6 +96,7 @@ async function lifecycleCases(core,check){
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
+      independentGreenDiagnosis:!!opts.independentDiagnosis,
       coverageReview:()=>!!opts.coverage,
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
       refactorPaths:s=>opts.autoRefactor||s.task.refactor?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
@@ -132,6 +133,11 @@ async function lifecycleCases(core,check){
         }
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
         if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}}}
+        if(role==='verification'&&extra.mode==='green-diagnosis'){
+          calls.push('green-diagnosis:'+s.task.id)
+          const paths=[...s.task.testFiles,...s.task.codingFiles]
+          return {structured:{classification:opts.independentDiagnosis,detail:'Independently checked actual failure against requirement',criterionIds:[s.task.criteria[0].id],testIdentities:extra.actualGreenFailures.failures.map(r=>r.identity),paths},observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint()}
+        }
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
           if(opts.checkActualRed){check.equal(extra.actualRedFailures.groups[0].message,'actual exception');check.equal(Object.hasOwn(extra.expectedFailures[0],'message'),false)}
@@ -557,6 +563,26 @@ async function lifecycleCases(core,check){
     const bad=scenario({tasks,scaffold:true,stubIssues:()=>[{path:'a.cs',kind:'scaffold-default-success-stub',repairable:true}]})
     check.equal((await bad.execute()).status,'blocked')
     check.equal(bad.calls.includes('testing:a'),false)
+  })
+  await run('independent GREEN diagnosis stops defective frozen tests before another Coding activation',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const make=(classification,extra={})=>{
+      let x,checks=0
+      x=scenario({tasks,independentDiagnosis:classification,...extra,greenResult:()=>{checks++;if(checks>1)return {status:'pass',reason:'green'};return {status:'fail',reason:'actual failed assertion',failure:{classifier:'test_failure',signature:'signature'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',message:'assertion',method:'Tests.T',framework:'net10.0',source:'test.dll',adapter:'xunit'}]}}}})
+      return x
+    }
+    const good=make('production-defect')
+    check.equal((await good.execute()).status,'completed')
+    check.equal(good.calls.filter(c=>c==='green-diagnosis:a').length,1)
+    check.equal(good.codingCalls.length,2)
+    const bad=make('test-defect'),r=await bad.execute()
+    check.equal(r.status,'blocked');check.match(r.reason,/controlled test repair unavailable/)
+    check.equal(r.lastFailure.independentDiagnosis.classification,'test-defect')
+    check.equal(bad.codingCalls.length,1)
+    for(const extra of [{diagnosisStale:true},{diagnosisMissingRead:true}]){
+      const x=make('production-defect',extra);check.equal((await x.execute()).status,'blocked');check.equal(x.codingCalls.length,1)
+    }
+    const infra=make('infrastructure');check.equal((await infra.execute()).status,'blocked');check.equal(infra.codingCalls.length,1)
   })
   return cases
 }
