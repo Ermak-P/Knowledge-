@@ -5,7 +5,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,realpathSync,exi
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareSemanticFacts,semanticBuildArgument,validateAnalyzerPath} from '../src/semantic-build.ts'
-import {parseGraphRecords,sealEvaluatedGraph,graphSummary} from '../src/msbuild-graph.ts'
+import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from '../src/msbuild-graph.ts'
 import {publishSingleTestFile} from '../src/test-publication.ts'
 const sha=data=>createHash('sha256').update(data).digest('hex')
 function dirs(t){
@@ -91,4 +91,22 @@ test('publication cannot replace two files or accept changed non-test inputs',as
   await assert.rejects(()=>publishSingleTestFile({...p.options,replace:async args=>{const v=await p.options.replace(args);writeFileSync(p.other,'user edit');return v}}),/non-test workspace changed/)
   assert.equal(readFileSync(p.other,'utf8'),'user edit')
   assert.ok(!existsSync(join(p.dir,'receipt.json')))
+})
+
+
+// Graph execution must use a trusted external SDK-matched helper, never a
+// workspace-selected DLL or an extra property hidden in a path.
+test('SDK-native graph task requires an external literal DLL and rejects MSBuild property injection',async t=>{
+  const f=dirs(t),assembly=join(f.tool,'Harness.NativeTasks.dll'),entry=join(f.workspace,'Tests.csproj'),output=join(f.scratch,'evaluated-graph.tsv')
+  writeFileSync(assembly,'test-only assembly bytes')
+  assert.equal(validateNativeTaskAssembly(f.workspace,assembly),assembly)
+  writeFileSync(join(f.workspace,'Harness.NativeTasks.dll'),'workspace bytes')
+  assert.throws(()=>validateNativeTaskAssembly(f.workspace,join(f.workspace,'Harness.NativeTasks.dll')),/trusted external/)
+  assert.throws(()=>validateNativeTaskAssembly(f.workspace,assembly+';x=y'),/absolute literal/)
+  const {msbuildGraphArgs}=await import('../src/windows-job.ts')
+  const args=msbuildGraphArgs(p=>JSON.stringify(p),entry,output,assembly)
+  assert.match(args,/-p:HarnessNativeTaskAssembly=/)
+  assert.throws(()=>msbuildGraphArgs(p=>p,entry,output),/invalid host graph/)
+  assert.throws(()=>msbuildGraphArgs(p=>p,entry.replace('.csproj',';x=y.csproj'),output,assembly),/invalid host graph/)
+  assert.throws(()=>msbuildGraphArgs(p=>p,entry,join(f.scratch,'x;flag=y','evaluated-graph.tsv'),assembly),/invalid host graph/)
 })
