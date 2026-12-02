@@ -59,3 +59,45 @@ export function sealEvaluatedGraph(root,graph,{maxFiles=20000,maxBytes=256*1024*
   nodes.sort((a,b)=>canonical(a).localeCompare(canonical(b)))
   return {version:1,status:'observed',replayEligible:false,identity:sha(canonical({entries,nodes})),entries,nodes,bytes,reason:'evaluated graph only; resolved compiler/runtime dependencies and arbitrary target side effects not certified'}
 }
+
+
+// The task emits bounded base64-encoded UTF-8 records, not arbitrary command
+// output. Parse strict grammar before using paths from the evaluated graph.
+export function parseGraphRecords(text){
+  if(typeof text!=='string'||Buffer.byteLength(text)>16*1024*1024)throw Error('evaluated graph output exceeds budget')
+  const lines=text.replace(/\r\n/g,'\n').split('\n')
+  if(lines.at(-1)==='')lines.pop()
+  if(lines.length>100000)throw Error('evaluated graph record limit')
+  const decode=v=>{
+    const b=Buffer.from(v,'base64')
+    if(b.toString('base64')!==v)throw Error('invalid evaluated graph record')
+    return new TextDecoder('utf-8',{fatal:true}).decode(b)
+  }
+  let graph,node,item,done=false
+  const unique=(o,k,v)=>{if(Object.hasOwn(o,k)||['__proto__','constructor','prototype'].includes(k))throw Error('duplicate or unsafe evaluated graph key');o[k]=v}
+  for(const line of lines){
+    if(done)throw Error('unexpected record after graph completion')
+    const [kind,...raw]=line.split('\t'),v=raw.map(decode)
+    const need=n=>{if(v.length!==n)throw Error('malformed evaluated graph '+kind)}
+    if(kind==='header'){need(2);if(graph||v[0]!=='1'||!isAbsolute(v[1]))throw Error('invalid evaluated graph header');graph={version:1,entry:v[1],nodes:[]};continue}
+    if(!graph)throw Error('missing evaluated graph header')
+    if(kind==='node'){need(2);if(node||graph.nodes.length>=256)throw Error('invalid evaluated graph node boundary');node={project:v[0],framework:v[1],properties:{},imports:[],items:Object.fromEntries(fields.map(k=>[k,[]])),references:[]};item=undefined;continue}
+    if(kind==='done'){need(1);if(node||!graph.nodes.length||Number(v[0])!==graph.nodes.length)throw Error('incomplete evaluated graph');done=true;continue}
+    if(!node)throw Error('record outside evaluated graph node')
+    if(kind==='metadata'){need(2);if(!item)throw Error('metadata outside evaluated item');unique(item.metadata,v[0],v[1]);continue}
+    item=undefined
+    if(kind==='property'){need(2);unique(node.properties,v[0],v[1])}
+    else if(kind==='import'){need(1);node.imports.push(v[0])}
+    else if(kind==='reference'){need(1);node.references.push(v[0])}
+    else if(kind==='item'){need(3);if(!fields.includes(v[0]))throw Error('unexpected evaluated item type');item={identity:v[1],path:v[2]||null,metadata:{}};node.items[v[0]].push(item)}
+    else if(kind==='end'){need(1);if(node.project!==v[0])throw Error('evaluated graph node identity mismatch');graph.nodes.push(node);node=undefined}
+    else throw Error('unknown evaluated graph record')
+  }
+  if(!done)throw Error('evaluated graph completion missing')
+  return graph
+}
+
+export function graphSummary(seal){
+  if(seal?.status!=='observed'||seal.replayEligible!==false)throw Error('unqualified evaluated graph')
+  return {status:seal.status,replayEligible:false,identity:seal.identity,projects:seal.nodes.length,entries:seal.entries,bytes:seal.bytes,reason:seal.reason}
+}
