@@ -1,7 +1,7 @@
 // Local qualification process runner. Windows reuses the already checked-in
 // native Job Object supervisor, not global process-name termination.
-import {spawnSync} from 'node:child_process'
-import {existsSync,statSync,readFileSync,mkdtempSync,rmSync,realpathSync} from 'node:fs'
+import {spawn,spawnSync} from 'node:child_process'
+import {existsSync,statSync,readFileSync,mkdtempSync,rmSync,realpathSync,writeFileSync} from 'node:fs'
 import {join,isAbsolute,delimiter} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -50,4 +50,51 @@ export function qualificationVerdict(stages,testkitOnly,platform=process.platfor
   const passed=stages.length>0&&stages.every(s=>s.status==='passed')
   const testkitStatus=passed?(platform==='win32'&&arch==='x64'?'passed-native-windows-testkit':'passed-native-testkit-other-platform'):'failed-or-blocked'
   return {testkitStatus,status:!passed?'failed-or-blocked':testkitOnly?testkitStatus:'testkit-passed-architecture-unverified',exitCode:!passed?1:testkitOnly?0:2}
+}
+
+// Deliberate native cancellation pilot. Reuse the same checked-in job
+// binary and cancellation marker protocol; never kill by executable name.
+// A missing settlement marker retains the job's directory and blocks cleanup.
+export async function runQualificationCancellation(exe,args,options,readyFile){
+  if(process.platform!=='win32'||process.arch!=='x64'||!isAbsolute(readyFile)||existsSync(readyFile)||!Number.isFinite(options?.timeout)||options.timeout<1000||options.timeout>120000)return {...failure('invalid Windows qualification cancellation request'),cleanupUnverified:false}
+  let dir
+  try{
+    if(!existsSync(helper)||createHash('sha256').update(readFileSync(helper)).digest('hex')!==helperHash)return {...failure('Windows qualification job supervisor missing or checksum mismatch'),cleanupUnverified:false}
+    const application=windowsExecutable(exe,options.env)
+    dir=mkdtempSync(join(tmpdir(),'dsh-qualification-cancel-'))
+    const result=await new Promise(resolve=>{
+      const child=spawn(helper,[dir,String(process.pid),application,...args],{cwd:options.cwd,env:options.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']})
+      let ready=false,sent=false,forced=false,problem,stdout='',stderr='',bytes=0,settleAt=0
+      const start=performance.now(),limit=options.maxBuffer??4*1024*1024
+      const cancel=()=>{
+        if(sent)return
+        sent=true;settleAt=performance.now()
+        try{writeFileSync(join(dir,'cancel'),'C',{flag:'wx'})}catch(error){problem=error}
+      }
+      function collect(chunk,isError){
+        bytes+=chunk.length
+        if(bytes>limit){problem=Error('qualification cancellation output budget exceeded');cancel();return}
+        if(isError)stderr+=chunk.toString('utf8');else stdout+=chunk.toString('utf8')
+      }
+      child.stdout.on('data',c=>collect(c,false));child.stderr.on('data',c=>collect(c,true))
+      child.on('error',e=>{problem=e;cancel()})
+      const timer=setInterval(()=>{
+        const now=performance.now()
+        if(!sent){
+          try{const marker=JSON.parse(readFileSync(readyFile,'utf8'));if(marker.ready===true){ready=true;cancel()}}catch{}
+          if(!sent&&now-start>options.timeout){problem=Error('AppContainer cancellation canary did not become ready');cancel()}
+        }else if(!forced&&now-settleAt>15000){
+          forced=true;problem=Error('native cancellation settlement unconfirmed')
+          child.kill('SIGKILL')
+        }
+      },50)
+      child.once('close',(status,signal)=>{clearInterval(timer);resolve({status,signal,stdout,stderr,ready,cancelSent:sent,forced,error:problem})})
+    })
+    let done=null
+    try{const p=join(dir,'done');if(statSync(p).size===1)done=readFileSync(p,'ascii')}catch{}
+    const unverified=result.forced||!['D','C','E'].includes(done)
+    if(unverified)return {...result,done,cleanupUnverified:true,controlDirectory:dir,error:result.error??Error('qualification cancellation job settlement unconfirmed')}
+    rmSync(dir,{recursive:true,force:true})
+    return {...result,done,cleanupUnverified:false}
+  }catch(error){return {...failure(String(error)),cleanupUnverified:!!dir,...(dir?{controlDirectory:dir}:{})}}
 }
