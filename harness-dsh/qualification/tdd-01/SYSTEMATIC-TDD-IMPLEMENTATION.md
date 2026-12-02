@@ -1,70 +1,74 @@
 # Systematic TDD — implementation and qualification state
 
-This supersedes the earlier implementation checkpoint. Architecture approval
-is not native acceptance. No changes to main or the user's local IPM workspace.
+Updated 2026-12-02. The earlier successful Windows qualification applies to
+the previous implementation (through 317c947cfbe96e7c5f97c62d1cc866afca5fce80),
+not to the new integrations. No changes to main or the user's IPM workspace.
 
-| Item | Implementation | Remaining qualification or implementation |
+| Item | Implementation | Remaining gate |
 |---|---|---|
-| TDD-01 | Existing analyzer qualification runner and Windows results (WINDOWS-2026-12-01.md). | Missing analyzer packages and inconclusive cases; no invented coverage. |
-| TDD-02 | SDK-only C# SemanticModel/IOperation fact collector; scoped SARIF parser; experimental prepared compilation reuses sealed test outputs in no-build RED. | Compile/run actual fact collector with installed SDK, integrate facts into production review; prove analyzer execution and complete external input provenance. |
-| TDD-03 | Existing read-only Verification reviews actual requirements and scoped RED evidence. | Native DSH qualification. |
-| TDD-04 | Independent diagnosis routes actual GREEN failures; uncertain/test defects block. | Native DSH qualification. |
-| TDD-05 | Optional persistent source checkpoint captured before Coding. Dirty/new/deleted input replay in authored fixtures. | Complete arbitrary MSBuild closure; observed-only production checkpoints deliberately cannot replay. |
-| TDD-06 | Single-use proof reservation, persistent journal, restart detection across run IDs, staged analyze/RED/review/GREEN/prepare protocol in native fixture suite. | Native restricted Testing activation, transactional publication and dependent receipt invalidation in live workspaces. |
-| TDD-07 | Bounded cache policy, binary seal and reuse within RED. | Evaluated compiler/SDK/package/reference/import identities before cross-run semantic cache reuse. |
-| TDD-08 | Optional mutation eligibility policy. | Actual Stryker integration; local tool not found in supplied Windows inventory. |
-| TDD-09 | Requirement-derived deterministic property checks in calculator and JSON fixtures. | Optional FsCheck integration; local package not found in supplied Windows inventory. |
-| TDD-10 | Five native .NET scenarios with real process execution, TRX, checkpoints, prepared compilation, proof validation, replay and timing. | Execute native suite; compare measured results with baseline; independent review and Windows acceptance. |
+| TDD-01 | Actual analyzer matrix: 11 detections, 11 gaps, 1 control, 2 unverified MSTest cases; NUnit and FluentAssertions primary. | Independent review of gaps; optional MSTest deferred. |
+| TDD-02 | SDK-only SemanticModel/IOperation facts and scoped SARIF validation; opt-in compiler hook supplies real facts to Independent Test Review without modifying project files. | Windows qualification of the new hook and exact compilation inputs. |
+| TDD-03 | Independent read-only Verification reviews actual RED evidence and scoped compiler facts when enabled. | New compiler-fact review integration qualification. |
+| TDD-04 | Independent diagnosis routes production defects to Coding, uncertain and test defects block until repair adapter is qualified. | Production staged Testing adapter. |
+| TDD-05 | Persistent checkpoint store, native five-scenario replay, experimental SDK ProjectGraph evaluation with transitive projects, imports and hashed observed files. | Complete actual build/runtime dependency closure; graph observation alone cannot authorize replay. |
+| TDD-06 | Single-use proof reservation, persistent journal, staged analyze/RED/review/GREEN; single-file publication host guard, original backup, Windows File.Replace implementation, pre-replacement receipt invalidation, post-replacement GREEN, disposable native publication fixture. | Qualify actual Windows replacement and crash boundaries; integrate restricted Testing activation and publication in the live lifecycle. Multi-file atomic repair is not supported. |
+| TDD-07 | Bounded cache policy and same-run prepared output reuse; review key includes semantic facts. | Full compiler/SDK/package/reference provenance before cross-run reuse. |
+| TDD-08 | Optional installed Stryker executable canary after trusted GREEN, limited to one source in a disposable fixture; report is advisory. | Actual local Stryker run and qualified production integration. |
+| TDD-09 | Deterministic properties and optional exact-version FsCheck.NUnit properties with known negative mutants in disposable fixtures. | Actual local FsCheck execution and qualified production integration. |
+| TDD-10 | Five native scenarios; earlier Windows xUnit replay 5/5, systematic native 7/7, regression 336/336, acceptance 1/1, DSH 23 passed / 1 skipped (Knowledge MCP). New NUnit and publication scenarios added. | Execute new Windows integrations, compare comparable timings, independent implementation review. |
 
-## Opt-in configuration
+## Configuration
 
-- `experimentalSemanticCompilation: true`: pre-RED compilation with existing
-  compiler/analyzers, exact source and prepared output identity checked before
-  and after no-build execution. Default remains disabled pending qualification.
-  This is not a full external-input seal or proof every analyzer executed.
-- `experimentalCheckpointDirectory`: explicitly selected existing absolute
-  directory outside the managed workspace. Per-workspace checkpoints contain
-  source contents; protect the storage. `checkpointLimits` bounds capture.
-  Observed source inventories never confer replay eligibility. An unresolved
-  repair journal blocks a new run instead of assuming rollback.
-- Neither switch enables live writes to frozen tests.
+- `experimentalSemanticCompilation: true` enables prepared compilation.
+- `semanticFactsAnalyzer`: absolute path to trusted external
+  Harness.SemanticFacts.dll built against the same installed SDK. Use only
+  with prepared compilation and projects without an alternate custom
+  CustomAfterMicrosoftCommonTargets hook. No project-file modifications;
+  the compiler hook is experimental and not a universal MSBuild import
+  replacement.
+- `experimentalEvaluatedGraph: true`: experimental evaluation via actual
+  SDK ProjectGraph. Records observed imports, projects and file hashes, not
+  all resolved references or arbitrary custom target side effects. The
+  resulting checkpoint remains explicitly replay-ineligible.
+- `experimentalCheckpointDirectory`: existing absolute directory outside
+  workspace. Contains source bytes, so protect it. Capture remains bounded.
+- None of these settings grants live frozen-test write permission.
 
-## Upstream reuse
+## Verification
 
-Reviewed actual sources of dsh-reprolab at
-[bdf332e](https://github.com/yuttfu/dsh-reprolab/tree/bdf332e37b19fbe50e2377ad8911e6d600d44d30):
-`src/git/baseline.ts` (`freezeDirtyBaseline`) handles tracked differences and
-explicit untracked inputs; `src/git/workspace-manager.ts` forbids overlapping
-test/fix changes with the frozen dirty baseline. The latter is not directly
-compatible with replaying changes to an already-dirty scaffold/test tree.
-Existing vendored pure RED/GREEN verifiers remain reused. The upstream DSH
-dependency versions differ; native runtime compatibility is unverified.
-The dsh-red-green adapter remains unqualified.
+The source snapshot plus changed runtime modules and five new regression
+tests were exercised on Node 22.16.0 (below supported production engine).
+Offline npm test: 341 tests, 335 passed, 0 failed, 6 platform skips.
+The five additional tests check semantic scope/framework, graph file hashes
+and transitive nodes, and publication guards using an injected replacement
+callback on real files. This is not a native Windows replacement test.
+The final journal-completion ordering fix was included in that local run.
+No .NET SDK here; the new native suite is not executed here.
 
-## Tests
+For a targeted run from harness-dsh on Windows with installed dependencies
+and the user's local packages, use PowerShell:
 
-From harness-dsh on a checkout with the installed dependencies and .NET 10 SDK:
+```powershell
+$env:DSH_SYSTEMATIC_FRAMEWORK = "nunit"
+$env:DSH_SYSTEMATIC_PUBLISH = "1"
+npm run test:systematic-native
+```
 
-    npm run test:systematic-tdd
-    npm run test:systematic-native
+NUnit fixture uses exact NUnit 5.0.0 / NUnit.Analyzers 4.15.0 /
+NUnit3TestAdapter 6.3.1 / Microsoft.NET.Test.Sdk 17.14.1, existing local
+package cache plus checked-in offline feed, a generated lockfile and
+transitive archive hashes. Set DSH_NUNIT_PACKAGE_CACHE if the global cache
+is in a non-default location. Optional DSH_FSCHECK_NUNIT_VERSION and
+DSH_STRYKER_EXE require actual locally installed packages/tool; no automatic
+installation. Publication changes only disposable synthetic workspace
+files. A failed uncertain publication retains evidence and must not
+automatically overwrite or restore user data. Do not share raw source or
+secrets from diagnostics.
 
-The native suite uses the existing checked-in offline test feed and disposable
-synthetic projects. It does not publish to the user's workspace or require
-Stryker/FsCheck. The deterministic oracle is authored with each fixture and
-does not pretend to be an independent LLM judgment of arbitrary code.
+## Acceptance boundary
 
-Executed here on actual Node v22.16.0: four semantic/output tests (4 passed)
-with real filesystem reads and writes. SARIF parser inputs in these tests
-are synthetic; this does not prove that the SDK analyzer runs. Earlier
-implementation checkpoint: 9 policy tests / 92 assertions and 56 lifecycle
-scenarios with injected test doubles, not an actual DSH execution.
-New checkpoint tests, actual compiler fact collector, and native five-task
-suite not executed in this environment. No SDK or installed DSH native
-dependencies available, and checkout DNS failure. No measured speedup claim.
-
-## Acceptance
-
-Do not mark TDD-01 through TDD-10 complete or merge based on these results.
-The remaining implementation work, not merely testing, is identified in the
-table. In particular automatic publication of repaired frozen tests is not
-enabled. No new required package dependencies.
+Architecture review and earlier Windows tests do not approve these new
+changes. Automatic live repair/publication remains disabled. A safe
+production adapter, complete provenance, and the remaining qualification
+and independent review gates are required before merge. There is no
+measured speedup claim and no new mandatory npm or NuGet dependency.
