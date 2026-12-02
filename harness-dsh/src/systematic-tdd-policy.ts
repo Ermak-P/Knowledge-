@@ -29,12 +29,24 @@ export function validateDefectProof(proof,live,hash,now){
   if(proof.verifierIdentity===live.testingIdentity||proof.verifierIdentity===live.codingIdentity||live.independentVerifier!==true)return 'non-independent verifier'
   return null
 }
+// Authorization is process-local. JSON evidence may be persisted for audit,
+// but deserializing it must never recreate a live repair capability.
+const issuedProofs=new WeakMap()
+function freezeProof(value){
+  if(value&&typeof value==='object'){for(const child of Object.values(value))freezeProof(child);Object.freeze(value)}
+  return value
+}
+export function assertMintedDefectProof(proof){
+  if(!proof||typeof proof!=='object'||!issuedProofs.has(proof)||issuedProofs.get(proof)!==canonical(proof))throw Error('defect proof was not issued by this host or was altered')
+}
 // Only the host may mint this object from its verified context. The model
 // supplies a diagnosis, not fingerprints, identities, expiry or artifacts.
 export function mintDefectProof(live,diagnosis,{proofId,now,ttlMs=300000},hash){
   const proof={schemaVersion:1,proofId,createdAt:now,expiresAt:now+ttlMs,...Object.fromEntries(identityFields.map(k=>[k,live[k]])),defectKind:'test-defect',evidenceType:diagnosis.evidenceType,criterionIds:[...diagnosis.criterionIds],testIdentities:[...diagnosis.testIdentities],authorizedPaths:[...diagnosis.authorizedPaths],justification:diagnosis.justification,evidenceArtifacts:JSON.parse(canonical(live.evidenceArtifacts)),evidenceHash:hash(canonical(live.evidenceArtifacts))}
   const invalid=validateDefectProof(proof,live,hash,now)
   if(invalid)throw Error(invalid)
+  freezeProof(proof)
+  issuedProofs.set(proof,canonical(proof))
   return proof
 }
 export function checkpointManifest({runId,taskId,closure,entries,externalInputs,commandHash,sourceFingerprint,observedOnly=false},hash){
