@@ -19,7 +19,7 @@ function installedPackage(){
   if(!explicit&&install){
     const exe=join(install,'DeepSeek Harness.exe'),asar=join(install,'resources','app.asar')
     if(existsSync(exe)&&existsSync(asar)){
-      const root=join(realpathSync.native(asar),'dsh','node_modules',packageName)
+      const root=join(realpathSync.native(join(install,'resources')),'app.asar','dsh','node_modules',packageName)
       return {exe:realpathSync.native(exe),root,mode:'desktop-asar',env:{...env,ELECTRON_RUN_AS_NODE:'1'}}
     }
   }
