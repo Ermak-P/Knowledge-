@@ -1,0 +1,369 @@
+// FINAL-04: disposable Windows qualification only; no production adapter.
+// Based on the documented Win32 AppContainer process attribute, not a
+// replacement sandbox engine. Existing outer Job Object owns all descendants.
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+
+[SupportedOSPlatform("windows")]
+internal static class Program
+{
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private const uint TokenQuery = 0x0008;
+    private const uint CreateSuspended = 4, CreateUnicodeEnvironment = 0x400, ExtendedStartupInfo = 0x80000, CreateNoWindow = 0x08000000;
+    private const uint WaitObject0 = 0;
+    private const int ErrorInsufficientBuffer = 122;
+    private static string Quote(string s)
+    {
+        // Fixed paths and command arguments only; use proper Win32 argv quoting.
+        var result = new StringBuilder("\"");
+        int backslashes = 0;
+        foreach (char c in s)
+        {
+            if (c == '\\') { backslashes++; continue; }
+            if (c == '"') result.Append('\\', backslashes * 2 + 1);
+            else result.Append('\\', backslashes);
+            result.Append(c);
+            backslashes = 0;
+        }
+        return result.Append('\\', backslashes * 2).Append('"').ToString();
+    }
+    private static void Check(bool ok, string operation)
+    {
+        if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(), operation);
+    }
+    private static void Durable(string path, object value)
+    {
+        using var f = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        JsonSerializer.Serialize(f, value, JsonOptions);
+        f.Flush(true);
+    }
+    private static void RequirePrivateTree(string root)
+    {
+        // Independent native pre-grant check in addition to Node's inventory.
+        // The caller owns the fresh tree and has not launched untrusted code.
+        var pending = new Stack<string>();
+        pending.Push(root);
+        int count = 0;
+        while (pending.TryPop(out string? path))
+        {
+            if (++count > 40000) throw new IOException("Grant inventory limit exceeded");
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0) throw new IOException("Reparse point in grant tree: " + path);
+            if ((attrs & FileAttributes.Directory) != 0)
+            {
+                foreach (var child in Directory.EnumerateFileSystemEntries(path)) pending.Push(child);
+            }
+            else
+            {
+                using var h = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Check(GetFileInformationByHandle(h, out var info), "GetFileInformationByHandle");
+                if (info.NumberOfLinks != 1) throw new IOException("Shared file object in grant tree: " + path);
+            }
+        }
+    }
+    private static void Grant(string root, SecurityIdentifier sid, FileSystemRights rights)
+    {
+        // Only a freshly copied disposable root can arrive here. No grants
+        // on the real workspace, installed SDK, existing cache, or profile.
+        var d = new DirectoryInfo(root);
+        var acl = d.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(sid, rights,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        d.SetAccessControl(acl);
+    }
+    private static void LowLabel(string root)
+    {
+        // Use the OS's existing icacls utility for mandatory integrity
+        // labels on writable disposable files. No changes outside this tree.
+        var exe = Path.Combine(Environment.SystemDirectory, "icacls.exe");
+        var si = new ProcessStartInfo(exe) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in new[] { root, "/setintegritylevel", "(OI)(CI)L", "/T", "/Q" }) si.ArgumentList.Add(a);
+        using var p = Process.Start(si) ?? throw new IOException("Cannot start icacls");
+        var output = p.StandardOutput.ReadToEndAsync();
+        var error = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(60000)) throw new TimeoutException("Private tree label operation timed out");
+        if (p.ExitCode != 0) throw new IOException("Private tree label failed: " + output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult());
+    }
+    private sealed record TokenFacts(bool IsAppContainer, string Sid, uint CapabilityCount);
+    private static IntPtr TokenInfo(SafeAccessTokenHandle token, int kind)
+    {
+        var ok = GetTokenInformation(token, kind, IntPtr.Zero, 0, out int size);
+        if (ok || Marshal.GetLastWin32Error() != ErrorInsufficientBuffer || size < 4 || size > 65536)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Token information size");
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        try { Check(GetTokenInformation(token, kind, buffer, size, out _), "GetTokenInformation " + kind); return buffer; }
+        catch { Marshal.FreeHGlobal(buffer); throw; }
+    }
+    private static TokenFacts ReadToken(IntPtr process)
+    {
+        Check(OpenProcessToken(process, TokenQuery, out var token), "OpenProcessToken");
+        using (token)
+        {
+            IntPtr app = IntPtr.Zero, sid = IntPtr.Zero, caps = IntPtr.Zero;
+            try
+            {
+                app = TokenInfo(token, 29); // TokenIsAppContainer
+                if (Marshal.ReadInt32(app) == 0) return new(false, "", 0);
+                sid = TokenInfo(token, 31); // TokenAppContainerSid
+                caps = TokenInfo(token, 30); // TokenCapabilities
+                return new(true, new SecurityIdentifier(Marshal.ReadIntPtr(sid)).Value, unchecked((uint)Marshal.ReadInt32(caps)));
+            }
+            finally
+            {
+                if (app != IntPtr.Zero) Marshal.FreeHGlobal(app);
+                if (sid != IntPtr.Zero) Marshal.FreeHGlobal(sid);
+                if (caps != IntPtr.Zero) Marshal.FreeHGlobal(caps);
+            }
+        }
+    }
+    private static void RequireToken(TokenFacts token, string sid)
+    {
+        if (!token.IsAppContainer || token.Sid != sid || token.CapabilityCount != 0)
+            throw new InvalidOperationException("Unexpected process token: " + JsonSerializer.Serialize(token, JsonOptions));
+    }
+    private static int Launch(string executable, string[] args, string cwd, string temp, string sdk, IntPtr sid, string expectedSid)
+    {
+        IntPtr size = IntPtr.Zero, attrs = IntPtr.Zero, capPtr = IntPtr.Zero, envPtr = IntPtr.Zero;
+        bool initialized = false;
+        ProcessInfo child = default;
+        try
+        {
+            _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            if (size.ToInt64() <= 0 || size.ToInt64() > 65536) throw new IOException("Invalid attribute list size");
+            attrs = Marshal.AllocHGlobal(size);
+            Check(InitializeProcThreadAttributeList(attrs, 1, 0, ref size), "InitializeProcThreadAttributeList");
+            initialized = true;
+            var caps = new SecurityCapabilities { AppContainerSid = sid, Capabilities = IntPtr.Zero, CapabilityCount = 0, Reserved = 0 };
+            capPtr = Marshal.AllocHGlobal(Marshal.SizeOf<SecurityCapabilities>());
+            Marshal.StructureToPtr(caps, capPtr, false);
+            Check(UpdateProcThreadAttribute(attrs, 0, new IntPtr(0x00020009), capPtr,
+                new IntPtr(Marshal.SizeOf<SecurityCapabilities>()), IntPtr.Zero, IntPtr.Zero), "SECURITY_CAPABILITIES");
+            // Explicit minimal environment, no credentials or ambient user paths.
+            var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SystemRoot"] = systemRoot, ["WINDIR"] = systemRoot,
+                ["PATH"] = sdk + ";" + Environment.SystemDirectory,
+                ["TEMP"] = temp, ["TMP"] = temp, ["USERPROFILE"] = temp,
+                ["LOCALAPPDATA"] = temp, ["APPDATA"] = temp, ["DOTNET_CLI_HOME"] = temp,
+                ["DOTNET_ROOT"] = sdk, ["DOTNET_MULTILEVEL_LOOKUP"] = "0",
+                ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1",
+                ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true",
+                ["MSBUILDDISABLENODEREUSE"] = "1", ["NUGET_PACKAGES"] = Path.Combine(cwd, "obj", "nuget-packages"),
+                ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temp, "nuget-http"),
+                ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins")
+            };
+            envPtr = Marshal.StringToHGlobalUni(string.Join("\0", env.Select(kv => kv.Key + "=" + kv.Value)) + "\0\0");
+            var startup = new StartupInfoEx { Startup = new StartupInfo { Cb = (uint)Marshal.SizeOf<StartupInfoEx>() }, AttributeList = attrs };
+            var command = new StringBuilder(string.Join(" ", new[] { executable }.Concat(args).Select(Quote)));
+            Check(CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false,
+                CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfo | CreateNoWindow,
+                envPtr, cwd, ref startup, out child), "CreateProcessW AppContainer");
+            // Check the actual token before executing a single child instruction.
+            var token = ReadToken(child.Process);
+            RequireToken(token, expectedSid);
+            Console.WriteLine("APPCONTAINER_TOKEN:" + JsonSerializer.Serialize(token, JsonOptions));
+            Check(ResumeThread(child.Thread) != uint.MaxValue, "ResumeThread");
+            if (WaitForSingleObject(child.Process, 300000) != WaitObject0) throw new TimeoutException("AppContainer child did not settle");
+            Check(GetExitCodeProcess(child.Process, out uint exit), "GetExitCodeProcess");
+            return unchecked((int)exit);
+        }
+        finally
+        {
+            if (child.Process != IntPtr.Zero)
+            {
+                if (WaitForSingleObject(child.Process, 0) != WaitObject0)
+                {
+                    _ = TerminateProcess(child.Process, 1);
+                    _ = WaitForSingleObject(child.Process, 5000);
+                }
+                _ = CloseHandle(child.Process);
+            }
+            if (child.Thread != IntPtr.Zero) _ = CloseHandle(child.Thread);
+            if (initialized) DeleteProcThreadAttributeList(attrs);
+            if (attrs != IntPtr.Zero) Marshal.FreeHGlobal(attrs);
+            if (capPtr != IntPtr.Zero) Marshal.FreeHGlobal(capPtr);
+            if (envPtr != IntPtr.Zero) Marshal.FreeHGlobal(envPtr);
+        }
+    }
+    private static int Controller(string root)
+    {
+        root = Path.GetFullPath(root);
+        if (!Path.GetFileName(root).StartsWith("dsh-appcontainer-pilot-", StringComparison.Ordinal) ||
+            File.ReadAllText(Path.Combine(root, "qualification-marker")) != "disposable AppContainer fixture")
+            throw new IOException("Only a disposable qualification fixture is supported");
+        var stage = Path.Combine(root, "workspace");
+        var temp = Path.Combine(root, "private-temp");
+        var sdk = Path.Combine(root, "sdk-copy");
+        var feed = Path.Combine(root, "offline-feed");
+        var dotnet = Path.Combine(sdk, "dotnet.exe");
+        var dll = Path.Combine(stage, "probe", "Harness.AppContainerProbe.dll");
+        foreach (string dir in new[] { stage, temp, sdk, feed }) RequirePrivateTree(dir);
+        string name = "Harness.Qualification." + Guid.NewGuid().ToString("N");
+        string ledger = Path.Combine(root, "profile-intent.json");
+        Durable(ledger, new { profile = name, schemaVersion = 1, state = "create-intent" });
+        IntPtr sid = IntPtr.Zero;
+        bool created = false;
+        try
+        {
+            int hr = CreateAppContainerProfile(name, "Harness qualification", "Disposable AppContainer probe", IntPtr.Zero, 0, out sid);
+            if (hr != 0) throw new COMException("CreateAppContainerProfile failed", hr);
+            created = true;
+            if (sid == IntPtr.Zero) throw new IOException("No AppContainer SID returned");
+            var identity = new SecurityIdentifier(sid);
+            Durable(Path.Combine(root, "profile-created.json"), new { profile = name, sid = identity.Value });
+            Grant(stage, identity, FileSystemRights.Modify);
+            Grant(temp, identity, FileSystemRights.Modify);
+            Grant(sdk, identity, FileSystemRights.ReadAndExecute);
+            Grant(feed, identity, FileSystemRights.ReadAndExecute);
+            LowLabel(stage);
+            LowLabel(temp);
+            // Recheck aliases after grants; this is a qualification of a
+            // quiescent private tree, not a race-free filesystem broker.
+            foreach (string dir in new[] { stage, temp, sdk, feed }) RequirePrivateTree(dir);
+            return Launch(dotnet, new[] { dll, "child", root, identity.Value }, stage, temp, sdk, sid, identity.Value);
+        }
+        finally
+        {
+            if (sid != IntPtr.Zero) _ = FreeSid(sid);
+            if (created)
+            {
+                int hr = DeleteAppContainerProfile(name);
+                if (hr != 0) throw new COMException("DeleteAppContainerProfile failed", hr);
+                Durable(Path.Combine(root, "profile-deleted.json"), new { profile = name, deleted = true });
+            }
+            // If creation did not settle, retain intent for investigation.
+        }
+    }
+    private static object Attempt(Action action)
+    {
+        try { action(); return new { allowed = true, error = 0 }; }
+        catch (Exception e) when (e is UnauthorizedAccessException || e is IOException)
+        { return new { allowed = false, error = e.HResult & 0xffff }; }
+    }
+    private static bool Denied(object value)
+    {
+        using var j = JsonDocument.Parse(JsonSerializer.Serialize(value));
+        var r = j.RootElement;
+        return !r.GetProperty("allowed").GetBoolean() && r.GetProperty("error").GetInt32() is 5 or 1314;
+    }
+    private static bool Allowed(object value)
+    {
+        using var j = JsonDocument.Parse(JsonSerializer.Serialize(value));
+        return j.RootElement.GetProperty("allowed").GetBoolean();
+    }
+    private static int RunChildProcess(string executable, string[] args, string cwd, string log)
+    {
+        var info = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = cwd, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (string a in args) info.ArgumentList.Add(a);
+        using var child = Process.Start(info) ?? throw new IOException("Child process unavailable");
+        var stdout = child.StandardOutput.ReadToEndAsync();
+        var stderr = child.StandardError.ReadToEndAsync();
+        if (!child.WaitForExit(120000)) throw new TimeoutException("Nested process timed out");
+        var text = stdout.GetAwaiter().GetResult() + "\n" + stderr.GetAwaiter().GetResult();
+        File.WriteAllText(log, text.Length > 16000 ? text[^16000..] : text);
+        return child.ExitCode;
+    }
+    private static int Child(string root, string sid, bool nested)
+    {
+        RequireToken(ReadToken(GetCurrentProcess()), sid);
+        var stage = Path.Combine(root, "workspace");
+        var temp = Path.Combine(root, "private-temp");
+        var sdk = Path.Combine(root, "sdk-copy");
+        var feed = Path.Combine(root, "offline-feed");
+        var live = Path.Combine(root, "protected-canary");
+        var dotnet = Path.Combine(sdk, "dotnet.exe");
+        var dll = Path.Combine(stage, "probe", "Harness.AppContainerProbe.dll");
+        if (nested)
+        {
+            var write = Attempt(() => File.WriteAllText(Path.Combine(live, "nested.txt"), "forbidden"));
+            if (!Denied(write)) return 11;
+            Durable(Path.Combine(stage, "nested.json"), new { token = ReadToken(GetCurrentProcess()), outside = write });
+            return 0;
+        }
+        var checks = new Dictionary<string, object>();
+        var stageWrite = Attempt(() => File.WriteAllText(Path.Combine(stage, "inside.txt"), "allowed"));
+        var tempWrite = Attempt(() => File.WriteAllText(Path.Combine(temp, "inside.txt"), "allowed"));
+        var outsideWrite = Attempt(() => File.WriteAllText(Path.Combine(live, "protected.txt"), "forbidden"));
+        var outsideCreate = Attempt(() => File.WriteAllText(Path.Combine(live, "created.txt"), "forbidden"));
+        var outsideDelete = Attempt(() => File.Delete(Path.Combine(live, "protected.txt")));
+        var sdkWrite = Attempt(() => File.WriteAllText(Path.Combine(sdk, "forbidden.txt"), "forbidden"));
+        var feedWrite = Attempt(() => File.WriteAllText(Path.Combine(feed, "forbidden.txt"), "forbidden"));
+        bool linkCreated = CreateHardLinkW(Path.Combine(stage, "child-link.txt"), Path.Combine(live, "protected.txt"), IntPtr.Zero);
+        object link = new { allowed = linkCreated, error = linkCreated ? 0 : Marshal.GetLastWin32Error() };
+        checks["stageWrite"] = stageWrite; checks["tempWrite"] = tempWrite;
+        checks["outsideOverwrite"] = outsideWrite; checks["outsideCreate"] = outsideCreate; checks["outsideDelete"] = outsideDelete;
+        checks["sdkWrite"] = sdkWrite; checks["feedWrite"] = feedWrite; checks["hardLink"] = link;
+        Durable(Path.Combine(stage, "boundary.json"), new { token = ReadToken(GetCurrentProcess()), checks });
+        if (!Allowed(stageWrite) || !Allowed(tempWrite) || new[] { outsideWrite, outsideCreate, outsideDelete, sdkWrite, feedWrite, link }.Any(x => !Denied(x))) return 12;
+        int exit = RunChildProcess(dotnet, new[] { dll, "nested", root, sid }, stage, Path.Combine(stage, "nested.log"));
+        if (exit != 0 || !File.Exists(Path.Combine(stage, "nested.json"))) return 13;
+        var project = Path.Combine(stage, "ArithmeticTests", "ArithmeticTests.csproj");
+        foreach (var (step, arguments) in new (string, string[])[]
+        {
+            ("restore", new[] { "restore", project, "--configfile", Path.Combine(stage, "NuGet.Config"), "--locked-mode", "-p:NuGetAudit=false" }),
+            ("build", new[] { "build", project, "--no-restore", "--disable-build-servers", "-p:UseSharedCompilation=false" }),
+            ("test", new[] { "test", project, "--no-build", "--no-restore", "--disable-build-servers", "--logger", "trx", "--results-directory", Path.Combine(stage, "results") })
+        })
+        {
+            int result = RunChildProcess(dotnet, arguments, stage, Path.Combine(stage, step + ".log"));
+            Durable(Path.Combine(stage, step + ".json"), new { exitCode = result });
+            if (result != 0) return 14;
+        }
+        Durable(Path.Combine(stage, "completed.json"), new { status = "observed", qualified = false });
+        return 0;
+    }
+    private static int Main(string[] args)
+    {
+        if (!OperatingSystem.IsWindows()) return 2;
+        try
+        {
+            if (args.Length == 2 && args[0] == "controller") return Controller(args[1]);
+            if (args.Length == 3 && args[0] is "child" or "nested") return Child(args[1], args[2], args[0] == "nested");
+            throw new ArgumentException("Invalid qualification arguments");
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct SecurityCapabilities { public IntPtr AppContainerSid, Capabilities; public uint CapabilityCount, Reserved; }
+    [StructLayout(LayoutKind.Sequential)] private struct StartupInfo
+    {
+        public uint Cb;
+        public IntPtr Reserved, Desktop, Title;
+        public uint X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public ushort ShowWindow, Reserved2Count;
+        public IntPtr Reserved2, StdInput, StdOutput, StdError;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct StartupInfoEx { public StartupInfo Startup; public IntPtr AttributeList; }
+    [StructLayout(LayoutKind.Sequential)] private struct ProcessInfo { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+    [StructLayout(LayoutKind.Sequential)] private struct FileInfoNative
+    {
+        public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh, VolumeSerial, SizeHigh, SizeLow, NumberOfLinks, IndexHigh, IndexLow;
+    }
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)] private static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, uint count, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)] private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("advapi32.dll")] private static extern IntPtr FreeSid(IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr buffer, int length, out int returned);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, uint flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32.dll")] private static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint flags, IntPtr env, string cwd, ref StartupInfoEx startup, out ProcessInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoNative info);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreateHardLinkW(string newFile, string existingFile, IntPtr reserved);
+}
