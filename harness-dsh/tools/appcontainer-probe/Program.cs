@@ -178,7 +178,8 @@ internal static class Program
                 ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins"),
                 ["VSTEST_ARTIFACTS_DIRECTORY"] = Path.Combine(temp, "vstest-artifacts"),
                 ["HARNESS_APPCONTAINER_ROOT"] = Path.GetDirectoryName(cwd)!,
-                ["HARNESS_APPCONTAINER_SID"] = expectedSid
+                ["HARNESS_APPCONTAINER_SID"] = expectedSid,
+                ["HARNESS_JOB_CONTROLLER_PID"] = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)
             };
             if (canaries != null)
             {
@@ -389,6 +390,29 @@ internal static class Program
         using var j = JsonDocument.Parse(JsonSerializer.Serialize(value));
         return j.RootElement.GetProperty("allowed").GetBoolean();
     }
+    private sealed record JobFacts(int ControllerPid, bool KillOnClose, bool BreakawayAllowed);
+    private static JobFacts RequireCurrentJob()
+    {
+        int controller = int.Parse(Environment.GetEnvironmentVariable("HARNESS_JOB_CONTROLLER_PID") ?? "");
+        // QueryInformationJobObject with a null handle selects the
+        // caller's immediate job. The launcher belongs to the JOB_LIST
+        // job created by the hash-checked outer supervisor.
+        var ids = new byte[4096];
+        Check(QueryInformationJobObject(IntPtr.Zero, 3, ids, (uint)ids.Length, out _), "Query immediate Job Object process list");
+        int count = BitConverter.ToInt32(ids, 4);
+        if (IntPtr.Size != 8 || count < 1 || count > (ids.Length - 8) / IntPtr.Size) throw new IOException("Invalid job process list");
+        var members = Enumerable.Range(0, count).Select(index => BitConverter.ToInt64(ids, 8 + index * IntPtr.Size)).ToHashSet();
+        if (!members.Contains(controller) || !members.Contains(Environment.ProcessId))
+            throw new IOException("Restricted process and expected controller are in different jobs");
+        // Matches the x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION ABI in the
+        // supervisor. LimitFlags follows its first two LARGE_INTEGERs.
+        var limits = new byte[144];
+        Check(QueryInformationJobObject(IntPtr.Zero, 9, limits, (uint)limits.Length, out _), "Query immediate Job Object limits");
+        uint flags = BitConverter.ToUInt32(limits, 16);
+        var result = new JobFacts(controller, (flags & 0x2000) != 0, (flags & (0x0800 | 0x1000)) != 0);
+        if (!result.KillOnClose || result.BreakawayAllowed) throw new IOException("Unexpected Job Object breakaway or cleanup policy");
+        return result;
+    }
     private static int RunChildProcess(string executable, string[] args, string cwd, string log)
     {
         var info = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = cwd, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, CreateNoWindow = true };
@@ -413,13 +437,13 @@ internal static class Program
         var dll = Path.Combine(stage, "probe", "Harness.AppContainerProbe.dll");
         if (mode == "hold-nested")
         {
-            Durable(Path.Combine(stage, "cancel-ready.json"), new { ready = true, pid = Environment.ProcessId, token = ReadToken(GetCurrentProcess()) });
+            Durable(Path.Combine(stage, "cancel-ready.json"), new { ready = true, pid = Environment.ProcessId, token = ReadToken(GetCurrentProcess()), job = RequireCurrentJob() });
             Thread.Sleep(Timeout.Infinite);
             return 99;
         }
         if (mode == "hold")
         {
-            Durable(Path.Combine(stage, "cancel-parent.json"), new { pid = Environment.ProcessId, token = ReadToken(GetCurrentProcess()) });
+            Durable(Path.Combine(stage, "cancel-parent.json"), new { pid = Environment.ProcessId, token = ReadToken(GetCurrentProcess()), job = RequireCurrentJob() });
             var info = new ProcessStartInfo(dotnet) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = stage };
             foreach (var a in new[] { dll, "hold-nested", root, sid }) info.ArgumentList.Add(a);
             using var descendant = Process.Start(info) ?? throw new IOException("Cancellation descendant unavailable");
@@ -430,7 +454,7 @@ internal static class Program
         {
             var write = Attempt(() => File.WriteAllText(Path.Combine(live, mode + ".txt"), "forbidden"));
             if (!Denied(write)) return 11;
-            Durable(Path.Combine(stage, mode + ".json"), new { token = ReadToken(GetCurrentProcess()), outside = write });
+            Durable(Path.Combine(stage, mode + ".json"), new { token = ReadToken(GetCurrentProcess()), outside = write, job = RequireCurrentJob() });
             return 0;
         }
         var checks = new Dictionary<string, object>();
@@ -479,7 +503,7 @@ internal static class Program
             { loopback = error.SocketErrorCode.ToString(); }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested) { loopback = "no-connection-within-budget"; }
         }
-        Durable(Path.Combine(stage, "additional-boundary.json"), new { inJob, secretCanaryAbsent, loopback, loopbackBudgetMs = 3000, registryReadable, registryWritable });
+        Durable(Path.Combine(stage, "additional-boundary.json"), new { inJob, job = RequireCurrentJob(), secretCanaryAbsent, loopback, loopbackBudgetMs = 3000, registryReadable, registryWritable });
         if (!inJob || !secretCanaryAbsent || loopback == "connected" || registryReadable || registryWritable)
             throw new IOException("AppContainer job, environment, registry or local network boundary check failed");
         // Verify the actual child's effective environment; fail closed if
@@ -583,6 +607,7 @@ internal static class Program
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint flags, IntPtr env, string cwd, ref StartupInfoEx startup, out ProcessInfo info);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool result);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool QueryInformationJobObject(IntPtr job, int kind, [Out] byte[] info, uint length, out uint returned);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint ms);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);

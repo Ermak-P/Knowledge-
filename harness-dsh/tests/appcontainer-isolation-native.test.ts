@@ -201,6 +201,12 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   const privateEnv=read('nuget-environment.json')
   const additional=read('additional-boundary.json')
   assert.equal(additional.inJob,true)
+  const checkJob=job=>{
+    assert.ok(Number.isInteger(job?.controllerPid)&&job.controllerPid>0)
+    assert.equal(job.killOnClose,true)
+    assert.equal(job.breakawayAllowed,false)
+  }
+  checkJob(additional.job)
   assert.equal(additional.secretCanaryAbsent,true)
   assert.equal(additional.registryReadable,false)
   assert.equal(additional.registryWritable,false)
@@ -216,6 +222,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   for(const name of ['boundary.json','nested.json','test-nested.json']){
     const receipt=read(name)
     assert.deepEqual(receipt.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0})
+    if(name!=='boundary.json')assert.deepEqual(receipt.job,additional.job)
   }
   for(const name of ['restore','build','test'])assert.equal(read(name+'.json').exitCode,0)
   assert.equal(readFileSync(join(stage,'testhost-proved.txt'),'utf8'),profile.sid)
@@ -236,6 +243,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
     const held=read(prefix+'-parent.json'),descendant=read(prefix+'-ready.json')
     assert.ok(Number.isInteger(held.pid)&&held.pid>0&&Number.isInteger(descendant.pid)&&descendant.pid>0&&held.pid!==descendant.pid)
     assert.deepEqual(held.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0});assert.deepEqual(descendant.token,held.token)
+    checkJob(held.job);assert.deepEqual(descendant.job,held.job)
     for(const pid of [held.pid,descendant.pid])assert.throws(()=>process.kill(pid,0),{code:'ESRCH'},'recorded job process still observable: '+pid)
   }
   if(retained){
