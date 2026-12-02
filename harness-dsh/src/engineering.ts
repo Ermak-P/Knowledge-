@@ -10,6 +10,7 @@ import { tddController, greenFailure } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import {openTddStore} from './tdd-checkpoint-store.ts'
 import {validateAnalyzerPath} from './semantic-build.ts'
+import {validateNativeTaskAssembly} from './msbuild-graph.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
@@ -153,6 +154,7 @@ export function mountEngineering(ctx,config,libs,xml){
   const semanticAnalyzer=config.semanticFactsAnalyzer===undefined?undefined:validateAnalyzerPath(root,config.semanticFactsAnalyzer)
   if(semanticAnalyzer&&config.experimentalSemanticCompilation!==true)throw Error('semanticFactsAnalyzer requires experimentalSemanticCompilation: true')
   if(config.experimentalEvaluatedGraph!==undefined&&typeof config.experimentalEvaluatedGraph!=='boolean'||config.experimentalEvaluatedGraph===true&&config.experimentalSemanticCompilation!==true)throw Error('experimentalEvaluatedGraph requires experimentalSemanticCompilation: true')
+  const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
   const fingerprintStrategy=config.fingerprintStrategy??'auto'
@@ -425,7 +427,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const semanticCheck=config.experimentalSemanticCompilation===true?async(state,criterion,checkSignal)=>{
       host.progress({phase:'semantic-compilation',taskId:state.task.id,detail:'Project-configured compiler and analyzers (experimental)'})
       const paths=state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p)))
-      const compiled=await checkRaw(state,{id:'semantic-compilation',kind:'build',target:criterion.target,semanticAnalysis:true,...(config.experimentalEvaluatedGraph===true?{evaluatedGraph:true}:{}),...(semanticAnalyzer&&paths.length?{semanticFacts:{analyzer:semanticAnalyzer,paths}}:{})},checkSignal)
+      const compiled=await checkRaw(state,{id:'semantic-compilation',kind:'build',target:criterion.target,semanticAnalysis:true,...(config.experimentalEvaluatedGraph===true?{evaluatedGraph:true,nativeTaskAssembly}:{}),...(semanticAnalyzer&&paths.length?{semanticFacts:{analyzer:semanticAnalyzer,paths}}:{})},checkSignal)
       host.progress({phase:'red-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
