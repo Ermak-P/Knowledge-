@@ -152,7 +152,7 @@ test('fingerprint resolves a root alias without allowing descendant path escapes
 for(const strategy of ['native','combined','parallel','directory'])test(strategy+' NTFS seal rejects hidden changes, aliases, hardlink writes and concurrent edits', {
   skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
 },t=>{
-  const root=mkdtempSync(join(tmpdir(),'dsh native seal '));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const root=mkdtempSync(join(tmpdir(),'dsh native seal '));t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:3,retryDelay:50}))
   execFileSync('git',['init','-q'],{cwd:root})
   writeFileSync(join(root,'.gitignore'),'hidden.cs\n')
   mkdirSync(join(root,'src'));const file=join(root,'src','tracked.cs')

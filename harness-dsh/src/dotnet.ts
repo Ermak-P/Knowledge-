@@ -842,7 +842,17 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   finishHidden()
   checkBudget()
   return {digest:hash.digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records}
-  }finally{if(hiddenWorker)void hiddenWorker.terminate().catch(()=>{})}
+  }finally{
+    if(hiddenWorker){
+      // An early failure in the native seal can race the worker's Git
+      // process, which holds the workspace as its cwd on Windows. Let the
+      // remaining fingerprint budget settle that command before teardown.
+      const state=new Int32Array(control)
+      const remaining=Math.max(0,budgetMs-(performance.now()-started))
+      if(Atomics.load(state,0)===0&&remaining>0)Atomics.wait(state,0,0,remaining)
+      void hiddenWorker.terminate().catch(()=>{})
+    }
+  }
 }
 
 export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
