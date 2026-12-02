@@ -12,16 +12,19 @@ export function nunitOfflineSettings(){
   const path=process.env.DSH_NUNIT_PACKAGE_CACHE??process.env.NUGET_PACKAGES??(process.platform==='win32'?join(process.env.USERPROFILE??'', '.nuget','packages'):join(process.env.HOME??'', '.nuget','packages'))
   if(!isAbsolute(path)||!existsSync(path))throw Error('Set DSH_NUNIT_PACKAGE_CACHE to an existing local package cache')
   const cache=realpathSync.native(path),feed=fileURLToPath(new URL('../../vendor/nuget/',import.meta.url))
-  for(const [name,version] of Object.entries(nunitVersions)){
+  const versions={...nunitVersions}
+  const fscheck=process.env.DSH_FSCHECK_NUNIT_VERSION
+  if(fscheck!==undefined){if(!/^\d+\.\d+\.\d+$/.test(fscheck))throw Error('Use an exact locally available FsCheck.NUnit version');versions['FsCheck.NUnit']=fscheck}
+  for(const [name,version] of Object.entries(versions)){
     const id=name.toLowerCase(),nupkg=id+'.'+version+'.nupkg'
     if(!existsSync(join(cache,id,version,nupkg))&&!existsSync(join(feed,nupkg)))throw Error('Missing local NUnit qualification package '+nupkg)
   }
-  return {cache,feed}
+  return {cache,feed,versions}
 }
 export function initializeNunitFixture(root,settings){
   const project=join(root,'ArithmeticTests','ArithmeticTests.csproj')
   writeFileSync(project,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup>'+
-    Object.entries(nunitVersions).map(([id,v])=>'<PackageReference Include="'+id+'" Version="'+v+'" />').join('')+
+    Object.entries(settings.versions).map(([id,v])=>'<PackageReference Include="'+id+'" Version="'+v+'" />').join('')+
     '<ProjectReference Include="../App/App.csproj" /></ItemGroup></Project>')
   rmSync(join(root,'ArithmeticTests','packages.lock.json'),{force:true})
   writeFileSync(join(root,'NuGet.Config'),'<configuration><packageSources><clear/><add key="fixture" value="'+xml(settings.feed)+'"/><add key="local" value="'+xml(settings.cache)+'"/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders><config><add key="globalPackagesFolder" value="obj/nuget-packages"/></config></configuration>')
