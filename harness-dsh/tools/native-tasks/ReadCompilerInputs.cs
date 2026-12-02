@@ -109,7 +109,7 @@ public sealed class ReadCompilerInputs : Microsoft.Build.Utilities.Task
                         var context = parameter.BuildEventContext;
                         if (context is null || context.TaskId < 0 || !active.TryGetValue(ContextKey(context), out var invocation))
                             break;
-                        var name = parameter.ParameterName ?? parameter.ItemType;
+                        var name = string.IsNullOrEmpty(parameter.ParameterName) ? parameter.ItemType : parameter.ParameterName;
                         if (string.IsNullOrWhiteSpace(name) || name.Length > 128 ||
                             invocation.Parameters.Count >= 256 || !invocation.Names.Add(name))
                             throw new InvalidDataException("Missing or duplicate Csc parameter.");
@@ -129,10 +129,10 @@ public sealed class ReadCompilerInputs : Microsoft.Build.Utilities.Task
                                 var path = Path.GetFullPath(value, directory);
                                 var file = Seal(path);
                                 // Aliases and embedding/link metadata can influence compilation.
-                                var metadata = item is ITaskItem ti
-                                    ? new[] { "Aliases", "EmbedInteropTypes", "LogicalName", "Link", "Access" }
-                                        .Select(k => new { Name = k, Value = ti.GetMetadata(k) }).ToArray()
-                                    : [];
+                                var metadata = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                                if (item is ITaskItem ti)
+                                    foreach (var key in new[] { "Aliases", "EmbedInteropTypes", "LogicalName", "Link", "Access" })
+                                        metadata[key] = ti.GetMetadata(key);
                                 values.Add(new { Path = path, Sha256 = file.Digest, Bytes = file.Bytes,
                                     MetadataHash = HashText(JsonSerializer.Serialize(metadata)) });
                             }
