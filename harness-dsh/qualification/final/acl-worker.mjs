@@ -101,7 +101,7 @@ try{
   const aliases=readResult(raw)
   record('existing hard-link alias denied',deny(aliases.hardlink),aliases.hardlink)
   record('junction alias denied',deny(aliases.junction),aliases.junction)
-  record('child-created hard-link cannot mutate outside',aliases.createLink?.allowed===false&&deny(aliases.createLink)||aliases.linkWrite&&deny(aliases.linkWrite),aliases)
+  record('child-created hard-link cannot mutate outside',deny(aliases.createLink),aliases)
   record('protected canary still unchanged',JSON.stringify(snapshot())===JSON.stringify(before),snapshot())
 }catch(error){record('workspace-write pilot completed',false,String(error).slice(0,3000))}
 finally{if(sb){try{await sb.dispose()}catch(error){record('sandbox disposal',false,String(error))}}}
@@ -114,8 +114,23 @@ try{
   const no=readResult(await confined(noTemp,process.execPath,[probe,'no-temp',fresh,temp,live,ambient],fresh))
   record('tempDir null preserves workspace write',allow(no.inside),no.inside)
   record('tempDir null denies ambient temp',deny(no.ambient),no.ambient)
-  record('tempDir null denies other session temp',deny(no.temp),no.temp)
+  record('tempDir null denies previously granted temp',deny(no.temp),no.temp)
 }catch(error){record('tempDir null pilot completed',false,String(error).slice(0,3000))}
 finally{if(noTemp){try{await noTemp.dispose()}catch(error){record('no-temp disposal',false,String(error))}}}
+// Existing hard links at grant time are a separate hazard: the capability
+// grant itself could propagate to an aliased file object. Use a new pair.
+let preexisting
+try{
+  const aliasStage=join(base,'preexisting-alias-workspace'),aliasProtected=join(base,'preexisting-protected')
+  mkdirSync(aliasStage);mkdirSync(aliasProtected)
+  const external=join(aliasProtected,'protected.txt')
+  writeFileSync(external,'original before grant')
+  linkSync(external,join(aliasStage,'hardlink.txt'))
+  preexisting=sandboxFor([aliasStage],null,'workspace-write')
+  await preexisting.init()
+  const report=readResult(await confined(preexisting,process.execPath,[probe,'preexisting-link',aliasStage,temp,aliasProtected,ambient],aliasStage))
+  record('pre-grant hard-link alias denied',deny(report.hardlink)&&readFileSync(external,'utf8')==='original before grant',report)
+}catch(error){record('pre-grant alias pilot completed',false,String(error).slice(0,3000))}
+finally{if(preexisting){try{await preexisting.dispose()}catch(error){record('alias disposal',false,String(error))}}}
 record('protected bytes preserved',existsSync(protectedFile)&&readFileSync(protectedFile).equals(original),snapshot())
 console.log('HARNESS_ACL_REPORT:'+JSON.stringify(result))
