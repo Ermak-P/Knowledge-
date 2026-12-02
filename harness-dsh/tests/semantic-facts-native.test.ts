@@ -10,6 +10,7 @@ import {runQualificationProcess} from '../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {prepareSemanticFacts} from '../src/semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph} from '../src/msbuild-graph.ts'
+import {buildNativeTasks} from './fixtures/native-tasks.ts'
 
 test('actual SDK compiler binds string, collection and xUnit overloads', {timeout:300000},t=>{
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-roslyn-facts-')))
@@ -62,7 +63,11 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   // SDK graph evaluation after actual package restore, independent of source naming.
   const graphProbe=join(base,'GraphProbe.proj'),graphFile=join(base,'evaluated-graph.tsv')
   cpSync(fileURLToPath(new URL('../tools/semantic-facts/GraphProbe.proj',import.meta.url)),graphProbe)
-  run('evaluate actual project graph',['msbuild',graphProbe,'-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+testProject,'-p:HarnessGraphOutput='+graphFile],root)
+  let helper
+  try{helper=buildNativeTasks(base)}catch(error){if(error.cleanupUnverified)cleanupConfirmed=false;throw error}
+  helper.assertUnchanged()
+  run('evaluate actual project graph',['msbuild',graphProbe,'-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+testProject,'-p:HarnessGraphOutput='+graphFile,'-p:HarnessNativeTaskAssembly='+helper.assembly],root)
+  helper.assertUnchanged()
   const graph=sealEvaluatedGraph(root,parseGraphRecords(readFileSync(graphFile,'utf8')))
   assert.ok(graph.nodes.some(n=>n.project==='workspace:App/App.csproj'))
   assert.ok(graph.entries.some(e=>e.id==='workspace:Directory.Build.props'))
