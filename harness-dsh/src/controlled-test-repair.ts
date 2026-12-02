@@ -6,7 +6,7 @@ const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const steps=['stage','repair','analyze','red','review','green','dispose']
 export async function controlledTestRepair({adapter,store,proof,oldContract,live,hash,clock=Date.now,signal,defectSignature,mode='publish'}){
   if(!['publish','prepare-only'].includes(mode)||adapter?.qualified!==true||[...steps,mode==='publish'?'publish':'prepare'].some(k=>typeof adapter[k]!=='function')||typeof live!=='function')return {status:'blocked',reason:'isolated replay/publication adapter not qualified'}
-  let reservation,staging,publicationStarted=false,disposalStarted=false
+  let reservation,staging,stagingStarted=false,publicationStarted=false,disposalStarted=false
   const dispose=async()=>{
     if(!staging)return
     disposalStarted=true
@@ -27,6 +27,7 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
   try{
     const state=guard()
     reservation=store.reserve({proof,live:state,now:clock(),defectSignature})
+    stagingStarted=true
     staging=await adapter.stage(proof,signal)
     guard()
     if(staging?.isolated!==true||staging.checkpointHash!==proof.checkpointHash)throw Error('isolated checkpoint not reproduced')
@@ -64,7 +65,7 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
   }catch(error){
     // Once publication begins, a throw may mean partial writes. Leave the
     // reservation unfinished. Never retry or restore over user changes.
-    if(publicationStarted||disposalStarted)return {status:'blocked',reason:String(error),manualRecovery:true}
+    if(publicationStarted||disposalStarted||(stagingStarted&&!staging))return {status:'blocked',reason:String(error),manualRecovery:true}
     try{
       await dispose()
       if(reservation)reservation.finish(signal?.aborted?'cancelled':'rejected')

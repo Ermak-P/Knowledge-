@@ -84,14 +84,14 @@ function repairFixture(options={}){
   let now=100
   const receipt=(kind,extra)=>({kind,verified:true,candidateHash:other,evidenceHash:hex,...extra})
   const adapter={qualified:true,
-    stage:async()=>{calls.push('stage');return {isolated:true,checkpointHash:hex}},
+    stage:async()=>{calls.push('stage');if(options.stagingCrash)throw Error('materialization interrupted');return {isolated:true,checkpointHash:hex}},
     repair:async()=>{calls.push('repair');return {candidateHash:other,paths:options.badScope?task.codingFiles:task.testFiles}},
     analyze:async()=>{calls.push('analyze');return receipt('semantic',{status:'pass'})},
     red:async()=>{calls.push('red');return receipt('red',{status:options.badRed?'valid_green':'valid_red',checkpointHash:hex,contract:options.drop?{...oldContract,testIdentities:[]}:oldContract})},
     review:async()=>{calls.push('review');return receipt('review',{status:'pass',redEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
     green:async()=>{calls.push('green');if(options.expire)now=1100;return receipt('green',{status:'valid_green',contract:oldContract})},
     publish:async()=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');return {committed:true,candidateHash:other,receiptsInvalidated:true}},
-    dispose:async()=>{calls.push('dispose')}
+    dispose:async()=>{calls.push('dispose');if(options.cleanupCrash)throw Error('cleanup interrupted')}
   }
   const store={reserve:()=>{calls.push('reserve');return {finish:s=>terminal.push(s)}}}
   return {calls,terminal,run:()=>controlledTestRepair({adapter,store,proof,oldContract,live:()=>live,hash:h,clock:()=>now,signal:{aborted:false},defectSignature:hex})}
@@ -111,6 +111,14 @@ test('unsafe changes, lost tests, invalid RED, weaker tests and expired evidence
 test('uncertain publication retains evidence and does not mark the transaction complete',async()=>{
   const x=repairFixture({crash:true}),r=await x.run()
   assert.equal(r.status,'blocked');assert.equal(r.manualRecovery,true);assert.deepEqual(x.terminal,[]);assert.equal(x.calls.includes('dispose'),false)
+})
+test('uncertain materialization or disposal keeps the repair reservation pending',async()=>{
+  for(const option of ['stagingCrash','cleanupCrash']){
+    const x=repairFixture({[option]:true}),r=await x.run()
+    assert.equal(r.status,'blocked')
+    assert.equal(r.manualRecovery,true)
+    assert.deepEqual(x.terminal,[])
+  }
 })
 
 // Persisted proofs are audit evidence, not transferable live authority.

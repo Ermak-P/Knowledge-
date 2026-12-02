@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -14,7 +14,7 @@ import {buildNativeTasks} from './fixtures/native-tasks.ts'
 const worker=fileURLToPath(new URL('./fixtures/publication-crash.mjs',import.meta.url))
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex')
 
-test('native Windows replacement survives controller death without overwriting a later live edit',
+test('native Windows recovery detects interrupted staging and publication and preserves later edits',
   {skip:process.platform!=='win32',timeout:180000},async t=>{
     const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-native-publish-crash-')))
     let cleanup=true
@@ -22,6 +22,7 @@ test('native Windows replacement survives controller death without overwriting a
     let helper
     try{helper=buildNativeTasks(base)}catch(error){if(error.cleanupUnverified)cleanup=false;throw error}
     for(const [phase,classification] of [
+      ['before-reservation',null],['after-reservation',null],['during-materialization',null],
       ['after-intent','not-replaced'],['after-replacement','replaced-unverified'],['after-receipt','recorded-completion']
     ]){
       await t.test(phase,async()=>{
@@ -29,6 +30,7 @@ test('native Windows replacement survives controller death without overwriting a
         mkdirSync(workspace,{recursive:true});mkdirSync(staging)
         const target=join(workspace,'Test.cs')
         writeFileSync(target,'original');writeFileSync(join(staging,'Test.cs'),'corrected')
+        writeFileSync(join(workspace,'Extra.cs'),'staged fixture')
         const store=()=>openTddStore(join(dir,'store'),()=>{})
         const journalParent=store().publicationDirectory()
         helper.assertUnchanged()
@@ -52,9 +54,24 @@ test('native Windows replacement survives controller death without overwriting a
           if(!ended){child.kill('SIGKILL');await closed}
         }
         helper.assertUnchanged()
+        if(!classification){
+          assert.equal(readFileSync(target,'utf8'),'original')
+          const pending=store().pendingRepairs(workspace)
+          assert.equal(pending.length,phase==='before-reservation'?0:1)
+          if(phase==='during-materialization'){
+            const partial=readdirSync(staging).find(name=>name.startsWith('harness-red-'))
+            assert.ok(partial)
+            assert.equal(readFileSync(join(staging,partial,'Extra.cs'),'utf8'),'staged fixture')
+            assert.equal(existsSync(join(staging,partial,'Test.cs')),false)
+          }
+          return
+        }
         const journal=join(journalParent,sha(phase))
         assert.equal(inspectPublicationJournal({workspace,journal}).classification,classification)
-        assert.equal(store().pendingRepairs(workspace)[0]?.directory,journal)
+        const pending=store().pendingRepairs(workspace)
+        assert.equal(pending.length,2)
+        assert.ok(pending.some(entry=>entry.directory===journal))
+        assert.ok(pending.some(entry=>entry.proofId===phase))
         assert.equal(readFileSync(target,'utf8'),phase==='after-intent'?'original':'corrected')
         writeFileSync(target,'later user edit')
         assert.equal(inspectPublicationJournal({workspace,journal}).classification,'live-conflict')
