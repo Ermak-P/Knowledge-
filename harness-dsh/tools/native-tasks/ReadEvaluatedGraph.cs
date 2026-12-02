@@ -54,7 +54,7 @@ public sealed class ReadEvaluatedGraph : Microsoft.Build.Utilities.Task
                     {
                         var path = kind == "PackageReference" ? "" : kind == "Reference" ? item.GetMetadataValue("HintPath") : item.GetMetadataValue("FullPath");
                         if (!string.IsNullOrEmpty(path) && !Path.IsPathRooted(path))
-                            path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(p.FullPath), path));
+                            path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(p.FullPath) ?? throw new InvalidOperationException("Missing project directory"), path));
                         emit("item", new[] { kind, item.EvaluatedInclude, path });
                         foreach (var name in new[] { "Aliases", "Link", "Version", "Private", "PrivateAssets", "IncludeAssets", "ExcludeAssets", "ReferenceOutputAssembly", "SetTargetFramework", "AdditionalProperties", "GlobalPropertiesToRemove", "TargetFramework" })
                         {
