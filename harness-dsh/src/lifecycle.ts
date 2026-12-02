@@ -724,9 +724,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             // coverage has been independently accepted and the suite frozen.
             if(host.coverageReview?.(s)){
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
-              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null]):undefined
+              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
-                const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic},resultSchema)
+                const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{})},resultSchema)
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
                 if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
                   const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
