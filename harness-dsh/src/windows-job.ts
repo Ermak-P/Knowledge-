@@ -37,7 +37,7 @@ export function msbuildEvaluationArgs(quote,framework){
   return ['-nologo','-nodeReuse:false','-getProperty:TargetFramework,TargetFrameworks,TargetFrameworkVersion,TargetPath,IsTestProject,MSBuildProjectFullPath','-getItem:Compile,EmbeddedResource,AdditionalFiles,AnalyzerConfigFiles',...(framework===undefined?[]:['-p:TargetFramework='+framework])].map(quote).join(' ')
 }
 export function msbuildGraphArgs(quote,entry,output,assembly){
-  if(typeof assembly!=='string'||!isAbsolute(assembly)||!/[\\/]Harness\.NativeTasks\.dll$/.test(assembly)||/[;,%@]/.test(assembly)||!isAbsolute(entry)||!isAbsolute(output)||!/[\\/]evaluated-graph\.tsv$/.test(output)||!entry.toLowerCase().endsWith('.csproj'))throw Error('invalid host graph probe paths')
+  if(typeof assembly!=='string'||!isAbsolute(assembly)||!/[\\/]Harness\.NativeTasks\.dll$/.test(assembly)||!isAbsolute(entry)||!isAbsolute(output)||[assembly,entry,output].some(p=>/[;,%@$\r\n\0]/.test(p))||!/[\\/]evaluated-graph\.tsv$/.test(output)||!entry.toLowerCase().endsWith('.csproj'))throw Error('invalid host graph probe paths')
   return ['-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+entry,'-p:HarnessGraphOutput='+output,'-p:HarnessNativeTaskAssembly='+assembly].map(quote).join(' ')
 }
 export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined,semanticBuild=false,noBuild=false,semanticHook=undefined,graphEntry=undefined,graphAssembly=undefined){
