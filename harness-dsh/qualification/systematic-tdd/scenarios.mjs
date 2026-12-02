@@ -54,7 +54,8 @@ const nunitBodies={
   parser:['Assert.That(Subject.Run("x"), Does.Contain("Invalid"));','Assert.That(System.Linq.Enumerable.Any(Subject.Run("x"), line => line.Contains("Invalid", System.StringComparison.Ordinal)), Is.True);',''],
   collections:['Assert.That(Subject.Run(new[] {3,1,3,2}), Is.EqualTo(new[] {1,3,2}));','Assert.That(Subject.Run(new[] {3,1,3,2}), Is.EqualTo(new[] {3,1,2}));',''],
   json:['Assert.That(Subject.Run(42), Is.EqualTo(43));','Assert.That(Subject.Run(42), Is.EqualTo(42));','foreach (int n in new[] {int.MinValue,-1,0,1,int.MaxValue}) Assert.That(Subject.Run(n), Is.EqualTo(n));'],
-  async:['await Assert.ThrowsAsync<System.ArgumentException>(async () => { await Subject.Run(-1); });','await Assert.ThrowsAsync<System.ArgumentOutOfRangeException>(async () => { await Subject.Run(-1); });',''],
+  async:['System.Exception? failure = null; try { await Subject.Run(-1); } catch (System.Exception error) { failure = error; } Assert.That(failure, Is.TypeOf<System.ArgumentException>());',
+    'System.Exception? failure = null; try { await Subject.Run(-1); } catch (System.Exception error) { failure = error; } Assert.That(failure, Is.TypeOf<System.ArgumentOutOfRangeException>());',''],
   'multi-class':['Assert.That(Subject.Run(4), Is.EqualTo(8));','Assert.That(Subject.Run(4), Is.EqualTo(7));','']
 }
 export function nunitTestSource(s,correct){
