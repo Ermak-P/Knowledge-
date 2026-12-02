@@ -705,3 +705,13 @@ test('official DSH schema validator is invoked for all seven schemas and its rej
   assert.equal(seen.length,7)
   assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: planSchema:.*native unsupported keyword/)
 })
+
+
+test('test repair invalidates all task receipts before publication, including previously accepted tasks',async()=>{
+  const f=fixture(core),a=f.add(f.task('a')),b=f.add(f.task('b'))
+  await f.capture(a);await f.capture(b)
+  assert.equal((await f.book.evaluate(a)).status,'pass');assert.equal((await f.book.evaluate(b)).status,'pass')
+  assert.equal(await f.book.invalidateAfterTestRepair(),2)
+  for(const s of [a,b])assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
+  await f.capture(a);assert.equal((await f.book.evaluate(a)).status,'pass');assert.equal((await f.book.evaluate(b)).status,'blocked')
+})
