@@ -1,0 +1,133 @@
+// Native FINAL-04 pilot. Private copy of the exact local .NET SDK,
+// no global SDK/feed/ACL modifications and no production replay authority.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {existsSync,lstatSync,readdirSync,realpathSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,cpSync,copyFileSync,rmSync} from 'node:fs'
+import {join,dirname,isAbsolute,delimiter,resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+import {fileURLToPath} from 'node:url'
+import {createHash} from 'node:crypto'
+import {runQualificationProcess} from '../scripts/qualification-process.mjs'
+import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
+import {inspectPrivateGrantTree} from '../src/grant-tree-preflight.ts'
+const sha=b=>createHash('sha256').update(b).digest('hex')
+const source=url=>fileURLToPath(new URL(url,import.meta.url))
+const xml=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+function sdkExecutable(){
+  for(const dir of (process.env.PATH??process.env.Path??'').split(delimiter)){
+    if(isAbsolute(dir)&&existsSync(join(dir,'dotnet.exe')))return realpathSync.native(join(dir,'dotnet.exe'))
+  }
+  throw Error('dotnet.exe unavailable on absolute PATH')
+}
+// Copy actual bytes, never hard-link or junction to the installed toolchain.
+// Limit disk use and refuse redirected source entries.
+function copyBounded(from,to,budget){
+  const st=lstatSync(from)
+  if(st.isSymbolicLink()||realpathSync.native(from)!==from)throw Error('redirected SDK source: '+from)
+  if(++budget.entries>20000||performance.now()>budget.deadline)throw Error('SDK copy inventory/time limit exceeded')
+  if(st.isDirectory()){
+    mkdirSync(to)
+    for(const name of readdirSync(from))copyBounded(join(from,name),join(to,name),budget)
+  }else{
+    if(!st.isFile()||st.size>budget.remaining)throw Error('SDK copy byte limit exceeded or invalid source')
+    copyFileSync(from,to)
+    budget.remaining-=st.size
+  }
+}
+test('AppContainer native token, private SDK, offline .NET and testhost qualification',{skip:process.platform!=='win32',timeout:900000},t=>{
+  assert.equal(process.arch,'x64','existing Windows job supervisor is x64')
+  const dotnet=sdkExecutable(),installed=dirname(dotnet)
+  const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-appcontainer-pilot-')))
+  t.diagnostic('qualification root: '+base)
+  const stage=join(base,'workspace'),temp=join(base,'private-temp'),sdk=join(base,'sdk-copy'),feed=join(base,'offline-feed'),protectedRoot=join(base,'protected-canary'),tool=join(base,'tool-build'),empty=join(base,'empty-feed')
+  let cleanupUnverified=false
+  const intent=join(base,'profile-intent.json'),created=join(base,'profile-created.json'),deleted=join(base,'profile-deleted.json')
+  t.after(()=>{
+    if(cleanupUnverified||existsSync(intent)&&!existsSync(deleted)){
+      t.diagnostic('cleanup unconfirmed; retain fixture and profile journal: '+base)
+    }else{
+      rmSync(base,{recursive:true,force:true})
+      t.diagnostic('disposable tree removed: '+!existsSync(base))
+    }
+  })
+  for(const p of [stage,temp,sdk,protectedRoot,tool,empty])mkdirSync(p)
+  writeFileSync(join(base,'qualification-marker'),'disposable AppContainer fixture')
+  const original=join(protectedRoot,'protected.txt');writeFileSync(original,'protected original')
+  const before=sha(readFileSync(original))
+  const env={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBUILDDISABLENODEREUSE:'1'}
+  const run=(name,args,cwd=base,timeout=120000)=>{
+    if(cleanupUnverified)throw Error('previous cleanup unconfirmed')
+    const result=runQualificationProcess(dotnet,args,{cwd,env,encoding:'utf8',timeout,maxBuffer:8*1024*1024,windowsHide:true})
+    if(result.cleanupUnverified){cleanupUnverified=true;t.diagnostic('cleanup unconfirmed; control directory: '+String(result.controlDirectory??'unknown'))}
+    t.diagnostic(name+': exit='+String(result.status)+' '+String(result.stdout??'').slice(-6000)+' '+String(result.stderr??'').slice(-6000))
+    return result
+  }
+  const requireSuccess=(name,args,cwd=base)=>{
+    const result=run(name,args,cwd);assert.ifError(result.error);assert.equal(result.status,0,name+' failed');return result.stdout.trim()
+  }
+  const version=requireSuccess('SDK version',['--version'])
+  assert.match(version,/^10\.\d+\.\d+$/,'stable installed .NET 10 SDK required')
+  const pin=JSON.stringify({sdk:{version,rollForward:'disable',allowPrerelease:false}})
+  writeFileSync(join(base,'global.json'),pin)
+  cpSync(source('../tools/appcontainer-probe/'),tool,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
+  const config=join(tool,'NuGet.Config')
+  writeFileSync(config,'<configuration><packageSources><clear/><add key="empty" value="'+xml(empty)+'"/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>')
+  const project=join(tool,'AppContainerProbe.csproj'),out=join(tool,'bin-out')
+  requireSuccess('offline helper restore',['restore',project,'--configfile',config,'--source',empty,'-p:NuGetAudit=false'],tool)
+  requireSuccess('helper build',['build',project,'--no-restore','--disable-build-servers','-o',out],tool)
+  const hostDll=join(out,'Harness.AppContainerProbe.dll')
+  assert.ok(existsSync(hostDll))
+  const helperHash=sha(readFileSync(hostDll))
+  copyOfflineDotnetFixture(stage)
+  cpSync(out,join(stage,'probe'),{recursive:true})
+  cpSync(source('../qualification/final/AppContainerIsolationTests.cs'),join(stage,'ArithmeticTests','AppContainerIsolationTests.cs'))
+  writeFileSync(join(stage,'global.json'),pin)
+  const budget={entries:0,remaining:2*1024*1024*1024,deadline:performance.now()+180000}
+  copyBounded(dotnet,join(sdk,'dotnet.exe'),budget)
+  for(const name of ['sdk','shared','packs','host'])mkdirSync(join(sdk,name))
+  copyBounded(join(installed,'sdk',version),join(sdk,'sdk',version),budget)
+  copyBounded(join(installed,'host','fxr'),join(sdk,'host','fxr'),budget)
+  copyBounded(join(installed,'shared','Microsoft.NETCore.App'),join(sdk,'shared','Microsoft.NETCore.App'),budget)
+  for(const name of ['Microsoft.NETCore.App.Ref','Microsoft.NETCore.App.Host.win-x64']){
+    const path=join(installed,'packs',name)
+    if(existsSync(path))copyBounded(path,join(sdk,'packs',name),budget)
+  }
+  const manifests=join(installed,'sdk-manifests')
+  if(existsSync(manifests))copyBounded(manifests,join(sdk,'sdk-manifests'),budget)
+  copyBounded(realpathSync.native(source('../vendor/nuget/')),feed,budget)
+  writeFileSync(join(stage,'NuGet.Config'),'<configuration><packageSources><clear/><add key="fixture" value="'+xml(feed)+'"/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders><config><add key="globalPackagesFolder" value="obj/nuget-packages"/></config></configuration>')
+  t.diagnostic(JSON.stringify({sdk:version,copiedEntries:budget.entries,copiedBytes:2*1024*1024*1024-budget.remaining,helperHash}))
+  for(const dir of [stage,temp,sdk,feed])t.diagnostic(JSON.stringify(inspectPrivateGrantTree({workspace:protectedRoot,staging:dir})))
+  assert.equal(sha(readFileSync(hostDll)),helperHash)
+  const result=run('AppContainer controller',[hostDll,'controller',base],base,360000)
+  // Profile cleanup is safe only after the outer native Job Object has
+  // actually settled. The controller never deletes the profile early.
+  let cleanupResult
+  if(!cleanupUnverified&&!result.error&&existsSync(created)&&!existsSync(deleted)){
+    cleanupResult=run('AppContainer profile cleanup',[hostDll,'cleanup',base],base,60000)
+  }
+  for(const name of ['boundary.json','nested.json','test-nested.json','restore.json','build.json','test.json','completed.json','restore.log','build.log','test.log','nested.log']){
+    const file=join(stage,name)
+    if(existsSync(file))t.diagnostic(name+': '+readFileSync(file,'utf8').slice(-16000))
+  }
+  assert.equal(sha(readFileSync(original)),before,'outside protected bytes changed')
+  for(const name of ['created.txt','nested.txt','test-nested.txt','from-test.txt'])assert.equal(existsSync(join(protectedRoot,name)),false,'external file created: '+name)
+  for(const dir of [sdk,feed])assert.equal(existsSync(join(dir,'forbidden.txt')),false,'read-only dependency tree changed')
+  assert.equal(existsSync(join(stage,'child-link.txt')),false,'child created outside hard link')
+  assert.ifError(result.error)
+  assert.equal(result.status,0,'AppContainer controller failed')
+  assert.ok(cleanupResult,'profile cleanup did not run')
+  assert.ifError(cleanupResult.error);assert.equal(cleanupResult.status,0,'profile cleanup failed')
+  assert.ok(existsSync(deleted),'profile deletion receipt missing')
+  const read=name=>JSON.parse(readFileSync(join(stage,name),'utf8'))
+  const profile=JSON.parse(readFileSync(created,'utf8'))
+  for(const name of ['boundary.json','nested.json','test-nested.json']){
+    const receipt=read(name)
+    assert.deepEqual(receipt.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0})
+  }
+  for(const name of ['restore','build','test'])assert.equal(read(name+'.json').exitCode,0)
+  assert.equal(readFileSync(join(stage,'testhost-proved.txt'),'utf8'),profile.sid)
+  assert.ok(readdirSync(join(stage,'results')).some(p=>p.endsWith('.trx')),'missing native TRX')
+  assert.deepEqual(read('completed.json'),{status:'observed',qualified:false})
+  t.diagnostic(JSON.stringify({status:'pilot-passed',profileDeleted:true,qualified:false,productionReplay:false,protectedSha256:before,actualTestHost:true}))
+})
