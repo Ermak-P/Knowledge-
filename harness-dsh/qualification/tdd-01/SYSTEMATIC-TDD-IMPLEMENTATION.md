@@ -199,3 +199,34 @@ dependencies. No installed .NET SDK or Windows sandbox here.
    independent DeepSeek implementation review.
 
 No new dependency, no policy/ACL relaxation, no changes to IPM or main.
+
+## 2026-12-02 Windows retest of restricted proposal and input guard
+
+Archive DSH-Retest-20261202-123224.zip: CRC valid, 26 check manifests,
+84/84 listed artifacts verified, 16 TRX reports. Windows regression
+350/350, native DSH 24 passed / 1 Knowledge MCP skipped, zero failures.
+The new actual DSH tool-registry restriction test passed. This establishes
+scope masking and the regression suite, not full staged process isolation.
+Roslyn/graph canary passed (SDK 10.0.400, 7 invocations, 2 projects,
+132 input files). Systematic Native: 1 pass / 6 failures (five NUnit
+scenarios and parent). All five stopped during pre-replay semantic build
+on a noncanonical compiled test target error; no publication reached.
+The retained evaluated test provenance uses lowercase Windows drive
+letters (c:/...), while native realpath supplies canonical C:\\... . The
+new strict comparison did not account for that existing normalization.
+
+Corrective change 90ce988226a8c36bb9bba5633033dd88852b279c permits only
+the difference in Windows drive-letter case. The requested file is
+lstat-checked before canonicalization, the original and canonical stat
+identities must match, and the canonical path must remain within the
+workspace. Different directory/filename spellings, symlinks, junctions,
+short-name aliases and out-of-scope targets remain rejected. Regression
+c5eeeb716d6d483e986231cb951b093cd718397e covers both drive-letter
+spellings, a real redirected directory, leaf symlinks and the actual
+Windows-drive alternate spelling when run on Windows. Reconstructed
+both changed files from the supplied source archive and verified exact
+Git blob SHA matches. Actual Linux Node 22.16.0 targeted semantic-output
+suite 5/5 passed; Windows-specific filesystem branch and native SDK
+replay await retest. No additional full regression or native DSH run
+required solely for this change. Production replay/publication and
+cross-run cache acceptance gates remain unchanged. Main untouched.
