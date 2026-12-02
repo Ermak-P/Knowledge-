@@ -40,7 +40,8 @@ export function sealCompiledOutputs(root,project,{maxFiles=4096,maxBytes=512*102
   for(const t of project.targets){
     guard()
     if(typeof t?.source!=='string'||!isAbsolute(t.source)||typeof t.framework!=='string'||!t.framework)throw Error('invalid compiled target')
-    const source=realpathSync.native(resolve(t.source))
+    const source=resolve(t.source)
+    if(realpathSync.native(source)!==source)throw Error('noncanonical compiled test target: '+source)
     check(source,false)
     const dir=dirname(source)
     if(dirs.has(dir)||[...dirs].some(other=>inside(other,dir)||inside(dir,other)))throw Error('overlapping compiled output directories')
@@ -53,8 +54,13 @@ export function sealCompiledOutputs(root,project,{maxFiles=4096,maxBytes=512*102
   const entries=[...records].sort(([a],[b])=>a<b?-1:a>b?1:0)
   return {digest:createHash('sha256').update(JSON.stringify([outputs,entries])).digest('hex'),files:entries.length,bytes,targets:outputs}
 }
-export function validatePreparedCompilation(receipt,criterion,before,compare,seal){
+export function validatePreparedCompilation(receipt,criterion,before,compare,seal,verifyInputs=undefined){
   if(!receipt||receipt.kind!=='build'||receipt.outcome!=='pass'||receipt.semanticCompilation?.completeConsole!==true||receipt.semanticCompilation.target!==criterion.target||compare(receipt.fingerprint,before)!=='same')return 'prepared semantic compilation is missing or stale'
+  const semantic=receipt.semanticCompilation
+  if(semantic.facts||semantic.evaluatedGraph||semantic.observedInputs){
+    if(!semantic.observedInputs||typeof verifyInputs!=='function')return 'prepared observed compilation inputs unavailable'
+    try{if(verifyInputs(semantic.observedInputs)!==true)return 'prepared observed compilation inputs changed'}catch(error){return 'prepared observed compilation inputs changed: '+String(error)}
+  }
   const output=receipt.semanticCompilation.outputs
   if(!output?.digest||!receipt.semanticCompilation.project)return 'prepared compilation output identity unavailable'
   try{if(seal(receipt.semanticCompilation.project).digest!==output.digest)return 'prepared test binaries changed'}catch(e){return 'prepared test binaries unavailable: '+String(e)}
