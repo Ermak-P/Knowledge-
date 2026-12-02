@@ -6,13 +6,21 @@ import {mkdtempSync,mkdirSync,cpSync,writeFileSync,readFileSync,rmSync,realpathS
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
+import {execFileSync} from 'node:child_process'
+import {Context} from '@deepseek-ai/cordis'
+import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
+import LocalPowerShell from '@deepseek-ai/dsh-pwsh-local'
+import LocalBash from '@deepseek-ai/dsh-bash-local'
+import * as stalegreen from 'stalegreen'
+import * as xml from 'fast-xml-parser'
 import {runQualificationProcess} from '../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {assertDefaultSemanticHooks,prepareSemanticFacts} from '../src/semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph} from '../src/msbuild-graph.ts'
 import {buildNativeTasks} from './fixtures/native-tasks.ts'
+import {createTrxParser,createWorkspaceFingerprint,runCheck} from '../src/dotnet.ts'
 
-test('actual SDK compiler binds string, collection and xUnit overloads', {timeout:300000},t=>{
+test('actual SDK compiler binds string, collection and xUnit overloads', {timeout:300000},async t=>{
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-roslyn-facts-')))
   let cleanupConfirmed=true
   t.after(()=>{if(cleanupConfirmed)rmSync(base,{recursive:true,force:true});else t.diagnostic('Retained '+base+' because process cleanup is unconfirmed')})
@@ -77,14 +85,37 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   assert.ok(graph.entries.some(e=>e.id.startsWith('external:')&&e.roles.includes('import')))
   assert.equal(graph.replayEligible,false)
   const appProject=join(root,'App','App.csproj'),customHook=join(root,'fixture-hook.targets')
+  const originalApp=readFileSync(appProject,'utf8')
+  const setHook=(condition='')=>writeFileSync(appProject,originalApp.replace('</Project>',
+    '<PropertyGroup><CustomAfterMicrosoftCommonTargets'+condition+'>'+escape(customHook)+'</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>'))
   writeFileSync(customHook,'<Project><PropertyGroup><DefineConstants>$(DefineConstants);FIXTURE_HOOK</DefineConstants></PropertyGroup></Project>')
-  writeFileSync(appProject,readFileSync(appProject,'utf8').replace('</Project>','<PropertyGroup><CustomAfterMicrosoftCommonTargets>'+escape(customHook)+'</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>'))
+  setHook()
   writeFileSync(join(root,'App','HookCanary.cs'),'#if !FIXTURE_HOOK\n#error Custom hook did not contribute its compiler definition\n#endif\n')
   run('build with existing transitive hook',['build',testProject,'--no-restore','--disable-build-servers','--no-incremental'],root)
   rmSync(graphFile)
   run('evaluate graph with existing custom hook',graphArgs,root)
   const customGraph=parseGraphRecords(readFileSync(graphFile,'utf8'))
   assert.throws(()=>assertDefaultSemanticHooks(customGraph),/SDK default CustomAfterMicrosoftCommonTargets in App\.csproj/)
+  setHook(' Condition="\'$(IsGraphBuild)\' != \'true\'"')
+  run('build with hook hidden during graph evaluation',['build',testProject,'--no-restore','--disable-build-servers','--no-incremental'],root)
+  rmSync(graphFile)
+  run('evaluate graph with a conditionally declared hook',graphArgs,root)
+  const conditional=parseGraphRecords(readFileSync(graphFile,'utf8'))
+  const conditionalApp=conditional.nodes.find(n=>n.project.endsWith('App.csproj'))
+  assert.match(conditionalApp.properties.CustomAfterMicrosoftCommonTargets,/Custom\.After\.Microsoft\.Common\.targets$/)
+  execFileSync('git',['init','-q'],{cwd:root})
+  const ctx=new Context()
+  t.after(()=>ctx.fiber.dispose())
+  await ctx.plugin(LocalSubprocess)
+  await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
+  const observed=await runCheck(ctx,{session:{}},root,{
+    id:'existing-hook',kind:'build',target:'ArithmeticTests/ArithmeticTests.csproj',
+    semanticAnalysis:true,evaluatedGraph:true,nativeTaskAssembly:helper.assembly,
+    semanticFacts:{analyzer,paths:[rel]},
+  },createWorkspaceFingerprint(root,stalegreen,60000),stalegreen.compareFingerprints,createTrxParser(xml),t.signal,120000,()=>{cleanupConfirmed=false})
+  assert.equal(observed.outcome,'unverified')
+  assert.match(observed.summary,/SDK default CustomAfterMicrosoftCommonTargets; declaration in App\.csproj/)
+  assert.equal(observed.semanticCompilation,undefined)
   t.diagnostic(JSON.stringify({graphIdentity:graph.identity,projects:graph.nodes.length,inputs:graph.entries.length,bytes:graph.bytes}))
   t.diagnostic(JSON.stringify({sdk,compiler:facts.compilerVersion,invocations:calls.length,observed:true,scope:'native fixture only; no custom assertion rule'}))
 })

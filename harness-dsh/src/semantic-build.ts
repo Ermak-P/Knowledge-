@@ -22,11 +22,33 @@ export function validateAnalyzerPath(root,file){
   return real
 }
 export function assertDefaultSemanticHooks(graph){
+  const seen=new Set(),sdkImports=new Set()
   for(const {project,properties:p} of graph.nodes){
     const base=p.MSBuildExtensionsPath,version=p.MSBuildToolsVersion,hook=p.CustomAfterMicrosoftCommonTargets
     if(!base||!isAbsolute(base)||!version||!hook||!isAbsolute(hook)||
       relative(resolve(base,'v'+version,'Custom.After.Microsoft.Common.targets'),resolve(hook))!==''){
       throw Error('semantic facts require the SDK default CustomAfterMicrosoftCommonTargets in '+basename(project))
+    }
+    for(const name of ['Microsoft.Common.CurrentVersion.targets','NuGet.targets','runtimes/any/native/NuGet.targets']){
+      if(p.MSBuildToolsPath&&isAbsolute(p.MSBuildToolsPath))sdkImports.add(resolve(p.MSBuildToolsPath,name))
+    }
+  }
+  let remainingBytes=128*1024*1024
+  for(const {project,imports} of graph.nodes){
+    for(const candidate of [project,...imports]){
+      const path=resolve(candidate)
+      if(sdkImports.has(path)||seen.has(path))continue
+      seen.add(path)
+      if(seen.size>20000||remainingBytes<=0)throw Error('MSBuild hook inspection exceeded input budget')
+      const bytes=readBounded(path,Math.min(16*1024*1024,remainingBytes))
+      remainingBytes-=bytes.length
+      const encoding=bytes[0]===0xff&&bytes[1]===0xfe?'utf-16le':bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':'utf-8'
+      const content=new TextDecoder(encoding,{fatal:true}).decode(bytes)
+      // A conditional assignment may be inert during ProjectGraph and
+      // active in an ordinary build. Reject declarations before overriding.
+      if(/<(?:[\w.-]+:)?CustomAfterMicrosoftCommonTargets(?:\s|\/?>)/i.test(content)){
+        throw Error('semantic facts require the SDK default CustomAfterMicrosoftCommonTargets; declaration in '+basename(path))
+      }
     }
   }
 }
