@@ -32,6 +32,7 @@ import {redMismatch} from '../src/tdd.ts'
 import {scenarios,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../qualification/systematic-tdd/scenarios.mjs'
 import {nunitOfflineSettings,initializeNunitFixture,verifyNunitPackages} from './fixtures/nunit-offline.ts'
 import {qualifyStryker} from './fixtures/stryker-qualification.ts'
+import {buildNativeTasks,nativePublishArgs} from './fixtures/native-tasks.ts'
 const nunit=process.env.DSH_SYSTEMATIC_FRAMEWORK==='nunit'
 const publish=process.env.DSH_SYSTEMATIC_PUBLISH==='1'
 if(publish&&process.platform!=='win32')throw Error('native atomic publication qualification requires Windows')
@@ -72,12 +73,12 @@ function feedInputs(){
   assert.ok(files.length>0,'missing fixture offline feed')
   return files.map(n=>({id:'nuget:'+n,sha256:sha(readFileSync(join(feed,n)))}))
 }
-async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
+async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-systematic-'+s.id+' ')))
   const root=join(base,'workspace'),stagingParent=join(base,'replay'),storeDir=join(base,'store')
   mkdirSync(root);mkdirSync(stagingParent)
-  let lock,cleanupConfirmed=true
-  t.after(()=>{if(cleanupConfirmed){lock?.release();rmSync(base,{recursive:true,force:true})}else t.diagnostic('Cleanup unconfirmed; retained fixture '+base)})
+  let lock,cleanupConfirmed=true,publicationUncertain=false
+  t.after(()=>{if(cleanupConfirmed&&!publicationUncertain){lock?.release();rmSync(base,{recursive:true,force:true})}else{stop.value=true;t.diagnostic((cleanupConfirmed?'Publication uncertain':'Cleanup unconfirmed')+'; retained fixture '+base)}})
   copyOfflineDotnetFixture(root)
   let packages=[]
   if(nunitSettings){try{packages=initializeNunitFixture(root,nunitSettings)}catch(error){if(error.cleanupUnverified)cleanupConfirmed=false;throw error}}
@@ -206,13 +207,14 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
     async publish(_staging,data){
       assertScope()
       const journalParent=join(base,'publication');mkdirSync(journalParent)
-      const script=fileURLToPath(new URL('../tools/semantic-facts/PublishTestFile.ps1',import.meta.url))
+      helper.assertUnchanged()
       return publishSingleTestFile({workspace:root,staging:candidate,path:testPath,authorizedPaths:data.authorizedPaths,expectedHash:proof.frozenTestHash,candidateHash:data.candidateHash,expectedWorkspace:data.expectedWorkspace,journalParent,proofId:sha(proof.proofId),signal:t.signal,assertOwned:lock.assertOwned,fresh,compare:stalegreen.compareFingerprints,
         async invalidate(){await book.drain();book.beginAttempt(state);return (await book.evaluateInitial(state)).status==='blocked'},
         async replace(args){
-          const native=runQualificationProcess('powershell.exe',['-NoProfile','-NonInteractive','-File',script,'-Target',args.target,'-Replacement',args.replacement,'-Backup',args.backup,'-ExpectedHash',args.expectedHash,'-CandidateHash',args.candidateHash],{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:1024*1024,windowsHide:true})
+          const native=runQualificationProcess('dotnet',nativePublishArgs(helper,args),{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:1024*1024,windowsHide:true})
           if(native.cleanupUnverified)cleanupConfirmed=false
-          if(native.error||native.status!==0||!native.stdout.includes('HARNESS_REPLACED_AND_BACKED_UP')){cleanupConfirmed=false;throw Error('native publication failed; retain fixture: '+native.stderr+' '+String(native.error??''))}
+          if(native.error||native.status!==0||!native.stdout.includes('HARNESS_REPLACED_AND_BACKED_UP')){publicationUncertain=true;throw Error('native publication failed; retain fixture: '+String(native.stdout??'').slice(-4000)+' '+String(native.stderr??'').slice(-2000)+' '+String(native.error??''))}
+          helper.assertUnchanged()
           return {verified:true}
         },
         async verifyPublished(snapshot){
@@ -227,7 +229,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
     async dispose(){/* The test owns the disposable trees and cleans them in after(). */}
   }
   const prepared=await controlledTestRepair({adapter,store,proof,oldContract,live,hash:sha,signal:t.signal,defectSignature:sha(canonical([s.id,s.requirement])),mode:publish?'publish':'prepare-only'})
-  if(prepared.manualRecovery)cleanupConfirmed=false
+  if(prepared.manualRecovery)publicationUncertain=true
   const expectedStatus=publish?'published':'prepared'
   assert.equal(prepared.status,expectedStatus,prepared.reason)
   assert.equal(store.inspect(s.id,'contract')[0].terminal.status,expectedStatus)
@@ -270,5 +272,15 @@ test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for 
   await ctx.plugin(LocalSubprocess)
   await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
   const externalInputs=feedInputs(),nunitSettings=nunit?nunitOfflineSettings():undefined
-  for(const s of scenarios)await t.test(s.id,{timeout:4*60*1000},sub=>replayScenario(sub,s,ctx,externalInputs,nunitSettings))
+  const stop={value:false}
+  let helper
+  if(publish){
+    const helperBase=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-native-task-helper-')))
+    t.after(()=>{if(!stop.value)rmSync(helperBase,{recursive:true,force:true});else t.diagnostic('Retained native helper '+helperBase)})
+    try{helper=buildNativeTasks(helperBase)}catch(error){if(error.cleanupUnverified)stop.value=true;throw error}
+  }
+  for(const s of scenarios){
+    if(stop.value)throw Error('Previous publication or process cleanup uncertain; further native scenarios stopped')
+    await t.test(s.id,{timeout:4*60*1000},sub=>replayScenario(sub,s,ctx,externalInputs,nunitSettings,helper,stop))
+  }
 })
