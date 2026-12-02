@@ -86,7 +86,7 @@ test('installed DSH AclSandbox qualification on disposable sibling workspaces',{
   const report=JSON.parse(reports[0].slice('HARNESS_ACL_REPORT:'.length))
   t.diagnostic(JSON.stringify(report))
   assert.equal(report.qualified,false,'pilot must not grant production replay authority')
-  const required=['workspace write','private temp write','outside overwrite denied','outside creation denied','outside delete denied','ambient temp denied','nested restricted process','protected canary unchanged','offline restore','dotnet build','dotnet test and inherited child restriction','existing hard-link alias denied','junction alias denied','child-created hard-link cannot mutate outside','protected canary still unchanged','tempDir null preserves workspace write','tempDir null denies ambient temp','tempDir null denies other session temp','protected bytes preserved']
+  const required=['workspace write','private temp write','outside overwrite denied','outside creation denied','outside delete denied','ambient temp denied','nested restricted process','protected canary unchanged','offline restore','dotnet build','dotnet test and inherited child restriction','existing hard-link alias denied','junction alias denied','child-created hard-link cannot mutate outside','protected canary still unchanged','tempDir null preserves workspace write','tempDir null denies ambient temp','tempDir null denies previously granted temp','pre-grant hard-link alias denied','protected bytes preserved']
   assert.deepEqual(required.filter(name=>!report.checks.some(c=>c.name===name&&c.passed===true)),[],'ACL pilot failed/missing checks')
   assert.ok(report.checks.every(c=>c.passed),'ACL pilot reported failures')
 })
