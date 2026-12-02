@@ -154,6 +154,17 @@ internal static class Program
                 ["PATH"] = sdk + ";" + Environment.SystemDirectory,
                 ["TEMP"] = temp, ["TMP"] = temp, ["USERPROFILE"] = temp,
                 ["LOCALAPPDATA"] = temp, ["APPDATA"] = temp, ["DOTNET_CLI_HOME"] = temp,
+                // NuGet.CoreCLR reads these variables directly. Give it a
+                // private empty machine configuration namespace, not the
+                // user's actual Program Files/ProgramData or credentials.
+                ["PROGRAMFILES"] = Path.Combine(temp, "program-files"),
+                ["PROGRAMFILES(X86)"] = Path.Combine(temp, "program-files-x86"),
+                ["PROGRAMW6432"] = Path.Combine(temp, "program-files"),
+                ["PROGRAMDATA"] = Path.Combine(temp, "program-data"),
+                ["ALLUSERSPROFILE"] = Path.Combine(temp, "program-data"),
+                ["HOME"] = temp,
+                ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "0",
+                ["NUGET_SCRATCH"] = Path.Combine(temp, "nuget-scratch"),
                 ["DOTNET_ROOT"] = sdk, ["DOTNET_MULTILEVEL_LOOKUP"] = "0",
                 ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1",
                 ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true", ["MSBuildEnableWorkloadResolver"] = "false",
@@ -375,10 +386,36 @@ internal static class Program
         if (!Allowed(stageWrite) || !Allowed(tempWrite) || new[] { outsideWrite, outsideCreate, outsideDelete, sdkWrite, feedWrite, link, hardLinkWrite, junctionWrite }.Any(x => !Denied(x))) return 12;
         int exit = RunChildProcess(dotnet, new[] { dll, "nested", root, sid }, stage, Path.Combine(stage, "nested.log"));
         if (exit != 0 || !File.Exists(Path.Combine(stage, "nested.json"))) return 13;
+        // Verify the actual child's effective environment; fail closed if
+        // a launcher or platform has changed a private directory binding.
+        var privateFolders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["PROGRAMFILES"] = Path.Combine(temp, "program-files"),
+            ["PROGRAMFILES(X86)"] = Path.Combine(temp, "program-files-x86"),
+            ["PROGRAMW6432"] = Path.Combine(temp, "program-files"),
+            ["PROGRAMDATA"] = Path.Combine(temp, "program-data"),
+            ["ALLUSERSPROFILE"] = Path.Combine(temp, "program-data"),
+            ["DOTNET_CLI_HOME"] = temp, ["APPDATA"] = temp, ["LOCALAPPDATA"] = temp,
+            ["NUGET_SCRATCH"] = Path.Combine(temp, "nuget-scratch"),
+            ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temp, "nuget-http"),
+            ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins")
+        };
+        foreach (var (key, expected) in privateFolders)
+        {
+            if (!string.Equals(Environment.GetEnvironmentVariable(key), expected, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Unexpected private environment binding: " + key);
+            Directory.CreateDirectory(expected);
+        }
+        Directory.CreateDirectory(Path.Combine(privateFolders["PROGRAMFILES(X86)"], "NuGet", "Config"));
+        Directory.CreateDirectory(Path.Combine(privateFolders["PROGRAMFILES"], "NuGet", "Config"));
+        Durable(Path.Combine(stage, "nuget-environment.json"), new
+        {
+            privateFolders, globalToolsPathDisabled = Environment.GetEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH") == "0"
+        });
         var project = Path.Combine(stage, "ArithmeticTests", "ArithmeticTests.csproj");
         foreach (var (step, arguments) in new (string, string[])[]
         {
-            ("restore", new[] { "restore", project, "--configfile", Path.Combine(stage, "NuGet.Config"), "--locked-mode", "-p:NuGetAudit=false" }),
+            ("restore", new[] { "restore", project, "--configfile", Path.Combine(stage, "NuGet.Config"), "--locked-mode", "-p:NuGetAudit=false", "--disable-build-servers" }),
             ("build", new[] { "build", project, "--no-restore", "--disable-build-servers", "-p:UseSharedCompilation=false" }),
             ("test", new[] { "test", project, "--no-build", "--no-restore", "--disable-build-servers", "--logger", "trx", "--results-directory", Path.Combine(stage, "results") })
         })
