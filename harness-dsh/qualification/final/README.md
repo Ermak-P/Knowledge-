@@ -204,3 +204,69 @@ cannot execute the workload without widening permissions, stop with
 diagnostics. AppContainer pilot implementation and native evidence
 are still outstanding. FINAL-05, complete closure and acceptance
 cache stay blocked. Do not alter the existing production sandbox.
+
+
+## AppContainer pilot implementation — 2026-12-02
+
+FINAL-04 native qualification harness committed, not yet run on Windows.
+New command from the updated harness-dsh checkout:
+
+    npm run test:appcontainer-isolation
+
+The helper in tools/appcontainer-probe uses the installed .NET 10 SDK
+with an empty offline package source; no external package added. It
+uses Windows CreateAppContainerProfile, CreateProcessW with
+PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, actual GetTokenInformation
+and IsProcessInJob checks before ResumeThread. See Microsoft:
+https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer
+https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute
+
+The test creates a fresh temporary fixture outside all user projects.
+It copies the selected SDK, host, runtime and relevant targeting packs
+and existing offline NuGet feed, bounded to 2 GiB and 20,000 source
+entries. No hard links or junctions to the installed toolchain. Host
+helper compilation and restricted CLI/NuGet home are private. Only the
+private SDK/feed receive read/execute grants; the private workspace
+and temp receive modify grants and low integrity labels. Neither the
+installed SDK, user NuGet cache, IPM nor DSH installation is granted
+new rights. No inherited handles on the initial AppContainer launch,
+no ambient environment secrets passed to the restricted process, no
+requested network capability. This is not a claim of exhaustive
+network or registry confinement.
+
+Native gate:
+- Reject pre-existing hard links and junctions before profile creation,
+  separately from the Node preflight.
+- Actual suspended child AppContainer token/SID, zero capabilities and
+  Job Object membership; actual private workspace/temp writes.
+- Deny external overwrite/create/delete, child-created hard link,
+  post-grant hard-link/junction traversal, and writes to SDK/feed copies.
+  Host verifies protected bytes and absence of external new files.
+- Real nested process, locked offline restore, build and xUnit test
+  with TRX. The testhost itself checks the token, denies external
+  writes, and launches a nested token-checking child.
+- After a successful workload, launch a parent and descendant in the
+  same private AppContainer profile, wait for the descendant marker,
+  send the existing native job cancel marker and require exit 124,
+  done=C (native helper proves zero active job processes), valid and
+  distinct recorded PIDs and identical restricted tokens.
+- Only after job settlement delete the exact per-pilot profile and
+  record the deletion. Remove disposable files/grants. If cancellation,
+  profile creation/deletion or process settlement is uncertain, retain
+  the fixture and journal. Do not rerun or delete that fixture without
+  investigation. No automatic unrestricted fallback.
+
+Local verification in the execution environment: actual Linux Node
+22.16.0 pre-grant tests 3/3 passed, SHA-matched source and test blobs;
+the modified qualification-process.mjs also SHA-matched the branch,
+passed node --check, and passed a non-Windows fail-closed check and a
+real existing process-runner smoke test. The C# helper, Windows native
+test, ACL grants, job cancellation and profile cleanup have NOT been
+compiled or executed here (no Windows or .NET SDK). No latest-branch
+full regression claim.
+
+Success of this pilot is evidence for the exercised workload only,
+not automatic authority for arbitrary build code. The pilot and
+controller are separate from the production lifecycle; full replay
+closure, final isolated adapter, transactional host integration and
+final independent review remain required. Main is unchanged.
