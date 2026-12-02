@@ -97,6 +97,7 @@ async function lifecycleCases(core,check){
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       independentGreenDiagnosis:!!opts.independentDiagnosis,
+      ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
       coverageReview:()=>!!opts.coverage,
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
       refactorPaths:s=>opts.autoRefactor||s.task.refactor?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
@@ -583,6 +584,8 @@ async function lifecycleCases(core,check){
       const x=make('production-defect',extra);check.equal((await x.execute()).status,'blocked');check.equal(x.codingCalls.length,1)
     }
     const infra=make('infrastructure');check.equal((await infra.execute()).status,'blocked');check.equal(infra.codingCalls.length,1)
+    const shadow=make('test-defect',{proposal:async()=>({status:'unverified-proposal',proposalId:'p',directory:'private-journal',path:'Tests/aTests.cs'})});const result=await shadow.execute();check.equal(result.status,'blocked');check.equal(result.lastFailure.testRepairProposal.proposalId,'p');check.equal(shadow.codingCalls.length,1);check.equal(shadow.calls.filter(c=>c==='frozen-proposal:a').length,1)
+    const noProposal=make('production-defect',{proposal:async()=>{throw Error('unexpected proposal')}});check.equal((await noProposal.execute()).status,'completed');check.equal(noProposal.calls.some(c=>c.startsWith('frozen-proposal:')),false)
   })
   return cases
 }
@@ -696,9 +699,9 @@ test('schema compatibility regression blocks before Planning and before source w
 })
 
 
-test('official DSH schema validator is invoked for all six schemas and its rejection is authoritative',()=>{
+test('official DSH schema validator is invoked for all seven schemas and its rejection is authoritative',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,6)
+  assert.equal(seen.length,7)
   assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: planSchema:.*native unsupported keyword/)
 })
