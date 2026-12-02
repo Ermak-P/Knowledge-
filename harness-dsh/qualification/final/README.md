@@ -270,3 +270,43 @@ not automatic authority for arbitrary build code. The pilot and
 controller are separate from the production lifecycle; full replay
 closure, final isolated adapter, transactional host integration and
 final independent review remain required. Main is unchanged.
+
+
+## Native AppContainer result, first run — 2026-12-02
+
+dsh-appcontainer.log, actual SDK 10.0.400: helper compiled with zero
+warnings/errors; copied 7,569 source entries and 1,087,929,855 bytes.
+Native pre-grant hard-link and junction rejections both occurred before
+profile creation. All ten direct boundary checks passed. Root and nested
+process both reported AppContainer=true, identical SID, zero capabilities.
+External overwrite/create/delete, SDK/feed writes, child-created hard link,
+post-grant hard-link and junction writes all returned error 5.
+The host protected-file checks passed; profile deletion succeeded and the
+disposable tree was removed. This qualifies only the exercised boundary,
+not general isolation. Overall test failed (27.764 s), controller exit 14:
+offline restore exited 1, ConfigurationDefaults type initializer failed
+with ArgumentNullException(path1). Build/test/testhost and cancellation
+did not run.
+
+The preceding minimal environment omitted PROGRAMFILES(X86), PROGRAMFILES,
+PROGRAMDATA and ALLUSERSPROFILE. Upstream NuGet.CoreCLR uses the environment
+variables directly, and its machine-wide settings path combines a Program
+Files path with NuGet. ConfigurationDefaults initializes via that path.
+References:
+https://github.com/NuGet/NuGet.Client/blob/dev/src/NuGet.Core/NuGet.Common/PathUtil/NuGetEnvironment.cs
+https://github.com/NuGet/NuGet.Client/blob/dev/src/NuGet.Core/NuGet.Configuration/Settings/ConfigurationDefaults.cs
+This is a source-supported diagnosis, not a reproduced stack trace of the
+exact installed assembly.
+
+The retry binds these variables to private directories under private-temp,
+adds private scratch and disables global tools PATH modification. It
+creates and verifies those directories inside the actual AppContainer,
+writes a bounded nuget-environment.json receipt and requires its values
+on success. No additional grants, real system configuration or credentials
+are exposed. Restore also disables build servers. Native cancellation can
+now be exercised even if a subsequent workload fails with exit 14, provided
+the actual boundary and nested token receipts and protected canaries pass.
+Still no unrestricted fallback or publication authority. These changes
+are committed but require Windows compilation/execution; no current native
+PASS claim. Retry only npm run test:appcontainer-isolation. Do not retry
+if cleanup is unconfirmed.
