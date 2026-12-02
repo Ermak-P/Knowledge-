@@ -117,3 +117,31 @@ actual package layout read-only. Do not run the production repair or
 weaken security, and do not rerun the successful compiler and unit pilots
 merely because ACL discovery failed. AppContainer remains conditional
 pending availability/compatibility assessment.
+
+
+## Installed Desktop ASAR loader — 2026-12-02
+
+The operator's read-only probe confirmed the package at
+`resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-sandbox-windows-acl`,
+version 0.2.2-rc.5, with bundled koffi 3.1.1. The Desktop executable
+successfully loaded the actual package with ELECTRON_RUN_AS_NODE=1 and
+CommonJS require (embedded Node v24.21.0). It exported AclSandbox,
+workspaceWriteSid and tempWriteSid; the prototype has init, spawn,
+dispose and tempDir. This confirms package availability and API names,
+not behavior or production compatibility with the 0.2.3-alpha.2 testkit.
+
+The ACL qualification now prefers that installed Desktop executable and
+its actual ASAR package, using the checked-in Job Object supervisor and
+a file-based CommonJS bootstrap. No extraction, package installation,
+global environment change or Desktop modification. The ordinary Node
+executable that runs the qualification test is passed separately for
+restricted child canaries; do not use Electron for those children.
+An explicit DSH_ACL_PACKAGE_ROOT still selects an ordinary package
+directory. No fallback to a different package after a Desktop load
+failure. All 20 original checks remain mandatory, and the report records
+the actual loader, package version, entry hash and runtime.
+
+Run only `npm run test:acl-isolation` from the updated checkout.
+Earlier compiler provenance and FINAL unit results remain valid for
+their tested revision. The revised loader and native isolation pilot
+are not yet executed on Windows; no production replay authority granted.
