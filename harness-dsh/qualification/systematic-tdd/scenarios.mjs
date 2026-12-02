@@ -40,3 +40,23 @@ export function propertySource(s){
   if(!s.property)return ''
   return 'using Xunit; using SystematicFixture; namespace SystematicQualification; public class RequirementProperties { [Fact] public void Property() { '+s.property+' } }\n'
 }
+
+
+// Equivalent assertions authored for the user's primary NUnit framework.
+// Deliberately do not translate arbitrary model-authored xUnit source.
+const nunitBodies={
+  calculator:['Assert.That(Subject.Run(2,3), Is.EqualTo(6));','Assert.That(Subject.Run(2,3), Is.EqualTo(5));','for (int a=-8;a<=8;a++) for (int b=-8;b<=8;b++) Assert.That(Subject.Run(a,b), Is.EqualTo(a+b));'],
+  parser:['Assert.That(Subject.Run("x"), Does.Contain("Invalid"));','Assert.That(Subject.Run("x"), Has.Some.Contains("Invalid"));',''],
+  json:['Assert.That(Subject.Run(42), Is.EqualTo(43));','Assert.That(Subject.Run(42), Is.EqualTo(42));','foreach (int n in new[] {int.MinValue,-1,0,1,int.MaxValue}) Assert.That(Subject.Run(n), Is.EqualTo(n));'],
+  async:['Assert.ThrowsAsync<System.ArgumentException>(async () => { await Subject.Run(-1); });','Assert.ThrowsAsync<System.ArgumentOutOfRangeException>(async () => { await Subject.Run(-1); });',''],
+  'multi-class':['Assert.That(Subject.Run(4), Is.EqualTo(8));','Assert.That(Subject.Run(4), Is.EqualTo(7));','']
+}
+export function nunitTestSource(s,correct){
+  const pair=nunitBodies[s.id]
+  if(!pair)throw Error('unknown NUnit scenario')
+  return 'using NUnit.Framework; using SystematicFixture; namespace SystematicQualification; [TestFixture] public class ContractTests { [Test] public void Contract() { '+pair[correct?1:0]+' } [Test] public void Preserve() { Assert.That(NewlyCreated.Offset, Is.EqualTo(3)); } }\n'
+}
+export function nunitPropertySource(s){
+  const body=nunitBodies[s.id]?.[2]
+  return body?'using NUnit.Framework; using SystematicFixture; namespace SystematicQualification; [TestFixture] public class RequirementProperties { [Test] public void Property() { '+body+' } }\n':''
+}
