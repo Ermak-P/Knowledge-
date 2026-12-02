@@ -21,12 +21,19 @@ import {createCheckEvidence,evidenceBase} from '../src/check-evidence.ts'
 import {openTddStore} from '../src/tdd-checkpoint-store.ts'
 import {validateReplay,canonical,mintDefectProof} from '../src/systematic-tdd-policy.ts'
 import {controlledTestRepair} from '../src/controlled-test-repair.ts'
+import {publishSingleTestFile} from '../src/test-publication.ts'
+import {runQualificationProcess} from '../scripts/qualification-process.mjs'
+import {EvidenceBook} from '../src/lifecycle.ts'
+import * as verification from '@bpc-oss/dsh-verification'
+import * as evidenceLib from '@bpc-oss/dsh-evidence'
 import {verifyRed} from '../src/reprolab/red-verifier.ts'
 import {verifyGreen} from '../src/reprolab/green-verifier.ts'
 import {redMismatch} from '../src/tdd.ts'
 import {scenarios,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../qualification/systematic-tdd/scenarios.mjs'
 import {nunitOfflineSettings,initializeNunitFixture,verifyNunitPackages} from './fixtures/nunit-offline.ts'
 const nunit=process.env.DSH_SYSTEMATIC_FRAMEWORK==='nunit'
+const publish=process.env.DSH_SYSTEMATIC_PUBLISH==='1'
+if(publish&&process.platform!=='win32')throw Error('native atomic publication qualification requires Windows')
 const testSource=nunit?nunitTestSource:xunitTestSource,propertySource=nunit?nunitPropertySource:xunitPropertySource
 
 const sha=data=>createHash('sha256').update(data).digest('hex')
@@ -114,6 +121,10 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
   const current=capture(root,fresh,'contract')
   const originalState=snapshot(root,files),originalFingerprint=fresh()
   const verifyExternal=items=>canonical(items)===canonical(externalInputs)&&canonical(feedInputs())===canonical(externalInputs.filter(e=>e.id.startsWith('nuget:')))&&verifyNunitPackages(packages)
+  const book=new EvidenceBook({v:verification,e:evidenceLib,s:stalegreen},fresh)
+  const state=book.add({id:'contract',objective:s.requirement,codingFiles:[subject],testFiles:[testPath],tdd:true,criteria:[{...criterion,desc:s.requirement}]},s.id,'fixture',[{kind:'user-message',eventRef:'fixture:1',seq:1,text:s.requirement}])
+  const captureReceipt=value=>book.capture({taskId:state.task.id,role:'host',agentId:'fixture',sessionId:'fixture'},{callId:randomUUID(),name:'harness_run_check',arguments:{criterion_id:criterion.id},isError:false,value})
+  await captureReceipt(failedGreen.result)
   const evidenceArtifacts=[
     {id:'actual-failed-green',sha256:sha(JSON.stringify(failedGreen.result))},
     {id:'requirement',sha256:sha(s.requirement)},
@@ -191,13 +202,36 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
       writeFileSync(join(base,'prepared-repair.json'),text,{flag:'wx'})
       return {candidateHash:data.candidateHash,artifactHash:sha(text),liveWorkspaceUnchanged:true}
     },
+    async publish(_staging,data){
+      assertScope()
+      const journalParent=join(base,'publication');mkdirSync(journalParent)
+      const script=fileURLToPath(new URL('../tools/semantic-facts/PublishTestFile.ps1',import.meta.url))
+      return publishSingleTestFile({workspace:root,staging:candidate,path:testPath,authorizedPaths:data.authorizedPaths,expectedHash:proof.frozenTestHash,candidateHash:data.candidateHash,expectedWorkspace:data.expectedWorkspace,journalParent,proofId:sha(proof.proofId),signal:t.signal,assertOwned:lock.assertOwned,fresh,compare:stalegreen.compareFingerprints,
+        async invalidate(){await book.drain();book.beginAttempt(state);return (await book.evaluateInitial(state)).status==='blocked'},
+        async replace(args){
+          const native=runQualificationProcess('powershell.exe',['-NoProfile','-NonInteractive','-File',script,'-Target',args.target,'-Replacement',args.replacement,'-Backup',args.backup,'-ExpectedHash',args.expectedHash,'-CandidateHash',args.candidateHash],{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:1024*1024,windowsHide:true})
+          if(native.cleanupUnverified)cleanupConfirmed=false
+          if(native.error||native.status!==0||!native.stdout.includes('HARNESS_REPLACED_AND_BACKED_UP')){cleanupConfirmed=false;throw Error('native publication failed; retain fixture: '+native.stderr+' '+String(native.error??''))}
+          return {verified:true}
+        },
+        async verifyPublished(snapshot){
+          const live=await check(root,fresh)
+          actual(live.result,'test_pass')
+          assert.equal(validateReplay(oldContract,contract(root,live.result)),null)
+          if(stalegreen.compareFingerprints(snapshot,live.result.fingerprint)!=='same')return false
+          await captureReceipt(live.result)
+          return (await book.evaluate(state)).status==='pass'
+        }})
+    },
     async dispose(){/* The test owns the disposable trees and cleans them in after(). */}
   }
-  const prepared=await controlledTestRepair({adapter,store,proof,oldContract,live,hash:sha,signal:t.signal,defectSignature:sha(canonical([s.id,s.requirement])),mode:'prepare-only'})
-  assert.equal(prepared.status,'prepared',prepared.reason)
-  assert.equal(store.inspect(s.id,'contract')[0].terminal.status,'prepared')
+  const prepared=await controlledTestRepair({adapter,store,proof,oldContract,live,hash:sha,signal:t.signal,defectSignature:sha(canonical([s.id,s.requirement])),mode:publish?'publish':'prepare-only'})
+  if(prepared.manualRecovery)cleanupConfirmed=false
+  const expectedStatus=publish?'published':'prepared'
+  assert.equal(prepared.status,expectedStatus,prepared.reason)
+  assert.equal(store.inspect(s.id,'contract')[0].terminal.status,expectedStatus)
   assert.equal(store.pendingRepairs().length,0)
-  assertScope()
+  if(publish){equalOutside(root,originalState,[testPath]);assert.equal(sha(readFileSync(join(root,testPath))),prepared.candidateHash)}else assertScope()
   // Requirement-derived deterministic property checks, separate from the
   // frozen repair contract. They do not authorize a repair or change a suite.
   if(s.property){
@@ -206,7 +240,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
     assert.equal(property.result.classifier,'test_pass',property.result.summary)
     assert.ok(property.result.results.some(r=>r.method==='SystematicQualification.RequirementProperties.Property'))
   }
-  t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:true,scope:'synthetic native replay; no live publication'}))
+  t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:!publish,scope:publish?'synthetic native replay and atomic fixture publication':'synthetic native replay; no live publication'}))
 }
 
 test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for five .NET task types', {timeout:20*60*1000},async t=>{
