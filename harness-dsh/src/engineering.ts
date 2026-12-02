@@ -31,6 +31,13 @@ const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes
 export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||discoveryTools.has(n)||trustedReads.has(n)||(allowCheck&&n===commandTool)||(allowWrite&&['write','edit'].includes(n)))}
 // Use the actual child view, not the global catalogue. Preset contributions
 // are inherited by the child, while structured_output is registered locally.
+// DSH scope-local tools are not masked by inherited restrictions. Fail
+// closed unless the sole visible tool is the local structured output.
+export function restrictFrozenProposalTools(ctx,agent){
+  agent.ctx.tools.restrict({allow:[]})
+  const names=ctx.tools.definitions(agent).map(t=>t.name)
+  if(names.length!==1||!proposalToolAllowed(names[0]))throw Error('frozen proposal agent exposes unexpected tools')
+}
 export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false){
   const before=ctx.tools.definitions(agent)
   const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite)
@@ -243,8 +250,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!a){hideRootAgentTools(agent);return}
     const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
     if(a.mode===frozenProposalMode){
-      agent.ctx.tools.restrict({allow:[]})
-      if(ctx.tools.definitions(agent).some(t=>!proposalToolAllowed(t.name))||!ctx.tools.definitions(agent).some(t=>proposalToolAllowed(t.name)))throw Error('frozen proposal agent exposes unexpected tools')
+      restrictFrozenProposalTools(ctx,agent)
     }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a),allowWrite)
     a.visibilityRestricted=true
   })
