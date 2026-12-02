@@ -16,6 +16,7 @@ import { windowsProcessFailure } from './run-failure.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
 import {prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from './msbuild-graph.ts'
+import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -451,8 +452,9 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const semanticBuild=criterion.kind==='build'&&criterion.semanticAnalysis===true
     const prepared=criterion.kind==='test'?criterion.preparedCompilation:undefined
     const outputSeal=project=>sealCompiledOutputs(root,project,{budgetMs:Math.min(30000,Math.max(1,timeoutMs-(performance.now()-started)))})
+    const verifyInputs=seal=>verifyObservedInputs(root,seal,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))})
     if(prepared){
-      const reason=validatePreparedCompilation(prepared,criterion,before,compare,outputSeal)
+      const reason=validatePreparedCompilation(prepared,criterion,before,compare,outputSeal,verifyInputs)
       if(reason)return unknown(reason)
       if(prepared.policyMode!==(policy?.mode??null))return unknown('prepared compilation sandbox policy changed')
     }
@@ -555,7 +557,14 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       let preparedOutputs
       if(semanticBuild&&outcome==='pass'){
         const project=await evaluateProject()
-        preparedOutputs={project,outputs:outputSeal(project),...(factsProbe?{facts:factsProbe.read(project)}:{}),...(criterion.evaluatedGraph===true?{evaluatedGraph:await evaluateGraph()}:{})}
+        const facts=factsProbe?.read(project),evaluatedGraph=criterion.evaluatedGraph===true?await evaluateGraph():undefined
+        const observedInputs=facts||evaluatedGraph?observedInputInventory(
+          evaluatedGraph?.entries??[],
+          evaluatedGraph?[{id:'external:'+validateNativeTaskAssembly(root,criterion.nativeTaskAssembly),sha256:evaluatedGraph.taskAssemblyHash}]:[],
+          facts?[{id:'external:'+realpathSync.native(criterion.semanticFacts.analyzer),sha256:facts.analyzerHash}]:[]
+        ):undefined
+        if(observedInputs)verifyInputs(observedInputs)
+        preparedOutputs={project,outputs:outputSeal(project),...(facts?{facts}:{}),...(evaluatedGraph?{evaluatedGraph}:{}),...(observedInputs?{observedInputs}:{})}
       }
       const after=fresh()
       if(signal.aborted)return unknown('check cancelled during freshness validation')
@@ -585,6 +594,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(prepared){
       if(!trx?.testProject||JSON.stringify(trx.testProject)!==JSON.stringify(prepared.semanticCompilation.project))return unknown('prepared compilation project provenance changed or unavailable')
       if(outputSeal(trx.testProject).digest!==prepared.semanticCompilation.outputs.digest)return unknown('prepared test binaries changed during execution')
+      if(prepared.semanticCompilation.observedInputs)verifyInputs(prepared.semanticCompilation.observedInputs)
     }
     const after=fresh()
     if(signal.aborted)return unknown('check cancelled during freshness validation')
