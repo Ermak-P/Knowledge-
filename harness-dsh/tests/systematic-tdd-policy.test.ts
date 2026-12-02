@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {canonical,relativeInput,mintDefectProof,validateDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../src/systematic-tdd-policy.ts'
+import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../src/systematic-tdd-policy.ts'
 import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis} from '../src/test-review-policy.ts'
 import {controlledTestRepair} from '../src/controlled-test-repair.ts'
 // Explicit deterministic test double for the injected digest function.
@@ -111,4 +111,19 @@ test('unsafe changes, lost tests, invalid RED, weaker tests and expired evidence
 test('uncertain publication retains evidence and does not mark the transaction complete',async()=>{
   const x=repairFixture({crash:true}),r=await x.run()
   assert.equal(r.status,'blocked');assert.equal(r.manualRecovery,true);assert.deepEqual(x.terminal,[]);assert.equal(x.calls.includes('dispose'),false)
+})
+
+// Persisted proofs are audit evidence, not transferable live authority.
+test('only an original immutable host-issued proof grants repair authority',async()=>{
+  assert.doesNotThrow(()=>assertMintedDefectProof(proof))
+  assert.ok(Object.isFrozen(proof)&&Object.isFrozen(proof.authorizedPaths)&&Object.isFrozen(proof.evidenceArtifacts[0]))
+  assert.throws(()=>{proof.authorizedPaths.push('Tests/Other.cs')},TypeError)
+  const copy=JSON.parse(JSON.stringify(proof))
+  assert.equal(validateDefectProof(copy,live,h,100),null)
+  assert.throws(()=>assertMintedDefectProof(copy),/not issued/)
+  assert.throws(()=>assertMintedDefectProof({...proof,justification:'different rationale'}),/not issued/)
+  let called=false
+  const adapter={qualified:true,...Object.fromEntries(['stage','repair','analyze','red','review','green','publish','dispose'].map(k=>[k,async()=>{called=true}]))}
+  const result=await controlledTestRepair({adapter,store:{reserve(){called=true}},proof:copy,oldContract,live:()=>live,hash:h,clock:()=>100,defectSignature:hex})
+  assert.equal(result.status,'blocked');assert.match(result.reason,/not issued/);assert.equal(called,false)
 })
