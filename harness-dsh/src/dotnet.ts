@@ -14,6 +14,7 @@ import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, Windows
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
+import {prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -490,8 +491,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         policy=refreshed
       }
     }
-    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared)
-    else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'
+    if(criterion.semanticFacts&&!semanticBuild)return unknown('semantic facts require trusted semantic compilation')
+    const factsProbe=criterion.semanticFacts?prepareSemanticFacts(root,target,temp,criterion.semanticFacts):undefined
+    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared,factsProbe?.hook)
+    else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'+(factsProbe?semanticBuildArgument(quote,factsProbe.hook):'')
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     const evaluateProject=async()=>{
@@ -537,7 +540,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       let preparedOutputs
       if(semanticBuild&&outcome==='pass'){
         const project=await evaluateProject()
-        preparedOutputs={project,outputs:outputSeal(project)}
+        preparedOutputs={project,outputs:outputSeal(project),...(factsProbe?{facts:factsProbe.read(project)}:{})}
       }
       const after=fresh()
       if(signal.aborted)return unknown('check cancelled during freshness validation')
