@@ -145,3 +145,62 @@ Run only `npm run test:acl-isolation` from the updated checkout.
 Earlier compiler provenance and FINAL unit results remain valid for
 their tested revision. The revised loader and native isolation pilot
 are not yet executed on Windows; no production replay authority granted.
+
+
+## Native AclSandbox decision — 2026-12-02
+
+Operator report dsh-acl-isolation.log: installed ASAR loader successfully
+initialized actual @deepseek-ai/dsh-sandbox-windows-acl 0.2.2-rc.5,
+Electron 44.7.0 / Node v24.21.0 / win32 x64. Entry SHA-256
+3909ef42b8983a1a6f8ce01bda291fef0b1cf980382ab57b8bc01eebcd3e6cfd.
+Native test failed (750.8889 ms total). Of 20 required checks, 15 passed,
+two failed and three .NET stages were not executed. The combined
+offline restore/build/test diagnostic is not a separate required check.
+
+- Basic writes inside the disposable workspace and private temp work.
+  External overwrite/create/delete and ungranted temp writes return EPERM.
+- A nested Node process fails at spawnSync with EPERM; its inherited
+  token has therefore not been qualified. No restore/build/test ran.
+  The cause of spawn failure is not independently isolated.
+- Post-grant hard-link and junction write attempts and child link creation
+  return EPERM. The ordinary protected canary retained its original hash.
+- In the separate pre-grant hard-link fixture, writing through the
+  existing alias succeeds. The regular protected-canary hash in the
+  final report refers to a DIFFERENT fixture and does not negate this
+  failed isolation test. This is consistent with the documented partial
+  guarantee. No real IPM files were involved.
+- tempDir:null correctly permits workspace writes but denies the
+  two tested external temporary directories.
+
+**FINAL-03: NO-GO as the autonomous repair isolation backend.**
+This does not reject DSH's normal usage. No retest of the unchanged ACL
+pilot, no weakening of the boundary, no exception to the hard-link
+criterion. FINAL-04 is now required under the approved architecture.
+
+Added an independent read-only grant-tree preflight in
+src/grant-tree-preflight.ts: rejects overlapping roots, linked files,
+redirected directories and nonregular entries, and detects observed
+metadata drift within bounded inventory. Three focused tests pass
+under actual Linux Node 22.16.0 with real hard links and directory
+symlinks; Git blob hashes match tested files. Windows junction path
+and full latest-branch regression are not yet executed. The preflight
+is not wired to a production sandbox and cannot prove race-free
+grant issuance. Never treat a clean inventory as sufficient isolation.
+
+### FINAL-04 next qualification requirements
+
+Use existing Windows AppContainer facilities with a fresh identity,
+no network capability, private staging/temp and private dependency
+copies where grants are required; no ACL changes to IPM, installed
+SDK or global package cache. Reuse the existing Job Object supervisor
+and offline fixture. AppContainer ACEs apply to file objects too:
+reject pre-existing hard links/reparse points before issuing grants
+on host-owned quiescent trees; qualify atomicity of the grant boundary,
+child-created links and traversal separately. Verify actual child
+token/SID, permitted writes, denied external writes, nested launch,
+real offline restore/build/test, cancellation and profile/grant cleanup.
+No unrestricted fallback. If it is unsupported on the installed OS or
+cannot execute the workload without widening permissions, stop with
+diagnostics. AppContainer pilot implementation and native evidence
+are still outstanding. FINAL-05, complete closure and acceptance
+cache stay blocked. Do not alter the existing production sandbox.
