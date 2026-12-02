@@ -51,8 +51,8 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
     publicationStarted=true
     const result=await adapter.publish(staging,{candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,review,green,signal})
     if(result?.committed!==true||result.candidateHash!==key||result.receiptsInvalidated!==true)throw Error('publication or receipt invalidation uncertain; manual recovery required')
-    published=true
     reservation.finish('published')
+    published=true
     return {status:'published',contract:red.contract,candidateHash:key}
   }catch(error){
     // Once publication begins, a throw may mean partial writes. Leave the
