@@ -2,7 +2,7 @@
 // no global SDK/feed/ACL modifications and no production replay authority.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync,lstatSync,readdirSync,realpathSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,cpSync,copyFileSync,rmSync} from 'node:fs'
+import {existsSync,lstatSync,readdirSync,realpathSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,cpSync,copyFileSync,rmSync,linkSync,symlinkSync,unlinkSync,rmdirSync} from 'node:fs'
 import {join,dirname,isAbsolute,delimiter,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
@@ -99,7 +99,24 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   t.diagnostic(JSON.stringify({sdk:version,copiedEntries:budget.entries,copiedBytes:2*1024*1024*1024-budget.remaining,helperHash}))
   for(const dir of [stage,temp,sdk,feed])t.diagnostic(JSON.stringify(inspectPrivateGrantTree({workspace:protectedRoot,staging:dir})))
   assert.equal(sha(readFileSync(hostDll)),helperHash)
-  const result=run('AppContainer controller',[hostDll,'controller',base],base,360000)
+  // Native pre-grant guard must reject alias trees before profile creation.
+  for(const kind of ['hardlink','junction']){
+    const bad=mkdtempSync(join(base,'dsh-appcontainer-pilot-')),badStage=join(bad,'workspace'),badLive=join(bad,'protected-canary')
+    for(const name of ['workspace','private-temp','sdk-copy','offline-feed','protected-canary'])mkdirSync(join(bad,name))
+    writeFileSync(join(bad,'qualification-marker'),'disposable AppContainer fixture')
+    writeFileSync(join(badLive,'protected.txt'),'original')
+    const alias=join(badStage,'alias')
+    if(kind==='hardlink')linkSync(join(badLive,'protected.txt'),alias)
+    else symlinkSync(badLive,alias,'junction')
+    const rejected=run('native pre-grant '+kind,[hostDll,'controller',bad,process.execPath],base,30000)
+    assert.ifError(rejected.error);assert.notEqual(rejected.status,0)
+    assert.match(rejected.stderr,kind==='hardlink'?/Shared file object/:/Reparse point/)
+    assert.equal(existsSync(join(bad,'profile-intent.json')),false,'alias rejection must precede profile creation')
+    assert.equal(readFileSync(join(badLive,'protected.txt'),'utf8'),'original')
+    if(kind==='hardlink')unlinkSync(alias);else rmdirSync(alias)
+    rmSync(bad,{recursive:true,force:true})
+  }
+  const result=run('AppContainer controller',[hostDll,'controller',base,process.execPath],base,360000)
   // Profile cleanup is safe only after the outer native Job Object has
   // actually settled. The controller never deletes the profile early.
   let cleanupResult
@@ -111,9 +128,11 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
     if(existsSync(file))t.diagnostic(name+': '+readFileSync(file,'utf8').slice(-16000))
   }
   assert.equal(sha(readFileSync(original)),before,'outside protected bytes changed')
-  for(const name of ['created.txt','nested.txt','test-nested.txt','from-test.txt'])assert.equal(existsSync(join(protectedRoot,name)),false,'external file created: '+name)
+  for(const name of ['created.txt','nested.txt','test-nested.txt','from-test.txt','junction.txt'])assert.equal(existsSync(join(protectedRoot,name)),false,'external file created: '+name)
   for(const dir of [sdk,feed])assert.equal(existsSync(join(dir,'forbidden.txt')),false,'read-only dependency tree changed')
   assert.equal(existsSync(join(stage,'child-link.txt')),false,'child created outside hard link')
+  // Remove only these intentionally constructed aliases, after settlement.
+  if(!cleanupUnverified){if(existsSync(join(stage,'host-hardlink.txt')))unlinkSync(join(stage,'host-hardlink.txt'));if(existsSync(join(stage,'host-junction')))rmdirSync(join(stage,'host-junction'))}
   assert.ifError(result.error)
   assert.equal(result.status,0,'AppContainer controller failed')
   assert.ok(cleanupResult,'profile cleanup did not run')
@@ -121,6 +140,9 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   assert.ok(existsSync(deleted),'profile deletion receipt missing')
   const read=name=>JSON.parse(readFileSync(join(stage,name),'utf8'))
   const profile=JSON.parse(readFileSync(created,'utf8'))
+  const boundary=read('boundary.json').checks
+  for(const name of ['stageWrite','tempWrite'])assert.equal(boundary[name]?.allowed,true,name)
+  for(const name of ['outsideOverwrite','outsideCreate','outsideDelete','sdkWrite','feedWrite','hardLink','postGrantHardLinkWrite','postGrantJunctionWrite'])assert.equal(boundary[name]?.allowed,false,name)
   for(const name of ['boundary.json','nested.json','test-nested.json']){
     const receipt=read(name)
     assert.deepEqual(receipt.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0})
