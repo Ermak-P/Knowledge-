@@ -1,7 +1,7 @@
 // Keep the actual .NET process inside the native DSH shell/sandbox. The
 // Windows helper owns its own Job Object; a shell result is not cleanup proof.
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, isAbsolute } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -36,14 +36,18 @@ export function msbuildEvaluationArgs(quote,framework){
   if(framework!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(framework))throw Error('unsupported TargetFramework value')
   return ['-nologo','-nodeReuse:false','-getProperty:TargetFramework,TargetFrameworks,TargetFrameworkVersion,TargetPath,IsTestProject,MSBuildProjectFullPath','-getItem:Compile,EmbeddedResource,AdditionalFiles,AnalyzerConfigFiles',...(framework===undefined?[]:['-p:TargetFramework='+framework])].map(quote).join(' ')
 }
-export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined,semanticBuild=false,noBuild=false,semanticHook=undefined){
-  if(!['build','test','msbuild'].includes(kind)||semanticBuild&&kind!=='build'||noBuild&&kind!=='test'||semanticHook&&!semanticBuild)throw Error('unsupported Windows .NET command')
+export function msbuildGraphArgs(quote,entry,output){
+  if(!isAbsolute(entry)||!isAbsolute(output)||!/[\\/]evaluated-graph\.tsv$/.test(output)||!entry.toLowerCase().endsWith('.csproj'))throw Error('invalid host graph probe paths')
+  return ['-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+entry,'-p:HarnessGraphOutput='+output].map(quote).join(' ')
+}
+export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined,semanticBuild=false,noBuild=false,semanticHook=undefined,graphEntry=undefined){
+  if(!['build','test','msbuild'].includes(kind)||semanticBuild&&kind!=='build'||noBuild&&kind!=='test'||semanticHook&&!semanticBuild||graphEntry&&(kind!=='msbuild'||!/[\\/]GraphProbe\.proj$/.test(target)))throw Error('unsupported Windows .NET command')
   const controlArg=quote(controlDir).replaceAll('/','\\')
   // Diagnose only a supervisor infrastructure exit using the same native shell/token.
   // The healthy path has no probe or additional process. Never retry the supervisor.
   const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().Message) }; '
   return '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; $dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
-    quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+(kind==='msbuild'?' '+msbuildEvaluationArgs(quote,framework):' --disable-build-servers')+
+    quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+(kind==='msbuild'?' '+(graphEntry?msbuildGraphArgs(quote,graphEntry,resultsDir):msbuildEvaluationArgs(quote,framework)):' --disable-build-servers')+
     (semanticBuild?' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true':'')+
     (noBuild?' --no-build --no-restore':'')+
     (semanticHook?semanticBuildArgument(quote,semanticHook):'')+
