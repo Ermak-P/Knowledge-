@@ -80,3 +80,44 @@ Input `DSH-Retest-20261202-110217.zip`: 341/341 regression tests passed; native 
 Corrective changes: build graph and publication tasks against the actual installed SDK as a regular net10.0 project with SDK references (no package downloads); replace inline compilation and standalone PowerShell script with typed compiled MSBuild tasks. This does not change PowerShell execution policy or OS access controls. Await both NUnit async assertions. Stop additional replay scenarios after uncertain publication or process cleanup; distinguish the two diagnostics. Add one regression for graph task DLL scope and property separators. Local reconstructed runtime sources: 336 passed, 6 platform skips, 0 failed (342 total); focused graph/Windows-command tests 16/16 passed. No .NET SDK in local environment; actual compiled task build, Windows replacement and async NUnit rerun are pending. Existing automatic live repair remains disabled.
 
 Run semantic-facts-native and systematic-native separately. Only proceed to the second if the first succeeds. No live IPM test, policy changes, or additional dependency installation.
+
+## 2026-12-02 successful Windows native retest
+
+Archive DSH-Retest-20261202-113036.zip: CRC valid, 32 check manifests,
+118/118 artifact hashes and byte counts verified, 27 actual TRX reports.
+15 reports have expected failed tests, 12 passing; aggregate 41 passed
+and 15 failed test rows across all intermediate and final runs.
+These failures are intentional RED and defective-test GREEN checks.
+
+- Semantic/graph canary 1/1, 9.16 s total; SDK 10.0.400, Roslyn 5.9.0.0,
+  seven bound invocations, two graph projects, 132 observed inputs,
+  7,112,656 bytes. SDK-compiled native task succeeds.
+- NUnit systematic native 6/6, 254.39 s total (five child scenarios
+  plus parent). All five completed the fixture publication, including
+  actual File.Replace, dependent EvidenceBook invalidation and
+  post-publication live GREEN according to the native test assertions.
+- Calculator 53.21 s; parser 49.42 s; JSON 52.84 s; async 48.08 s;
+  multi-class 48.23 s. Repeated RED 3.234–3.396 s;
+  repeated GREEN 5.945–6.117 s. No comparable end-to-end speedup claim.
+- No PowerShell policy change required. No real IPM modification.
+- No separate execution of optional Stryker or FsCheck demonstrated.
+- Full regression 341/341 refers to the previous supplied Windows round,
+  not this archive.
+
+After reviewing the successful run, tightened the repair authority:
+DefectProof is recursively frozen and registered in a process-local
+WeakMap when minted. The store and orchestrator require that original
+host-issued instance, not a JSON copy or a substituted justification.
+Persistence is audit evidence, not transferable write authority.
+The four modified source/test files were reconstructed against the
+supplied source archive, verified with matching Git blob hashes after
+commit, and exercised in actual Node 22.16.0: 16/16 focused policy/store
+tests passed, no skips. This change has not been included in a Windows
+native rerun. No new external dependencies.
+
+The fixture results validate the restricted single-file publication
+primitive, not an arbitrary live MSBuild closure, native staged Testing
+activation or production lifecycle publication. Observed checkpoints
+remain replay-ineligible, cross-run semantic cache reuse remains
+unqualified, and main is unchanged. Independent implementation review
+still required before acceptance.
