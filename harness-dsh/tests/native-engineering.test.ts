@@ -292,7 +292,8 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     }
   }
   if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
-  assert.equal(children.size,replaced?2:unavailable?3:recovery?4:tdd?5:dotnet?6:repair?5:two||repeatedErrors?4:3)
+  // Independent Test Review is a separate read-only Verification activation.
+  assert.equal(children.size,replaced?2:unavailable?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
@@ -374,12 +375,13 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
-    // Independent read-only coverage review is now before RED.
+    // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output(pass),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
     read(source),read(engine),write(engine,engineImpl.replace('=> left + right;', '{ return left + right; }')),output(pass),
     read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
-    read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
+    // Final Reviewing must inspect all changed planned files, including both new projects.
+    read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
   ])
   ctx.llm.registerAdapter(['script'],script)
   const results=[]
