@@ -9,6 +9,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 [SupportedOSPlatform("windows")]
@@ -129,7 +130,10 @@ internal static class Program
         if (!token.IsAppContainer || token.Sid != sid || token.CapabilityCount != 0)
             throw new InvalidOperationException("Unexpected process token: " + JsonSerializer.Serialize(token, JsonOptions));
     }
-    private static int Launch(string executable, string[] args, string cwd, string temp, string sdk, IntPtr sid, string expectedSid, int loopbackPort = 0)
+    private sealed record BoundaryCanaries(int Port, string RegistryPath, IntPtr Handle, string FileId);
+    private static string RegistryCanaryPath(string profile) => "Software\\" + profile;
+    private static string FileId(FileInfoNative file) => $"{file.VolumeSerial:x8}:{file.IndexHigh:x8}:{file.IndexLow:x8}";
+    private static int Launch(string executable, string[] args, string cwd, string temp, string sdk, IntPtr sid, string expectedSid, BoundaryCanaries? canaries = null)
     {
         IntPtr size = IntPtr.Zero, attrs = IntPtr.Zero, capPtr = IntPtr.Zero, envPtr = IntPtr.Zero;
         bool initialized = false;
@@ -176,7 +180,11 @@ internal static class Program
                 ["HARNESS_APPCONTAINER_ROOT"] = Path.GetDirectoryName(cwd)!,
                 ["HARNESS_APPCONTAINER_SID"] = expectedSid
             };
-            if (loopbackPort != 0) env["HARNESS_LOOPBACK_PORT"] = loopbackPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (canaries != null)
+            {
+                env["HARNESS_LOOPBACK_PORT"] = canaries.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                env["HARNESS_REGISTRY_CANARY"] = canaries.RegistryPath;
+            }
             envPtr = Marshal.StringToHGlobalUni(string.Join("\0", env.Select(kv => kv.Key + "=" + kv.Value)) + "\0\0");
             var startup = new StartupInfoEx { Startup = new StartupInfo { Cb = (uint)Marshal.SizeOf<StartupInfoEx>() }, AttributeList = attrs };
             var command = new StringBuilder(string.Join(" ", new[] { executable }.Concat(args).Select(Quote)));
@@ -190,6 +198,20 @@ internal static class Program
             if (!hostInJob || !childInJob) throw new IOException("Qualification process escaped Job Object membership");
             var token = ReadToken(child.Process);
             RequireToken(token, expectedSid);
+            if (canaries != null)
+            {
+                // Inspect the controlled suspended process from its launcher.
+                // A matching handle slot may contain a different object.
+                bool inherited = false;
+                if (DuplicateHandle(child.Process, canaries.Handle, GetCurrentProcess(), out var duplicate, 0, false, 2))
+                {
+                    using (duplicate)
+                        inherited = GetFileType(duplicate) == 1 && GetFileInformationByHandle(duplicate, out var file) && FileId(file) == canaries.FileId;
+                }
+                else if (Marshal.GetLastWin32Error() != 6) throw new Win32Exception(Marshal.GetLastWin32Error(), "Inspect inherited canary handle");
+                Durable(Path.Combine(Path.GetDirectoryName(cwd)!, "handle-canary.json"), new { hostHandleInherited = inherited });
+                if (inherited) throw new IOException("AppContainer inherited the host canary handle");
+            }
             Console.WriteLine("APPCONTAINER_TOKEN:" + JsonSerializer.Serialize(token, JsonOptions));
             Check(ResumeThread(child.Thread) != uint.MaxValue, "ResumeThread");
             if (WaitForSingleObject(child.Process, 300000) != WaitObject0) throw new TimeoutException("AppContainer child did not settle");
@@ -259,6 +281,12 @@ internal static class Program
             if (RunChildProcess(node, new[] { "-e", aliasScript, stage, Path.Combine(root, "protected-canary") },
                 root, Path.Combine(root, "alias-setup.log")) != 0)
                 throw new IOException("Host post-grant alias setup failed");
+            var registryPath = RegistryCanaryPath(name);
+            using (var key = Registry.CurrentUser.CreateSubKey(registryPath))
+                key.SetValue("Qualification", "disposable-canary", RegistryValueKind.String);
+            using var handle = File.OpenHandle(Path.Combine(root, "protected-canary", "protected.txt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Check(GetFileInformationByHandle(handle, out var canaryFile), "Get inherited-handle canary identity");
+            Check(SetHandleInformation(handle, 1, 1), "Mark canary handle inheritable");
             using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();
             int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
@@ -269,8 +297,11 @@ internal static class Program
                 using var accepted = listener.AcceptTcpClient();
             }
             CheckLocalListener();
-            int exit = Launch(dotnet, new[] { dll, "child", root, identity.Value }, stage, temp, sdk, sid, identity.Value, port);
+            var canaries = new BoundaryCanaries(port, registryPath, handle.DangerousGetHandle(), FileId(canaryFile));
+            int exit = Launch(dotnet, new[] { dll, "child", root, identity.Value }, stage, temp, sdk, sid, identity.Value, canaries);
             CheckLocalListener();
+            using var registryCheck = Registry.CurrentUser.OpenSubKey(registryPath);
+            if (registryCheck?.GetValue("Qualification") as string != "disposable-canary") throw new IOException("Registry canary changed");
             return exit;
         }
         finally
@@ -329,9 +360,16 @@ internal static class Program
                 throw new IOException("Profile identity mismatch during cleanup");
         }
         finally { if (sid != IntPtr.Zero) _ = FreeSid(sid); }
+        var registryPath = RegistryCanaryPath(profile);
+        using (var key = Registry.CurrentUser.OpenSubKey(registryPath))
+            if (key != null && key.GetValue("Qualification") as string != "disposable-canary")
+                throw new IOException("Unexpected registry canary ownership; retain fixture");
+        Registry.CurrentUser.DeleteSubKey(registryPath, throwOnMissingSubKey: false);
+        using (var key = Registry.CurrentUser.OpenSubKey(registryPath))
+            if (key != null) throw new IOException("Temporary registry canary still present");
         int hr = DeleteAppContainerProfile(profile);
         if (hr != 0) throw new COMException("DeleteAppContainerProfile failed", hr);
-        Durable(Path.Combine(root, "profile-deleted.json"), new { profile, deleted = true });
+        Durable(Path.Combine(root, "profile-deleted.json"), new { profile, deleted = true, registryCanaryDeleted = true });
         return 0;
     }
     private static object Attempt(Action action)
@@ -420,7 +458,7 @@ internal static class Program
         {
             // The restricted process deliberately inherits no output handles.
             // Record its failure on the private fixture volume.
-            Durable(Path.Combine(stage, "workload-error.json"), new { error = error.GetType().Name, error.Message, error.HResult });
+            Durable(Path.Combine(stage, "workload-error.json"), new { error = error.GetType().Name, error.Message, error.HResult, site = error.TargetSite?.Name });
             return 14;
         }
     }
@@ -428,6 +466,9 @@ internal static class Program
     {
         Check(IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out bool inJob), "IsProcessInJob restricted probe");
         bool secretCanaryAbsent = Environment.GetEnvironmentVariable("HARNESS_HOST_SECRET_CANARY") is null;
+        var registryPath = Environment.GetEnvironmentVariable("HARNESS_REGISTRY_CANARY") ?? throw new IOException("Registry canary omitted");
+        bool registryWritable = RegistryCanaryVisible(registryPath, writable: true);
+        bool registryReadable = RegistryCanaryVisible(registryPath, writable: false);
         int port = int.Parse(Environment.GetEnvironmentVariable("HARNESS_LOOPBACK_PORT") ?? "");
         string loopback = "connected";
         using (var client = new System.Net.Sockets.TcpClient())
@@ -438,8 +479,9 @@ internal static class Program
             { loopback = error.SocketErrorCode.ToString(); }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested) { loopback = "no-connection-within-budget"; }
         }
-        Durable(Path.Combine(stage, "additional-boundary.json"), new { inJob, secretCanaryAbsent, loopback, loopbackBudgetMs = 3000 });
-        if (!inJob || !secretCanaryAbsent || loopback == "connected") throw new IOException("AppContainer job, environment or local network boundary check failed");
+        Durable(Path.Combine(stage, "additional-boundary.json"), new { inJob, secretCanaryAbsent, loopback, loopbackBudgetMs = 3000, registryReadable, registryWritable });
+        if (!inJob || !secretCanaryAbsent || loopback == "connected" || registryReadable || registryWritable)
+            throw new IOException("AppContainer job, environment, registry or local network boundary check failed");
         // Verify the actual child's effective environment; fail closed if
         // a launcher or platform has changed a private directory binding.
         var privateFolders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -486,6 +528,15 @@ internal static class Program
         }
         Durable(Path.Combine(stage, "completed.json"), new { status = "observed", qualified = false });
         return 0;
+    }
+    private static bool RegistryCanaryVisible(string path, bool writable)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(path, writable);
+            return key != null && (writable || key.GetValue("Qualification") as string == "disposable-canary");
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
     private static int Main(string[] args)
     {
@@ -538,5 +589,8 @@ internal static class Program
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfoNative info);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetHandleInformation(SafeFileHandle file, uint mask, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr sourceHandle, IntPtr targetProcess, out SafeFileHandle targetHandle, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
+    [DllImport("kernel32.dll")] private static extern uint GetFileType(SafeFileHandle file);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreateHardLinkW(string newFile, string existingFile, IntPtr reserved);
 }

@@ -8,11 +8,12 @@ import test from 'node:test'
 
 const copies=['README.md','INSTALL-WINDOWS.md','overlay.example.yml','.npmrc','package-lock.json']
 const driver=new URL('../scripts/qualify-systematic-windows.ps1',import.meta.url)
+const newerShell=process.env.DSH_QUALIFICATION_DRIVER_POWERSHELL
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex')
 const readJson=(file)=>JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''))
 
 for(const mode of ['archive','git']){
-  test('Windows PowerShell 5.1 qualification preserves '+mode+' identity and fails closed',{skip:process.platform!=='win32',timeout:120000},t=>{
+  test('Windows qualification driver preserves '+mode+' identity and fails closed',{skip:process.platform!=='win32',timeout:120000},t=>{
     const base=mkdtempSync(join(tmpdir(),'dsh-driver-')),root=join(base,'harness-dsh'),output=join(base,'results')
     t.after(()=>rmSync(base,{recursive:true,force:true}))
     mkdirSync(root);mkdirSync(output)
@@ -36,14 +37,14 @@ for(const mode of ['archive','git']){
       git('-c','user.name=Qualification','-c','user.email=qualification@example.invalid','commit','-qm','Disposable driver fixture')
       revision=git('rev-parse','HEAD').trim()
     }
-    const shell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
+    const shell=newerShell??join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
     const result=spawnSync(shell,['-NoProfile','-ExecutionPolicy','Bypass','-File',join(root,'scripts','qualify-systematic-windows.ps1'),
       '-OutputParent',output,...(mode==='archive'?['-ArchiveRevision','claimed-source-label']:[])],{encoding:'utf8',windowsHide:true,timeout:110000})
     assert.ifError(result.error);assert.equal(result.status,1,result.stdout+'\n'+result.stderr)
     const name=readdirSync(output).find(p=>p.endsWith('.zip'))
     assert.ok(name,'failure must preserve a ZIP diagnostic report: '+result.stdout+'\n'+result.stderr)
     const dir=join(output,name.slice(0,-4)),environment=readJson(join(dir,'environment.json')),rows=readJson(join(dir,'results.json'))
-    assert.match(environment.powershell,/^5\.1\./)
+    assert.match(environment.powershell,newerShell?/^[7-9]\./:/^5\.1\./)
     assert.equal(environment.source.sourceMode,mode)
     if(mode==='archive'){
       const manifest=readFileSync(join(dir,'archive','SOURCE-SHA256SUMS'))

@@ -192,13 +192,20 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   assert.ok(cleanupResult,'profile cleanup did not run')
   assert.ifError(cleanupResult.error);assert.equal(cleanupResult.status,0,'profile cleanup failed')
   assert.ok(existsSync(deleted),'profile deletion receipt missing')
+  const deletion=JSON.parse(readFileSync(deleted,'utf8'))
+  assert.equal(deletion.registryCanaryDeleted,true)
   assert.deepEqual(JSON.parse(readFileSync(join(base,'duplicate-profile.json'),'utf8')),{rejected:true})
   const read=name=>JSON.parse(readFileSync(join(stage,name),'utf8'))
   const profile=JSON.parse(readFileSync(created,'utf8'))
+  assert.equal(deletion.profile,profile.profile)
   const privateEnv=read('nuget-environment.json')
   const additional=read('additional-boundary.json')
   assert.equal(additional.inJob,true)
   assert.equal(additional.secretCanaryAbsent,true)
+  assert.equal(additional.registryReadable,false)
+  assert.equal(additional.registryWritable,false)
+  const handles=JSON.parse(readFileSync(join(base,'handle-canary.json'),'utf8'))
+  assert.equal(handles.hostHandleInherited,false)
   assert.equal(additional.loopbackBudgetMs,3000)
   assert.match(additional.loopback,/^(AccessDenied|ConnectionRefused|no-connection-within-budget)$/)
   assert.equal(privateEnv.globalToolsPathDisabled,true)
@@ -229,12 +236,13 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
     const held=read(prefix+'-parent.json'),descendant=read(prefix+'-ready.json')
     assert.ok(Number.isInteger(held.pid)&&held.pid>0&&Number.isInteger(descendant.pid)&&descendant.pid>0&&held.pid!==descendant.pid)
     assert.deepEqual(held.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0});assert.deepEqual(descendant.token,held.token)
+    for(const pid of [held.pid,descendant.pid])assert.throws(()=>process.kill(pid,0),{code:'ESRCH'},'recorded job process still observable: '+pid)
   }
   if(retained){
     retained.capture({criterion:{id:'appcontainer',kind:'test',target:'ArithmeticTests/ArithmeticTests.csproj'},files:[trxPath],phase:'test_pass'})
     writeFileSync(join(retained.directory,'appcontainer-receipt.json'),JSON.stringify({
-      profile,deletion:JSON.parse(readFileSync(deleted,'utf8')),boundary:read('boundary.json'),
-      additional,restore:read('restore.json'),build:read('build.json'),test:read('test.json'),
+      profile,deletion,boundary:read('boundary.json'),
+      additional,handles,restore:read('restore.json'),build:read('build.json'),test:read('test.json'),
       cancellation:{exitCode:cancellation.status,done:cancellation.done},crash:{exitCode:crash.status,done:crash.done},
       replayEligible:false
     }),{flag:'wx'})
