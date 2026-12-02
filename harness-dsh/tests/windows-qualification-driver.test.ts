@@ -16,10 +16,13 @@ for(const mode of ['archive','git']){
     const base=mkdtempSync(join(tmpdir(),'dsh-driver-')),root=join(base,'harness-dsh'),output=join(base,'results')
     t.after(()=>rmSync(base,{recursive:true,force:true}))
     mkdirSync(root);mkdirSync(output)
-    for(const name of ['src','scripts','tests','fixtures','qualification','tools','vendor','node_modules/fast-xml-parser'])mkdirSync(join(root,name),{recursive:true})
+    for(const name of ['src','scripts','tests','fixtures','qualification','tools','vendor'])mkdirSync(join(root,name))
     for(const name of copies)writeFileSync(join(root,name),'qualification driver smoke fixture\n')
     writeFileSync(join(root,'.gitignore'),'node_modules/\n')
-    writeFileSync(join(root,'node_modules','fast-xml-parser','package.json'),'{}')
+    for(const name of ['fast-xml-parser','c8','@deepseek-ai/dsh-agent-loop-testkit']){
+      mkdirSync(join(root,'node_modules',name),{recursive:true})
+      writeFileSync(join(root,'node_modules',name,'package.json'),'{}')
+    }
     cpSync(driver,join(root,'scripts','qualify-systematic-windows.ps1'))
     const secret='fixture-secret-marker'
     writeFileSync(join(root,'tests','skip.test.mjs'),"import test from 'node:test'; test.skip('skipped mandatory test',()=>{});\n")

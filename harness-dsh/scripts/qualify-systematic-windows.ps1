@@ -160,7 +160,9 @@ try {
     }
     New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
     Set-RunVariable 'DSH_QUALIFICATION_EVIDENCE' $evidenceDirectory
-    if (-not (Test-Path -LiteralPath 'node_modules/fast-xml-parser/package.json' -PathType Leaf)) {
+    $requiredPackages = @('fast-xml-parser', 'c8', '@deepseek-ai/dsh-agent-loop-testkit')
+    $missingPackages = @($requiredPackages | Where-Object { -not (Test-Path -LiteralPath "node_modules/$_/package.json" -PathType Leaf) })
+    if ($missingPackages.Count -gt 0) {
         Set-RunVariable 'npm_config_cache' (Join-Path $output 'npm-cache')
         Invoke-Suite 'npm-ci-offline' @('ci', '--include=dev', '--offline', '--no-audit', '--no-fund')
         if ($results[$results.Count - 1].status -ne 'PASS') { throw 'Offline npm install failed.' }
