@@ -16,12 +16,12 @@ import {buildNativeTasks} from './fixtures/native-tasks.ts'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {runQualificationProcess} from '../scripts/qualification-process.mjs'
 import {parseGraphRecords,sealEvaluatedGraph} from '../src/msbuild-graph.ts'
-import {sealCompilerObservation} from '../src/compiler-provenance.ts'
+import {compilerDependencyDrift,sealCompilerObservation} from '../src/compiler-provenance.ts'
 import {verifyObservedInputs} from '../src/observed-input-seal.ts'
 import {createTrxParser,createWorkspaceFingerprint,runCheck} from '../src/dotnet.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 test('actual SDK binlog binds Csc inputs, source generator, NuGet and linked external source', {timeout:300000},async t=>{
-  const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-compiler-input-'))),root=join(base,'workspace')
+  const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-compiler-input-Δ '))),root=join(base,'workspace')
   mkdirSync(root)
   let cleanup=true
   t.after(()=>{if(cleanup)rmSync(base,{recursive:true,force:true});else t.diagnostic('cleanup unconfirmed: retained '+base)})
@@ -99,7 +99,8 @@ test('actual SDK binlog binds Csc inputs, source generator, NuGet and linked ext
   const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
   const check=extra=>runCheck(ctx,{session:{}},root,{...criterion,...extra},fresh,stalegreen.compareFingerprints,createTrxParser(xmlParser),t.signal,120000,()=>{cleanup=false})
   const preparedStart=performance.now()
-  const prepared=await check({kind:'build',semanticAnalysis:true,evaluatedGraph:true,compilerProvenance:true,nativeTaskAssembly:helper.assembly})
+  const observedBuild={kind:'build',semanticAnalysis:true,evaluatedGraph:true,compilerProvenance:true,nativeTaskAssembly:helper.assembly}
+  const prepared=await check(observedBuild)
   const preparedMs=performance.now()-preparedStart
   assert.equal(prepared.outcome,'pass',prepared.summary)
   const observed=prepared.semanticCompilation
@@ -109,6 +110,7 @@ test('actual SDK binlog binds Csc inputs, source generator, NuGet and linked ext
   assert.ok(observed.observedInputs.entries.some(e=>e.id==='workspace:ArithmeticTests/obj/project.assets.json'))
   assert.ok(observed.observedInputs.entries.some(e=>e.id==='workspace:ArithmeticTests/packages.lock.json'))
   assert.ok(observed.observedInputs.entries.some(e=>e.id.startsWith('external:')&&e.id.endsWith('Microsoft.CodeAnalysis.CSharp.dll')))
+  assert.ok(observed.observedInputs.entries.some(e=>e.id==='external:'+join(base,'global.json')))
   const reusedStart=performance.now()
   const verified=await check({kind:'test',preparedCompilation:prepared})
   const reusedMs=performance.now()-reusedStart
@@ -120,5 +122,21 @@ test('actual SDK binlog binds Csc inputs, source generator, NuGet and linked ext
   const stale=await check({kind:'test',preparedCompilation:prepared})
   assert.equal(stale.outcome,'unverified')
   assert.match(stale.summary,/observed compilation inputs changed/)
+  writeFileSync(props,'<Project><PropertyGroup><DefineConstants>$(DefineConstants);HARNESS_EXTERNAL</DefineConstants></PropertyGroup></Project>')
+  const appSource=join(root,'App','GeneratedContext.cs')
+  writeFileSync(appSource,readFileSync(appSource,'utf8')+'\n// permitted production edit')
+  const green=await check(observedBuild)
+  assert.equal(green.outcome,'pass',green.summary)
+  assert.equal(compilerDependencyDrift(observed,green.semanticCompilation,['App/GeneratedContext.cs']),null)
+
+  // Actual compiler inputs change even though the External.props bytes are
+  // restored before both comparisons. A separate new file joins compilation.
+  const lateSource=join(base,'NewExternal.cs')
+  writeFileSync(lateSource,'namespace AcceptanceFixture; public class LateDependency {}')
+  writeFileSync(app,readFileSync(app,'utf8').replace('</Project>','<ItemGroup><Compile Include="'+esc(lateSource)+'"/></ItemGroup></Project>'))
+  const introduced=await check(observedBuild)
+  assert.equal(introduced.outcome,'pass',introduced.summary)
+  assert.ok(introduced.semanticCompilation.observedInputs.entries.some(e=>e.id==='external:'+lateSource))
+  assert.match(compilerDependencyDrift(observed,introduced.semanticCompilation,['App/GeneratedContext.cs']),/dependency introduced: external:.*NewExternal\.cs/)
   t.diagnostic(JSON.stringify({sdk:helper.sdk,compilerInvocations:provenance.compilerInvocations.length,compilerFiles:provenance.compilerFiles,observedFiles:provenance.observedInputs.entries.length,generatedFiles:generated.length,closureQualified:false,sourceGenerator:'System.Text.Json',externalDriftRejected:true,separateMs,combinedMs,preparedMs,reusedMs}))
 })

@@ -164,6 +164,7 @@ export function mountEngineering(ctx,config,libs,xml){
   if(config.experimentalSemanticCompilation!==undefined&&typeof config.experimentalSemanticCompilation!=='boolean')throw Error('invalid experimentalSemanticCompilation')
   const semanticAnalyzer=config.semanticFactsAnalyzer===undefined?undefined:validateAnalyzerPath(root,config.semanticFactsAnalyzer)
   if(semanticAnalyzer&&config.experimentalSemanticCompilation!==true)throw Error('semanticFactsAnalyzer requires experimentalSemanticCompilation: true')
+  if(semanticAnalyzer&&config.experimentalEvaluatedGraph!==true)throw Error('semanticFactsAnalyzer requires experimentalEvaluatedGraph: true to check existing MSBuild hooks')
   if(config.experimentalEvaluatedGraph!==undefined&&typeof config.experimentalEvaluatedGraph!=='boolean'||config.experimentalEvaluatedGraph===true&&config.experimentalSemanticCompilation!==true)throw Error('experimentalEvaluatedGraph requires experimentalSemanticCompilation: true')
   if(config.experimentalCompilerProvenance!==undefined&&typeof config.experimentalCompilerProvenance!=='boolean'||config.experimentalCompilerProvenance===true&&config.experimentalEvaluatedGraph!==true)throw Error('experimentalCompilerProvenance requires experimentalEvaluatedGraph: true')
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
@@ -408,8 +409,8 @@ export function mountEngineering(ctx,config,libs,xml){
     const projectPaths=discoverProjects(root)
     const retainedEvidence=createCheckEvidence(checkEvidenceBase)
     const tddStore=checkpointBase?openTddStore(resolve(checkpointBase,'harness-tdd-'+createHash('sha256').update(root).digest('hex').slice(0,32)),lock.assertOwned,checkpointLimits):null
-    const unfinished=tddStore?.pendingRepairs()[0]
-    if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory)
+    const unfinished=tddStore?.pendingRepairs(root)[0]
+    if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
       run.lock.assertOwned()
@@ -442,13 +443,13 @@ export function mountEngineering(ctx,config,libs,xml){
       log(run,{taskId:state.task.id,phase:'check:'+c.kind,detail:JSON.stringify(diagnostic(value))})
       return value
     }
-    const semanticCheck=config.experimentalSemanticCompilation===true?async(state,criterion,checkSignal)=>{
+    const semanticCheck=config.experimentalSemanticCompilation===true?async(state,criterion,checkSignal,phase='red')=>{
       host.progress({phase:'semantic-compilation',taskId:state.task.id,detail:'Project-configured compiler and analyzers (experimental)'})
       const paths=state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p)))
       const started=performance.now()
       const compiled=await checkRaw(state,{id:'semantic-compilation',kind:'build',target:criterion.target,semanticAnalysis:true,...(config.experimentalEvaluatedGraph===true?{evaluatedGraph:true,nativeTaskAssembly}:{}),...(config.experimentalCompilerProvenance===true?{compilerProvenance:true}:{}),...(semanticAnalyzer&&paths.length?{semanticFacts:{analyzer:semanticAnalyzer,paths}}:{})},checkSignal)
       if(config.experimentalCompilerProvenance===true)log(run,{taskId:state.task.id,phase:'compiler-provenance',detail:JSON.stringify({outcome:compiled.outcome,elapsedMs:Math.round(performance.now()-started),observation:compiled.semanticCompilation?.compilerProvenance})})
-      host.progress({phase:'red-verification',taskId:state.task.id,detail:compiled.summary})
+      host.progress({phase:phase+'-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
     const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck)

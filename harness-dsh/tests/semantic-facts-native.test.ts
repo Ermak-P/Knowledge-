@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {runQualificationProcess} from '../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
-import {prepareSemanticFacts} from '../src/semantic-build.ts'
+import {assertDefaultSemanticHooks,prepareSemanticFacts} from '../src/semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph} from '../src/msbuild-graph.ts'
 import {buildNativeTasks} from './fixtures/native-tasks.ts'
 
@@ -66,13 +66,25 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   let helper
   try{helper=buildNativeTasks(base)}catch(error){if(error.cleanupUnverified)cleanupConfirmed=false;throw error}
   helper.assertUnchanged()
-  run('evaluate actual project graph',['msbuild',graphProbe,'-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+testProject,'-p:HarnessGraphOutput='+graphFile,'-p:HarnessNativeTaskAssembly='+helper.assembly],root)
+  const graphArgs=['msbuild',graphProbe,'-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+testProject,'-p:HarnessGraphOutput='+graphFile,'-p:HarnessNativeTaskAssembly='+helper.assembly]
+  run('evaluate actual project graph',graphArgs,root)
   helper.assertUnchanged()
-  const graph=sealEvaluatedGraph(root,parseGraphRecords(readFileSync(graphFile,'utf8')))
+  const rawGraph=parseGraphRecords(readFileSync(graphFile,'utf8'))
+  assert.doesNotThrow(()=>assertDefaultSemanticHooks(rawGraph))
+  const graph=sealEvaluatedGraph(root,rawGraph)
   assert.ok(graph.nodes.some(n=>n.project==='workspace:App/App.csproj'))
   assert.ok(graph.entries.some(e=>e.id==='workspace:Directory.Build.props'))
   assert.ok(graph.entries.some(e=>e.id.startsWith('external:')&&e.roles.includes('import')))
   assert.equal(graph.replayEligible,false)
+  const appProject=join(root,'App','App.csproj'),customHook=join(root,'fixture-hook.targets')
+  writeFileSync(customHook,'<Project><PropertyGroup><DefineConstants>$(DefineConstants);FIXTURE_HOOK</DefineConstants></PropertyGroup></Project>')
+  writeFileSync(appProject,readFileSync(appProject,'utf8').replace('</Project>','<PropertyGroup><CustomAfterMicrosoftCommonTargets>'+escape(customHook)+'</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>'))
+  writeFileSync(join(root,'App','HookCanary.cs'),'#if !FIXTURE_HOOK\n#error Custom hook did not contribute its compiler definition\n#endif\n')
+  run('build with existing transitive hook',['build',testProject,'--no-restore','--disable-build-servers','--no-incremental'],root)
+  rmSync(graphFile)
+  run('evaluate graph with existing custom hook',graphArgs,root)
+  const customGraph=parseGraphRecords(readFileSync(graphFile,'utf8'))
+  assert.throws(()=>assertDefaultSemanticHooks(customGraph),/SDK default CustomAfterMicrosoftCommonTargets in App\.csproj/)
   t.diagnostic(JSON.stringify({graphIdentity:graph.identity,projects:graph.nodes.length,inputs:graph.entries.length,bytes:graph.bytes}))
   t.diagnostic(JSON.stringify({sdk,compiler:facts.compilerVersion,invocations:calls.length,observed:true,scope:'native fixture only; no custom assertion rule'}))
 })

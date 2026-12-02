@@ -14,10 +14,10 @@ import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuild
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
-import {prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
+import {assertDefaultSemanticHooks,prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
-import {sealCompilerObservation} from './compiler-provenance.ts'
+import {compilerComparison,sealCompilerObservation} from './compiler-provenance.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -424,8 +424,13 @@ function readCheckArtifact(file,maxBytes){
   if(BigInt(bytes.length)!==st.size||['dev','ino','size','mtimeNs','ctimeNs','nlink'].some(key=>after[key]!==st[key]))throw Error('MSBuild check artifact changed during read: '+basename(file))
   return bytes
 }
-function observedSdkBuildFiles(graph){
+function observedSdkBuildFiles(graph,root){
   const files=new Set(),sdkDirectories=new Set()
+  for(let dir=root;;dir=dirname(dir)){
+    const global=join(dir,'global.json')
+    if(existsSync(global)){files.add(global);break}
+    if(dirname(dir)===dir)break
+  }
   for(const node of graph.nodes){
     const directory=dirname(node.project),properties=node.properties
     const projectName=basename(node.project).replace(/\.csproj$/i,'')
@@ -528,7 +533,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         policy=refreshed
       }
     }
-    if(criterion.semanticFacts&&!semanticBuild)return unknown('semantic facts require trusted semantic compilation')
+    if(criterion.semanticFacts&&(!semanticBuild||criterion.evaluatedGraph!==true))return unknown('semantic facts require trusted semantic compilation and ProjectGraph hook inspection')
     const factsProbe=criterion.semanticFacts?prepareSemanticFacts(root,target,temp,criterion.semanticFacts):undefined
     const binlog=criterion.compilerProvenance===true?join(realpathSync.native(temp),'compile.binlog'):undefined
     if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared,factsProbe?.hook,undefined,undefined,binlog)
@@ -539,7 +544,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const evaluate=async(framework,graph=undefined)=>{
         const remaining=Math.floor(timeoutMs-(performance.now()-started))
         if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
-        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,binlog):msbuildEvaluationArgs(quote,framework))
+        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
           evalControl=realpathSync.native(evalControl)
@@ -549,7 +554,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
             policy=refreshed
           }
-          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?binlog:undefined)
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?.binlog)
         }
         const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
@@ -564,27 +569,40 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
       return evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
     }
-    const evaluateGraph=async(knownEntries)=>{
-      const dir=realpathSync.native(temp),probe=join(dir,'GraphProbe.proj'),output=join(dir,'evaluated-graph.tsv')
+    const readGraph=async(dir,compilerLog)=>{
+      const probe=join(dir,'GraphProbe.proj'),output=join(dir,'evaluated-graph.tsv')
       copyFileSync(fileURLToPath(new URL('../tools/semantic-facts/GraphProbe.proj',import.meta.url)),probe)
       const assembly=validateNativeTaskAssembly(root,criterion.nativeTaskAssembly)
       const taskHash=createHash('sha256').update(readFileSync(assembly)).digest('hex')
-      knownEntries.push({id:'external:'+assembly,sha256:taskHash})
-      if(binlog)copyFileSync(fileURLToPath(new URL('../tools/native-tasks/CompilerProbe.proj',import.meta.url)),join(dir,'CompilerProbe.proj'))
-      await evaluate(undefined,{probe,output,assembly})
+      if(compilerLog)copyFileSync(fileURLToPath(new URL('../tools/native-tasks/CompilerProbe.proj',import.meta.url)),join(dir,'CompilerProbe.proj'))
+      await evaluate(undefined,{probe,output,assembly,binlog:compilerLog})
       if(createHash('sha256').update(readFileSync(validateNativeTaskAssembly(root,assembly))).digest('hex')!==taskHash)throw Error('native graph task assembly changed')
       const graph=parseGraphRecords(readCheckArtifact(output,16*1024*1024).toString('utf8'))
       if(realpathSync.native(graph.entry)!==realpathSync.native(path))throw Error('evaluated graph entry mismatch')
+      if(factsProbe)assertDefaultSemanticHooks(graph)
+      return {graph,assembly,taskHash}
+    }
+    const evaluateGraph=async(knownEntries)=>{
+      const dir=realpathSync.native(temp),{graph,assembly,taskHash}=await readGraph(dir,binlog)
+      knownEntries.push({id:'external:'+assembly,sha256:taskHash})
       const sealed=sealEvaluatedGraph(root,graph,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))})
       const evaluatedGraph={...graphSummary(sealed),taskAssemblyHash:taskHash}
       if(!binlog)return {evaluatedGraph}
       const raw=JSON.parse(readCheckArtifact(join(dir,'compiler-inputs.json'),32*1024*1024).toString('utf8'))
       const {observedInputs,compilerInvocations,...receipt}=sealCompilerObservation(root,raw,{
         graph:sealed,binlogSha256:createHash('sha256').update(readCheckArtifact(binlog,64*1024*1024)).digest('hex'),
-        extraFiles:observedSdkBuildFiles(graph),knownEntries,transientFiles:factsProbe?[factsProbe.scopePath]:[],
+        extraFiles:observedSdkBuildFiles(graph,root),knownEntries,transientFiles:factsProbe?[factsProbe.scopePath]:[],
         budgetMs:Math.min(60000,timeoutMs-(performance.now()-started))
       })
-      return {evaluatedGraph,observedInputs,compilerProvenance:{...receipt,compilerInvocations:compilerInvocations.length}}
+      const comparison=receipt[compilerComparison]
+      delete receipt[compilerComparison]
+      return {evaluatedGraph,observedInputs,[compilerComparison]:comparison,compilerProvenance:{...receipt,compilerInvocations:compilerInvocations.length}}
+    }
+    if(factsProbe){
+      const dir=join(realpathSync.native(temp),'semantic-preflight')
+      mkdirSync(dir)
+      await readGraph(dir,undefined)
+      if(signal.aborted||compare(before,fresh())!=='same')return unknown('workspace changed during semantic hook inspection')
     }
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell

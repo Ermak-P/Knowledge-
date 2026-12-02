@@ -2,13 +2,14 @@
 // This is audit provenance, not a complete build closure or cache authority.
 import {createHash} from 'node:crypto'
 import {lstatSync,readFileSync,realpathSync} from 'node:fs'
-import {isAbsolute,relative,resolve,sep} from 'node:path'
+import {dirname,isAbsolute,relative,resolve,sep} from 'node:path'
 import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
 import {canonical} from './systematic-tdd-policy.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const inside=(root,p)=>{const rel=relative(root,p);return rel!==''&&rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel)}
 const samePath=(a,b)=>a===b||process.platform==='win32'&&/^[a-z]:\\/i.test(a)&&/^[a-z]:\\/i.test(b)&&a[0].toUpperCase()===b[0].toUpperCase()&&a.slice(1)===b.slice(1)
+export const compilerComparison=Symbol('observed compiler comparison')
 function canonicalFile(root,path){
   if(typeof path!=='string'||!isAbsolute(path)||/[\0\r\n]/.test(path))throw Error('invalid compiler input path')
   const st=lstatSync(path),real=realpathSync.native(path)
@@ -66,5 +67,76 @@ export function sealCompilerObservation(root,raw,{graph,binlogSha256,extraFiles=
   const transient=new Set(transientFiles.map(path=>canonicalFile(root,path).id))
   const observedInputs=transient.size?observedInputInventory(observed.entries.filter(e=>!transient.has(e.id))):observed
   const detail={graphIdentity:graph.identity,invocations,entries:observed.entries}
-  return {schemaVersion:1,status:'observed',replayEligible:false,cacheEligible:false,identity:sha(canonical(detail)),binlogSha256,compilerInvocations:invocations,observedInputs,compilerFiles:unique.size,reason:'post-build observed inputs only; arbitrary IO and pre-build dependency closure not qualified'}
+  const generated=[]
+  for(const node of graph.nodes){
+    if(!node.project.startsWith('workspace:'))continue
+    const dir=dirname(resolve(root,node.project.slice('workspace:'.length)))
+    for(const path of [node.properties?.TargetPath,node.properties?.TargetRefPath]){
+      if(typeof path!=='string'||!isAbsolute(path)||!inside(root,path)||!inside(dir,path)||!/^(?:bin|obj)[\\/]/i.test(relative(dir,path)))continue
+      generated.push({id:'workspace:'+relative(root,path).split(sep).join('/'),project:node.project})
+    }
+  }
+  return {schemaVersion:1,status:'observed',replayEligible:false,cacheEligible:false,identity:sha(canonical(detail)),binlogSha256,compilerInvocations:invocations,observedInputs,compilerFiles:unique.size,
+    [compilerComparison]:{nodes:graph.nodes,graphEntries:graph.entries,invocations,entries:observedInputs.entries,generated,transient,environmentIdentity:graph.environmentIdentity},
+    reason:'post-build observed inputs only; arbitrary IO and pre-build dependency closure not qualified'}
+}
+
+// Compare the two actual observations. Only declared C# Compile inputs and
+// compiler references to outputs of affected projects may change.
+export function compilerDependencyDrift(red,green,codingPaths){
+  const before=red?.[compilerComparison],after=green?.[compilerComparison]
+  if(!before||!after)return 'RED and GREEN compiler comparison evidence is missing'
+  if(!hex(before.environmentIdentity)||before.environmentIdentity!==after.environmentIdentity)return 'observed MSBuild environment is missing or changed'
+  const allowed=new Set(codingPaths.map(p=>'workspace:'+p))
+  const contents=side=>new Map(side.entries.map(e=>[e.id,e.sha256]))
+  const redFiles=contents(before),greenFiles=contents(after)
+  const changed=new Set([...allowed].filter(id=>redFiles.get(id)!==greenFiles.get(id)))
+  const sources=(side,id)=>side.invocations.some(i=>i.parameters.some(p=>p.name.toLowerCase()==='sources'&&p.values.some(v=>v.id===id)))
+  for(const id of changed){
+    if(redFiles.has(id)&&!sources(before,id)||greenFiles.has(id)&&!sources(after,id))return 'observed change outside production compiler sources: '+id
+  }
+  const affected=new Set()
+  for(const side of [before,after]){
+    for(const i of side.invocations)if(i.parameters.some(p=>p.name.toLowerCase()==='sources'&&p.values.some(v=>changed.has(v.id))))affected.add(i.project)
+  }
+  if(affected.size){
+    const nodes=[...before.nodes,...after.nodes]
+    for(let count=-1;count!==affected.size;){
+      count=affected.size
+      for(const n of nodes)if(n.references?.some(id=>affected.has(id)))affected.add(n.project)
+    }
+  }
+  const mutableOutputs=side=>new Set(side.generated.filter(entry=>affected.has(entry.project)).map(entry=>entry.id))
+  const redOutputs=mutableOutputs(before),greenOutputs=mutableOutputs(after)
+  const allFiles=new Set([...redFiles.keys(),...greenFiles.keys()])
+  for(const id of allFiles){
+    if(!changed.has(id)&&redFiles.has(id)!==greenFiles.has(id))return 'observed compiler dependency '+(!redFiles.has(id)?'introduced: ':'removed: ')+id
+  }
+  for(const id of allFiles){
+    const a=redFiles.get(id),b=greenFiles.get(id)
+    if(a===b||changed.has(id))continue
+    if(!redOutputs.has(id)||!greenOutputs.has(id))return 'observed compiler dependency changed: '+id
+  }
+  const sorted=rows=>rows.map(canonical).sort()
+  const projectGraph=side=>sorted(side.nodes.map(n=>({...n,items:{...n.items,Compile:n.items?.Compile?.filter(v=>!changed.has(v.file))??[]}})))
+  if(canonical(projectGraph(before))!==canonical(projectGraph(after)))return 'evaluated build configuration or project dependency inventory changed'
+  const invocations=(side,outputs)=>sorted(side.invocations.map(i=>({
+    project:i.project,
+    parameters:i.parameters.flatMap(p=>{
+      const name=p.name.toLowerCase()
+      if(name==='errorlog'&&side.transient.size)return []
+      const values=p.values.flatMap(v=>{
+        if(name==='sources'&&changed.has(v.id))return []
+        if(name==='additionalfiles'&&side.transient.has(v.id))return [{...v,id:'host-semantic-scope'}]
+        if(name==='references'&&outputs.has(v.id))return [{id:v.id,metadataHash:v.metadataHash}]
+        return [v]
+      })
+      return [{name,values}]
+    }).sort((a,b)=>a.name.localeCompare(b.name))
+  })))
+  if(canonical(invocations(before,redOutputs))!==canonical(invocations(after,greenOutputs)))return 'observed Csc inputs, order or options changed'
+  for(const side of [before,after]){
+    if(side.graphEntries.some(e=>changed.has(e.id)&&e.roles?.some(role=>role!=='Compile')))return 'production source also participates in the evaluated graph as a non-source input'
+  }
+  return null
 }

@@ -57,19 +57,21 @@ export function qualificationVerdict(stages,testkitOnly,platform=process.platfor
 // A missing settlement marker retains the job's directory and blocks cleanup.
 export async function runQualificationCancellation(exe,args,options,readyFile,{crashController=false}={}){
   if(process.platform!=='win32'||process.arch!=='x64'||!isAbsolute(readyFile)||existsSync(readyFile)||!Number.isFinite(options?.timeout)||options.timeout<1000||options.timeout>120000)return {...failure('invalid Windows qualification cancellation request'),cleanupUnverified:false}
-  let dir
+  let dir,controller
   try{
     if(!existsSync(helper)||createHash('sha256').update(readFileSync(helper)).digest('hex')!==helperHash)return {...failure('Windows qualification job supervisor missing or checksum mismatch'),cleanupUnverified:false}
     const application=windowsExecutable(exe,options.env)
     dir=mkdtempSync(join(tmpdir(),'dsh-qualification-cancel-'))
-    // A disposable launcher holds the parent identity seen by the native
-    // supervisor. Terminating it exercises the supervisor's parent-death
-    // path without terminating the observer that checks its durable receipt.
-    const launcher="const [helper,dir,exe,...args]=process.argv.slice(1);const child=require('node:child_process').spawn(helper,[dir,String(process.pid),exe,...args],{windowsHide:true,stdio:'inherit'});child.on('error',e=>{console.error(e.message);process.exitCode=125});child.on('exit',code=>{process.exitCode=code??125});"
-    const executable=crashController?process.execPath:helper
-    const invocation=crashController?['-e',launcher,'--',helper,dir,application,...args]:[dir,String(process.pid),application,...args]
+    // Keep direct ownership of the supervisor's process and pipes while
+    // exercising its controller-liveness monitor with a separate process.
+    // The controller can exit before the supervisor drains and writes done.
+    if(crashController){
+      controller=spawn(process.execPath,['-e','setInterval(()=>{}, 1000)'],{cwd:options.cwd,windowsHide:true,stdio:'ignore'})
+      await new Promise((resolve,reject)=>{controller.once('spawn',resolve);controller.on('error',reject)})
+    }
+    const invocation=[dir,String(controller?.pid??process.pid),application,...args]
     const result=await new Promise(resolve=>{
-      const child=spawn(executable,invocation,{cwd:options.cwd,env:options.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']})
+      const child=spawn(helper,invocation,{cwd:options.cwd,env:options.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']})
       let ready=false,sent=false,crashed=false,forced=false,problem,stdout='',stderr='',bytes=0,settleAt=0
       const start=performance.now(),limit=options.maxBuffer??4*1024*1024
       const cancel=()=>{
@@ -77,7 +79,7 @@ export async function runQualificationCancellation(exe,args,options,readyFile,{c
         sent=true;settleAt=performance.now()
         try{
           if(crashController&&ready){
-            crashed=child.kill('SIGKILL')
+            crashed=controller.kill('SIGKILL')
             if(!crashed)throw Error('could not terminate the disposable controller')
           }else writeFileSync(join(dir,'cancel'),'C',{flag:'wx'})
         }catch(error){problem=error}
@@ -115,4 +117,5 @@ export async function runQualificationCancellation(exe,args,options,readyFile,{c
     rmSync(dir,{recursive:true,force:true})
     return {...result,done,cleanupUnverified:false}
   }catch(error){return {...failure(String(error)),cleanupUnverified:!!dir,...(dir?{controlDirectory:dir}:{})}}
+  finally{if(controller?.pid&&controller.exitCode===null&&!controller.killed)controller.kill('SIGKILL')}
 }

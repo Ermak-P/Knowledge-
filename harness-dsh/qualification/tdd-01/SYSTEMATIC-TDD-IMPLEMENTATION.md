@@ -22,18 +22,18 @@ not to the new integrations. No changes to main or the user's IPM workspace.
 - `experimentalSemanticCompilation: true` enables prepared compilation.
 - `semanticFactsAnalyzer`: absolute path to trusted external
   Harness.SemanticFacts.dll built against the same installed SDK. Use only
-  with prepared compilation and projects without an alternate custom
-  CustomAfterMicrosoftCommonTargets hook. No project-file modifications;
-  the compiler hook is experimental and not a universal MSBuild import
-  replacement.
+  with prepared compilation and evaluated graph inspection. The host rejects
+  projects with an alternate CustomAfterMicrosoftCommonTargets hook before
+  issuing semantic evidence. The instrumentation writes to private scratch.
 - `experimentalEvaluatedGraph: true`: experimental evaluation via actual
   SDK ProjectGraph. Requires `nativeTaskAssembly` pointing to a trusted absolute external `Harness.NativeTasks.dll` built from `tools/native-tasks/NativeTasks.csproj` against the same SDK. Records observed imports, projects and file hashes, not
   all resolved references or arbitrary custom target side effects. The
   resulting checkpoint remains explicitly replay-ineligible.
-- `experimentalCompilerProvenance: true` adds actual Csc task inputs from
-  the semantic RED build using the same helper and ProjectGraph subprocess.
-  The checkpoint binds the observation identity. Prepared RED rechecks the
-  input seal, and GREEN rechecks the observed external files. See the
+- `experimentalCompilerProvenance: true` collects actual Csc task inputs at
+  RED and GREEN using the SDK helper and ProjectGraph. The checkpoint binds
+  the RED observation. Prepared execution rechecks the input seal and the
+  host compares observed dependencies, compiler settings, and selected
+  MSBuild environment bindings. See the
   [current qualification](../final/README.md) for the evidence boundary and
   Windows rerun.
 - `experimentalCheckpointDirectory`: existing absolute directory outside
@@ -64,10 +64,11 @@ $env:DSH_SYSTEMATIC_PUBLISH = "1"
 npm run test:systematic-native
 ```
 
-NUnit fixture uses exact NUnit 5.0.0 / NUnit.Analyzers 4.15.0 /
-NUnit3TestAdapter 6.3.1 / Microsoft.NET.Test.Sdk 17.14.1, existing local
-package cache plus checked-in offline feed, a generated lockfile and
-transitive archive hashes. Set DSH_NUNIT_PACKAGE_CACHE if the global cache
+The NUnit fixture prefers NUnit 5.0.0, NUnit.Analyzers 4.15.0,
+NUnit3TestAdapter 6.3.1, and Microsoft.NET.Test.Sdk 17.14.1. For a missing
+preferred package it selects the newest stable version in the local cache,
+records the selected versions, generates a fixture lockfile, and hashes
+the exact transitive archives. Set DSH_NUNIT_PACKAGE_CACHE if the global cache
 is in a non-default location. Optional DSH_FSCHECK_NUNIT_VERSION and
 DSH_STRYKER_EXE require actual locally installed packages/tool; no automatic
 installation. Publication changes only disposable synthetic workspace

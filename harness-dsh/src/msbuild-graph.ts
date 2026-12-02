@@ -64,7 +64,9 @@ export function sealEvaluatedGraph(root,graph,{maxFiles=20000,maxBytes=256*1024*
   for(const record of files.values()){guard();if(stamp(lstatSync(record.path,{bigint:true}))!==record.stamp)throw Error('evaluated graph input changed after capture')}
   const entries=[...files.entries()].map(([id,v])=>({id,sha256:v.sha256,roles:[...v.roles].sort()})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)
   nodes.sort((a,b)=>canonical(a).localeCompare(canonical(b)))
-  return {version:1,status:'observed',replayEligible:false,identity:sha(canonical({entries,nodes})),entries,nodes,bytes,reason:'evaluated graph only; resolved compiler/runtime dependencies and arbitrary target side effects not certified'}
+  const environmentIdentity=graph.environmentIdentity
+  if(environmentIdentity!==undefined&&!/^[a-f0-9]{64}$/.test(environmentIdentity))throw Error('invalid evaluated graph environment identity')
+  return {version:1,status:'observed',replayEligible:false,identity:sha(canonical({entries,nodes,environmentIdentity:environmentIdentity??null})),entries,nodes,bytes,environmentIdentity,reason:'evaluated graph only; resolved compiler/runtime dependencies and arbitrary target side effects not certified'}
 }
 
 
@@ -88,6 +90,7 @@ export function parseGraphRecords(text){
     const need=n=>{if(v.length!==n)throw Error('malformed evaluated graph '+kind)}
     if(kind==='header'){need(2);if(graph||v[0]!=='1'||!isAbsolute(v[1]))throw Error('invalid evaluated graph header');graph={version:1,entry:v[1],nodes:[]};continue}
     if(!graph)throw Error('missing evaluated graph header')
+    if(kind==='environment'){need(1);if(node||graph.nodes.length||graph.environmentIdentity||!/^[a-f0-9]{64}$/.test(v[0]))throw Error('invalid evaluated graph environment record');graph.environmentIdentity=v[0];continue}
     if(kind==='node'){need(2);if(node||graph.nodes.length>=256)throw Error('invalid evaluated graph node boundary');node={project:v[0],framework:v[1],properties:{},imports:[],items:Object.fromEntries(fields.map(k=>[k,[]])),references:[]};item=undefined;continue}
     if(kind==='done'){need(1);if(node||!graph.nodes.length||Number(v[0])!==graph.nodes.length)throw Error('incomplete evaluated graph');done=true;continue}
     if(!node)throw Error('record outside evaluated graph node')

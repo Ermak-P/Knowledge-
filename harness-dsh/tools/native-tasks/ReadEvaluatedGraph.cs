@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Collections.Generic;
 using System.Text;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Build.Graph;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Framework;
@@ -37,12 +39,21 @@ public sealed class ReadEvaluatedGraph : Microsoft.Build.Utilities.Task
             if (graph.ProjectNodes.Count > 256)
                 throw new InvalidOperationException("Harness graph exceeds project budget.");
             emit("header", new[] { "1", Path.GetFullPath(Entry) });
+            string[] environmentNames =
+            {
+                "PATH", "DOTNET_ROOT", "DOTNET_HOST_PATH", "DOTNET_MULTILEVEL_LOOKUP", "DOTNET_ADDITIONAL_DEPS",
+                "DOTNET_SHARED_STORE", "DOTNET_STARTUP_HOOKS", "MSBuildSDKsPath", "MSBUILD_EXE_PATH", "MSBuildExtensionsPath",
+                "MSBuildUserExtensionsPath", "MSBuildEnableWorkloadResolver", "MSBUILDDISABLENODEREUSE",
+                "NUGET_PACKAGES", "NUGET_FALLBACK_PACKAGES", "NUGET_PLUGIN_PATHS", "LANG", "LC_ALL"
+            };
+            var environment = new { Runtime = Environment.Version.ToString(), Settings = environmentNames.Select(Environment.GetEnvironmentVariable) };
+            emit("environment", new[] { Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(environment))) });
             foreach (var node in graph.ProjectNodes)
             {
                 var p = node.ProjectInstance;
                 var tfm = p.GetPropertyValue("TargetFramework");
                 emit("node", new[] { p.FullPath, string.IsNullOrEmpty(tfm) ? "<outer>" : tfm });
-                foreach (var name in new[] { "TargetFramework", "TargetFrameworks", "TargetFrameworkVersion", "Configuration", "Platform", "RuntimeIdentifier", "RuntimeIdentifiers", "LangVersion", "DefineConstants", "Nullable", "Optimize", "AllowUnsafeBlocks", "CheckForOverflowUnderflow", "WarningsAsErrors", "NoWarn", "AssemblyName", "OutputType", "TargetPath", "ProjectAssetsFile", "NuGetLockFilePath", "MSBuildSDKsPath", "MSBuildToolsPath", "CustomAfterMicrosoftCommonTargets" })
+                foreach (var name in new[] { "TargetFramework", "TargetFrameworks", "TargetFrameworkVersion", "Configuration", "Platform", "RuntimeIdentifier", "RuntimeIdentifiers", "LangVersion", "DefineConstants", "Nullable", "Optimize", "AllowUnsafeBlocks", "CheckForOverflowUnderflow", "WarningsAsErrors", "NoWarn", "AssemblyName", "OutputType", "TargetPath", "TargetRefPath", "ProjectAssetsFile", "NuGetLockFilePath", "MSBuildSDKsPath", "MSBuildToolsPath", "MSBuildExtensionsPath", "MSBuildToolsVersion", "CustomAfterMicrosoftCommonTargets" })
                     emit("property", new[] { name, p.GetPropertyValue(name) });
                 foreach (var global in p.GlobalProperties.OrderBy(k => k.Key, StringComparer.Ordinal))
                     emit("property", new[] { "global:" + global.Key, global.Value });

@@ -21,6 +21,15 @@ export function validateAnalyzerPath(root,file){
   literal(real)
   return real
 }
+export function assertDefaultSemanticHooks(graph){
+  for(const {project,properties:p} of graph.nodes){
+    const base=p.MSBuildExtensionsPath,version=p.MSBuildToolsVersion,hook=p.CustomAfterMicrosoftCommonTargets
+    if(!base||!isAbsolute(base)||!version||!hook||!isAbsolute(hook)||
+      relative(resolve(base,'v'+version,'Custom.After.Microsoft.Common.targets'),resolve(hook))!==''){
+      throw Error('semantic facts require the SDK default CustomAfterMicrosoftCommonTargets in '+basename(project))
+    }
+  }
+}
 export function prepareSemanticFacts(root,target,temp,settings){
   const analyzer=validateAnalyzerPath(root,settings.analyzer)
   const sourceHash=sha(readBounded(analyzer,16*1024*1024))

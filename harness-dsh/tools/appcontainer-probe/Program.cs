@@ -129,7 +129,7 @@ internal static class Program
         if (!token.IsAppContainer || token.Sid != sid || token.CapabilityCount != 0)
             throw new InvalidOperationException("Unexpected process token: " + JsonSerializer.Serialize(token, JsonOptions));
     }
-    private static int Launch(string executable, string[] args, string cwd, string temp, string sdk, IntPtr sid, string expectedSid)
+    private static int Launch(string executable, string[] args, string cwd, string temp, string sdk, IntPtr sid, string expectedSid, int loopbackPort = 0)
     {
         IntPtr size = IntPtr.Zero, attrs = IntPtr.Zero, capPtr = IntPtr.Zero, envPtr = IntPtr.Zero;
         bool initialized = false;
@@ -166,14 +166,17 @@ internal static class Program
                 ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "0",
                 ["NUGET_SCRATCH"] = Path.Combine(temp, "nuget-scratch"),
                 ["DOTNET_ROOT"] = sdk, ["DOTNET_MULTILEVEL_LOOKUP"] = "0",
+                ["DOTNET_CLI_UI_LANGUAGE"] = "en-US",
                 ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1",
                 ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true", ["MSBuildEnableWorkloadResolver"] = "false",
                 ["MSBUILDDISABLENODEREUSE"] = "1", ["NUGET_PACKAGES"] = Path.Combine(cwd, "obj", "nuget-packages"),
                 ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temp, "nuget-http"),
                 ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins"),
+                ["VSTEST_ARTIFACTS_DIRECTORY"] = Path.Combine(temp, "vstest-artifacts"),
                 ["HARNESS_APPCONTAINER_ROOT"] = Path.GetDirectoryName(cwd)!,
                 ["HARNESS_APPCONTAINER_SID"] = expectedSid
             };
+            if (loopbackPort != 0) env["HARNESS_LOOPBACK_PORT"] = loopbackPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
             envPtr = Marshal.StringToHGlobalUni(string.Join("\0", env.Select(kv => kv.Key + "=" + kv.Value)) + "\0\0");
             var startup = new StartupInfoEx { Startup = new StartupInfo { Cb = (uint)Marshal.SizeOf<StartupInfoEx>() }, AttributeList = attrs };
             var command = new StringBuilder(string.Join(" ", new[] { executable }.Concat(args).Select(Quote)));
@@ -235,6 +238,10 @@ internal static class Program
             if (sid == IntPtr.Zero) throw new IOException("No AppContainer SID returned");
             var identity = new SecurityIdentifier(sid);
             Durable(Path.Combine(root, "profile-created.json"), new { profile = name, sid = identity.Value });
+            int duplicate = CreateAppContainerProfile(name, "Harness qualification", "Disposable AppContainer probe", IntPtr.Zero, 0, out IntPtr duplicateSid);
+            if (duplicateSid != IntPtr.Zero) _ = FreeSid(duplicateSid);
+            if (duplicate != unchecked((int)0x800700B7)) throw new COMException("Expected duplicate profile creation to fail with ERROR_ALREADY_EXISTS", duplicate);
+            Durable(Path.Combine(root, "duplicate-profile.json"), new { rejected = true });
             Grant(stage, identity, FileSystemRights.Modify);
             Grant(temp, identity, FileSystemRights.Modify);
             Grant(sdk, identity, FileSystemRights.ReadAndExecute);
@@ -252,7 +259,19 @@ internal static class Program
             if (RunChildProcess(node, new[] { "-e", aliasScript, stage, Path.Combine(root, "protected-canary") },
                 root, Path.Combine(root, "alias-setup.log")) != 0)
                 throw new IOException("Host post-grant alias setup failed");
-            return Launch(dotnet, new[] { dll, "child", root, identity.Value }, stage, temp, sdk, sid, identity.Value);
+            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            void CheckLocalListener()
+            {
+                using var client = new System.Net.Sockets.TcpClient();
+                client.Connect(System.Net.IPAddress.Loopback, port);
+                using var accepted = listener.AcceptTcpClient();
+            }
+            CheckLocalListener();
+            int exit = Launch(dotnet, new[] { dll, "child", root, identity.Value }, stage, temp, sdk, sid, identity.Value, port);
+            CheckLocalListener();
+            return exit;
         }
         finally
         {
@@ -334,7 +353,7 @@ internal static class Program
     }
     private static int RunChildProcess(string executable, string[] args, string cwd, string log)
     {
-        var info = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = cwd, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        var info = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = cwd, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, CreateNoWindow = true };
         foreach (string a in args) info.ArgumentList.Add(a);
         using var child = Process.Start(info) ?? throw new IOException("Child process unavailable");
         var stdout = child.StandardOutput.ReadToEndAsync();
@@ -396,6 +415,31 @@ internal static class Program
         if (!Allowed(stageWrite) || !Allowed(tempWrite) || new[] { outsideWrite, outsideCreate, outsideDelete, sdkWrite, feedWrite, link, hardLinkWrite, junctionWrite }.Any(x => !Denied(x))) return 12;
         int exit = RunChildProcess(dotnet, new[] { dll, "nested", root, sid }, stage, Path.Combine(stage, "nested.log"));
         if (exit != 0 || !File.Exists(Path.Combine(stage, "nested.json"))) return 13;
+        try { return RunDotnetWorkload(stage, temp, dotnet); }
+        catch (Exception error)
+        {
+            // The restricted process deliberately inherits no output handles.
+            // Record its failure on the private fixture volume.
+            Durable(Path.Combine(stage, "workload-error.json"), new { error = error.GetType().Name, error.Message, error.HResult });
+            return 14;
+        }
+    }
+    private static int RunDotnetWorkload(string stage, string temp, string dotnet)
+    {
+        Check(IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out bool inJob), "IsProcessInJob restricted probe");
+        bool secretCanaryAbsent = Environment.GetEnvironmentVariable("HARNESS_HOST_SECRET_CANARY") is null;
+        int port = int.Parse(Environment.GetEnvironmentVariable("HARNESS_LOOPBACK_PORT") ?? "");
+        string loopback = "connected";
+        using (var client = new System.Net.Sockets.TcpClient())
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+        {
+            try { client.ConnectAsync(System.Net.IPAddress.Loopback, port, timeout.Token).AsTask().GetAwaiter().GetResult(); }
+            catch (System.Net.Sockets.SocketException error) when (error.SocketErrorCode is System.Net.Sockets.SocketError.AccessDenied or System.Net.Sockets.SocketError.ConnectionRefused)
+            { loopback = error.SocketErrorCode.ToString(); }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested) { loopback = "no-connection-within-budget"; }
+        }
+        Durable(Path.Combine(stage, "additional-boundary.json"), new { inJob, secretCanaryAbsent, loopback, loopbackBudgetMs = 3000 });
+        if (!inJob || !secretCanaryAbsent || loopback == "connected") throw new IOException("AppContainer job, environment or local network boundary check failed");
         // Verify the actual child's effective environment; fail closed if
         // a launcher or platform has changed a private directory binding.
         var privateFolders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -408,10 +452,15 @@ internal static class Program
             ["DOTNET_CLI_HOME"] = temp, ["APPDATA"] = temp, ["LOCALAPPDATA"] = temp,
             ["NUGET_SCRATCH"] = Path.Combine(temp, "nuget-scratch"),
             ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temp, "nuget-http"),
-            ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins")
+            ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins"),
+            ["VSTEST_ARTIFACTS_DIRECTORY"] = Path.Combine(temp, "vstest-artifacts")
         };
         foreach (var (key, expected) in privateFolders)
         {
+            // Windows can supply a package-specific LOCALAPPDATA on the
+            // initial AppContainer launch. Bind the configured private paths
+            // in the restricted process before starting any SDK workload.
+            Environment.SetEnvironmentVariable(key, expected);
             if (!string.Equals(Environment.GetEnvironmentVariable(key), expected, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Unexpected private environment binding: " + key);
             Directory.CreateDirectory(expected);

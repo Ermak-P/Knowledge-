@@ -8,6 +8,7 @@ import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath, describeFingerprintDifference, describeInputChanges } from './dotnet.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
+import {compilerDependencyDrift} from './compiler-provenance.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -432,7 +433,23 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       }
       const beforeDrift=externalDrift()
       if(beforeDrift)return {status:'blocked',reason:beforeDrift}
-      const run=await checkGreen(s,testCriterion(s),signal)
+      const criterion=testCriterion(s)
+      let compilation
+      if(red.semanticCompilation?.compilerProvenance){
+        if(!semanticCheck)return {status:'blocked',reason:'GREEN compiler observation unavailable'}
+        compilation=await semanticCheck(s,criterion,signal,'green')
+        if(signal.aborted)return {status:'blocked',reason:'GREEN compilation cancelled'}
+        if(compilation?.outcome==='pass'){
+          const permittedSources=s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects))
+          const drift=compilerDependencyDrift(red.semanticCompilation,compilation.semanticCompilation,permittedSources)
+          if(drift)return {status:'blocked',reason:drift}
+        }else if(compilation?.outcome!=='fail'||!compilation.semanticCompilation?.completeConsole){
+          return {status:'blocked',reason:'GREEN compilation unverified: '+String(compilation?.summary??'missing evidence').slice(0,1200)}
+        }
+      }
+      const run=compilation?.outcome==='fail'
+        ?{...compilation,kind:'test',classifier:'compile_failure'}
+        :await checkGreen(s,compilation?{...criterion,preparedCompilation:compilation}:criterion,signal)
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
       const afterDrift=externalDrift()
       if(afterDrift)return {status:'blocked',reason:afterDrift,run}

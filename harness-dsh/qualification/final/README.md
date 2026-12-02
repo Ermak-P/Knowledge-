@@ -19,8 +19,10 @@ The project references MSBuild from that SDK. Build it with an empty local
 NuGet source and place the resulting `Harness.NativeTasks.dll` in an
 operator-controlled directory outside the workspace. For semantic facts,
 build `tools/semantic-facts/SemanticFacts.csproj` in the same way and point
-`semanticFactsAnalyzer` at its external `Harness.SemanticFacts.dll`. For the
-optional analyzer, follow the hook constraints in the
+`semanticFactsAnalyzer` at its external `Harness.SemanticFacts.dll`. The
+analyzer requires evaluated graph inspection. A custom
+`CustomAfterMicrosoftCommonTargets` on an evaluated project blocks this
+instrumentation before a receipt is issued. See the
 [TDD implementation notes](../tdd-01/SYSTEMATIC-TDD-IMPLEMENTATION.md#configuration).
 
 ```yaml
@@ -34,8 +36,8 @@ experimentalFrozenTestProposal: true
 
 Create the checkpoint parent outside the workspace and protect it as source
 data. The model can propose a replacement for operator review after independent
-diagnosis. Live autonomous repair remains blocked while dependency closure
-and AppContainer remain unqualified.
+diagnosis. Live autonomous repair requires further dependency closure,
+isolation, and lifecycle qualification.
 
 The optional compiler observation covers actual Csc references, sources,
 analyzers and generators as compiler inputs, AdditionalFiles, analyzer
@@ -44,27 +46,39 @@ and lock files. Selected SDK and Roslyn files are included when present in
 the evaluated SDK layout. The prepared test receipt seals evaluated TFM outputs
 and output directory bytes. It is valid only within the current run and
 requires fresh workspace and input verification. The receipt binds bytes
-observed after compilation. Workloads with implicit reads in targets,
+observed after compilation. GREEN compiles again and compares both observed
+inventories, evaluated projects, compiler parameters, and a digest of
+selected MSBuild environment settings. The comparison accounts for
+authorized production C# source changes and affected SDK project outputs.
+Workloads with implicit reads in targets,
 generators, resolvers or runtime code still require a proven dependency and
 environment profile for replay. Diagnostic cache results remain advisory.
 
 ### Run Windows qualification offline
 
-From the clean `harness-dsh` checkout using Windows x64, the installed Node
-and SDK, and the populated local NUnit cache:
+From a clean Git checkout or an extracted source ZIP, use Windows x64,
+Windows PowerShell 5.1 or newer, Node, the .NET 10 SDK, and a local NUnit
+cache:
 
 ```powershell
 .\scripts\qualify-systematic-windows.ps1 -NUnitCache 'C:\path\to\local\nuget-cache'
 ```
 
+Use `npm ci --omit=dev --offline` for a runtime installation or
+`npm ci --include=dev --offline` for qualification. The qualification
+driver can populate missing test dependencies from the vendored archives.
+A checkout report includes the Git revision and working-tree status. An
+archive report includes the SHA-256 of the source manifest. If supplied,
+`-ArchiveRevision` records the operator's archive label. Git creates
+disposable test fixture repositories in both modes.
+
 Optional arguments `-FsCheckVersion 3.6.0` and `-StrykerExe <absolute path>`
 exercise already available local tools. The script starts with the AppContainer
-test, runs the existing suites, and exercises native single-file publication
-in a disposable NUnit fixture. It records logs, retained fixture TRX,
-durations, tool versions, checkout revision and SHA-256 sums in a ZIP.
-Supply `-OutputParent` to select
-an existing output directory. The archive omits binlogs. A Linux run exits
-at the platform check.
+test, runs the suites, and exercises native single-file publication in
+disposable NUnit fixtures. It packages tool versions, source identity,
+durations, sanitized test counters, fixture TRX, and SHA-256 sums. Detailed
+failure logs stay in the adjacent output directory. Use `-OutputParent` to
+select an existing output directory. The platform gate requires Windows x64.
 
 ### Inspect a blocked run and recover manually
 
@@ -91,8 +105,9 @@ operator edit, preserving any independent user edits. Run fresh independent
 RED and GREEN on the resolved state. After reconciling the pending reservation
 and confirming job settlement, archive the whole old checkpoint store and
 explicitly select a fresh `experimentalCheckpointDirectory` for a new run.
-Host startup blocks while unfinished or corrupt reservations remain in the
-selected store. `File.Replace` provides a native replacement and backup
+Host startup checks reservation and publication journals across run IDs.
+An absent or inconsistent partner record blocks new host runs.
+`File.Replace` provides a native replacement and backup
 for one file. Concurrent independent writers can race the precondition checks,
 so the host verifies the backup and the published workspace and retains
 records on uncertainty.

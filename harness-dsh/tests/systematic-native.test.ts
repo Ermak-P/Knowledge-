@@ -206,7 +206,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     },
     async publish(_staging,data){
       assertScope()
-      const journalParent=join(base,'publication');mkdirSync(journalParent)
+      const journalParent=store.publicationDirectory()
       helper.assertUnchanged()
       return publishSingleTestFile({workspace:root,staging:candidate,path:testPath,authorizedPaths:data.authorizedPaths,expectedHash:proof.frozenTestHash,candidateHash:data.candidateHash,expectedWorkspace:data.expectedWorkspace,journalParent,proofId:sha(proof.proofId),signal:t.signal,assertOwned:lock.assertOwned,fresh,compare:stalegreen.compareFingerprints,
         async invalidate(){return await book.invalidateAfterTestRepair()===1&&(await book.evaluateInitial(state)).status==='blocked'},
@@ -233,8 +233,13 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   const expectedStatus=publish?'published':'prepared'
   assert.equal(prepared.status,expectedStatus,prepared.reason)
   assert.equal(store.inspect(s.id,'contract')[0].terminal.status,expectedStatus)
-  assert.equal(store.pendingRepairs().length,0)
-  if(publish){equalOutside(root,originalState,[testPath]);assert.equal(sha(readFileSync(join(root,testPath))),prepared.candidateHash)}else assertScope()
+  assert.equal(store.pendingRepairs(root).length,0)
+  if(publish){
+    equalOutside(root,originalState,[testPath])
+    assert.equal(sha(readFileSync(join(root,testPath))),prepared.candidateHash)
+    if(retained)writeFileSync(join(retained.directory,'publication-receipt.json'),
+      readFileSync(join(store.publicationDirectory(),sha(proof.proofId),'receipt.json')),{flag:'wx'})
+  }else assertScope()
   if(s.id==='calculator'&&process.env.DSH_STRYKER_EXE){
     try{t.diagnostic(JSON.stringify(qualifyStryker({candidate,green:repeatGreen.result,scope:[subject],toolPath:process.env.DSH_STRYKER_EXE,diagnostic:m=>t.diagnostic(m)})))}catch(error){if(error.cleanupUnverified){cleanupConfirmed=false;throw error}t.diagnostic('Optional Stryker unverified: '+String(error))}
     equalOutside(root,originalState,publish?[testPath]:[])
@@ -274,6 +279,7 @@ test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for 
   await ctx.plugin(LocalSubprocess)
   await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
   const externalInputs=feedInputs(),nunitSettings=nunit?nunitOfflineSettings():undefined
+  if(nunitSettings)t.diagnostic(JSON.stringify({nunitVersions:nunitSettings.versions}))
   const stop={value:false}
   let helper
   if(publish){

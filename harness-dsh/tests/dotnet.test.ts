@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence, collectionOutputHints } from '../src/tdd.ts'
+import { compilerComparison } from '../src/compiler-provenance.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../src/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
@@ -1052,17 +1053,26 @@ test('frozen evaluated test inputs cannot be changed by Coding or substituted at
   t.after(()=>rmSync(externalRoot,{recursive:true,force:true}))
   const external=join(realpathSync.native(externalRoot),'External.props')
   writeFileSync(external,'sealed')
-  const observedRed={...red,semanticCompilation:{compilerProvenance:{status:'observed'},observedInputs:{
-    version:1,status:'observed',replayEligible:false,entries:[{id:'external:'+external,sha256:createHash('sha256').update('sealed').digest('hex')}]
-  }}}
-  assert.equal((await controller.green(state,observedRed,signal)).status,'pass')
-  const staleDuring=await controller.green(state,observedRed,signal,async()=>{
+  const entries=[{id:'external:'+external,sha256:createHash('sha256').update('sealed').digest('hex')}]
+  const semanticCompilation={compilerProvenance:{status:'observed'},observedInputs:{version:1,status:'observed',replayEligible:false,entries},
+    [compilerComparison]:{nodes:[],graphEntries:[],invocations:[],entries,transient:new Set(),generated:[],environmentIdentity:entries[0].sha256}}
+  const observedRed={...red,semanticCompilation}
+  assert.match((await controller.green(state,observedRed,signal)).reason,/GREEN compiler observation unavailable/)
+  const observing=tddController(root,[project],async(_s,criterion)=>{
+    assert.ok(criterion.preparedCompilation)
+    return run
+  },fp,compare,async(_s,_criterion,_signal,phase)=>{
+    assert.equal(phase,'green')
+    return {outcome:'pass',semanticCompilation}
+  })
+  assert.equal((await observing.green(state,observedRed,signal)).status,'pass')
+  const staleDuring=await observing.green(state,observedRed,signal,async()=>{
     writeFileSync(external,'concurrent edit')
     return run
   })
   assert.equal(staleDuring.status,'blocked')
   assert.match(staleDuring.reason,/observed external RED inputs changed/)
-  assert.match((await controller.green(state,observedRed,signal,()=>assert.fail('external drift must precede SDK execution'))).reason,/observed external RED inputs changed/)
+  assert.match((await observing.green(state,observedRed,signal,()=>assert.fail('external drift must precede SDK execution'))).reason,/observed external RED inputs changed/)
   run={classifier:'test_failure',results:[row],failures:[row],testProject:{...testProject,inputs:[app,linked,source]}}
   assert.match((await controller.red(state,base,expected,signal)).reason,/overlaps Coding scope/)
 })

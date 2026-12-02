@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
 
@@ -13,6 +15,9 @@ public class AppContainerIsolationTests
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool inJob);
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr buffer, int size, out int returned);
@@ -31,11 +36,12 @@ public class AppContainerIsolationTests
         catch { Marshal.FreeHGlobal(buffer); throw; }
     }
     [Fact]
-    public void TestHostAndItsChildRemainInSameAppContainer()
+    public async Task TestHostAndItsChildRemainInSameAppContainer()
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         string root = Environment.GetEnvironmentVariable("HARNESS_APPCONTAINER_ROOT") ?? throw new InvalidOperationException("Missing fixture root");
         string expectedSid = Environment.GetEnvironmentVariable("HARNESS_APPCONTAINER_SID") ?? throw new InvalidOperationException("Missing expected SID");
+        Assert.True(IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out bool inJob) && inJob);
         Assert.True(OpenProcessToken(GetCurrentProcess(), 0x8, out var token));
         using (token)
         {
@@ -61,13 +67,17 @@ public class AppContainerIsolationTests
         Assert.NotNull(error);
         Assert.True(error is UnauthorizedAccessException || (error is IOException && (error.HResult & 0xffff) == 5), error.ToString());
         string dotnet = Path.Combine(root, "sdk-copy", "dotnet.exe");
+        Assert.True(string.Equals(dotnet, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase), "Testhost must use the explicitly selected private dotnet.exe");
+        string privateRuntime = Path.Combine(root, "sdk-copy", "shared", "Microsoft.NETCore.App") + Path.DirectorySeparatorChar;
+        Assert.StartsWith(privateRuntime, RuntimeEnvironment.GetRuntimeDirectory(), StringComparison.OrdinalIgnoreCase);
         var info = new ProcessStartInfo(dotnet) { UseShellExecute = false, WorkingDirectory = workspace, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (string arg in new[] { Path.Combine(workspace, "probe", "Harness.AppContainerProbe.dll"), "test-nested", root, expectedSid }) info.ArgumentList.Add(arg);
         using var child = Process.Start(info) ?? throw new IOException("Test child unavailable");
         var stdout = child.StandardOutput.ReadToEndAsync();
         var stderr = child.StandardError.ReadToEndAsync();
-        Assert.True(child.WaitForExit(15000), "Test child timeout");
-        Assert.True(child.ExitCode == 0, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await child.WaitForExitAsync(timeout.Token);
+        Assert.True(child.ExitCode == 0, await stdout + await stderr);
         Assert.True(File.Exists(Path.Combine(workspace, "test-nested.json")));
         File.WriteAllText(Path.Combine(workspace, "testhost-proved.txt"), expectedSid);
     }

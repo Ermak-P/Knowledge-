@@ -3,6 +3,7 @@
 // closure and supply trusted freshness checks. Never publish to live sources.
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, readdirSync, rmSync } from 'node:fs'
+import { inspectPublicationJournal } from './publication-recovery.ts'
 import { resolve, relative, isAbsolute, join, dirname, basename, sep } from 'node:path'
 import { canonical, relativeInput, checkpointManifest, validateDefectProof, assertMintedDefectProof } from './systematic-tdd-policy.ts'
 
@@ -60,8 +61,8 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
   if(existsSync(requested))plain(requested,true)
   const root=join(realpathSync.native(dirname(requested)),basename(requested))
   privateDir(root)
-  const blobs=privateDir(join(root,'blobs')),manifests=privateDir(join(root,'checkpoints')),journal=privateDir(join(root,'repairs')),proposals=privateDir(join(root,'proposals'))
-  const checked=()=>{assertOwned();for(const dir of [root,blobs,manifests,journal,proposals]){plain(dir,true);if(realpathSync.native(dir)!==dir)throw Error('checkpoint store path changed')}}
+  const blobs=privateDir(join(root,'blobs')),manifests=privateDir(join(root,'checkpoints')),journal=privateDir(join(root,'repairs')),proposals=privateDir(join(root,'proposals')),publication=privateDir(join(root,'publications'))
+  const checked=()=>{assertOwned();for(const dir of [root,blobs,manifests,journal,proposals,publication]){plain(dir,true);if(realpathSync.native(dir)!==dir)throw Error('checkpoint store path changed')}}
   const saveBlob=(hash,b)=>{const p=join(blobs,hash);try{durableNew(p,b)}catch(e){if(e.code!=='EEXIST')throw e;if(sha(readRegular(p,maxBytes))!==hash)throw Error('checkpoint blob corrupted')}}
   const load=(hash)=>{
     checked();if(!hex(hash))throw Error('invalid checkpoint ID')
@@ -83,9 +84,10 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     if(reservation.schemaVersion!==1||!hex(reservation.proofHash)||!hex(reservation.defectSignature)||sha(proofBytes)!==reservation.proofHash||reservation.proofId!==proof.proofId||reservation.taskId!==proof.taskId||reservation.contractId!==proof.testContractId)throw Error('corrupt repair reservation')
     const terminal=existsSync(join(folder,'terminal.json'))?JSON.parse(readRegular(join(folder,'terminal.json'),1024*1024).toString('utf8')):null
     if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==sha(reservationBytes)||!['rejected','published','cancelled','prepared'].includes(terminal.status)))throw Error('corrupt repair terminal state')
-    return {folder,reservation,terminal}
+    return {folder,reservation,terminal,proof}
   })
   return {
+    publicationDirectory(){checked();return publication},
     capture({workspace,runId,taskId,closure,paths,externalInputs,commandHash,fresh,signal,observedOnly=false}){
       checked();if(signal?.aborted)throw Error('checkpoint cancelled')
       if((closure?.qualified!==true&&!(observedOnly&&closure?.qualified===false))||!hex(closure.identity)||!Array.isArray(paths)||paths.length<1||paths.length>maxFiles||paths.some(p=>!relativeInput(p))||new Set(paths.map(p=>p.toLowerCase())).size!==paths.length)throw Error('complete qualified closure required')
@@ -193,18 +195,37 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       }}
     },
     // Never forget unfinished transactions just because a new run ID was minted.
-    pendingRepairs(){
+    pendingRepairs(workspace){
       checked()
-      const pending=[]
+      const pending=[],published=new Map()
       for(const name of readdirSync(journal)){
         if(!hex(name))throw Error('unknown repair journal directory')
         const dir=join(journal,name)
         try{
           plain(dir,true)
           if(realpathSync.native(dir)!==dir)throw Error('noncanonical repair journal directory')
-          for(const row of readAttempts(dir))if(!row.terminal)pending.push({taskId:row.reservation.taskId,proofId:row.reservation.proofId,directory:row.folder})
+          for(const row of readAttempts(dir)){
+            const info={taskId:row.reservation.taskId,proofId:row.reservation.proofId,directory:row.folder}
+            if(!row.terminal)pending.push(info)
+            if(row.terminal?.status==='published'){
+              const id=sha(row.reservation.proofId)
+              if(published.has(id))throw Error('duplicate published proof')
+              published.set(id,{...info,proof:row.proof})
+            }
+          }
         }catch(error){throw Error('repair reservation requires recovery at '+dir+': '+String(error))}
       }
+      for(const id of readdirSync(publication)){
+        const directory=join(publication,id),record=published.get(id)
+        if(!hex(id))throw Error('unknown publication journal entry at '+directory)
+        const result=inspectPublicationJournal({workspace,journal:directory,terminalRecorded:!!record})
+        if(!record||result.classification!=='recorded-completion'||result.expectedHash!==record.proof.frozenTestHash||
+          record.proof.authorizedPaths?.length!==1||result.path!==record.proof.authorizedPaths[0]){
+          pending.push({taskId:record?.taskId??'publication',proofId:record?.proofId??id,directory,reason:record?result.classification:'publication without matching terminal reservation: '+result.classification})
+        }
+        published.delete(id)
+      }
+      for(const record of published.values())pending.push({taskId:record.taskId,proofId:record.proofId,directory:record.directory,reason:'published reservation missing its publication journal'})
       return pending
     },
     inspect(runId,taskId){

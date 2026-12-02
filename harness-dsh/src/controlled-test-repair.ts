@@ -6,7 +6,12 @@ const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const steps=['stage','repair','analyze','red','review','green','dispose']
 export async function controlledTestRepair({adapter,store,proof,oldContract,live,hash,clock=Date.now,signal,defectSignature,mode='publish'}){
   if(!['publish','prepare-only'].includes(mode)||adapter?.qualified!==true||[...steps,mode==='publish'?'publish':'prepare'].some(k=>typeof adapter[k]!=='function')||typeof live!=='function')return {status:'blocked',reason:'isolated replay/publication adapter not qualified'}
-  let reservation,staging,published=false,publicationStarted=false
+  let reservation,staging,publicationStarted=false,disposalStarted=false
+  const dispose=async()=>{
+    if(!staging)return
+    disposalStarted=true
+    await adapter.dispose(staging)
+  }
   const guard=()=>{
     if(signal?.aborted)throw Error('controlled test repair cancelled')
     assertMintedDefectProof(proof)
@@ -46,23 +51,26 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
       const prepared=await adapter.prepare(staging,{candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,review,green,signal})
       guard()
       if(prepared?.candidateHash!==key||!hex(prepared.artifactHash)||prepared.liveWorkspaceUnchanged!==true)throw Error('prepared candidate artifact unverified')
+      await dispose()
       reservation.finish('prepared')
       return {status:'prepared',contract:red.contract,candidateHash:key,artifactHash:prepared.artifactHash}
     }
     publicationStarted=true
     const result=await adapter.publish(staging,{candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,review,green,signal})
     if(result?.committed!==true||result.candidateHash!==key||result.receiptsInvalidated!==true)throw Error('publication or receipt invalidation uncertain; manual recovery required')
+    await dispose()
     reservation.finish('published')
-    published=true
     return {status:'published',contract:red.contract,candidateHash:key}
   }catch(error){
     // Once publication begins, a throw may mean partial writes. Leave the
     // reservation unfinished. Never retry or restore over user changes.
-    if(reservation&&!publicationStarted)reservation.finish(signal?.aborted?'cancelled':'rejected')
-    return {status:'blocked',reason:String(error),manualRecovery:publicationStarted}
-  }finally{
-    if(staging&&!publicationStarted)await adapter.dispose(staging)
-    // A failed publication retains all staging evidence for manual recovery.
-    else if(staging&&published)await adapter.dispose(staging)
+    if(publicationStarted||disposalStarted)return {status:'blocked',reason:String(error),manualRecovery:true}
+    try{
+      await dispose()
+      if(reservation)reservation.finish(signal?.aborted?'cancelled':'rejected')
+      return {status:'blocked',reason:String(error),manualRecovery:false}
+    }catch(recoveryError){
+      return {status:'blocked',reason:String(error)+'; settlement unconfirmed: '+String(recoveryError),manualRecovery:true}
+    }
   }
 }

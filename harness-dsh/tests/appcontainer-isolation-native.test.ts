@@ -6,12 +6,13 @@ import {existsSync,lstatSync,readdirSync,realpathSync,mkdirSync,mkdtempSync,read
 import {join,dirname,isAbsolute,delimiter,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
-import {createHash} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import * as trxXml from 'fast-xml-parser'
 import {runQualificationProcess,runQualificationCancellation} from '../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {inspectPrivateGrantTree} from '../src/grant-tree-preflight.ts'
 import {createTrxParser,summarizeTrx} from '../src/dotnet.ts'
+import {createCheckEvidence,evidenceBase} from '../src/check-evidence.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const source=url=>fileURLToPath(new URL(url,import.meta.url))
 const xml=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -60,7 +61,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   const original=join(protectedRoot,'protected.txt');writeFileSync(original,'protected original')
   const before=sha(readFileSync(original))
   const hostHome=join(base,'host-cli-home');mkdirSync(hostHome)
-  const env={...process.env,DOTNET_CLI_HOME:hostHome,NUGET_PACKAGES:join(hostHome,'packages'),NUGET_HTTP_CACHE_PATH:join(hostHome,'http-cache'),NUGET_PLUGINS_CACHE_PATH:join(hostHome,'plugins-cache'),DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBuildEnableWorkloadResolver:'false',MSBUILDDISABLENODEREUSE:'1'}
+  const env={...process.env,DOTNET_CLI_HOME:hostHome,NUGET_PACKAGES:join(hostHome,'packages'),NUGET_HTTP_CACHE_PATH:join(hostHome,'http-cache'),NUGET_PLUGINS_CACHE_PATH:join(hostHome,'plugins-cache'),DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBuildEnableWorkloadResolver:'false',MSBUILDDISABLENODEREUSE:'1',HARNESS_HOST_SECRET_CANARY:randomUUID()}
   const run=(name,args,cwd=base,timeout=120000)=>{
     if(cleanupUnverified)throw Error('previous cleanup unconfirmed')
     const result=runQualificationProcess(dotnet,args,{cwd,env,encoding:'utf8',timeout,maxBuffer:8*1024*1024,windowsHide:true})
@@ -89,17 +90,21 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   cpSync(source('../qualification/final/AppContainerIsolationTests.cs'),join(stage,'ArithmeticTests','AppContainerIsolationTests.cs'))
   writeFileSync(join(stage,'global.json'),pin)
   const copyStarted=performance.now(),budget={entries:0,remaining:2*1024*1024*1024,deadline:copyStarted+180000}
+  // This fixture targets net10.0. Keep all installed 10.0 patch versions
+  // the pinned SDK can resolve, including the SDK's offline targeting packs.
+  const copyNet10=(relativePath)=>{
+    const from=join(installed,relativePath),to=join(sdk,relativePath)
+    mkdirSync(to,{recursive:true})
+    const versions=readdirSync(from).filter(name=>/^10\.0\.\d+$/.test(name))
+    assert.ok(versions.length,'missing .NET 10 component: '+relativePath)
+    for(const patch of versions)copyBounded(join(from,patch),join(to,patch),budget)
+  }
   copyBounded(dotnet,join(sdk,'dotnet.exe'),budget)
   for(const name of ['sdk','shared','packs','host'])mkdirSync(join(sdk,name))
   copyBounded(join(installed,'sdk',version),join(sdk,'sdk',version),budget)
-  copyBounded(join(installed,'host','fxr'),join(sdk,'host','fxr'),budget)
-  copyBounded(join(installed,'shared','Microsoft.NETCore.App'),join(sdk,'shared','Microsoft.NETCore.App'),budget)
-  for(const name of ['Microsoft.NETCore.App.Ref','Microsoft.NETCore.App.Host.win-x64']){
-    const path=join(installed,'packs',name)
-    if(existsSync(path))copyBounded(path,join(sdk,'packs',name),budget)
-  }
-  const manifests=join(installed,'sdk-manifests')
-  if(existsSync(manifests))copyBounded(manifests,join(sdk,'sdk-manifests'),budget)
+  copyNet10(join('host','fxr'))
+  copyNet10(join('shared','Microsoft.NETCore.App'))
+  for(const name of ['Microsoft.NETCore.App.Ref','Microsoft.NETCore.App.Host.win-x64','Microsoft.AspNetCore.App.Ref','Microsoft.WindowsDesktop.App.Ref'])copyNet10(join('packs',name))
   copyBounded(realpathSync.native(source('../vendor/nuget/')),feed,budget)
   writeFileSync(join(stage,'NuGet.Config'),'<configuration><packageSources><clear/><add key="fixture" value="'+xml(feed)+'"/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders><config><add key="globalPackagesFolder" value="obj/nuget-packages"/></config></configuration>')
   t.diagnostic(JSON.stringify({sdk:version,copiedEntries:budget.entries,copiedBytes:2*1024*1024*1024-budget.remaining,copyMs:Math.round(performance.now()-copyStarted),helperHash}))
@@ -160,9 +165,19 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   // actually settled. The controller never deletes the profile early.
   let cleanupResult
   if(!cleanupUnverified&&!result.error&&existsSync(created)&&!existsSync(deleted)){
+    const wrongRoot=mkdtempSync(join(base,'dsh-appcontainer-pilot-'))
+    copyFileSync(join(base,'qualification-marker'),join(wrongRoot,'qualification-marker'))
+    copyFileSync(intent,join(wrongRoot,'profile-intent.json'))
+    const profile=JSON.parse(readFileSync(created,'utf8'))
+    writeFileSync(join(wrongRoot,'profile-created.json'),JSON.stringify({...profile,sid:profile.sid+'-1'}))
+    const rejected=run('profile cleanup rejects mismatched SID',[hostDll,'cleanup',wrongRoot],base,60000)
+    assert.ifError(rejected.error);assert.notEqual(rejected.status,0)
+    assert.match(rejected.stderr,/Profile identity mismatch during cleanup/)
+    assert.equal(existsSync(join(wrongRoot,'profile-deleted.json')),false)
+    rmSync(wrongRoot,{recursive:true,force:true})
     cleanupResult=run('AppContainer profile cleanup',[hostDll,'cleanup',base],base,60000)
   }
-  for(const name of ['boundary.json','nested.json','test-nested.json','nuget-environment.json','restore.json','build.json','test.json','completed.json','cancelled-parent.json','cancelled-ready.json','cancel-parent.json','cancel-ready.json','restore.log','build.log','test.log','nested.log']){
+  for(const name of ['boundary.json','additional-boundary.json','nested.json','test-nested.json','nuget-environment.json','workload-error.json','restore.json','build.json','test.json','completed.json','cancelled-parent.json','cancelled-ready.json','cancel-parent.json','cancel-ready.json','restore.log','build.log','test.log','nested.log']){
     const file=join(stage,name)
     if(existsSync(file))t.diagnostic(name+': '+readFileSync(file,'utf8').slice(-16000))
   }
@@ -177,9 +192,15 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   assert.ok(cleanupResult,'profile cleanup did not run')
   assert.ifError(cleanupResult.error);assert.equal(cleanupResult.status,0,'profile cleanup failed')
   assert.ok(existsSync(deleted),'profile deletion receipt missing')
+  assert.deepEqual(JSON.parse(readFileSync(join(base,'duplicate-profile.json'),'utf8')),{rejected:true})
   const read=name=>JSON.parse(readFileSync(join(stage,name),'utf8'))
   const profile=JSON.parse(readFileSync(created,'utf8'))
   const privateEnv=read('nuget-environment.json')
+  const additional=read('additional-boundary.json')
+  assert.equal(additional.inJob,true)
+  assert.equal(additional.secretCanaryAbsent,true)
+  assert.equal(additional.loopbackBudgetMs,3000)
+  assert.match(additional.loopback,/^(AccessDenied|ConnectionRefused|no-connection-within-budget)$/)
   assert.equal(privateEnv.globalToolsPathDisabled,true)
   for(const [name,folder] of Object.entries({'PROGRAMFILES':'program-files','PROGRAMFILES(X86)':'program-files-x86','PROGRAMW6432':'program-files','PROGRAMDATA':'program-data','ALLUSERSPROFILE':'program-data','NUGET_SCRATCH':'nuget-scratch'}))assert.equal(privateEnv.privateFolders[name],join(temp,folder))
   const boundary=read('boundary.json').checks
@@ -198,6 +219,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   const trx=summarizeTrx([createTrxParser(trxXml)(readFileSync(trxPath,'utf8'))],{requireIdentity:true})
   assert.equal(trx.failed+trx.skipped,0)
   assert.equal(trx.results.filter(row=>row.method==='AppContainerIsolationTests.TestHostAndItsChildRemainInSameAppContainer'&&row.outcome==='Passed').length,1)
+  const retained=createCheckEvidence(evidenceBase(stage,process.env.DSH_QUALIFICATION_EVIDENCE))
   assert.deepEqual(read('completed.json'),{status:'observed',qualified:false})
   assert.ok(cancellation,'native cancellation pilot did not run')
   assert.ifError(cancellation.error);assert.equal(cancellation.status,124);assert.equal(cancellation.done,'C');assert.equal(cancellation.ready,true);assert.equal(cancellation.cancelSent,true);assert.equal(cancellation.cleanupUnverified,false)
@@ -207,6 +229,15 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
     const held=read(prefix+'-parent.json'),descendant=read(prefix+'-ready.json')
     assert.ok(Number.isInteger(held.pid)&&held.pid>0&&Number.isInteger(descendant.pid)&&descendant.pid>0&&held.pid!==descendant.pid)
     assert.deepEqual(held.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0});assert.deepEqual(descendant.token,held.token)
+  }
+  if(retained){
+    retained.capture({criterion:{id:'appcontainer',kind:'test',target:'ArithmeticTests/ArithmeticTests.csproj'},files:[trxPath],phase:'test_pass'})
+    writeFileSync(join(retained.directory,'appcontainer-receipt.json'),JSON.stringify({
+      profile,deletion:JSON.parse(readFileSync(deleted,'utf8')),boundary:read('boundary.json'),
+      additional,restore:read('restore.json'),build:read('build.json'),test:read('test.json'),
+      cancellation:{exitCode:cancellation.status,done:cancellation.done},crash:{exitCode:crash.status,done:crash.done},
+      replayEligible:false
+    }),{flag:'wx'})
   }
   t.diagnostic(JSON.stringify({status:'pilot-passed',profileDeleted:true,qualified:false,productionReplay:false,protectedSha256:before,actualTestHost:true,nativeCancellation:true,controllerCrashSettled:true}))
 })

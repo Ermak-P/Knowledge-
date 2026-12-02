@@ -13,6 +13,14 @@ export function nunitOfflineSettings(){
   if(!isAbsolute(path)||!existsSync(path))throw Error('Set DSH_NUNIT_PACKAGE_CACHE to an existing local package cache')
   const cache=realpathSync.native(path),feed=fileURLToPath(new URL('../../vendor/nuget/',import.meta.url))
   const versions={...nunitVersions}
+  for(const [name,preferred] of Object.entries(versions)){
+    const id=name.toLowerCase(),directory=join(cache,id)
+    if(existsSync(join(directory,preferred,id+'.'+preferred+'.nupkg'))||existsSync(join(feed,id+'.'+preferred+'.nupkg')))continue
+    if(!existsSync(directory))continue
+    const available=readdirSync(directory).filter(v=>/^\d+\.\d+\.\d+$/.test(v)&&existsSync(join(directory,v,id+'.'+v+'.nupkg')))
+    available.sort((a,b)=>a.localeCompare(b,'en',{numeric:true}))
+    if(available.length)versions[name]=available.at(-1)
+  }
   const fscheck=process.env.DSH_FSCHECK_NUNIT_VERSION
   if(fscheck!==undefined){if(!/^\d+\.\d+\.\d+$/.test(fscheck))throw Error('Use an exact locally available FsCheck.NUnit version');versions['FsCheck.NUnit']=fscheck}
   for(const [name,version] of Object.entries(versions)){
