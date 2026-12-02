@@ -169,7 +169,11 @@ internal static class Program
             Check(CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false,
                 CreateSuspended | CreateUnicodeEnvironment | ExtendedStartupInfo | CreateNoWindow,
                 envPtr, cwd, ref startup, out child), "CreateProcessW AppContainer");
-            // Check the actual token before executing a single child instruction.
+            // No breakaway flag; the existing supervisor must own the host
+            // and the new child before executing a single child instruction.
+            Check(IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out bool hostInJob), "IsProcessInJob host");
+            Check(IsProcessInJob(child.Process, IntPtr.Zero, out bool childInJob), "IsProcessInJob child");
+            if (!hostInJob || !childInJob) throw new IOException("Qualification process escaped Job Object membership");
             var token = ReadToken(child.Process);
             RequireToken(token, expectedSid);
             Console.WriteLine("APPCONTAINER_TOKEN:" + JsonSerializer.Serialize(token, JsonOptions));
@@ -430,6 +434,7 @@ internal static class Program
     [DllImport("kernel32.dll")] private static extern void DeleteProcThreadAttributeList(IntPtr list);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint flags, IntPtr env, string cwd, ref StartupInfoEx startup, out ProcessInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool result);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint ms);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
