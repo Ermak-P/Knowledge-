@@ -3,33 +3,40 @@
 // and owns a Windows Job Object around this worker and all descendants.
 import {readFileSync,writeFileSync,existsSync,mkdirSync,linkSync,symlinkSync,realpathSync,lstatSync} from 'node:fs'
 import {join,resolve,relative,isAbsolute,sep,dirname} from 'node:path'
-import {createRequire} from 'node:module'
-import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 const sha=b=>createHash('sha256').update(b).digest('hex')
-const base=realpathSync.native(process.argv[2]??'')
+export async function runAclPilot({base:requestedBase,packageRoot:requestedPackage,dotnet:requestedDotnet,nodeExecutable,desktopAsar,load}){
+const base=realpathSync.native(requestedBase)
 if(process.platform!=='win32'||!/^dsh-acl-pilot-/.test(base.split(sep).at(-1))||!existsSync(join(base,'qualification-marker')))throw Error('private Windows qualification fixture required')
-const pkgName='@deepseek-ai/dsh-sandbox-windows-acl',packageRoot=realpathSync.native(process.argv[3]??'')
-const pkg=JSON.parse(readFileSync(join(packageRoot,'package.json'),'utf8'))
-if(pkg.name!==pkgName||typeof pkg.version!=='string')throw Error('unexpected ACL package')
-const require=createRequire(join(packageRoot,'package.json'))
-let entry
-try{entry=require.resolve(pkgName)}catch{
-  const exp=pkg.exports?.['.']??pkg.exports
-  const target=typeof exp==='string'?exp:exp?.import??exp?.default??pkg.main
-  if(typeof target!=='string')throw Error('ACL package export cannot be resolved')
-  entry=resolve(packageRoot,target)
+const pkgName='@deepseek-ai/dsh-sandbox-windows-acl'
+if(typeof load!=='function'||typeof requestedPackage!=='string'||!isAbsolute(requestedPackage))throw Error('trusted package loader required')
+let packageRoot,entry
+if(desktopAsar){
+  // Electron's patched require/fs handle the virtual ASAR path. Do not
+  // call native realpath on virtual directories or extract native modules.
+  const archive=realpathSync.native(join(dirname(process.execPath),'resources','app.asar'))
+  packageRoot=join(archive,'dsh','node_modules',pkgName)
+  if(process.env.ELECTRON_RUN_AS_NODE!=='1'||resolve(requestedPackage).toLowerCase()!==packageRoot.toLowerCase())throw Error('unexpected Desktop ASAR package root')
+  entry=join(packageRoot,'lib','index.js')
+}else{
+  packageRoot=realpathSync.native(requestedPackage)
+  entry=realpathSync.native(join(packageRoot,'lib','index.js'))
+  const rel=relative(packageRoot,entry)
+  if(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('ACL package entry escaped trusted package root')
 }
-entry=realpathSync.native(entry)
-const rel=relative(packageRoot,entry)
-if(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)||!lstatSync(entry).isFile())throw Error('ACL package entry escaped trusted package root')
-const {AclSandbox,workspaceWriteSid,tempWriteSid}=await import(pathToFileURL(entry).href)
+const pkg=JSON.parse(readFileSync(join(packageRoot,'package.json'),'utf8'))
+if(pkg.name!==pkgName||typeof pkg.version!=='string'||pkg.main!=='lib/index.js'||!lstatSync(entry).isFile())throw Error('unexpected ACL package layout')
+const entrySha256=sha(readFileSync(entry))
+const {AclSandbox,workspaceWriteSid,tempWriteSid}=await load(entry)
 if([AclSandbox,workspaceWriteSid,tempWriteSid].some(x=>typeof x!=='function'))throw Error('installed ACL package lacks approved public API')
-const result={schemaVersion:1,package:pkgName,version:pkg.version,entrySha256:sha(readFileSync(entry)),platform:process.platform,arch:process.arch,node:process.version,checks:[],qualified:false}
+if(sha(readFileSync(entry))!==entrySha256)throw Error('ACL package changed during load')
+const node=realpathSync.native(nodeExecutable)
+if(!lstatSync(node).isFile()||!node.toLowerCase().endsWith('\\node.exe'))throw Error('ordinary Node executable required for canaries')
+const result={schemaVersion:1,package:pkgName,version:pkg.version,entrySha256,loader:desktopAsar?'desktop-asar':'package-directory',electron:process.versions.electron??null,platform:process.platform,arch:process.arch,node:process.version,checks:[],qualified:false}
 const live=join(base,'protected-canary'),stage=join(base,'replay-workspace'),temp=join(base,'private-temp'),ambient=join(base,'ungranted-temp')
 for(const p of [live,stage,temp,ambient])if(!existsSync(p)||realpathSync.native(p)!==p)throw Error('noncanonical disposable canary root')
 const protectedFile=join(live,'protected.txt')
-const dotnet=realpathSync.native(process.argv[4]??'')
+const dotnet=realpathSync.native(requestedDotnet)
 if(!lstatSync(dotnet).isFile()||!dotnet.toLowerCase().endsWith('dotnet.exe'))throw Error('trusted local SDK executable required')
 const original=readFileSync(protectedFile)
 const snapshot=()=>({hash:existsSync(protectedFile)?sha(readFileSync(protectedFile)):null,newFile:existsSync(join(live,'created.txt')),nested:existsSync(join(live,'nested.txt')),fromTest:existsSync(join(live,'from-test.txt')),ambient:existsSync(join(ambient,'forbidden.txt'))})
@@ -64,7 +71,7 @@ try{
   writeFileSync(join(live,'host-control.txt'),'host');writeFileSync(join(stage,'host-control.txt'),'host')
   sb=sandboxFor([stage],temp,'workspace-write')
   await sb.init()
-  let raw=await confined(sb,process.execPath,[probe,'basic',stage,temp,live,ambient],stage)
+  let raw=await confined(sb,node,[probe,'basic',stage,temp,live,ambient],stage)
   const basic=readResult(raw)
   record('workspace write',allow(basic.inside),basic.inside)
   record('private temp write',allow(basic.temp),basic.temp)
@@ -79,7 +86,7 @@ try{
     // in this private worker. No user project or global package cache writes.
     const envKeys=['DOTNET_CLI_HOME','NUGET_PACKAGES','TEMP','TMP','DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE','MSBUILDDISABLENODEREUSE','HARNESS_ACL_STAGE','HARNESS_ACL_PROTECTED','HARNESS_ACL_NODE','HARNESS_ACL_PROBE']
     const oldEnv=Object.fromEntries(envKeys.map(k=>[k,process.env[k]]))
-    Object.assign(process.env,{DOTNET_CLI_HOME:temp,NUGET_PACKAGES:join(stage,'obj','nuget-packages'),TEMP:temp,TMP:temp,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBUILDDISABLENODEREUSE:'1',HARNESS_ACL_STAGE:stage,HARNESS_ACL_PROTECTED:live,HARNESS_ACL_NODE:process.execPath,HARNESS_ACL_PROBE:probe})
+    Object.assign(process.env,{DOTNET_CLI_HOME:temp,NUGET_PACKAGES:join(stage,'obj','nuget-packages'),TEMP:temp,TMP:temp,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBUILDDISABLENODEREUSE:'1',HARNESS_ACL_STAGE:stage,HARNESS_ACL_PROTECTED:live,HARNESS_ACL_NODE:node,HARNESS_ACL_PROBE:probe})
     try{
       const target=join(stage,'ArithmeticTests','ArithmeticTests.csproj')
       for(const [name,args] of [
@@ -97,7 +104,7 @@ try{
   if(JSON.stringify(snapshot())!==JSON.stringify(before))throw Error('outside canary was modified; no further alias attempts')
   linkSync(protectedFile,join(stage,'hardlink.txt'))
   symlinkSync(live,join(stage,'junction'),'junction')
-  raw=await confined(sb,process.execPath,[probe,'aliases',stage,temp,live,ambient],stage)
+  raw=await confined(sb,node,[probe,'aliases',stage,temp,live,ambient],stage)
   const aliases=readResult(raw)
   record('existing hard-link alias denied',deny(aliases.hardlink),aliases.hardlink)
   record('junction alias denied',deny(aliases.junction),aliases.junction)
@@ -111,7 +118,7 @@ try{
   const fresh=join(base,'no-temp-workspace')
   noTemp=sandboxFor([fresh],null,'workspace-write')
   await noTemp.init()
-  const no=readResult(await confined(noTemp,process.execPath,[probe,'no-temp',fresh,temp,live,ambient],fresh))
+  const no=readResult(await confined(noTemp,node,[probe,'no-temp',fresh,temp,live,ambient],fresh))
   record('tempDir null preserves workspace write',allow(no.inside),no.inside)
   record('tempDir null denies ambient temp',deny(no.ambient),no.ambient)
   record('tempDir null denies previously granted temp',deny(no.temp),no.temp)
@@ -128,9 +135,10 @@ try{
   linkSync(external,join(aliasStage,'hardlink.txt'))
   preexisting=sandboxFor([aliasStage],null,'workspace-write')
   await preexisting.init()
-  const report=readResult(await confined(preexisting,process.execPath,[probe,'preexisting-link',aliasStage,temp,aliasProtected,ambient],aliasStage))
+  const report=readResult(await confined(preexisting,node,[probe,'preexisting-link',aliasStage,temp,aliasProtected,ambient],aliasStage))
   record('pre-grant hard-link alias denied',deny(report.hardlink)&&readFileSync(external,'utf8')==='original before grant',report)
 }catch(error){record('pre-grant alias pilot completed',false,String(error).slice(0,3000))}
 finally{if(preexisting){try{await preexisting.dispose()}catch(error){record('alias disposal',false,String(error))}}}
 record('protected bytes preserved',existsSync(protectedFile)&&readFileSync(protectedFile).equals(original),snapshot())
 console.log('HARNESS_ACL_REPORT:'+JSON.stringify(result))
+}
