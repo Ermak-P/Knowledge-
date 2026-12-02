@@ -60,8 +60,16 @@ function Get-SourceFiles([string]$Directory) {
 function Get-SourceIdentity([switch]$Recheck) {
     $gitRoot = @($harness, (Split-Path -Parent $harness)) | Where-Object { Test-Path -LiteralPath (Join-Path $_ '.git') } | Select-Object -First 1
     if ($gitRoot) {
-        if ($ArchiveRevision) { throw '-ArchiveRevision is only supported for extracted source archives.' }
         $git = Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+        $tracked = & $git -C $harness ls-files -- scripts/qualify-systematic-windows.ps1
+        if ($LASTEXITCODE -ne 0) { throw 'Could not verify that the qualification driver belongs to the Git checkout.' }
+        if (-not $tracked) {
+            if ($gitRoot -eq $harness) { throw 'The qualification driver is untracked in this Git checkout.' }
+            $gitRoot = $null
+        }
+    }
+    if ($gitRoot) {
+        if ($ArchiveRevision) { throw '-ArchiveRevision is only supported for extracted source archives.' }
         $revision = & $git -C $gitRoot rev-parse --verify HEAD
         if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$') { throw 'Could not verify the checked-out Git revision.' }
         $state = @(& $git -C $gitRoot status --porcelain --untracked-files=normal)

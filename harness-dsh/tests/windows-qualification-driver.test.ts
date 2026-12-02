@@ -36,6 +36,11 @@ for(const mode of ['archive','git']){
       git('init','-q');git('add','--all')
       git('-c','user.name=Qualification','-c','user.email=qualification@example.invalid','commit','-qm','Disposable driver fixture')
       revision=git('rev-parse','HEAD').trim()
+    }else{
+      // An archive can live in an ignored folder of a different checkout.
+      // Its source identity must still come from its own manifest.
+      execFileSync('git',['init','-q'],{cwd:base,windowsHide:true})
+      writeFileSync(join(base,'.gitignore'),'harness-dsh/\nresults/\n')
     }
     const shell=newerShell??join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
     const result=spawnSync(shell,['-NoProfile','-ExecutionPolicy','Bypass','-File',join(root,'scripts','qualify-systematic-windows.ps1'),
