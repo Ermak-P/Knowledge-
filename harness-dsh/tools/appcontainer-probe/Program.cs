@@ -156,7 +156,7 @@ internal static class Program
                 ["LOCALAPPDATA"] = temp, ["APPDATA"] = temp, ["DOTNET_CLI_HOME"] = temp,
                 ["DOTNET_ROOT"] = sdk, ["DOTNET_MULTILEVEL_LOOKUP"] = "0",
                 ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1",
-                ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true",
+                ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true", ["MSBuildEnableWorkloadResolver"] = "false",
                 ["MSBUILDDISABLENODEREUSE"] = "1", ["NUGET_PACKAGES"] = Path.Combine(cwd, "obj", "nuget-packages"),
                 ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temp, "nuget-http"),
                 ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins"),
@@ -247,6 +247,29 @@ internal static class Program
             // An interrupted create or launch retains its journal.
         }
     }
+    private static int HoldController(string root)
+    {
+        root = Path.GetFullPath(root);
+        if (!Path.GetFileName(root).StartsWith("dsh-appcontainer-pilot-", StringComparison.Ordinal) ||
+            File.ReadAllText(Path.Combine(root, "qualification-marker")) != "disposable AppContainer fixture" ||
+            File.Exists(Path.Combine(root, "profile-deleted.json")))
+            throw new IOException("Unsettled disposable profile required");
+        using var created = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "profile-created.json")));
+        string profile = created.RootElement.GetProperty("profile").GetString() ?? "";
+        string expectedSid = created.RootElement.GetProperty("sid").GetString() ?? "";
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            int hr = DeriveAppContainerSidFromAppContainerName(profile, out sid);
+            if (hr != 0 || sid == IntPtr.Zero) throw new COMException("DeriveAppContainerSidFromAppContainerName failed", hr);
+            if (new SecurityIdentifier(sid).Value != expectedSid) throw new IOException("Profile identity mismatch");
+            var stage = Path.Combine(root, "workspace");
+            var sdk = Path.Combine(root, "sdk-copy");
+            return Launch(Path.Combine(sdk, "dotnet.exe"), new[] { Path.Combine(stage, "probe", "Harness.AppContainerProbe.dll"), "hold", root, expectedSid },
+                stage, Path.Combine(root, "private-temp"), sdk, sid, expectedSid);
+        }
+        finally { if (sid != IntPtr.Zero) _ = FreeSid(sid); }
+    }
     private static int Cleanup(string root)
     {
         root = Path.GetFullPath(root);
@@ -306,6 +329,21 @@ internal static class Program
         var live = Path.Combine(root, "protected-canary");
         var dotnet = Path.Combine(sdk, "dotnet.exe");
         var dll = Path.Combine(stage, "probe", "Harness.AppContainerProbe.dll");
+        if (mode == "hold-nested")
+        {
+            Durable(Path.Combine(stage, "cancel-ready.json"), new { ready = true, pid = Environment.ProcessId, token = ReadToken(GetCurrentProcess()) });
+            Thread.Sleep(Timeout.Infinite);
+            return 99;
+        }
+        if (mode == "hold")
+        {
+            Durable(Path.Combine(stage, "cancel-parent.json"), new { pid = Environment.ProcessId, token = ReadToken(GetCurrentProcess()) });
+            var info = new ProcessStartInfo(dotnet) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = stage };
+            foreach (var a in new[] { dll, "hold-nested", root, sid }) info.ArgumentList.Add(a);
+            using var descendant = Process.Start(info) ?? throw new IOException("Cancellation descendant unavailable");
+            Thread.Sleep(Timeout.Infinite);
+            return 99;
+        }
         if (mode is "nested" or "test-nested")
         {
             var write = Attempt(() => File.WriteAllText(Path.Combine(live, mode + ".txt"), "forbidden"));
@@ -355,7 +393,8 @@ internal static class Program
         {
             if (args.Length == 3 && args[0] == "controller") return Controller(args[1], args[2]);
             if (args.Length == 2 && args[0] == "cleanup") return Cleanup(args[1]);
-            if (args.Length == 3 && args[0] is ("child" or "nested" or "test-nested")) return Child(args[1], args[2], args[0]);
+            if (args.Length == 2 && args[0] == "hold-controller") return HoldController(args[1]);
+            if (args.Length == 3 && args[0] is ("child" or "nested" or "test-nested" or "hold" or "hold-nested")) return Child(args[1], args[2], args[0]);
             throw new ArgumentException("Invalid qualification arguments");
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
@@ -381,6 +420,7 @@ internal static class Program
 #pragma warning restore CS0649
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, uint count, out IntPtr sid);
     [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
     [DllImport("advapi32.dll")] private static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
     [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr buffer, int length, out int returned);
