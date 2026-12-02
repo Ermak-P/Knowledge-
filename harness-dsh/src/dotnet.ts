@@ -4,17 +4,18 @@ import { redRowKey } from './reprolab/red-verifier.ts'
 // Trusted .NET verification. No agent-supplied shell fragments.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync, copyFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
-import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, WindowsJobCleanupError } from './windows-job.ts'
+import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
 import {prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
+import {parseGraphRecords,sealEvaluatedGraph,graphSummary} from './msbuild-graph.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -497,12 +498,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'+(factsProbe?semanticBuildArgument(quote,factsProbe.hook):'')
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
-    const evaluateProject=async()=>{
-      let evaluationIndex=0
-      const evaluate=async framework=>{
+    let evaluationIndex=0
+    const evaluate=async(framework,graph=undefined)=>{
         const remaining=Math.floor(timeoutMs-(performance.now()-started))
         if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
-        let evalControl,evalCommand='dotnet msbuild '+quote(path)+' '+msbuildEvaluationArgs(quote,framework)
+        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output):msbuildEvaluationArgs(quote,framework))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
           evalControl=realpathSync.native(evalControl)
@@ -512,18 +512,30 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
             policy=refreshed
           }
-          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',path,temp,framework)
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined)
         }
         const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
         if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
+        if(graph)return graph.output
         return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
-      }
+    }
+    const evaluateProject=async()=>{
       const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
       const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
       const docs=direct?[outer]:[]
       if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
       return evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
+    }
+    const evaluateGraph=async()=>{
+      const probe=join(temp,'GraphProbe.proj'),output=join(temp,'evaluated-graph.tsv')
+      copyFileSync(fileURLToPath(new URL('../tools/semantic-facts/GraphProbe.proj',import.meta.url)),probe)
+      await evaluate(undefined,{probe,output})
+      const info=lstatSync(output)
+      if(!info.isFile()||info.isSymbolicLink()||info.size>16*1024*1024)throw Error('invalid MSBuild graph output')
+      const graph=parseGraphRecords(readFileSync(output,'utf8'))
+      if(realpathSync.native(graph.entry)!==realpathSync.native(path))throw Error('evaluated graph entry mismatch')
+      return graphSummary(sealEvaluatedGraph(root,graph,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))}))
     }
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell
@@ -540,7 +552,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       let preparedOutputs
       if(semanticBuild&&outcome==='pass'){
         const project=await evaluateProject()
-        preparedOutputs={project,outputs:outputSeal(project),...(factsProbe?{facts:factsProbe.read(project)}:{})}
+        preparedOutputs={project,outputs:outputSeal(project),...(factsProbe?{facts:factsProbe.read(project)}:{}),...(criterion.evaluatedGraph===true?{evaluatedGraph:await evaluateGraph()}:{})}
       }
       const after=fresh()
       if(signal.aborted)return unknown('check cancelled during freshness validation')
