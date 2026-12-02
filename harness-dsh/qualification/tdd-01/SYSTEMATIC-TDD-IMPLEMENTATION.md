@@ -121,3 +121,81 @@ activation or production lifecycle publication. Observed checkpoints
 remain replay-ineligible, cross-run semantic cache reuse remains
 unqualified, and main is unchanged. Independent implementation review
 still required before acceptance.
+
+
+## Production lifecycle integration: restricted repair proposal and observed input guard
+
+Implemented after the successful Windows fixture qualification. The previous
+7/7 Windows result does not establish qualification of these new changes.
+
+- The production lifecycle now routes a verified `test-defect` diagnosis to
+  an opt-in Testing activation, instead of retrying Coding. Set
+  `experimentalFrozenTestProposal: true` together with an absolute external
+  `experimentalCheckpointDirectory`. The mode is disabled by default.
+- The host supplies bounded immutable RED/current GREEN source snapshots and
+  the independent diagnosis. Exactly one existing cited assigned C# test
+  source is eligible. The model returns a complete proposed replacement via
+  `structured_output`. Native registry masking exposes exactly that tool;
+  the runtime guard denies every other tool. An unexpected scope-local
+  tool blocks activation. Testing cannot write live frozen tests, even if
+  another activation mode was requested.
+- The host validates freshness, distinct verifier/proposer identity, scope,
+  original test hash, bounded UTF-8 source and candidate bytes. The
+  checkpoint store persists `proposals/<id>/candidate.cs` and
+  `manifest.json` outside the working tree, without overwriting an existing
+  proposal for the same run/task/failure. These are unverified audit
+  artifacts, not a DefectProof or acceptance receipts. The result is
+  explicitly blocked, with the proposal location in diagnostics. No live
+  repair/publish permission is granted and no production mutation occurs.
+- Rehash positively observed MSBuild inputs and helper/analyzer binaries
+  before and after prepared compilation reuse and checkpoint capture.
+  Byte changes invalidate the evidence even when size/mtime are preserved.
+  Reject conflicts, aliases, unsupported file types and exceeded budgets.
+  This is NOT a complete compilation closure; observation stays
+  replay-ineligible. Cross-run semantic cache stays unqualified.
+- Add EvidenceBook.invalidateAfterTestRepair: drain and invalidate
+  deterministic and semantic evidence for ALL run tasks before publication,
+  conservatively including already-accepted tasks. The fixture publisher
+  invokes this method. Production publication remains disabled.
+
+### Verification in this environment
+
+Used the uploaded source archive with reconstructed updated runtime files,
+checked changed source hashes against repository blobs. Actual Node
+22.16.0 (below supported production Node range), offline installed vendor
+dependencies. No installed .NET SDK or Windows sandbox here.
+
+- Focused runtime/policy/repair/input/host tests: 147 passed, 6 platform
+  skips, zero failures (153 total).
+- Regression command from the uploaded archive plus the new proposal and
+  observed-input tests, updated runtime and immutable-proof test:
+  338 passed, 6 platform skips, zero failures (344 total).
+  This is a reconstructed regression, not the complete latest branch
+  test set; it does not include the six later systematic-integration
+  cases. The focused run is a subset, not an additional 147 tests.
+- Actual DSH scope/tool registry test: 1/1 passed. It confirms the
+  structured-output-only mask, other scope preservation and fail-closed
+  handling of an unexpected local write tool. It does not prove process
+  isolation or a complete native repair activation.
+- New Windows native end-to-end results remain pending.
+
+### Outstanding acceptance gates
+
+1. Complete resolved compilation/build/runtime input closure for real
+   projects, including arbitrary imports/targets, compiler references,
+   toolchain and external inputs. A ProjectGraph observation does not
+   establish this closure.
+2. Native staged process isolation independent of the live workspace.
+   Existing session-scoped DSH policy and writable-root extensions have
+   not established isolation for a process replaying arbitrary project code.
+   Do not use a full-access live session to execute staged tests.
+3. Connect qualified staged replay to the production lifecycle:
+   host-issued proof, bounded repair, actual re-RED, independent review,
+   GREEN, native single-file CAS publication with receipt invalidation
+   before replacement, post-publication verification and restart recovery.
+   Existing fixture success is useful evidence, not authorization for IPM.
+4. Complete provenance before enabling cross-run semantic cache; optional
+   FsCheck/Stryker qualification and comparable performance measurements;
+   independent DeepSeek implementation review.
+
+No new dependency, no policy/ACL relaxation, no changes to IPM or main.
