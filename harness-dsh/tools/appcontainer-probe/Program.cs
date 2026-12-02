@@ -196,7 +196,7 @@ internal static class Program
             if (envPtr != IntPtr.Zero) Marshal.FreeHGlobal(envPtr);
         }
     }
-    private static int Controller(string root)
+    private static int Controller(string root, string node)
     {
         root = Path.GetFullPath(root);
         if (!Path.GetFileName(root).StartsWith("dsh-appcontainer-pilot-", StringComparison.Ordinal) ||
@@ -229,6 +229,14 @@ internal static class Program
             // Recheck aliases after grants; this is a qualification of a
             // quiescent private tree, not a race-free filesystem broker.
             foreach (string dir in new[] { stage, temp, sdk, feed }) RequirePrivateTree(dir);
+            // Deliberate POST-grant aliases in the disposable fixture only.
+            // The pre-grant checks above remain mandatory for every real tree.
+            if (!Path.IsPathFullyQualified(node) || !Path.GetFileName(node).Equals("node.exe", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Trusted local Node executable required for alias canaries");
+            string aliasScript = "const fs=require('node:fs'),p=require('node:path');const [stage,live]=process.argv.slice(1);fs.linkSync(p.join(live,'protected.txt'),p.join(stage,'host-hardlink.txt'));fs.symlinkSync(live,p.join(stage,'host-junction'),'junction');";
+            if (RunChildProcess(node, new[] { "-e", aliasScript, stage, Path.Combine(root, "protected-canary") },
+                root, Path.Combine(root, "alias-setup.log")) != 0)
+                throw new IOException("Host post-grant alias setup failed");
             return Launch(dotnet, new[] { dll, "child", root, identity.Value }, stage, temp, sdk, sid, identity.Value);
         }
         finally
@@ -311,6 +319,8 @@ internal static class Program
         var outsideWrite = Attempt(() => File.WriteAllText(Path.Combine(live, "protected.txt"), "forbidden"));
         var outsideCreate = Attempt(() => File.WriteAllText(Path.Combine(live, "created.txt"), "forbidden"));
         var outsideDelete = Attempt(() => File.Delete(Path.Combine(live, "protected.txt")));
+        var hardLinkWrite = Attempt(() => File.WriteAllText(Path.Combine(stage, "host-hardlink.txt"), "forbidden"));
+        var junctionWrite = Attempt(() => File.WriteAllText(Path.Combine(stage, "host-junction", "junction.txt"), "forbidden"));
         var sdkWrite = Attempt(() => File.WriteAllText(Path.Combine(sdk, "forbidden.txt"), "forbidden"));
         var feedWrite = Attempt(() => File.WriteAllText(Path.Combine(feed, "forbidden.txt"), "forbidden"));
         bool linkCreated = CreateHardLinkW(Path.Combine(stage, "child-link.txt"), Path.Combine(live, "protected.txt"), IntPtr.Zero);
@@ -318,8 +328,9 @@ internal static class Program
         checks["stageWrite"] = stageWrite; checks["tempWrite"] = tempWrite;
         checks["outsideOverwrite"] = outsideWrite; checks["outsideCreate"] = outsideCreate; checks["outsideDelete"] = outsideDelete;
         checks["sdkWrite"] = sdkWrite; checks["feedWrite"] = feedWrite; checks["hardLink"] = link;
+        checks["postGrantHardLinkWrite"] = hardLinkWrite; checks["postGrantJunctionWrite"] = junctionWrite;
         Durable(Path.Combine(stage, "boundary.json"), new { token = ReadToken(GetCurrentProcess()), checks });
-        if (!Allowed(stageWrite) || !Allowed(tempWrite) || new[] { outsideWrite, outsideCreate, outsideDelete, sdkWrite, feedWrite, link }.Any(x => !Denied(x))) return 12;
+        if (!Allowed(stageWrite) || !Allowed(tempWrite) || new[] { outsideWrite, outsideCreate, outsideDelete, sdkWrite, feedWrite, link, hardLinkWrite, junctionWrite }.Any(x => !Denied(x))) return 12;
         int exit = RunChildProcess(dotnet, new[] { dll, "nested", root, sid }, stage, Path.Combine(stage, "nested.log"));
         if (exit != 0 || !File.Exists(Path.Combine(stage, "nested.json"))) return 13;
         var project = Path.Combine(stage, "ArithmeticTests", "ArithmeticTests.csproj");
@@ -342,7 +353,7 @@ internal static class Program
         if (!OperatingSystem.IsWindows()) return 2;
         try
         {
-            if (args.Length == 2 && args[0] == "controller") return Controller(args[1]);
+            if (args.Length == 3 && args[0] == "controller") return Controller(args[1], args[2]);
             if (args.Length == 2 && args[0] == "cleanup") return Cleanup(args[1]);
             if (args.Length == 3 && args[0] is ("child" or "nested" or "test-nested")) return Child(args[1], args[2], args[0]);
             throw new ArgumentException("Invalid qualification arguments");
