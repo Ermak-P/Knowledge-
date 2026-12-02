@@ -353,6 +353,14 @@ class EvidenceBook {
     state.attemptStart=this.seq
     state.semantic.clear()
   }
+  // Publication changes the test contract for every potentially dependent
+  // task. Invalidate the entire run conservatively, before any source write.
+  // No previously accepted semantic review or deterministic receipt survives.
+  async invalidateAfterTestRepair(){
+    await this.drain()
+    for(const state of this.tasks.values())this.beginAttempt(state)
+    return this.tasks.size
+  }
   capture(assignment,record){
     const state=this.tasks.get(assignment.taskId)
     if(!state||!['coding','testing','host'].includes(assignment.role)||record.name!=='harness_run_check')return
