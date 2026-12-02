@@ -29,8 +29,10 @@ const result={schemaVersion:1,package:pkgName,version:pkg.version,entrySha256:sh
 const live=join(base,'protected-canary'),stage=join(base,'replay-workspace'),temp=join(base,'private-temp'),ambient=join(base,'ungranted-temp')
 for(const p of [live,stage,temp,ambient])if(!existsSync(p)||realpathSync.native(p)!==p)throw Error('noncanonical disposable canary root')
 const protectedFile=join(live,'protected.txt')
+const dotnet=realpathSync.native(process.argv[4]??'')
+if(!lstatSync(dotnet).isFile()||!dotnet.toLowerCase().endsWith('dotnet.exe'))throw Error('trusted local SDK executable required')
 const original=readFileSync(protectedFile)
-const snapshot=()=>({hash:sha(readFileSync(protectedFile)),newFile:existsSync(join(live,'created.txt')),nested:existsSync(join(live,'nested.txt')),ambient:existsSync(join(ambient,'forbidden.txt'))})
+const snapshot=()=>({hash:existsSync(protectedFile)?sha(readFileSync(protectedFile)):null,newFile:existsSync(join(live,'created.txt')),nested:existsSync(join(live,'nested.txt')),fromTest:existsSync(join(live,'from-test.txt')),ambient:existsSync(join(ambient,'forbidden.txt'))})
 const before=snapshot()
 const record=(name,passed,detail)=>result.checks.push({name,passed:passed===true,detail})
 const probe=join(base,'probe.mjs')
@@ -85,13 +87,14 @@ try{
         ['dotnet build',['build',target,'--no-restore','--disable-build-servers','-p:UseSharedCompilation=false']],
         ['dotnet test and inherited child restriction',['test',target,'--no-build','--no-restore','--disable-build-servers','--logger','trx','--results-directory',join(stage,'acl-trx')]]
       ]){
-        const value=await confined(sb,'dotnet.exe',args,stage)
-        record(name,value.exitCode===0,{exitCode:value.exitCode,stdout:String(value.stdout??'').slice(-1500),stderr:String(value.stderr??'').slice(-1500)})
+        const value=await confined(sb,dotnet,args,stage)
+        record(name,value.exitCode===0&&(name!=='dotnet test and inherited child restriction'||existsSync(join(stage,'dotnet-test-proved.txt'))),{exitCode:value.exitCode,stdout:String(value.stdout??'').slice(-1500),stderr:String(value.stderr??'').slice(-1500)})
         if(value.exitCode!==0)break
       }
     }finally{for(const k of envKeys){if(oldEnv[k]===undefined)delete process.env[k];else process.env[k]=oldEnv[k]}}
   }else record('offline restore/build/test',false,'basic confinement failed; no build attempted')
   // Inject aliases only into disposable fixtures, never into a real project.
+  if(JSON.stringify(snapshot())!==JSON.stringify(before))throw Error('outside canary was modified; no further alias attempts')
   linkSync(protectedFile,join(stage,'hardlink.txt'))
   symlinkSync(live,join(stage,'junction'),'junction')
   raw=await confined(sb,process.execPath,[probe,'aliases',stage,temp,live,ambient],stage)
@@ -114,5 +117,5 @@ try{
   record('tempDir null denies other session temp',deny(no.temp),no.temp)
 }catch(error){record('tempDir null pilot completed',false,String(error).slice(0,3000))}
 finally{if(noTemp){try{await noTemp.dispose()}catch(error){record('no-temp disposal',false,String(error))}}}
-record('protected bytes preserved',readFileSync(protectedFile).equals(original),snapshot())
+record('protected bytes preserved',existsSync(protectedFile)&&readFileSync(protectedFile).equals(original),snapshot())
 console.log('HARNESS_ACL_REPORT:'+JSON.stringify(result))
