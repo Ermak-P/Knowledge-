@@ -1,0 +1,6 @@
+<Project>
+  <UsingTask TaskName="Harness.NativeTasks.ReadCompilerInputs" AssemblyFile="$(HarnessNativeTaskAssembly)" />
+  <Target Name="ObserveCompiler">
+    <Harness.NativeTasks.ReadCompilerInputs Binlog="$(HarnessBinlog)" OutputFile="$(HarnessCompilerOutput)" />
+  </Target>
+</Project>
