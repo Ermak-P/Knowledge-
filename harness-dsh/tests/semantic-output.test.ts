@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,realpathSync,symlinkSync,utimesSync,statSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {sealCompiledOutputs,validatePreparedCompilation} from '../src/compiled-output-seal.ts'
+import {sealCompiledOutputs,validatePreparedCompilation,sameCompiledPath} from '../src/compiled-output-seal.ts'
 import {semanticScope,parseCompilerFacts,sourceTextHash} from '../src/semantic-facts.ts'
 
 function fixture(t){
@@ -61,4 +61,28 @@ test('Roslyn text hash accepts BOM encodings without silently accepting malforme
   assert.equal(sourceTextHash(Buffer.from('class A {}')),sourceTextHash(Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from('class A {}')])))
   assert.equal(sourceTextHash(Buffer.from('class A {}')),sourceTextHash(Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from('class A {}','utf16le')])))
   assert.throws(()=>sourceTextHash(Buffer.from([0xff])))
+})
+
+
+test('compiled target provenance accepts only Windows drive-letter case normalization',t=>{
+  assert.equal(sameCompiledPath('c:\\Work\\Tests.dll','C:\\Work\\Tests.dll','win32'),true)
+  assert.equal(sameCompiledPath('C:\\Work\\Tests.dll','c:\\Work\\Tests.dll','win32'),true)
+  for(const alias of ['d:\\Work\\Tests.dll','c:\\Other\\Tests.dll','c:\\WORK\\Tests.dll','c:\\WORK~1\\Tests.dll','c:\\Work\\Other.dll'])assert.equal(sameCompiledPath(alias,'C:\\Work\\Tests.dll','win32'),false)
+  assert.equal(sameCompiledPath('c:\\Work\\Tests.dll','C:\\Work\\Tests.dll','linux'),false)
+  const root=fixture(t),dir=join(root,'bin');mkdirSync(dir)
+  const source=join(dir,'Tests.dll');writeFileSync(source,'compiled')
+  const seal=p=>sealCompiledOutputs(root,{targets:[{source:p,framework:'net10.0'}]})
+  const expected=seal(source)
+  if(process.platform==='win32'){
+    const drive=source[0],other=drive===drive.toUpperCase()?drive.toLowerCase():drive.toUpperCase()
+    assert.deepEqual(seal(other+source.slice(1)),expected)
+  }
+  // A junction is creatable on Windows without granting symlink privilege.
+  const alias=join(root,'redirected')
+  symlinkSync(dir,alias,process.platform==='win32'?'junction':'dir')
+  assert.throws(()=>seal(join(alias,'Tests.dll')),/noncanonical|unsupported/)
+  if(process.platform!=='win32'){
+    const leaf=join(root,'alias.dll');symlinkSync(source,leaf)
+    assert.throws(()=>seal(leaf),/unsupported/)
+  }
 })
