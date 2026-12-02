@@ -120,7 +120,26 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   }
   const result=run('AppContainer controller',[hostDll,'controller',base,process.execPath],base,360000)
   let cancellation
-  if(!cleanupUnverified&&!result.error&&result.status===0&&existsSync(created)){
+  // Restore/build/test failure (controller 14) need not prevent the
+  // independent cancellation experiment, but only if boundary and nested
+  // receipts match the actual profile and the protected canary is unchanged.
+  const safeCancellation=()=>{
+    try{
+      if(![0,14].includes(result.status)||!existsSync(created))return false
+      const profile=JSON.parse(readFileSync(created,'utf8'))
+      const expected={isAppContainer:true,sid:profile.sid,capabilityCount:0}
+      const boundary=JSON.parse(readFileSync(join(stage,'boundary.json'),'utf8'))
+      const nested=JSON.parse(readFileSync(join(stage,'nested.json'),'utf8'))
+      for(const receipt of [boundary,nested])assert.deepEqual(receipt.token,expected)
+      for(const name of ['stageWrite','tempWrite'])assert.equal(boundary.checks[name]?.allowed,true)
+      for(const name of ['outsideOverwrite','outsideCreate','outsideDelete','sdkWrite','feedWrite','hardLink','postGrantHardLinkWrite','postGrantJunctionWrite'])assert.equal(boundary.checks[name]?.allowed,false)
+      assert.equal(nested.outside.allowed,false)
+      assert.equal(sha(readFileSync(original)),before)
+      for(const name of ['created.txt','nested.txt','test-nested.txt','from-test.txt','junction.txt'])assert.equal(existsSync(join(protectedRoot,name)),false)
+      return true
+    }catch{return false}
+  }
+  if(!cleanupUnverified&&!result.error&&safeCancellation()){
     cancellation=await runQualificationCancellation(dotnet,[hostDll,'hold-controller',base],{cwd:base,env,timeout:45000,maxBuffer:4*1024*1024},join(stage,'cancel-ready.json'))
     if(cancellation.cleanupUnverified){cleanupUnverified=true;t.diagnostic('cleanup unconfirmed; cancellation control directory: '+String(cancellation.controlDirectory??'unknown'))}
     t.diagnostic('AppContainer cancellation: '+JSON.stringify({...cancellation,error:cancellation.error?String(cancellation.error):null}))
@@ -131,7 +150,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   if(!cleanupUnverified&&!result.error&&existsSync(created)&&!existsSync(deleted)){
     cleanupResult=run('AppContainer profile cleanup',[hostDll,'cleanup',base],base,60000)
   }
-  for(const name of ['boundary.json','nested.json','test-nested.json','restore.json','build.json','test.json','completed.json','cancel-parent.json','cancel-ready.json','restore.log','build.log','test.log','nested.log']){
+  for(const name of ['boundary.json','nested.json','test-nested.json','nuget-environment.json','restore.json','build.json','test.json','completed.json','cancel-parent.json','cancel-ready.json','restore.log','build.log','test.log','nested.log']){
     const file=join(stage,name)
     if(existsSync(file))t.diagnostic(name+': '+readFileSync(file,'utf8').slice(-16000))
   }
@@ -148,6 +167,9 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   assert.ok(existsSync(deleted),'profile deletion receipt missing')
   const read=name=>JSON.parse(readFileSync(join(stage,name),'utf8'))
   const profile=JSON.parse(readFileSync(created,'utf8'))
+  const privateEnv=read('nuget-environment.json')
+  assert.equal(privateEnv.globalToolsPathDisabled,true)
+  for(const [name,folder] of Object.entries({'PROGRAMFILES':'program-files','PROGRAMFILES(X86)':'program-files-x86','PROGRAMW6432':'program-files','PROGRAMDATA':'program-data','ALLUSERSPROFILE':'program-data','NUGET_SCRATCH':'nuget-scratch'}))assert.equal(privateEnv.privateFolders[name],join(temp,folder))
   const boundary=read('boundary.json').checks
   for(const name of ['stageWrite','tempWrite'])assert.equal(boundary[name]?.allowed,true,name)
   for(const name of ['outsideOverwrite','outsideCreate','outsideDelete','sdkWrite','feedWrite','hardLink','postGrantHardLinkWrite','postGrantJunctionWrite'])assert.equal(boundary[name]?.allowed,false,name)
