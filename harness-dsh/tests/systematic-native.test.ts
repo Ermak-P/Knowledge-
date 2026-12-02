@@ -24,7 +24,10 @@ import {controlledTestRepair} from '../src/controlled-test-repair.ts'
 import {verifyRed} from '../src/reprolab/red-verifier.ts'
 import {verifyGreen} from '../src/reprolab/green-verifier.ts'
 import {redMismatch} from '../src/tdd.ts'
-import {scenarios,productionSource,testSource,propertySource} from '../qualification/systematic-tdd/scenarios.mjs'
+import {scenarios,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../qualification/systematic-tdd/scenarios.mjs'
+import {nunitOfflineSettings,initializeNunitFixture,verifyNunitPackages} from './fixtures/nunit-offline.ts'
+const nunit=process.env.DSH_SYSTEMATIC_FRAMEWORK==='nunit'
+const testSource=nunit?nunitTestSource:xunitTestSource,propertySource=nunit?nunitPropertySource:xunitPropertySource
 
 const sha=data=>createHash('sha256').update(data).digest('hex')
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,timeout:30000,windowsHide:true,stdio:'pipe'})
@@ -61,13 +64,16 @@ function feedInputs(){
   assert.ok(files.length>0,'missing fixture offline feed')
   return files.map(n=>({id:'nuget:'+n,sha256:sha(readFileSync(join(feed,n)))}))
 }
-async function replayScenario(t,s,ctx,externalInputs){
+async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-systematic-'+s.id+' ')))
   const root=join(base,'workspace'),stagingParent=join(base,'replay'),storeDir=join(base,'store')
   mkdirSync(root);mkdirSync(stagingParent)
   let lock,cleanupConfirmed=true
   t.after(()=>{if(cleanupConfirmed){lock?.release();rmSync(base,{recursive:true,force:true})}else t.diagnostic('Cleanup unconfirmed; retained fixture '+base)})
   copyOfflineDotnetFixture(root)
+  let packages=[]
+  if(nunitSettings){try{packages=initializeNunitFixture(root,nunitSettings)}catch(error){if(error.cleanupUnverified)cleanupConfirmed=false;throw error}}
+  const externalInputs=[...baseInputs,...packages.map(({id,sha256})=>({id,sha256}))].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)
   const removed='App/Removed.cs',newFile='App/NewlyCreated.cs',subject='App/Subject.cs'
   writeFileSync(join(root,removed),'namespace SystematicFixture; public class Removed {}')
   writeFileSync(join(root,subject),'namespace SystematicFixture; public class Initial {}')
@@ -107,7 +113,7 @@ async function replayScenario(t,s,ctx,externalInputs){
   actual(failedGreen.result,'test_failure')
   const current=capture(root,fresh,'contract')
   const originalState=snapshot(root,files),originalFingerprint=fresh()
-  const verifyExternal=items=>canonical(items)===canonical(externalInputs)&&canonical(feedInputs())===canonical(externalInputs.filter(e=>e.id.startsWith('nuget:')))
+  const verifyExternal=items=>canonical(items)===canonical(externalInputs)&&canonical(feedInputs())===canonical(externalInputs.filter(e=>e.id.startsWith('nuget:')))&&verifyNunitPackages(packages)
   const evidenceArtifacts=[
     {id:'actual-failed-green',sha256:sha(JSON.stringify(failedGreen.result))},
     {id:'requirement',sha256:sha(s.requirement)},
@@ -203,11 +209,11 @@ async function replayScenario(t,s,ctx,externalInputs){
   t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:true,scope:'synthetic native replay; no live publication'}))
 }
 
-test('systematic TDD: actual DSH SDK/TRX replay for five .NET task types', {timeout:20*60*1000},async t=>{
+test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for five .NET task types', {timeout:20*60*1000},async t=>{
   const ctx=new Context()
   t.after(()=>ctx.fiber.dispose())
   await ctx.plugin(LocalSubprocess)
   await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
-  const externalInputs=feedInputs()
-  for(const s of scenarios)await t.test(s.id,{timeout:4*60*1000},sub=>replayScenario(sub,s,ctx,externalInputs))
+  const externalInputs=feedInputs(),nunitSettings=nunit?nunitOfflineSettings():undefined
+  for(const s of scenarios)await t.test(s.id,{timeout:4*60*1000},sub=>replayScenario(sub,s,ctx,externalInputs,nunitSettings))
 })
