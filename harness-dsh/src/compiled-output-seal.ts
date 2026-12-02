@@ -7,6 +7,14 @@ import {relative,isAbsolute,sep,dirname,join,resolve} from 'node:path'
 import {performance} from 'node:perf_hooks'
 
 const inside=(root,p)=>{const r=relative(root,p);return r!==''&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)}
+// TRX provenance intentionally normalizes only the drive letter on Windows.
+// Accept that spelling, never a different directory/filename, short-name
+// alias, or redirected path. Keep canonical names for the actual seal.
+export function sameCompiledPath(a,b,platform=process.platform){
+  if(typeof a!=='string'||typeof b!=='string')return false
+  if(a===b)return true
+  return platform==='win32'&&/^[A-Za-z]:[\\/]/.test(a)&&/^[A-Za-z]:[\\/]/.test(b)&&a[0].toUpperCase()===b[0].toUpperCase()&&a.slice(1)===b.slice(1)
+}
 const stamp=st=>[st.dev,st.ino,st.size,st.mode,st.mtimeNs,st.ctimeNs].map(String).join(':')
 export function sealCompiledOutputs(root,project,{maxFiles=4096,maxBytes=512*1024*1024,budgetMs=30000}={}){
   if(!Number.isSafeInteger(maxFiles)||maxFiles<1||!Number.isSafeInteger(maxBytes)||maxBytes<1||!Number.isFinite(budgetMs)||budgetMs<=0)throw Error('invalid compiled output budget')
@@ -40,9 +48,13 @@ export function sealCompiledOutputs(root,project,{maxFiles=4096,maxBytes=512*102
   for(const t of project.targets){
     guard()
     if(typeof t?.source!=='string'||!isAbsolute(t.source)||typeof t.framework!=='string'||!t.framework)throw Error('invalid compiled target')
-    const source=resolve(t.source)
-    if(realpathSync.native(source)!==source)throw Error('noncanonical compiled test target: '+source)
-    check(source,false)
+    const requested=resolve(t.source)
+    const original=lstatSync(requested,{bigint:true})
+    if(!original.isFile()||original.isSymbolicLink()||original.nlink!==1n)throw Error('unsupported compiled output path: '+requested)
+    const source=realpathSync.native(requested)
+    if(!sameCompiledPath(requested,source))throw Error('unsupported compiled output path: noncanonical compiled test target: '+requested)
+    // Check original and resolved identities, then seal using canonical paths.
+    if(stamp(check(source,false))!==stamp(original))throw Error('compiled test target changed during canonicalization: '+requested)
     const dir=dirname(source)
     if(dirs.has(dir)||[...dirs].some(other=>inside(other,dir)||inside(dir,other)))throw Error('overlapping compiled output directories')
     dirs.add(dir);visit(dir)
