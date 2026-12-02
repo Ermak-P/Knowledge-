@@ -159,7 +159,9 @@ internal static class Program
                 ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true",
                 ["MSBUILDDISABLENODEREUSE"] = "1", ["NUGET_PACKAGES"] = Path.Combine(cwd, "obj", "nuget-packages"),
                 ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temp, "nuget-http"),
-                ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins")
+                ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(temp, "nuget-plugins"),
+                ["HARNESS_APPCONTAINER_ROOT"] = Path.GetDirectoryName(cwd)!,
+                ["HARNESS_APPCONTAINER_SID"] = expectedSid
             };
             envPtr = Marshal.StringToHGlobalUni(string.Join("\0", env.Select(kv => kv.Key + "=" + kv.Value)) + "\0\0");
             var startup = new StartupInfoEx { Startup = new StartupInfo { Cb = (uint)Marshal.SizeOf<StartupInfoEx>() }, AttributeList = attrs };
@@ -211,12 +213,10 @@ internal static class Program
         string ledger = Path.Combine(root, "profile-intent.json");
         Durable(ledger, new { profile = name, schemaVersion = 1, state = "create-intent" });
         IntPtr sid = IntPtr.Zero;
-        bool created = false;
         try
         {
             int hr = CreateAppContainerProfile(name, "Harness qualification", "Disposable AppContainer probe", IntPtr.Zero, 0, out sid);
             if (hr != 0) throw new COMException("CreateAppContainerProfile failed", hr);
-            created = true;
             if (sid == IntPtr.Zero) throw new IOException("No AppContainer SID returned");
             var identity = new SecurityIdentifier(sid);
             Durable(Path.Combine(root, "profile-created.json"), new { profile = name, sid = identity.Value });
@@ -234,14 +234,30 @@ internal static class Program
         finally
         {
             if (sid != IntPtr.Zero) _ = FreeSid(sid);
-            if (created)
-            {
-                int hr = DeleteAppContainerProfile(name);
-                if (hr != 0) throw new COMException("DeleteAppContainerProfile failed", hr);
-                Durable(Path.Combine(root, "profile-deleted.json"), new { profile = name, deleted = true });
-            }
-            // If creation did not settle, retain intent for investigation.
+            // Profile deletion is deliberately a separate host action AFTER
+            // the outer native Job Object has confirmed all processes settled.
+            // An interrupted create or launch retains its journal.
         }
+    }
+    private static int Cleanup(string root)
+    {
+        root = Path.GetFullPath(root);
+        if (!Path.GetFileName(root).StartsWith("dsh-appcontainer-pilot-", StringComparison.Ordinal) ||
+            File.ReadAllText(Path.Combine(root, "qualification-marker")) != "disposable AppContainer fixture")
+            throw new IOException("Only a disposable qualification fixture is supported");
+        using var intent = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "profile-intent.json")));
+        using var created = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "profile-created.json")));
+        string profile = intent.RootElement.GetProperty("profile").GetString() ?? "";
+        const string prefix = "Harness.Qualification.";
+        if (!profile.StartsWith(prefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(profile[prefix.Length..], "N", out _) ||
+            created.RootElement.GetProperty("profile").GetString() != profile ||
+            File.Exists(Path.Combine(root, "profile-deleted.json")))
+            throw new IOException("Invalid or already settled profile journal");
+        int hr = DeleteAppContainerProfile(profile);
+        if (hr != 0) throw new COMException("DeleteAppContainerProfile failed", hr);
+        Durable(Path.Combine(root, "profile-deleted.json"), new { profile, deleted = true });
+        return 0;
     }
     private static object Attempt(Action action)
     {
@@ -272,7 +288,7 @@ internal static class Program
         File.WriteAllText(log, text.Length > 16000 ? text[^16000..] : text);
         return child.ExitCode;
     }
-    private static int Child(string root, string sid, bool nested)
+    private static int Child(string root, string sid, string mode)
     {
         RequireToken(ReadToken(GetCurrentProcess()), sid);
         var stage = Path.Combine(root, "workspace");
@@ -282,11 +298,11 @@ internal static class Program
         var live = Path.Combine(root, "protected-canary");
         var dotnet = Path.Combine(sdk, "dotnet.exe");
         var dll = Path.Combine(stage, "probe", "Harness.AppContainerProbe.dll");
-        if (nested)
+        if (mode is "nested" or "test-nested")
         {
-            var write = Attempt(() => File.WriteAllText(Path.Combine(live, "nested.txt"), "forbidden"));
+            var write = Attempt(() => File.WriteAllText(Path.Combine(live, mode + ".txt"), "forbidden"));
             if (!Denied(write)) return 11;
-            Durable(Path.Combine(stage, "nested.json"), new { token = ReadToken(GetCurrentProcess()), outside = write });
+            Durable(Path.Combine(stage, mode + ".json"), new { token = ReadToken(GetCurrentProcess()), outside = write });
             return 0;
         }
         var checks = new Dictionary<string, object>();
@@ -327,12 +343,15 @@ internal static class Program
         try
         {
             if (args.Length == 2 && args[0] == "controller") return Controller(args[1]);
-            if (args.Length == 3 && args[0] is "child" or "nested") return Child(args[1], args[2], args[0] == "nested");
+            if (args.Length == 2 && args[0] == "cleanup") return Cleanup(args[1]);
+            if (args.Length == 3 && args[0] is ("child" or "nested" or "test-nested")) return Child(args[1], args[2], args[0]);
             throw new ArgumentException("Invalid qualification arguments");
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
 
+    // Native marshalling populates fields of these ABI structs.
+#pragma warning disable CS0649
     [StructLayout(LayoutKind.Sequential)] private struct SecurityCapabilities { public IntPtr AppContainerSid, Capabilities; public uint CapabilityCount, Reserved; }
     [StructLayout(LayoutKind.Sequential)] private struct StartupInfo
     {
@@ -348,8 +367,9 @@ internal static class Program
     {
         public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh, VolumeSerial, SizeHigh, SizeLow, NumberOfLinks, IndexHigh, IndexLow;
     }
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)] private static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, uint count, out IntPtr sid);
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)] private static extern int DeleteAppContainerProfile(string name);
+#pragma warning restore CS0649
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr capabilities, uint count, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern int DeleteAppContainerProfile(string name);
     [DllImport("advapi32.dll")] private static extern IntPtr FreeSid(IntPtr sid);
     [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
     [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, IntPtr buffer, int length, out int returned);
