@@ -7,7 +7,7 @@ import {join,dirname,isAbsolute,delimiter,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {createHash} from 'node:crypto'
-import {runQualificationProcess} from '../scripts/qualification-process.mjs'
+import {runQualificationProcess,runQualificationCancellation} from '../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {inspectPrivateGrantTree} from '../src/grant-tree-preflight.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
@@ -34,7 +34,7 @@ function copyBounded(from,to,budget){
     budget.remaining-=st.size
   }
 }
-test('AppContainer native token, private SDK, offline .NET and testhost qualification',{skip:process.platform!=='win32',timeout:900000},t=>{
+test('AppContainer native token, private SDK, offline .NET and testhost qualification',{skip:process.platform!=='win32',timeout:900000},async t=>{
   assert.equal(process.arch,'x64','existing Windows job supervisor is x64')
   const dotnet=sdkExecutable(),installed=dirname(dotnet)
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-appcontainer-pilot-')))
@@ -54,7 +54,8 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   writeFileSync(join(base,'qualification-marker'),'disposable AppContainer fixture')
   const original=join(protectedRoot,'protected.txt');writeFileSync(original,'protected original')
   const before=sha(readFileSync(original))
-  const env={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBUILDDISABLENODEREUSE:'1'}
+  const hostHome=join(base,'host-cli-home');mkdirSync(hostHome)
+  const env={...process.env,DOTNET_CLI_HOME:hostHome,NUGET_PACKAGES:join(hostHome,'packages'),NUGET_HTTP_CACHE_PATH:join(hostHome,'http-cache'),NUGET_PLUGINS_CACHE_PATH:join(hostHome,'plugins-cache'),DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBuildEnableWorkloadResolver:'false',MSBUILDDISABLENODEREUSE:'1'}
   const run=(name,args,cwd=base,timeout=120000)=>{
     if(cleanupUnverified)throw Error('previous cleanup unconfirmed')
     const result=runQualificationProcess(dotnet,args,{cwd,env,encoding:'utf8',timeout,maxBuffer:8*1024*1024,windowsHide:true})
@@ -109,6 +110,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
     if(kind==='hardlink')linkSync(join(badLive,'protected.txt'),alias)
     else symlinkSync(badLive,alias,'junction')
     const rejected=run('native pre-grant '+kind,[hostDll,'controller',bad,process.execPath],base,30000)
+    if(existsSync(join(bad,'profile-intent.json')))cleanupUnverified=true
     assert.ifError(rejected.error);assert.notEqual(rejected.status,0)
     assert.match(rejected.stderr,kind==='hardlink'?/Shared file object/:/Reparse point/)
     assert.equal(existsSync(join(bad,'profile-intent.json')),false,'alias rejection must precede profile creation')
@@ -117,13 +119,19 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
     rmSync(bad,{recursive:true,force:true})
   }
   const result=run('AppContainer controller',[hostDll,'controller',base,process.execPath],base,360000)
+  let cancellation
+  if(!cleanupUnverified&&!result.error&&result.status===0&&existsSync(created)){
+    cancellation=await runQualificationCancellation(dotnet,[hostDll,'hold-controller',base],{cwd:base,env,timeout:45000,maxBuffer:4*1024*1024},join(stage,'cancel-ready.json'))
+    if(cancellation.cleanupUnverified){cleanupUnverified=true;t.diagnostic('cleanup unconfirmed; cancellation control directory: '+String(cancellation.controlDirectory??'unknown'))}
+    t.diagnostic('AppContainer cancellation: '+JSON.stringify({...cancellation,error:cancellation.error?String(cancellation.error):null}))
+  }
   // Profile cleanup is safe only after the outer native Job Object has
   // actually settled. The controller never deletes the profile early.
   let cleanupResult
   if(!cleanupUnverified&&!result.error&&existsSync(created)&&!existsSync(deleted)){
     cleanupResult=run('AppContainer profile cleanup',[hostDll,'cleanup',base],base,60000)
   }
-  for(const name of ['boundary.json','nested.json','test-nested.json','restore.json','build.json','test.json','completed.json','restore.log','build.log','test.log','nested.log']){
+  for(const name of ['boundary.json','nested.json','test-nested.json','restore.json','build.json','test.json','completed.json','cancel-parent.json','cancel-ready.json','restore.log','build.log','test.log','nested.log']){
     const file=join(stage,name)
     if(existsSync(file))t.diagnostic(name+': '+readFileSync(file,'utf8').slice(-16000))
   }
@@ -151,5 +159,10 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   assert.equal(readFileSync(join(stage,'testhost-proved.txt'),'utf8'),profile.sid)
   assert.ok(readdirSync(join(stage,'results')).some(p=>p.endsWith('.trx')),'missing native TRX')
   assert.deepEqual(read('completed.json'),{status:'observed',qualified:false})
-  t.diagnostic(JSON.stringify({status:'pilot-passed',profileDeleted:true,qualified:false,productionReplay:false,protectedSha256:before,actualTestHost:true}))
+  assert.ok(cancellation,'native cancellation pilot did not run')
+  assert.ifError(cancellation.error);assert.equal(cancellation.status,124);assert.equal(cancellation.done,'C');assert.equal(cancellation.ready,true);assert.equal(cancellation.cancelSent,true);assert.equal(cancellation.cleanupUnverified,false)
+  const held=read('cancel-parent.json'),descendant=read('cancel-ready.json')
+  assert.ok(Number.isInteger(held.pid)&&held.pid>0&&Number.isInteger(descendant.pid)&&descendant.pid>0&&held.pid!==descendant.pid)
+  assert.deepEqual(held.token,{isAppContainer:true,sid:profile.sid,capabilityCount:0});assert.deepEqual(descendant.token,held.token)
+  t.diagnostic(JSON.stringify({status:'pilot-passed',profileDeleted:true,qualified:false,productionReplay:false,protectedSha256:before,actualTestHost:true,nativeCancellation:true}))
 })
