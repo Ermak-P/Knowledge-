@@ -95,3 +95,25 @@ generators, generated in-memory source text, arbitrary environment/registry
 inputs, or runtime closure. Do not promote the observation or its cache into
 DefectProof authorization. Production publication remains disabled. Main
 and user IPM unchanged.
+
+
+## Windows pilot result — 2026-12-02
+
+DSH-Final-20261202-173740.zip: three text logs, ZIP CRC valid.
+FINAL unit 7/7 passed (339 ms total); compiler provenance native 1/1
+passed (9.632 s total), actual SDK 10.0.400, two Csc invocations,
+206 compiler input files, 341 observed files, four emitted generator files,
+System.Text.Json generator and external import drift rejection confirmed.
+The logs are not a complete input inventory or revision attestation.
+This qualifies the SDK binlog reader on the exercised fixture without
+StructuredLogger; closureQualified remains false.
+
+ACL pilot failed at package discovery before sandbox initialization.
+No AclSandbox process, ACL grant, build or isolation canary ran. The five
+tested package-directory paths did not exist or did not identify the
+package. This is an availability blocker, not evidence that confinement
+works or fails. Next step: inspect the installed Desktop ASAR header and
+actual package layout read-only. Do not run the production repair or
+weaken security, and do not rerun the successful compiler and unit pilots
+merely because ACL discovery failed. AppContainer remains conditional
+pending availability/compatibility assessment.
