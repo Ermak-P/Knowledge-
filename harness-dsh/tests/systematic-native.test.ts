@@ -31,6 +31,7 @@ import {verifyGreen} from '../src/reprolab/green-verifier.ts'
 import {redMismatch} from '../src/tdd.ts'
 import {scenarios,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../qualification/systematic-tdd/scenarios.mjs'
 import {nunitOfflineSettings,initializeNunitFixture,verifyNunitPackages} from './fixtures/nunit-offline.ts'
+import {qualifyStryker} from './fixtures/stryker-qualification.ts'
 const nunit=process.env.DSH_SYSTEMATIC_FRAMEWORK==='nunit'
 const publish=process.env.DSH_SYSTEMATIC_PUBLISH==='1'
 if(publish&&process.platform!=='win32')throw Error('native atomic publication qualification requires Windows')
@@ -232,6 +233,10 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
   assert.equal(store.inspect(s.id,'contract')[0].terminal.status,expectedStatus)
   assert.equal(store.pendingRepairs().length,0)
   if(publish){equalOutside(root,originalState,[testPath]);assert.equal(sha(readFileSync(join(root,testPath))),prepared.candidateHash)}else assertScope()
+  if(s.id==='calculator'&&process.env.DSH_STRYKER_EXE){
+    try{t.diagnostic(JSON.stringify(qualifyStryker({candidate,green:repeatGreen.result,scope:[subject],toolPath:process.env.DSH_STRYKER_EXE,diagnostic:m=>t.diagnostic(m)})))}catch(error){if(error.cleanupUnverified){cleanupConfirmed=false;throw error}t.diagnostic('Optional Stryker unverified: '+String(error))}
+    equalOutside(root,originalState,publish?[testPath]:[])
+  }
   // Requirement-derived deterministic property checks, separate from the
   // frozen repair contract. They do not authorize a repair or change a suite.
   if(s.property){
