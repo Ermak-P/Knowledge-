@@ -3,13 +3,20 @@
 // arbitrary custom target or source generator reproducibility.
 import {createHash} from 'node:crypto'
 import {lstatSync,realpathSync,readFileSync} from 'node:fs'
-import {relative,isAbsolute,sep} from 'node:path'
+import {relative,isAbsolute,sep,basename} from 'node:path'
 import {canonical} from './systematic-tdd-policy.ts'
 
 const sha=x=>createHash('sha256').update(x).digest('hex')
 const fields=['Compile','EmbeddedResource','AdditionalFiles','AnalyzerConfigFiles','ProjectReference','Reference','Analyzer','PackageReference']
 const inTree=(root,p)=>{const r=relative(root,p);return r!==''&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)}
 const stamp=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs,s.mode].map(String).join(':')
+// An SDK-matched compiled helper must be configured explicitly by the host.
+export function validateNativeTaskAssembly(root,file){
+  if(typeof file!=='string'||!isAbsolute(file)||/[\0\r\n$%@;,*?'"`]/.test(file))throw Error('nativeTaskAssembly must be an absolute literal DLL path')
+  const real=realpathSync.native(file),workspace=realpathSync.native(root),st=lstatSync(file)
+  if(real===workspace||inTree(workspace,real)||basename(real)!=='Harness.NativeTasks.dll'||st.isSymbolicLink()||!st.isFile()||st.nlink!==1||st.size>16*1024*1024)throw Error('nativeTaskAssembly must be a trusted external Harness.NativeTasks.dll')
+  return real
+}
 export function sealEvaluatedGraph(root,graph,{maxFiles=20000,maxBytes=256*1024*1024,budgetMs=60000}={}){
   if(!Number.isSafeInteger(maxFiles)||maxFiles<1||!Number.isSafeInteger(maxBytes)||maxBytes<1||!Number.isFinite(budgetMs)||budgetMs<=0)throw Error('invalid graph budget')
   root=realpathSync.native(root)
