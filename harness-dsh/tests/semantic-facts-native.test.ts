@@ -8,7 +8,8 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {runQualificationProcess} from '../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
-import {semanticScope,parseCompilerFacts} from '../src/semantic-facts.ts'
+import {prepareSemanticFacts} from '../src/semantic-build.ts'
+import {parseGraphRecords,sealEvaluatedGraph} from '../src/msbuild-graph.ts'
 
 test('actual SDK compiler binds string, collection and xUnit overloads', {timeout:300000},t=>{
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-roslyn-facts-')))
@@ -40,16 +41,15 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   copyOfflineDotnetFixture(root)
   const rel='ArithmeticTests/BoundFacts.cs',source=join(root,rel)
   writeFileSync(source,'using System.Linq; using Xunit; namespace Qualification; public class BoundFacts { [Fact] public void Bound() { string text = "Invalid input"; string[] lines = {text}; Assert.True(text.Contains("Invalid")); Assert.True(Enumerable.Contains(lines,"Invalid")); Assert.Contains("Invalid",text); Assert.Contains("Invalid",lines); Assert.Equal(6,2+3); } }')
-  const scope=semanticScope(root,[rel]),scopePath=join(base,'harness-semantic-scope.json'),sarif=join(base,'semantic.sarif')
-  writeFileSync(scopePath,scope.raw)
+  const scratch=join(base,'facts');mkdirSync(scratch)
   const testProject=join(root,'ArithmeticTests','ArithmeticTests.csproj')
-  writeFileSync(testProject,readFileSync(testProject,'utf8').replace('</Project>','<ItemGroup><Analyzer Include="'+escape(analyzer)+'"/><AdditionalFiles Include="'+escape(scopePath)+'"/></ItemGroup><PropertyGroup><ErrorLog>'+escape(sarif)+',version=2.1</ErrorLog><RunAnalyzers>true</RunAnalyzers><RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild></PropertyGroup></Project>'))
-  // Explicit local configuration and locked fixture packages.
+  const originalProject=readFileSync(testProject,'utf8')
   run('restore fixture',['restore',testProject,'--configfile',join(root,'NuGet.Config'),'--locked-mode','-p:NuGetAudit=false'],root)
-  run('compile fixture',['build',testProject,'--no-restore','--disable-build-servers','--no-incremental','-p:RunAnalyzers=true','-p:RunAnalyzersDuringBuild=true','-p:UseSharedCompilation=false'],root)
-  assert.ok(existsSync(sarif),'compiler did not emit SARIF')
-  const doc=JSON.parse(readFileSync(sarif,'utf8').replace(/^\uFEFF/,''))
-  const facts=parseCompilerFacts(doc,scope),calls=facts.files[0].invocations.filter(c=>c.resolved)
+  const prepared=prepareSemanticFacts(root,'ArithmeticTests/ArithmeticTests.csproj',scratch,{analyzer,paths:[rel]})
+  run('compile fixture',['build',testProject,'--no-restore','--disable-build-servers','--no-incremental','-p:RunAnalyzers=true','-p:RunAnalyzersDuringBuild=true','-p:UseSharedCompilation=false','-p:CustomAfterMicrosoftCommonTargets='+prepared.hook],root)
+  assert.equal(readFileSync(testProject,'utf8'),originalProject,'semantic observation must not edit project')
+  const info={targets:[{framework:'net10.0'}]}
+  const facts=prepared.read(info).frameworks[0],calls=facts.files[0].invocations.filter(c=>c.resolved)
   const contains=calls.filter(c=>c.target.includes('Contains'))
   assert.ok(contains.some(c=>c.declaredReceiver==='string'||c.declaredReceiver?.endsWith('System.String')),JSON.stringify(contains))
   assert.ok(contains.some(c=>c.declaredReceiver?.endsWith('System.Linq.Enumerable')),JSON.stringify(contains))
@@ -58,6 +58,16 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   assert.ok(asserts.some(c=>c.arguments.some(a=>a.parameterType?.includes('IEnumerable'))),JSON.stringify(asserts))
   assert.ok(calls.some(c=>c.target.includes('Equal')&&c.arguments.some(a=>a.constant==='6')))
   writeFileSync(source,readFileSync(source,'utf8')+'\n// changed after actual compilation')
-  assert.throws(()=>parseCompilerFacts(doc,semanticScope(root,[rel])),/stale/)
+  assert.throws(()=>prepared.read(info),/source changed/)
+  // SDK graph evaluation after actual package restore, independent of source naming.
+  const graphProbe=join(base,'GraphProbe.proj'),graphFile=join(base,'evaluated-graph.tsv')
+  cpSync(fileURLToPath(new URL('../tools/semantic-facts/GraphProbe.proj',import.meta.url)),graphProbe)
+  run('evaluate actual project graph',['msbuild',graphProbe,'-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+testProject,'-p:HarnessGraphOutput='+graphFile],root)
+  const graph=sealEvaluatedGraph(root,parseGraphRecords(readFileSync(graphFile,'utf8')))
+  assert.ok(graph.nodes.some(n=>n.project==='workspace:App/App.csproj'))
+  assert.ok(graph.entries.some(e=>e.id==='workspace:Directory.Build.props'))
+  assert.ok(graph.entries.some(e=>e.id.startsWith('external:')&&e.roles.includes('import')))
+  assert.equal(graph.replayEligible,false)
+  t.diagnostic(JSON.stringify({graphIdentity:graph.identity,projects:graph.nodes.length,inputs:graph.entries.length,bytes:graph.bytes}))
   t.diagnostic(JSON.stringify({sdk,compiler:facts.compilerVersion,invocations:calls.length,observed:true,scope:'native fixture only; no custom assertion rule'}))
 })
