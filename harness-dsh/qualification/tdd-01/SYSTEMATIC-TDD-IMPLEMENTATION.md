@@ -30,11 +30,21 @@ not to the new integrations. No changes to main or the user's IPM workspace.
   SDK ProjectGraph. Requires `nativeTaskAssembly` pointing to a trusted absolute external `Harness.NativeTasks.dll` built from `tools/native-tasks/NativeTasks.csproj` against the same SDK. Records observed imports, projects and file hashes, not
   all resolved references or arbitrary custom target side effects. The
   resulting checkpoint remains explicitly replay-ineligible.
+- `experimentalCompilerProvenance: true` adds actual Csc task inputs from
+  the semantic RED build using the same helper and ProjectGraph subprocess.
+  The checkpoint binds the observation identity. Prepared RED rechecks the
+  input seal, and GREEN rechecks the observed external files. See the
+  [current qualification](../final/README.md) for the evidence boundary and
+  Windows rerun.
 - `experimentalCheckpointDirectory`: existing absolute directory outside
   workspace. Contains source bytes, so protect it. Capture remains bounded.
 - None of these settings grants live frozen-test write permission.
 
 ## Verification
+
+The history below records earlier revisions. The
+[current qualification and review](../final/REVIEW.md) identifies the new
+candidate, measurements and remaining release gates.
 
 The source snapshot plus changed runtime modules and five new regression
 tests were exercised on Node 22.16.0 (below supported production engine).

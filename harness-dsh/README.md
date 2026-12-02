@@ -355,6 +355,11 @@ testkit-only gate run `npm run test:qualification -- --testkit-only`. Independen
 failures are collected; subsequent processes are blocked after unconfirmed timeout cleanup.
 No full production qualification is implied by a testkit pass.
 
+Systematic TDD can also collect actual Csc inputs during the host's RED
+compilation. See the [qualification and setup guide](qualification/final/README.md)
+for the activation settings, offline Windows qualification, and the interrupted
+publication recovery procedure.
+
 
 ### Conditional post-GREEN refactoring
 

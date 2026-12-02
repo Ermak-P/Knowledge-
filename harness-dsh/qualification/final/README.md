@@ -5,7 +5,104 @@ StructuredLogger, existing DSH AclSandbox before AppContainer, no Git
 worktrees, no ACL changes to IPM, SHA-256, and no cross-run acceptance cache
 until complete provenance is qualified.
 
-## Implemented in this round
+## Current qualification and setup
+
+See [review and evidence](REVIEW.md) for the implementation revision,
+TDD-01–10 and FINAL-01–11 statuses, test results, and review criteria. The
+entries further down record previous rounds.
+
+### Enable Systematic TDD observation
+
+Use the existing engineering overlay and an approved TDD plan. Compile
+`tools/native-tasks/NativeTasks.csproj` with the SDK selected for the workspace.
+The project references MSBuild from that SDK. Build it with an empty local
+NuGet source and place the resulting `Harness.NativeTasks.dll` in an
+operator-controlled directory outside the workspace. For semantic facts,
+build `tools/semantic-facts/SemanticFacts.csproj` in the same way and point
+`semanticFactsAnalyzer` at its external `Harness.SemanticFacts.dll`. For the
+optional analyzer, follow the hook constraints in the
+[TDD implementation notes](../tdd-01/SYSTEMATIC-TDD-IMPLEMENTATION.md#configuration).
+
+```yaml
+experimentalSemanticCompilation: true
+experimentalEvaluatedGraph: true
+experimentalCompilerProvenance: true
+nativeTaskAssembly: 'C:/LLM/HarnessTools/Harness.NativeTasks.dll'
+experimentalCheckpointDirectory: 'C:/LLM/HarnessState'
+experimentalFrozenTestProposal: true
+```
+
+Create the checkpoint parent outside the workspace and protect it as source
+data. The model can propose a replacement for operator review after independent
+diagnosis. Live autonomous repair remains blocked while dependency closure
+and AppContainer remain unqualified.
+
+The optional compiler observation covers actual Csc references, sources,
+analyzers and generators as compiler inputs, AdditionalFiles, analyzer
+configs, compiler option digests, SDK graph imports, observed NuGet assets
+and lock files. Selected SDK and Roslyn files are included when present in
+the evaluated SDK layout. The prepared test receipt seals evaluated TFM outputs
+and output directory bytes. It is valid only within the current run and
+requires fresh workspace and input verification. The receipt binds bytes
+observed after compilation. Workloads with implicit reads in targets,
+generators, resolvers or runtime code still require a proven dependency and
+environment profile for replay. Diagnostic cache results remain advisory.
+
+### Run Windows qualification offline
+
+From the clean `harness-dsh` checkout using Windows x64, the installed Node
+and SDK, and the populated local NUnit cache:
+
+```powershell
+.\scripts\qualify-systematic-windows.ps1 -NUnitCache 'C:\path\to\local\nuget-cache'
+```
+
+Optional arguments `-FsCheckVersion 3.6.0` and `-StrykerExe <absolute path>`
+exercise already available local tools. The script starts with the AppContainer
+test, runs the existing suites, and exercises native single-file publication
+in a disposable NUnit fixture. It records logs, retained fixture TRX,
+durations, tool versions, checkout revision and SHA-256 sums in a ZIP.
+Supply `-OutputParent` to select
+an existing output directory. The archive omits binlogs. A Linux run exits
+at the platform check.
+
+### Inspect a blocked run and recover manually
+
+For `cleanup unconfirmed`, retain the exact fixture, profile journal and job
+control directory printed by the test. Before another native run, establish
+settlement of the specific supervised job and reconcile the recorded
+AppContainer profile name and derived SID with the created receipt.
+Only the matching disposable profile is eligible for deletion after settlement.
+Keep partial ledgers where creation or deletion outcome is ambiguous.
+
+On publication failure, retain the reservation, intent, original,
+replacement, backup and receipts. Use the inspector with the absolute
+workspace and publication journal paths.
+
+```text
+npm run inspect:publication -- <absolute workspace> <absolute journal>
+```
+
+The inspector exits 2 and reports status and SHA-256 hashes without writes.
+Compare the original, candidate and current workspace in a separate directory.
+Leave the live file alone for `not-replaced`. For `replaced-unverified`,
+`live-conflict` or any damaged journal, resolve the changes as an explicit
+operator edit, preserving any independent user edits. Run fresh independent
+RED and GREEN on the resolved state. After reconciling the pending reservation
+and confirming job settlement, archive the whole old checkpoint store and
+explicitly select a fresh `experimentalCheckpointDirectory` for a new run.
+Host startup blocks while unfinished or corrupt reservations remain in the
+selected store. `File.Replace` provides a native replacement and backup
+for one file. Concurrent independent writers can race the precondition checks,
+so the host verifies the backup and the published workspace and retains
+records on uncertainty.
+
+For an advisory cache interrupted by a writer crash, keep the cache and
+`.writer.lock` while checking for an active writer. After confirming
+settlement, start with a new private cache directory or remove only the stale
+writer lock. Existing valid entries remain readable during recovery.
+
+## Recorded first implementation round
 
 | ID | Status | Evidence |
 |---|---|---|
