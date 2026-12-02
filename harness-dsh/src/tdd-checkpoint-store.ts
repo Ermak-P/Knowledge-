@@ -60,8 +60,8 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
   if(existsSync(requested))plain(requested,true)
   const root=join(realpathSync.native(dirname(requested)),basename(requested))
   privateDir(root)
-  const blobs=privateDir(join(root,'blobs')),manifests=privateDir(join(root,'checkpoints')),journal=privateDir(join(root,'repairs'))
-  const checked=()=>{assertOwned();for(const dir of [root,blobs,manifests,journal]){plain(dir,true);if(realpathSync.native(dir)!==dir)throw Error('checkpoint store path changed')}}
+  const blobs=privateDir(join(root,'blobs')),manifests=privateDir(join(root,'checkpoints')),journal=privateDir(join(root,'repairs')),proposals=privateDir(join(root,'proposals'))
+  const checked=()=>{assertOwned();for(const dir of [root,blobs,manifests,journal,proposals]){plain(dir,true);if(realpathSync.native(dir)!==dir)throw Error('checkpoint store path changed')}}
   const saveBlob=(hash,b)=>{const p=join(blobs,hash);try{durableNew(p,b)}catch(e){if(e.code!=='EEXIST')throw e;if(sha(readRegular(p,maxBytes))!==hash)throw Error('checkpoint blob corrupted')}}
   const load=(hash)=>{
     checked();if(!hex(hash))throw Error('invalid checkpoint ID')
@@ -106,6 +106,37 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       const file=join(manifests,checkpointHash+'.json')
       try{durableNew(file,data)}catch(e){if(e.code!=='EEXIST'||sha(readRegular(file,maxBytes))!==checkpointHash)throw e}
       return {checkpointId:checkpointHash,checkpointHash,manifest,sourceFingerprint:before}
+    },
+    // A source observation is available for a read-only proposal, even if
+    // the checkpoint cannot authorize build replay. No materialization or
+    // write capability is granted by reading these bounded source bytes.
+    readReviewSources({checkpointHash,runId,taskId,commandHash,sourceFingerprint,paths,maxBytes=48*1024}){
+      const manifest=load(checkpointHash)
+      if(manifest.runId!==runId||manifest.taskId!==taskId||manifest.commandHash!==commandHash||manifest.sourceFingerprint!==sourceFingerprint)throw Error('foreign or stale review checkpoint')
+      if(!Array.isArray(paths)||!paths.length||paths.length>24||new Set(paths).size!==paths.length||paths.some(p=>!relativeInput(p)||!/\.cs$/i.test(p))||!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>48*1024)throw Error('invalid review source scope')
+      const entries=new Map(manifest.entries.map(e=>[e.path,e])),result=new Map()
+      let total=0
+      for(const p of paths){
+        const e=entries.get(p)
+        if(e?.kind!=='file')throw Error('review source absent from RED checkpoint: '+p)
+        const b=readRegular(join(blobs,e.sha256),maxBytes-total)
+        if(b.length!==e.bytes||sha(b)!==e.sha256)throw Error('review source blob corrupted')
+        total+=b.length;result.set(p,b)
+      }
+      checked();return result
+    },
+    saveReviewProposal({manifest,candidate}){
+      checked()
+      const m=manifest,cp=load(m?.checkpointHash)
+      if(m?.schemaVersion!==1||m.status!=='unverified-proposal'||m.runId!==cp.runId||m.taskId!==cp.taskId||m.commandHash!==cp.commandHash||!hex(m.defectSignature)||!hex(m.expectedHash)||!hex(m.candidateHash)||m.candidateHash===m.expectedHash||!relativeInput(m.path)||!/\.cs$/i.test(m.path)||!Buffer.isBuffer(candidate)||!candidate.length||candidate.length>48*1024||sha(candidate)!==m.candidateHash||!cp.entries.some(e=>e.path===m.path&&e.kind==='file'&&e.sha256===m.expectedHash))throw Error('invalid review proposal artifact')
+      const data=canonical(m)
+      if(Buffer.byteLength(data)>32*1024)throw Error('review proposal manifest exceeds limit')
+      const id=sha(canonical([m.runId,m.taskId,m.defectSignature]))
+      const dir=join(proposals,id)
+      mkdirSync(dir,{mode:0o700}) // one proposal per observed defect; no overwrite
+      durableNew(join(dir,'candidate.cs'),candidate)
+      durableNew(join(dir,'manifest.json'),data)
+      checked();return {proposalId:id,directory:dir}
     },
     // Fresh empty directory only; no overlay onto a real repository.
     materialize({checkpointHash,workspace,stagingParent,verifyExternal,signal}){
