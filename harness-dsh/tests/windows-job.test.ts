@@ -28,6 +28,15 @@ test('Windows native command uses the DSH PowerShell boundary and preserves froz
   assert.ok(command.indexOf('arm-probe')>command.indexOf('if ($dshJobExit -eq 125)'))
   assert.ok(command.endsWith('exit $dshJobExit'))
   assert.throws(()=>windowsDotnetCommand(quote,'h','d','run','p','r'))
+  const scratch=join(tmpdir(),'DSH compiler scratch')
+  const binlog=join(scratch,'compile.binlog'),project=join(scratch,'Test.csproj'),assembly=join(scratch,'Harness.NativeTasks.dll')
+  const build=windowsDotnetCommand(quote,'h',scratch,'build',project,scratch,undefined,true,false,undefined,undefined,undefined,binlog)
+  assert.ok(build.includes(quote('-bl:'+binlog+';ProjectImports=None')))
+  const replay=windowsDotnetCommand(quote,'h',scratch,'msbuild',join(scratch,'GraphProbe.proj'),join(scratch,'evaluated-graph.tsv'),undefined,false,false,undefined,project,assembly,binlog)
+  assert.ok(replay.includes(quote('-t:ObserveGraphAndCompiler')))
+  assert.ok(replay.includes(quote('-p:HarnessBinlog='+binlog)))
+  assert.ok(replay.includes(quote('-p:HarnessCompilerOutput='+join(scratch,'compiler-inputs.json'))))
+  assert.throws(()=>windowsDotnetCommand(quote,'h',scratch,'build',project,scratch,undefined,true,false,undefined,undefined,undefined,join(scratch,'semi;colon','compile.binlog')),/invalid host binary log path/)
 })
 
 test('normal completion requires a native completion marker and preserves exit code',async t=>{

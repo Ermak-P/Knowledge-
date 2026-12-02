@@ -108,6 +108,7 @@ test('actual SDK binlog binds Csc inputs, source generator, NuGet and linked ext
   assert.equal(observed.compilerProvenance.cacheEligible,false)
   assert.ok(observed.observedInputs.entries.some(e=>e.id==='workspace:ArithmeticTests/obj/project.assets.json'))
   assert.ok(observed.observedInputs.entries.some(e=>e.id==='workspace:ArithmeticTests/packages.lock.json'))
+  assert.ok(observed.observedInputs.entries.some(e=>e.id.startsWith('external:')&&e.id.endsWith('Microsoft.CodeAnalysis.CSharp.dll')))
   const reusedStart=performance.now()
   const verified=await check({kind:'test',preparedCompilation:prepared})
   const reusedMs=performance.now()-reusedStart

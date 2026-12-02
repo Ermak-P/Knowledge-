@@ -245,8 +245,10 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     const propertyFile=join(candidate,'ArithmeticTests','Properties.cs')
     const fscheck=nunitSettings?.versions?.['FsCheck.NUnit']
     const generated=fscheck&&['calculator','json'].includes(s.id)
-    const body=s.id==='calculator'?'Subject.Run(a,b) == unchecked(a+b)':'Subject.Run(a) == a'
-    const source=generated?'using FsCheck.NUnit; using SystematicFixture; namespace SystematicQualification; public class RequirementProperties { [Property(MaxTest=100)] public bool Property(int a'+(s.id==='calculator'?',int b':'')+') => '+body+'; }':propertySource(s)
+    const predicate=s.id==='calculator'?'(int a, int b) => Subject.Run(a,b) == unchecked(a+b)':'(int value) => Subject.Run(value) == value'
+    // NUnit sees a parameterless method. FsCheck supplies the generated
+    // arguments to the returned property, so NUnit1027 stays enabled.
+    const source=generated?'using SystematicFixture; namespace SystematicQualification; [NUnit.Framework.TestFixture] public class RequirementProperties { [FsCheck.NUnit.Property(MaxTest=100)] public FsCheck.Property Property() => FsCheck.Fluent.Prop.ForAll('+predicate+'); }':propertySource(s)
     writeFileSync(propertyFile,source)
     const property=await check(candidate,candidateFresh)
     assert.equal(property.result.classifier,'test_pass',property.result.summary)

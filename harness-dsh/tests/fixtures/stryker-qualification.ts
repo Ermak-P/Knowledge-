@@ -19,7 +19,7 @@ export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
     '--skip-version-check','--break-on-initial-test-failure','--mutate','**/Subject.cs'
   ],{cwd,timeout:decision.budgetMs,encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true})
   if(result.cleanupUnverified)throw Object.assign(Error('Stryker mutation process cleanup unconfirmed'),{cleanupUnverified:true})
-  const version=String(result.stdout??'').replace(/\x1b\[[0-9;]*m/g,'').match(/Stryker(?:\.NET)?\s+version:?\s+v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/i)?.[1]??null
+  const version=String(result.stdout??'').replace(/\x1b\[[0-9;]*m/g,'').match(/^\s*Version:\s*v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/im)?.[1]??null
   diagnostic?.(String(result.stdout??'').slice(-3000)+'\n'+String(result.stderr??'').slice(-3000))
   if(result.error||result.status!==0||!existsSync(out))return {status:'unverified',reason:'installed Stryker did not complete; no acceptance impact',version}
   const reports=[]
@@ -36,8 +36,10 @@ export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
   if(reports.length!==1)return {status:'unverified',reason:'expected one fresh JSON mutation report'}
   const doc=JSON.parse(readFileSync(reports[0],'utf8'))
   const files=Object.entries(doc.files??{}),mutants=files.flatMap(([file,data])=>(data.mutants??[]).map(m=>({file,status:m.status})))
-  if(!mutants.length||mutants.some(m=>!/(?:^|[\\/])Subject\.cs$/.test(m.file)||typeof m.status!=='string'))return {status:'unverified',reason:'mutation report outside expected scope or no actual mutants'}
+  const inScope=m=>/(?:^|[\\/])Subject\.cs$/.test(m.file)
+  const scoped=mutants.filter(inScope)
+  if(!scoped.some(m=>m.status==='Killed')||mutants.some(m=>typeof m.status!=='string'||(!inScope(m)&&m.status!=='Ignored')))return {status:'unverified',reason:'no killed scoped mutant or active mutation outside expected scope'}
   const counts={}
-  for(const m of mutants)counts[m.status]=(counts[m.status]??0)+1
-  return {status:'observed',version,elapsedMs:Math.round(performance.now()-start),counts,advisoryOnly:true}
+  for(const m of scoped)counts[m.status]=(counts[m.status]??0)+1
+  return {status:'observed',version,elapsedMs:Math.round(performance.now()-start),counts,ignoredOutsideScope:mutants.length-scoped.length,advisoryOnly:true}
 }

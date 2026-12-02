@@ -424,12 +424,20 @@ function readCheckArtifact(file,maxBytes){
   if(BigInt(bytes.length)!==st.size||['dev','ino','size','mtimeNs','ctimeNs','nlink'].some(key=>after[key]!==st[key]))throw Error('MSBuild check artifact changed during read: '+basename(file))
   return bytes
 }
-function observedNuGetFiles(graph){
-  return [...new Set(graph.nodes.flatMap(node=>{
+function observedSdkBuildFiles(graph){
+  const files=new Set(),sdkDirectories=new Set()
+  for(const node of graph.nodes){
     const directory=dirname(node.project),properties=node.properties
-    const files=[properties.ProjectAssetsFile,properties.NuGetLockFilePath||'packages.lock.json']
-    return files.filter(Boolean).map(file=>resolve(directory,file)).filter(existsSync)
-  }))]
+    const projectName=basename(node.project).replace(/\.csproj$/i,'')
+    const locks=properties.NuGetLockFilePath?[properties.NuGetLockFilePath]:['packages.lock.json','packages.'+projectName+'.lock.json']
+    for(const file of [properties.ProjectAssetsFile,...locks])if(file)files.add(resolve(directory,file))
+    if(properties.MSBuildToolsPath&&isAbsolute(properties.MSBuildToolsPath))sdkDirectories.add(properties.MSBuildToolsPath)
+  }
+  for(const directory of sdkDirectories){
+    for(const file of ['.version','MSBuild.dll','Microsoft.Build.dll','Microsoft.Build.Framework.dll'])files.add(join(directory,file))
+    for(const file of ['csc.dll','csc.deps.json','csc.runtimeconfig.json','Microsoft.CodeAnalysis.dll','Microsoft.CodeAnalysis.CSharp.dll'])files.add(join(directory,'Roslyn','bincore',file))
+  }
+  return [...files].filter(existsSync)
 }
 export function hashFiles(root: string, paths: string[], snapshot?: Map<string,string>) {
   const hash=createHash('sha256')
@@ -573,7 +581,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       const raw=JSON.parse(readCheckArtifact(join(dir,'compiler-inputs.json'),32*1024*1024).toString('utf8'))
       const {observedInputs,compilerInvocations,...receipt}=sealCompilerObservation(root,raw,{
         graph:sealed,binlogSha256:createHash('sha256').update(readCheckArtifact(binlog,64*1024*1024)).digest('hex'),
-        extraFiles:observedNuGetFiles(graph),knownEntries,transientFiles:factsProbe?[factsProbe.scopePath]:[],
+        extraFiles:observedSdkBuildFiles(graph),knownEntries,transientFiles:factsProbe?[factsProbe.scopePath]:[],
         budgetMs:Math.min(60000,timeoutMs-(performance.now()-started))
       })
       return {evaluatedGraph,observedInputs,compilerProvenance:{...receipt,compilerInvocations:compilerInvocations.length}}
