@@ -34,3 +34,13 @@ test('incomplete, conflicting, foreign and malformed observations are rejected',
   assert.throws(()=>f.seal(f.raw,{...f.graph,entries:[{id:'workspace:A.cs',sha256:sha('conflict')}]}),/conflicting/)
   linkSync(f.ref,join(f.base,'alias.dll'));assert.throws(()=>f.seal(),/noncanonical/)
 })
+
+test('the host analyzer scope participates in the receipt but expires before prepared execution',t=>{
+  const f=setup(t)
+  const receipt=sealCompilerObservation(f.root,f.raw,{
+    graph:f.graph,binlogSha256:f.raw.binlogSha256,extraFiles:[f.assets],transientFiles:[f.assets]
+  })
+  assert.equal(receipt.identity,f.seal().identity)
+  assert.ok(!receipt.observedInputs.entries.some(entry=>entry.id==='workspace:assets.json'))
+  assert.ok(receipt.observedInputs.entries.some(entry=>entry.id==='workspace:A.cs'))
+})

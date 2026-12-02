@@ -266,7 +266,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:!publish,scope:publish?'synthetic native replay and atomic fixture publication':'synthetic native replay; no live publication'}))
 }
 
-test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for five .NET task types', {timeout:20*60*1000},async t=>{
+test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for six .NET task types', {timeout:24*60*1000},async t=>{
   const ctx=new Context()
   t.after(()=>ctx.fiber.dispose())
   await ctx.plugin(LocalSubprocess)

@@ -13,15 +13,15 @@ export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
   if(!/^dotnet-stryker(?:\.exe)?$/i.test(basename(exe))||!lstatSync(exe).isFile())return {status:'skipped',reason:'explicit installed dotnet-stryker executable required'}
   const cwd=join(candidate,'ArithmeticTests'),out=join(cwd,'StrykerOutput')
   if(existsSync(out))return {status:'skipped',reason:'mutation output directory not fresh'}
-  const run=(args,timeout)=>runQualificationProcess(exe,args,{cwd,timeout,encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true})
-  const version=run(['--version'],15000)
-  if(version.cleanupUnverified)throw Object.assign(Error('Stryker version probe cleanup unconfirmed'),{cleanupUnverified:true})
-  if(version.error||version.status!==0)return {status:'unverified',reason:'Stryker version probe failed'}
   const start=performance.now()
-  const result=run(['--project','App.csproj','--reporter','json','--concurrency','1','--threshold-break','0','--mutate','**/Subject.cs'],decision.budgetMs)
+  const result=runQualificationProcess(exe,[
+    '--project','App.csproj','--reporter','json','--concurrency','1','--break-at','0',
+    '--skip-version-check','--break-on-initial-test-failure','--mutate','**/Subject.cs'
+  ],{cwd,timeout:decision.budgetMs,encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true})
   if(result.cleanupUnverified)throw Object.assign(Error('Stryker mutation process cleanup unconfirmed'),{cleanupUnverified:true})
+  const version=String(result.stdout??'').replace(/\x1b\[[0-9;]*m/g,'').match(/Stryker(?:\.NET)?\s+version:?\s+v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/i)?.[1]??null
   diagnostic?.(String(result.stdout??'').slice(-3000)+'\n'+String(result.stderr??'').slice(-3000))
-  if(result.error||result.status!==0||!existsSync(out))return {status:'unverified',reason:'installed Stryker did not complete; no acceptance impact',version:version.stdout.trim()}
+  if(result.error||result.status!==0||!existsSync(out))return {status:'unverified',reason:'installed Stryker did not complete; no acceptance impact',version}
   const reports=[]
   function visit(dir,depth=0){
     if(depth>6)throw Error('mutation report directory depth exceeded')
@@ -39,5 +39,5 @@ export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
   if(!mutants.length||mutants.some(m=>!/(?:^|[\\/])Subject\.cs$/.test(m.file)||typeof m.status!=='string'))return {status:'unverified',reason:'mutation report outside expected scope or no actual mutants'}
   const counts={}
   for(const m of mutants)counts[m.status]=(counts[m.status]??0)+1
-  return {status:'observed',version:version.stdout.trim(),elapsedMs:Math.round(performance.now()-start),counts,advisoryOnly:true}
+  return {status:'observed',version,elapsedMs:Math.round(performance.now()-start),counts,advisoryOnly:true}
 }

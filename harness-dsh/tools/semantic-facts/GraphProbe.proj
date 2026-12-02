@@ -1,7 +1,9 @@
 <Project>
   <!-- No inline compilation. Use an explicit, trusted SDK-matched task DLL. -->
   <UsingTask TaskName="Harness.NativeTasks.ReadEvaluatedGraph" AssemblyFile="$(HarnessNativeTaskAssembly)" />
+  <Import Project="CompilerProbe.proj" Condition="'$(HarnessBinlog)' != ''" />
   <Target Name="Observe">
     <Harness.NativeTasks.ReadEvaluatedGraph Entry="$(HarnessEntry)" OutputFile="$(HarnessGraphOutput)" />
   </Target>
+  <Target Name="ObserveGraphAndCompiler" DependsOnTargets="Observe;ObserveCompiler" />
 </Project>

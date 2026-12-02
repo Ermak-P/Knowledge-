@@ -297,9 +297,19 @@ internal static class Program
         const string prefix = "Harness.Qualification.";
         if (!profile.StartsWith(prefix, StringComparison.Ordinal) ||
             !Guid.TryParseExact(profile[prefix.Length..], "N", out _) ||
+            intent.RootElement.GetProperty("schemaVersion").GetInt32() != 1 ||
+            intent.RootElement.GetProperty("state").GetString() != "create-intent" ||
             created.RootElement.GetProperty("profile").GetString() != profile ||
             File.Exists(Path.Combine(root, "profile-deleted.json")))
             throw new IOException("Invalid or already settled profile journal");
+        int derived = DeriveAppContainerSidFromAppContainerName(profile, out var sid);
+        try
+        {
+            if (derived != 0 || sid == IntPtr.Zero) throw new COMException("Profile SID could not be derived for cleanup", derived);
+            if (new SecurityIdentifier(sid).Value != created.RootElement.GetProperty("sid").GetString())
+                throw new IOException("Profile identity mismatch during cleanup");
+        }
+        finally { if (sid != IntPtr.Zero) _ = FreeSid(sid); }
         int hr = DeleteAppContainerProfile(profile);
         if (hr != 0) throw new COMException("DeleteAppContainerProfile failed", hr);
         Durable(Path.Combine(root, "profile-deleted.json"), new { profile, deleted = true });
@@ -417,11 +427,12 @@ internal static class Program
         {
             ("restore", new[] { "restore", project, "--configfile", Path.Combine(stage, "NuGet.Config"), "--locked-mode", "-p:NuGetAudit=false", "--disable-build-servers" }),
             ("build", new[] { "build", project, "--no-restore", "--disable-build-servers", "-p:UseSharedCompilation=false" }),
-            ("test", new[] { "test", project, "--no-build", "--no-restore", "--disable-build-servers", "--logger", "trx", "--results-directory", Path.Combine(stage, "results") })
+            ("test", new[] { "test", project, "--no-build", "--no-restore", "--disable-build-servers", "--logger", "trx", "--results-directory", Path.Combine(stage, "results"), "--", "RunConfiguration.DotNetHostPath=" + dotnet })
         })
         {
+            var timer = Stopwatch.StartNew();
             int result = RunChildProcess(dotnet, arguments, stage, Path.Combine(stage, step + ".log"));
-            Durable(Path.Combine(stage, step + ".json"), new { exitCode = result });
+            Durable(Path.Combine(stage, step + ".json"), new { exitCode = result, elapsedMs = timer.ElapsedMilliseconds });
             if (result != 0) return 14;
         }
         Durable(Path.Combine(stage, "completed.json"), new { status = "observed", qualified = false });

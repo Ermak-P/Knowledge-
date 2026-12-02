@@ -10,13 +10,14 @@ import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
-import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, WindowsJobCleanupError } from './windows-job.ts'
+import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
 import {prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
+import {sealCompilerObservation} from './compiler-provenance.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -306,12 +307,22 @@ export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root)
 // without lowercasing distinct files on case-sensitive directories.
 export function bindTrxToProject(trx,project,canonical=path=>trxSource(realpathSync.native(path))){
   const expected=new Map(project.targets.map(t=>[t.source,t.framework])),seen=new Set(),keys=new Set(),aliases=new Map()
-  const canonicalOnce=path=>{if(!aliases.has(path))aliases.set(path,canonical(path));return aliases.get(path)}
+  const canonicalOnce=path=>{
+    if(!aliases.has(path)){
+      try{aliases.set(path,canonical(path))}catch(error){if(error.code!=='ENOENT')throw error;aliases.set(path,null)}
+    }
+    return aliases.get(path)
+  }
   const results=trx.results.map(row=>{
     if(!row.source)throw Error('test result missing binary source')
     const source=canonicalOnce(row.source),framework=expected.get(source)
     if(!framework)throw Error('TRX test assembly does not belong to evaluated project: '+row.source)
-    if(row.storage&&canonicalOnce(row.storage)!==source)throw Error('conflicting TRX storage and codebase')
+    if(row.storage){
+      // VSTest lowercases UnitTest storage metadata. The independently bound
+      // codeBase is required, and an existing storage path must agree with it.
+      const storage=canonicalOnce(row.storage)
+      if(storage!==source&&!(storage===null&&row.storage===row.source.toLowerCase()))throw Error('conflicting TRX storage and codebase')
+    }
     const {storage,...rest}=row
     const bound={...rest,source,framework}
     const key=redRowKey(bound)
@@ -406,6 +417,20 @@ function infrastructureFailure(shell){
 }
 function quote(p: string){if(/[\r\n"$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isSymbolicLink()?[]:e.isDirectory()?trxFiles(join(dir,e.name)):/\.trx$/i.test(e.name)?[join(dir,e.name)]:[])}
+function readCheckArtifact(file,maxBytes){
+  const st=lstatSync(file,{bigint:true})
+  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1n||st.size>BigInt(maxBytes)||realpathSync.native(file)!==file)throw Error('invalid MSBuild check artifact: '+basename(file))
+  const bytes=readFileSync(file),after=lstatSync(file,{bigint:true})
+  if(BigInt(bytes.length)!==st.size||['dev','ino','size','mtimeNs','ctimeNs','nlink'].some(key=>after[key]!==st[key]))throw Error('MSBuild check artifact changed during read: '+basename(file))
+  return bytes
+}
+function observedNuGetFiles(graph){
+  return [...new Set(graph.nodes.flatMap(node=>{
+    const directory=dirname(node.project),properties=node.properties
+    const files=[properties.ProjectAssetsFile,properties.NuGetLockFilePath||'packages.lock.json']
+    return files.filter(Boolean).map(file=>resolve(directory,file)).filter(existsSync)
+  }))]
+}
 export function hashFiles(root: string, paths: string[], snapshot?: Map<string,string>) {
   const hash=createHash('sha256')
   for(const p of [...new Set(paths)].sort()){
@@ -450,6 +475,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     // A private receipt from this run may avoid another SDK process, but
     // only after a fresh full workspace seal and exact criterion/policy match.
     const semanticBuild=criterion.kind==='build'&&criterion.semanticAnalysis===true
+    if(criterion.compilerProvenance===true&&(!semanticBuild||criterion.evaluatedGraph!==true))return unknown('compiler observation requires trusted semantic compilation and ProjectGraph')
     const prepared=criterion.kind==='test'?criterion.preparedCompilation:undefined
     const outputSeal=project=>sealCompiledOutputs(root,project,{budgetMs:Math.min(30000,Math.max(1,timeoutMs-(performance.now()-started)))})
     const verifyInputs=seal=>verifyObservedInputs(root,seal,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))})
@@ -496,15 +522,16 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     if(criterion.semanticFacts&&!semanticBuild)return unknown('semantic facts require trusted semantic compilation')
     const factsProbe=criterion.semanticFacts?prepareSemanticFacts(root,target,temp,criterion.semanticFacts):undefined
-    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared,factsProbe?.hook)
-    else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'+(factsProbe?semanticBuildArgument(quote,factsProbe.hook):'')
+    const binlog=criterion.compilerProvenance===true?join(realpathSync.native(temp),'compile.binlog'):undefined
+    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared,factsProbe?.hook,undefined,undefined,binlog)
+    else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'+(factsProbe?semanticBuildArgument(quote,factsProbe.hook):'')+(binlog?' '+compilerBinlogArgument(quote,binlog):'')
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
     const evaluate=async(framework,graph=undefined)=>{
         const remaining=Math.floor(timeoutMs-(performance.now()-started))
         if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
-        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly):msbuildEvaluationArgs(quote,framework))
+        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,binlog):msbuildEvaluationArgs(quote,framework))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
           evalControl=realpathSync.native(evalControl)
@@ -514,7 +541,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
             policy=refreshed
           }
-          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly)
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?binlog:undefined)
         }
         const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
@@ -529,18 +556,27 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
       return evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
     }
-    const evaluateGraph=async()=>{
-      const probe=join(temp,'GraphProbe.proj'),output=join(temp,'evaluated-graph.tsv')
+    const evaluateGraph=async(knownEntries)=>{
+      const dir=realpathSync.native(temp),probe=join(dir,'GraphProbe.proj'),output=join(dir,'evaluated-graph.tsv')
       copyFileSync(fileURLToPath(new URL('../tools/semantic-facts/GraphProbe.proj',import.meta.url)),probe)
       const assembly=validateNativeTaskAssembly(root,criterion.nativeTaskAssembly)
       const taskHash=createHash('sha256').update(readFileSync(assembly)).digest('hex')
+      knownEntries.push({id:'external:'+assembly,sha256:taskHash})
+      if(binlog)copyFileSync(fileURLToPath(new URL('../tools/native-tasks/CompilerProbe.proj',import.meta.url)),join(dir,'CompilerProbe.proj'))
       await evaluate(undefined,{probe,output,assembly})
       if(createHash('sha256').update(readFileSync(validateNativeTaskAssembly(root,assembly))).digest('hex')!==taskHash)throw Error('native graph task assembly changed')
-      const info=lstatSync(output)
-      if(!info.isFile()||info.isSymbolicLink()||info.size>16*1024*1024)throw Error('invalid MSBuild graph output')
-      const graph=parseGraphRecords(readFileSync(output,'utf8'))
+      const graph=parseGraphRecords(readCheckArtifact(output,16*1024*1024).toString('utf8'))
       if(realpathSync.native(graph.entry)!==realpathSync.native(path))throw Error('evaluated graph entry mismatch')
-      return {...graphSummary(sealEvaluatedGraph(root,graph,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))})),taskAssemblyHash:taskHash}
+      const sealed=sealEvaluatedGraph(root,graph,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))})
+      const evaluatedGraph={...graphSummary(sealed),taskAssemblyHash:taskHash}
+      if(!binlog)return {evaluatedGraph}
+      const raw=JSON.parse(readCheckArtifact(join(dir,'compiler-inputs.json'),32*1024*1024).toString('utf8'))
+      const {observedInputs,compilerInvocations,...receipt}=sealCompilerObservation(root,raw,{
+        graph:sealed,binlogSha256:createHash('sha256').update(readCheckArtifact(binlog,64*1024*1024)).digest('hex'),
+        extraFiles:observedNuGetFiles(graph),knownEntries,transientFiles:factsProbe?[factsProbe.scopePath]:[],
+        budgetMs:Math.min(60000,timeoutMs-(performance.now()-started))
+      })
+      return {evaluatedGraph,observedInputs,compilerProvenance:{...receipt,compilerInvocations:compilerInvocations.length}}
     }
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell
@@ -557,14 +593,15 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       let preparedOutputs
       if(semanticBuild&&outcome==='pass'){
         const project=await evaluateProject()
-        const facts=factsProbe?.read(project),evaluatedGraph=criterion.evaluatedGraph===true?await evaluateGraph():undefined
-        const observedInputs=facts||evaluatedGraph?observedInputInventory(
-          evaluatedGraph?.entries??[],
-          evaluatedGraph?[{id:'external:'+validateNativeTaskAssembly(root,criterion.nativeTaskAssembly),sha256:evaluatedGraph.taskAssemblyHash}]:[],
-          facts?[{id:'external:'+realpathSync.native(criterion.semanticFacts.analyzer),sha256:facts.analyzerHash}]:[]
-        ):undefined
-        if(observedInputs)verifyInputs(observedInputs)
-        preparedOutputs={project,outputs:outputSeal(project),...(facts?{facts}:{}),...(evaluatedGraph?{evaluatedGraph}:{}),...(observedInputs?{observedInputs}:{})}
+        const facts=factsProbe?.read(project)
+        const knownEntries=facts?[{id:'external:'+realpathSync.native(criterion.semanticFacts.analyzer),sha256:facts.analyzerHash}]:[]
+        const graph=criterion.evaluatedGraph===true?await evaluateGraph(knownEntries):{}
+        let observedInputs=graph.observedInputs
+        if(!observedInputs&&(facts||graph.evaluatedGraph)){
+          observedInputs=observedInputInventory(graph.evaluatedGraph?.entries??[],knownEntries)
+          verifyInputs(observedInputs)
+        }
+        preparedOutputs={project,outputs:outputSeal(project),...graph,...(facts?{facts}:{}),...(observedInputs?{observedInputs}:{})}
       }
       const after=fresh()
       if(signal.aborted)return unknown('check cancelled during freshness validation')
@@ -592,7 +629,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       }
     }
     if(prepared){
-      if(!trx?.testProject||JSON.stringify(trx.testProject)!==JSON.stringify(prepared.semanticCompilation.project))return unknown('prepared compilation project provenance changed or unavailable')
+      if(!trx?.testProject)return unknown('prepared compilation test evidence unavailable: '+testDiagnosticSummary(parseError,classifyTest(shell,trx),trx,shell.exitCode,text,shell))
+      if(JSON.stringify(trx.testProject)!==JSON.stringify(prepared.semanticCompilation.project))return unknown('prepared compilation project provenance changed')
       if(outputSeal(trx.testProject).digest!==prepared.semanticCompilation.outputs.digest)return unknown('prepared test binaries changed during execution')
       if(prepared.semanticCompilation.observedInputs)verifyInputs(prepared.semanticCompilation.observedInputs)
     }

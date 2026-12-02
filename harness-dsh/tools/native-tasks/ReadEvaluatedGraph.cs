@@ -42,7 +42,7 @@ public sealed class ReadEvaluatedGraph : Microsoft.Build.Utilities.Task
                 var p = node.ProjectInstance;
                 var tfm = p.GetPropertyValue("TargetFramework");
                 emit("node", new[] { p.FullPath, string.IsNullOrEmpty(tfm) ? "<outer>" : tfm });
-                foreach (var name in new[] { "TargetFramework", "TargetFrameworks", "TargetFrameworkVersion", "Configuration", "Platform", "RuntimeIdentifier", "RuntimeIdentifiers", "LangVersion", "DefineConstants", "Nullable", "Optimize", "AllowUnsafeBlocks", "CheckForOverflowUnderflow", "WarningsAsErrors", "NoWarn", "AssemblyName", "OutputType", "TargetPath", "ProjectAssetsFile", "MSBuildSDKsPath", "CustomAfterMicrosoftCommonTargets" })
+                foreach (var name in new[] { "TargetFramework", "TargetFrameworks", "TargetFrameworkVersion", "Configuration", "Platform", "RuntimeIdentifier", "RuntimeIdentifiers", "LangVersion", "DefineConstants", "Nullable", "Optimize", "AllowUnsafeBlocks", "CheckForOverflowUnderflow", "WarningsAsErrors", "NoWarn", "AssemblyName", "OutputType", "TargetPath", "ProjectAssetsFile", "NuGetLockFilePath", "MSBuildSDKsPath", "CustomAfterMicrosoftCommonTargets" })
                     emit("property", new[] { name, p.GetPropertyValue(name) });
                 foreach (var global in p.GlobalProperties.OrderBy(k => k.Key, StringComparer.Ordinal))
                     emit("property", new[] { "global:" + global.Key, global.Value });

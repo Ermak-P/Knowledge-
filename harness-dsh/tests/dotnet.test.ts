@@ -990,6 +990,14 @@ test('evaluated framework and assembly inventory blocks missing targets, foreign
   assert.notEqual(redRowKey(bound.results[0]),redRowKey(bound.results[1]))
   assert.throws(()=>bindTrxToProject(run([row(a),row(a.toUpperCase()),row(b)]),project,x=>x===a.toUpperCase()?a:x),/duplicate canonical/)
   assert.throws(()=>bindTrxToProject(run([{...row(a),storage:b},row(b)]),project,canonical),/conflicting TRX storage/)
+  const storage=a.toLowerCase(),rows=run([{...row(a),storage},row(b)])
+  const withMissingStorage=bindTrxToProject(rows,project,x=>{if(x===storage)throw Object.assign(Error('missing'),{code:'ENOENT'});return x})
+  assert.deepEqual(withMissingStorage.results,bound.results)
+  const aliases=new Map(withMissingStorage.testAliases)
+  assert.equal(aliases.get(storage),null)
+  assert.deepEqual(bindTrxToProject(rows,project,x=>aliases.get(x)).results,bound.results)
+  assert.throws(()=>bindTrxToProject(run([...rows.results,row(storage)]),project,x=>aliases.get(x)),/does not belong/)
+  assert.throws(()=>bindTrxToProject(rows,project,canonical),/conflicting TRX storage/)
   assert.deepEqual(evaluatedFrameworks({Properties:{TargetFramework:'',TargetFrameworks:'net8.0;net10.0'}}),['net8.0','net10.0'])
   assert.deepEqual(evaluatedFrameworks({Properties:{TargetFramework:'',TargetFrameworks:'',TargetFrameworkVersion:'v4.7.1'}}),['legacy:v4.7.1'])
   assert.throws(()=>evaluatedFrameworks({Properties:{TargetFramework:'',TargetFrameworks:'net10.0;net10.0'}}),/ambiguous/)
@@ -1040,6 +1048,21 @@ test('frozen evaluated test inputs cannot be changed by Coding or substituted at
   assert.match((await controller.green(state,red,signal)).reason,/evaluated test project/)
   run={...run,testProject}
   assert.equal((await controller.green(state,red,signal)).status,'pass')
+  const externalRoot=mkdtempSync(join(tmpdir(),'dsh-external-red-'))
+  t.after(()=>rmSync(externalRoot,{recursive:true,force:true}))
+  const external=join(realpathSync.native(externalRoot),'External.props')
+  writeFileSync(external,'sealed')
+  const observedRed={...red,semanticCompilation:{compilerProvenance:{status:'observed'},observedInputs:{
+    version:1,status:'observed',replayEligible:false,entries:[{id:'external:'+external,sha256:createHash('sha256').update('sealed').digest('hex')}]
+  }}}
+  assert.equal((await controller.green(state,observedRed,signal)).status,'pass')
+  const staleDuring=await controller.green(state,observedRed,signal,async()=>{
+    writeFileSync(external,'concurrent edit')
+    return run
+  })
+  assert.equal(staleDuring.status,'blocked')
+  assert.match(staleDuring.reason,/observed external RED inputs changed/)
+  assert.match((await controller.green(state,observedRed,signal,()=>assert.fail('external drift must precede SDK execution'))).reason,/observed external RED inputs changed/)
   run={classifier:'test_failure',results:[row],failures:[row],testProject:{...testProject,inputs:[app,linked,source]}}
   assert.match((await controller.red(state,base,expected,signal)).reason,/overlaps Coding scope/)
 })

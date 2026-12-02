@@ -15,7 +15,10 @@ function canonicalFile(root,path){
   if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||!samePath(resolve(path),real))throw Error('noncanonical compiler input path: '+path)
   return {id:inside(root,real)?'workspace:'+relative(root,real).split(sep).join('/'):'external:'+real,real,size:st.size}
 }
-export function sealCompilerObservation(root,raw,{graph,binlogSha256,extraFiles=[]}){
+export function sealCompilerObservation(root,raw,{graph,binlogSha256,extraFiles=[],knownEntries=[],transientFiles=[],budgetMs=60000}){
+  if(!Number.isFinite(budgetMs)||budgetMs<=0)throw Error('invalid compiler observation budget')
+  const deadline=performance.now()+budgetMs
+  const guard=()=>{if(performance.now()>=deadline)throw Error('compiler observation timed out')}
   root=realpathSync.native(root)
   if(raw?.schemaVersion!==1||raw.status!=='observed'||raw.replayEligible!==false||!hex(binlogSha256)||raw.binlogSha256!==binlogSha256||!Array.isArray(raw.compilerInvocations)||!raw.compilerInvocations.length||raw.compilerInvocations.length>256||!Number.isSafeInteger(raw.fileCount)||raw.fileCount<1||raw.fileCount>20000||!Number.isSafeInteger(raw.bytes)||raw.bytes<0||raw.bytes>512*1024*1024)throw Error('invalid compiler observation')
   if(graph?.status!=='observed'||graph.replayEligible!==false||!hex(graph.identity)||!Array.isArray(graph.entries)||!Array.isArray(graph.nodes))throw Error('compiler observation requires evaluated graph')
@@ -30,6 +33,7 @@ export function sealCompilerObservation(root,raw,{graph,binlogSha256,extraFiles=
       if(typeof p?.name!=='string'||!p.name||p.name.length>128||names.has(p.name.toLowerCase())||!Array.isArray(p.values)||p.count!==p.values.length)throw Error('invalid compiler parameter inventory')
       names.add(p.name.toLowerCase())
       const values=p.values.map(value=>{
+        guard()
         if(++count>100000)throw Error('compiler observation item budget exceeded')
         if(hex(value?.valueHash)&&Object.keys(value).length===1){
           if(['sources','references','analyzers','additionalfiles','analyzerconfigfiles'].includes(p.name.toLowerCase()))throw Error('compiler file parameter has no bound file')
@@ -52,12 +56,15 @@ export function sealCompilerObservation(root,raw,{graph,binlogSha256,extraFiles=
   if(unique.size!==raw.fileCount||[...unique.values()].reduce((sum,e)=>sum+e.bytes,0)!==raw.bytes)throw Error('compiler file accounting mismatch')
   if(!Array.isArray(extraFiles)||extraFiles.length>1024)throw Error('invalid supplementary file inventory')
   const supplementary=extraFiles.map(path=>{
+    guard()
     const f=canonicalFile(root,path)
     if(f.size>32*1024*1024)throw Error('supplementary file exceeds budget')
     return {id:f.id,sha256:sha(readFileSync(f.real))}
   })
-  const observed=observedInputInventory(graph.entries,files,supplementary)
-  verifyObservedInputs(root,observed)
+  const observed=observedInputInventory(graph.entries,files,supplementary,knownEntries)
+  verifyObservedInputs(root,observed,{budgetMs:deadline-performance.now()})
+  const transient=new Set(transientFiles.map(path=>canonicalFile(root,path).id))
+  const observedInputs=transient.size?observedInputInventory(observed.entries.filter(e=>!transient.has(e.id))):observed
   const detail={graphIdentity:graph.identity,invocations,entries:observed.entries}
-  return {schemaVersion:1,status:'observed',replayEligible:false,cacheEligible:false,identity:sha(canonical(detail)),binlogSha256,compilerInvocations:invocations,observedInputs:observed,compilerFiles:unique.size,reason:'post-build observed inputs only; arbitrary IO and pre-build dependency closure not qualified'}
+  return {schemaVersion:1,status:'observed',replayEligible:false,cacheEligible:false,identity:sha(canonical(detail)),binlogSha256,compilerInvocations:invocations,observedInputs,compilerFiles:unique.size,reason:'post-build observed inputs only; arbitrary IO and pre-build dependency closure not qualified'}
 }

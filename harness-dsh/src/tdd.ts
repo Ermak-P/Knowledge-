@@ -7,6 +7,7 @@ import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts,
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath, describeFingerprintDifference, describeInputChanges } from './dotnet.ts'
+import {verifyObservedInputs} from './observed-input-seal.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -421,8 +422,20 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     },
     async green(s,red,signal,checkGreen=check){
       if(signal.aborted||testDigest(s,red.testProject)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
+      const observed=red.semanticCompilation?.observedInputs
+      const external=red.semanticCompilation?.compilerProvenance?observed?.entries.filter(input=>input.id.startsWith('external:')):[]
+      const externalDrift=()=>{
+        try{
+          if(external===undefined)throw Error('external input seal missing')
+          if(external.length)verifyObservedInputs(root,{...observed,entries:external})
+        }catch(error){return 'observed external RED inputs changed or unavailable: '+String(error)}
+      }
+      const beforeDrift=externalDrift()
+      if(beforeDrift)return {status:'blocked',reason:beforeDrift}
       const run=await checkGreen(s,testCriterion(s),signal)
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
+      const afterDrift=externalDrift()
+      if(afterDrift)return {status:'blocked',reason:afterDrift,run}
       if(['test_pass','test_failure'].includes(run.classifier)&&!sameProject(red.testProject,run.testProject))return {status:'blocked',reason:'GREEN evaluated test project/inputs differ from RED',run}
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),red.redCaseInventory??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=testDigest(s,red.testProject),afterCommandHash=hash(testCriterion(s))

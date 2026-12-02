@@ -72,7 +72,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     if(validated.checkpointHash!==hash)throw Error('checkpoint manifest invalid')
     return manifest
   }
-  const taskDir=(runId,taskId)=>privateDir(join(journal,sha(canonical([runId,taskId]))))
+  const taskPath=(runId,taskId)=>join(journal,sha(canonical([runId,taskId])))
   const readAttempts=dir=>readdirSync(dir).sort().map(name=>{
     if(!/^attempt-[12]$/.test(name))throw Error('unknown repair journal entry')
     const folder=join(dir,name);plain(folder,true)
@@ -173,7 +173,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       const checkpoint=load(proof.checkpointHash)
       if(checkpoint.replayEligible===false||proof.checkpointId!==proof.checkpointHash||checkpoint.runId!==proof.runId||checkpoint.taskId!==proof.taskId||checkpoint.commandHash!==proof.commandHash)throw Error('proof checkpoint is unqualified or belongs to a different contract')
       if(!hex(defectSignature))throw Error('invalid trusted defect signature')
-      const dir=taskDir(proof.runId,proof.taskId),attempts=readAttempts(dir)
+      const dir=privateDir(taskPath(proof.runId,proof.taskId)),attempts=readAttempts(dir)
       if(attempts.some(a=>!a.terminal||!['rejected','published','cancelled','prepared'].includes(a.terminal.status)))throw Error('unfinished test repair; manual recovery required')
       if(attempts.some(a=>a.reservation.proofId===proof.proofId))throw Error('defect proof already consumed')
       if(attempts.some(a=>a.reservation.defectSignature===defectSignature))throw Error('same test defect repeated without progress')
@@ -198,15 +198,23 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       const pending=[]
       for(const name of readdirSync(journal)){
         if(!hex(name))throw Error('unknown repair journal directory')
-        const dir=join(journal,name);plain(dir,true)
-        for(const row of readAttempts(dir))if(!row.terminal)pending.push({taskId:row.reservation.taskId,proofId:row.reservation.proofId})
+        const dir=join(journal,name)
+        try{
+          plain(dir,true)
+          if(realpathSync.native(dir)!==dir)throw Error('noncanonical repair journal directory')
+          for(const row of readAttempts(dir))if(!row.terminal)pending.push({taskId:row.reservation.taskId,proofId:row.reservation.proofId,directory:row.folder})
+        }catch(error){throw Error('repair reservation requires recovery at '+dir+': '+String(error))}
       }
       return pending
     },
     inspect(runId,taskId){
       checked()
-      try{return readAttempts(taskDir(runId,taskId)).map(({reservation,terminal})=>({reservation,terminal}))}
-      catch(error){throw Error('repair journal requires recovery: '+String(error))}
+      const dir=taskPath(runId,taskId)
+      try{plain(dir,true)}catch(error){if(error.code==='ENOENT')return [];throw error}
+      try{
+        if(realpathSync.native(dir)!==dir)throw Error('noncanonical repair journal directory')
+        return readAttempts(dir).map(({reservation,terminal})=>({reservation,terminal}))
+      }catch(error){throw Error('repair reservation requires recovery at '+dir+': '+String(error))}
     }
   }
 }

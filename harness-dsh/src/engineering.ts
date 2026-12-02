@@ -165,6 +165,7 @@ export function mountEngineering(ctx,config,libs,xml){
   const semanticAnalyzer=config.semanticFactsAnalyzer===undefined?undefined:validateAnalyzerPath(root,config.semanticFactsAnalyzer)
   if(semanticAnalyzer&&config.experimentalSemanticCompilation!==true)throw Error('semanticFactsAnalyzer requires experimentalSemanticCompilation: true')
   if(config.experimentalEvaluatedGraph!==undefined&&typeof config.experimentalEvaluatedGraph!=='boolean'||config.experimentalEvaluatedGraph===true&&config.experimentalSemanticCompilation!==true)throw Error('experimentalEvaluatedGraph requires experimentalSemanticCompilation: true')
+  if(config.experimentalCompilerProvenance!==undefined&&typeof config.experimentalCompilerProvenance!=='boolean'||config.experimentalCompilerProvenance===true&&config.experimentalEvaluatedGraph!==true)throw Error('experimentalCompilerProvenance requires experimentalEvaluatedGraph: true')
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean'||config.experimentalFrozenTestProposal===true&&!checkpointBase)throw Error('experimentalFrozenTestProposal requires experimentalCheckpointDirectory')
   const maxAttempts=config.maxAttempts??3
@@ -407,7 +408,8 @@ export function mountEngineering(ctx,config,libs,xml){
     const projectPaths=discoverProjects(root)
     const retainedEvidence=createCheckEvidence(checkEvidenceBase)
     const tddStore=checkpointBase?openTddStore(resolve(checkpointBase,'harness-tdd-'+createHash('sha256').update(root).digest('hex').slice(0,32)),lock.assertOwned,checkpointLimits):null
-    if(tddStore?.pendingRepairs().length)throw Error('unfinished controlled test repair exists; inspect persistent journal before starting another run')
+    const unfinished=tddStore?.pendingRepairs()[0]
+    if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory)
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
       run.lock.assertOwned()
@@ -443,7 +445,9 @@ export function mountEngineering(ctx,config,libs,xml){
     const semanticCheck=config.experimentalSemanticCompilation===true?async(state,criterion,checkSignal)=>{
       host.progress({phase:'semantic-compilation',taskId:state.task.id,detail:'Project-configured compiler and analyzers (experimental)'})
       const paths=state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p)))
-      const compiled=await checkRaw(state,{id:'semantic-compilation',kind:'build',target:criterion.target,semanticAnalysis:true,...(config.experimentalEvaluatedGraph===true?{evaluatedGraph:true,nativeTaskAssembly}:{}),...(semanticAnalyzer&&paths.length?{semanticFacts:{analyzer:semanticAnalyzer,paths}}:{})},checkSignal)
+      const started=performance.now()
+      const compiled=await checkRaw(state,{id:'semantic-compilation',kind:'build',target:criterion.target,semanticAnalysis:true,...(config.experimentalEvaluatedGraph===true?{evaluatedGraph:true,nativeTaskAssembly}:{}),...(config.experimentalCompilerProvenance===true?{compilerProvenance:true}:{}),...(semanticAnalyzer&&paths.length?{semanticFacts:{analyzer:semanticAnalyzer,paths}}:{})},checkSignal)
+      if(config.experimentalCompilerProvenance===true)log(run,{taskId:state.task.id,phase:'compiler-provenance',detail:JSON.stringify({outcome:compiled.outcome,elapsedMs:Math.round(performance.now()-started),observation:compiled.semanticCompilation?.compilerProvenance})})
       host.progress({phase:'red-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
@@ -517,7 +521,8 @@ export function mountEngineering(ctx,config,libs,xml){
           if(checkSignal.aborted||s.compareFingerprints(red.workspaceFingerprint,fresh())!=='same')throw Error('RED workspace changed before checkpoint')
           const paths=[...new Set([...gitFiles(root),...state.task.codingFiles,...state.task.testFiles])].sort()
           const graph=red.semanticCompilation?.evaluatedGraph
-          const identity=createHash('sha256').update(JSON.stringify([state.task.id,paths,red.commandHash,graph?.identity??null])).digest('hex')
+          const compiler=red.semanticCompilation?.compilerProvenance
+          const identity=createHash('sha256').update(JSON.stringify([state.task.id,paths,red.commandHash,compiler?.identity??graph?.identity??null])).digest('hex')
           const observedInputs=red.semanticCompilation?.observedInputs
           if(observedInputs)verifyObservedInputs(root,observedInputs)
           const externalInputs=(observedInputs?.entries??graph?.entries??[]).filter(e=>e.id.startsWith('external:')).map(e=>({id:e.id,sha256:e.sha256}))
@@ -527,7 +532,7 @@ export function mountEngineering(ctx,config,libs,xml){
             return fp
           },signal:checkSignal})
           if(observedInputs)verifyObservedInputs(root,observedInputs)
-          const result={status:'observed',checkpointHash:captured.checkpointHash,replayEligible:false,reason:graph?'repository inputs and evaluated MSBuild graph persisted; resolved compiler/runtime closure not qualified':'repository inputs persisted; full evaluated MSBuild dependency closure not qualified'}
+          const result={status:'observed',checkpointHash:captured.checkpointHash,replayEligible:false,reason:compiler?compiler.reason:graph?'repository inputs and evaluated MSBuild graph persisted; resolved compiler/runtime closure not qualified':'repository inputs persisted; full evaluated MSBuild dependency closure not qualified'}
           log(run,{phase:'tdd-checkpoint',taskId:state.task.id,detail:JSON.stringify(result)})
           return result
         }catch(error){

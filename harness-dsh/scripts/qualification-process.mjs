@@ -55,21 +55,32 @@ export function qualificationVerdict(stages,testkitOnly,platform=process.platfor
 // Deliberate native cancellation pilot. Reuse the same checked-in job
 // binary and cancellation marker protocol; never kill by executable name.
 // A missing settlement marker retains the job's directory and blocks cleanup.
-export async function runQualificationCancellation(exe,args,options,readyFile){
+export async function runQualificationCancellation(exe,args,options,readyFile,{crashController=false}={}){
   if(process.platform!=='win32'||process.arch!=='x64'||!isAbsolute(readyFile)||existsSync(readyFile)||!Number.isFinite(options?.timeout)||options.timeout<1000||options.timeout>120000)return {...failure('invalid Windows qualification cancellation request'),cleanupUnverified:false}
   let dir
   try{
     if(!existsSync(helper)||createHash('sha256').update(readFileSync(helper)).digest('hex')!==helperHash)return {...failure('Windows qualification job supervisor missing or checksum mismatch'),cleanupUnverified:false}
     const application=windowsExecutable(exe,options.env)
     dir=mkdtempSync(join(tmpdir(),'dsh-qualification-cancel-'))
+    // A disposable launcher holds the parent identity seen by the native
+    // supervisor. Terminating it exercises the supervisor's parent-death
+    // path without terminating the observer that checks its durable receipt.
+    const launcher="const [helper,dir,exe,...args]=process.argv.slice(1);const child=require('node:child_process').spawn(helper,[dir,String(process.pid),exe,...args],{windowsHide:true,stdio:'inherit'});child.on('error',e=>{console.error(e.message);process.exitCode=125});child.on('exit',code=>{process.exitCode=code??125});"
+    const executable=crashController?process.execPath:helper
+    const invocation=crashController?['-e',launcher,'--',helper,dir,application,...args]:[dir,String(process.pid),application,...args]
     const result=await new Promise(resolve=>{
-      const child=spawn(helper,[dir,String(process.pid),application,...args],{cwd:options.cwd,env:options.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']})
-      let ready=false,sent=false,forced=false,problem,stdout='',stderr='',bytes=0,settleAt=0
+      const child=spawn(executable,invocation,{cwd:options.cwd,env:options.env,windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']})
+      let ready=false,sent=false,crashed=false,forced=false,problem,stdout='',stderr='',bytes=0,settleAt=0
       const start=performance.now(),limit=options.maxBuffer??4*1024*1024
       const cancel=()=>{
         if(sent)return
         sent=true;settleAt=performance.now()
-        try{writeFileSync(join(dir,'cancel'),'C',{flag:'wx'})}catch(error){problem=error}
+        try{
+          if(crashController&&ready){
+            crashed=child.kill('SIGKILL')
+            if(!crashed)throw Error('could not terminate the disposable controller')
+          }else writeFileSync(join(dir,'cancel'),'C',{flag:'wx'})
+        }catch(error){problem=error}
       }
       function collect(chunk,isError){
         bytes+=chunk.length
@@ -78,6 +89,10 @@ export async function runQualificationCancellation(exe,args,options,readyFile){
       }
       child.stdout.on('data',c=>collect(c,false));child.stderr.on('data',c=>collect(c,true))
       child.on('error',e=>{problem=e;cancel()})
+      const finish=(status,signal)=>{
+        clearInterval(timer)
+        resolve({status,signal,stdout,stderr,ready,cancelSent:sent,controllerTerminated:crashed,forced,error:problem})
+      }
       const timer=setInterval(()=>{
         const now=performance.now()
         if(!sent){
@@ -86,9 +101,12 @@ export async function runQualificationCancellation(exe,args,options,readyFile){
         }else if(!forced&&now-settleAt>15000){
           forced=true;problem=Error('native cancellation settlement unconfirmed')
           child.kill('SIGKILL')
+          child.stdout.destroy()
+          child.stderr.destroy()
+          finish(null,null)
         }
       },50)
-      child.once('close',(status,signal)=>{clearInterval(timer);resolve({status,signal,stdout,stderr,ready,cancelSent:sent,forced,error:problem})})
+      child.once('close',finish)
     })
     let done=null
     try{const p=join(dir,'done');if(statSync(p).size===1)done=readFileSync(p,'ascii')}catch{}

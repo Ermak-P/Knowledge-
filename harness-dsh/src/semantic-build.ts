@@ -40,7 +40,7 @@ export function prepareSemanticFacts(root,target,temp,settings){
     '</Target>\n</Project>\n'
   writeFileSync(scopePath,scope.raw,{flag:'wx',mode:0o600})
   writeFileSync(hook,text,{flag:'wx',mode:0o600})
-  return {hook,read(projectInfo){
+  return {hook,scopePath,read(projectInfo){
     if(sha(readBounded(analyzer,16*1024*1024))!==sourceHash||sha(readBounded(scopePath,128*1024))!==scope.scopeHash||readBounded(hook,128*1024).toString('utf8')!==text)throw Error('semantic analyzer or instrumentation changed during compilation')
     const current=semanticScope(root,settings.paths)
     if(current.scopeHash!==scope.scopeHash||[...current.sources].some(([p,v])=>scope.sources.get(p)?.sourceHash!==v.sourceHash))throw Error('semantic source changed during compilation')

@@ -39,8 +39,8 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
     guard();if(review.status!=='pass'||review.redEvidenceHash!==red.evidenceHash||review.independent!==true||review.requirementsPreserved!==true||review.assertionsPreserved!==true)throw Error('candidate independent review rejected')
     const green=candidateReceipt(await adapter.green(staging,key,signal),'green',key)
     guard();if(green.status!=='valid_green'||validateReplay(oldContract,green.contract))throw Error('candidate GREEN or inventory rejected')
-    // Publication must be a native, transactional compare-and-swap operation;
-    // checking a fingerprint here alone does not protect concurrent writes.
+    // Publication must use the native journaled replacement protocol. This
+    // fingerprint is a precondition; independent filesystem writers can race it.
     const before=guard()
     if(mode==='prepare-only'){
       const prepared=await adapter.prepare(staging,{candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,review,green,signal})
