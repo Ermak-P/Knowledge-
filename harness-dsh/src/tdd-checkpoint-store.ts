@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, readdirSync, rmSync } from 'node:fs'
 import { resolve, relative, isAbsolute, join, dirname, basename, sep } from 'node:path'
-import { canonical, relativeInput, checkpointManifest, validateDefectProof } from './systematic-tdd-policy.ts'
+import { canonical, relativeInput, checkpointManifest, validateDefectProof, assertMintedDefectProof } from './systematic-tdd-policy.ts'
 
 const sha=data=>createHash('sha256').update(data).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
@@ -136,6 +136,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     // unknown terminal state and partial files deliberately block recovery.
     reserve({proof,live,now,defectSignature}){
       checked()
+      assertMintedDefectProof(proof)
       const invalid=validateDefectProof(proof,live,sha,now)
       if(invalid)throw Error(invalid)
       const checkpoint=load(proof.checkpointHash)
