@@ -16,6 +16,7 @@ $parent = (Resolve-Path -LiteralPath $OutputParent).Path
 $name = 'DSH-Systematic-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 $output = (New-Item -ItemType Directory -Path (Join-Path $parent $name)).FullName
 $zip = Join-Path $parent ($name + '.zip')
+$evidenceDirectory = Join-Path $output 'evidence'
 $results = [Collections.Generic.List[object]]::new()
 $savedEnvironment = @{}
 $cleanupUnconfirmed = $false
@@ -97,6 +98,8 @@ try {
     foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_SYSTEMATIC_PUBLISH', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_STRYKER_EXE')) {
         Set-RunVariable $variable $null
     }
+    New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
+    Set-RunVariable 'DSH_QUALIFICATION_EVIDENCE' $evidenceDirectory
     if (-not (Test-Path -LiteralPath 'node_modules/fast-xml-parser/package.json' -PathType Leaf)) {
         Set-RunVariable 'npm_config_cache' (Join-Path $output 'npm-cache')
         Invoke-Suite 'npm-ci-offline' @('ci', '--offline', '--no-audit', '--no-fund')
@@ -104,7 +107,7 @@ try {
     }
 
     Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation')
-    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:systematic-tdd', 'test:systematic-native', 'test:final-unit', 'test:compiler-provenance', 'test:coverage')) {
+    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:systematic-tdd', 'test:systematic-native', 'test:final-unit', 'test:compiler-provenance', 'test:coverage', 'test:coverage:critical:per-file')) {
         Invoke-Suite ($target.Replace(':', '-')) @('run', $target)
     }
 
@@ -164,10 +167,13 @@ finally {
     }
     ConvertTo-Json -Depth 5 -InputObject ($results.ToArray()) | Set-Content -LiteralPath (Join-Path $output 'results.json') -Encoding UTF8
     $files = @(Get-ChildItem -LiteralPath $output -File | Sort-Object Name)
-    $files | ForEach-Object {
-        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + ' *' + $_.Name
+    $evidence = if (Test-Path -LiteralPath $evidenceDirectory -PathType Container) { @(Get-ChildItem -LiteralPath $evidenceDirectory -File -Recurse) } else { @() }
+    ($files + $evidence) | Sort-Object FullName | ForEach-Object {
+        $relative = $_.FullName.Substring($output.Length + 1).Replace('\', '/')
+        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + ' *' + $relative
     } | Set-Content -LiteralPath (Join-Path $output 'SHA256SUMS') -Encoding ASCII
     $paths = @($files.FullName) + (Join-Path $output 'SHA256SUMS')
+    if ($evidence.Count -gt 0) { $paths += $evidenceDirectory }
     Compress-Archive -LiteralPath $paths -DestinationPath $zip
     Write-Output $zip
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {verifyRed,redExpectationError,resolveRedSelectors,redRowKey} from '../src/reprolab/red-verifier.ts'
+import {verifyRed,redExpectationError,resolveRedSelectors,redRowKey,proposeClassSelectorCorrection} from '../src/reprolab/red-verifier.ts'
 import {verifyGreen} from '../src/reprolab/green-verifier.ts'
 import {verifyRegression} from '../src/reprolab/regression-verifier.ts'
 
@@ -82,4 +82,24 @@ test('test identity cannot collide when changing one provenance field or embeddi
   }
   assert.equal(redRowKey(row),redRowKey({...row,outcome:'Passed',message:'not identity'}))
   assert.notEqual(redRowKey({...row,method:'a|b',name:'c'}),redRowKey({...row,method:'a',name:'b|c'}))
+})
+
+test('class selector correction preserves parameterized and explicit failed tests',()=>{
+  const row=(name,method)=>({name,method,outcome:'Failed'})
+  const rows=[
+    row('sum(1)','Calc.Tests.Arithmetic.Sum'),
+    row('sum(2)','Calc.Tests.Arithmetic.Sum'),
+    row('difference','Calc.Tests.Arithmetic.Difference'),
+    row('other','Calc.Tests.Control.Other')
+  ]
+  const expected=[{name:'Calc.Tests.Arithmetic',caseCount:3},{name:'other'}]
+  assert.deepEqual(proposeClassSelectorCorrection(expected,rows,rows).expectedFailures,[
+    {name:'Calc.Tests.Arithmetic.Difference'},
+    {name:'Calc.Tests.Arithmetic.Sum',caseCount:2},
+    {name:'other'}
+  ])
+  assert.equal(proposeClassSelectorCorrection(null,rows,rows),null)
+  assert.equal(proposeClassSelectorCorrection(expected,rows,rows.slice(1)),null)
+  assert.equal(proposeClassSelectorCorrection([...expected,{name:'sum(1)'}],rows,rows),null)
+  assert.equal(proposeClassSelectorCorrection([...expected,{name:'missing'}],rows,rows),null)
 })
