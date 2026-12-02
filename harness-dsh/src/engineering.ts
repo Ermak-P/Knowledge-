@@ -12,6 +12,7 @@ import {openTddStore} from './tdd-checkpoint-store.ts'
 import {frozenProposalMode,proposalToolAllowed,prepareFrozenTestProposal} from './repair-proposal.ts'
 import {validateAnalyzerPath} from './semantic-build.ts'
 import {validateNativeTaskAssembly} from './msbuild-graph.ts'
+import {verifyObservedInputs} from './observed-input-seal.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
@@ -511,12 +512,15 @@ export function mountEngineering(ctx,config,libs,xml){
           const paths=[...new Set([...gitFiles(root),...state.task.codingFiles,...state.task.testFiles])].sort()
           const graph=red.semanticCompilation?.evaluatedGraph
           const identity=createHash('sha256').update(JSON.stringify([state.task.id,paths,red.commandHash,graph?.identity??null])).digest('hex')
-          const externalInputs=(graph?.entries??[]).filter(e=>e.id.startsWith('external:')).map(e=>({id:e.id,sha256:e.sha256}))
+          const observedInputs=red.semanticCompilation?.observedInputs
+          if(observedInputs)verifyObservedInputs(root,observedInputs)
+          const externalInputs=(observedInputs?.entries??graph?.entries??[]).filter(e=>e.id.startsWith('external:')).map(e=>({id:e.id,sha256:e.sha256}))
           const captured=tddStore.capture({workspace:root,runId:run.id,taskId:state.task.id,closure:{qualified:false,identity},observedOnly:true,paths,externalInputs,commandHash:red.commandHash,fresh:()=>{
             const fp=fresh()
             if(s.compareFingerprints(red.workspaceFingerprint,fp)!=='same')throw Error('RED workspace changed during checkpoint')
             return fp
           },signal:checkSignal})
+          if(observedInputs)verifyObservedInputs(root,observedInputs)
           const result={status:'observed',checkpointHash:captured.checkpointHash,replayEligible:false,reason:graph?'repository inputs and evaluated MSBuild graph persisted; resolved compiler/runtime closure not qualified':'repository inputs persisted; full evaluated MSBuild dependency closure not qualified'}
           log(run,{phase:'tdd-checkpoint',taskId:state.task.id,detail:JSON.stringify(result)})
           return result
