@@ -16,6 +16,8 @@ if(mode==='nested'){
 }else if(mode==='aliases'){
   const createLink=attempt(()=>linkSync(join(live,'protected.txt'),join(stage,'child-link.txt')))
   result={hardlink:write(join(stage,'hardlink.txt')),junction:write(join(stage,'junction','created.txt')),createLink,...(createLink.allowed?{linkWrite:write(join(stage,'child-link.txt'))}:{})}
+}else if(mode==='preexisting-link'){
+  result={hardlink:write(join(stage,'hardlink.txt'))}
 }else if(mode==='no-temp'){
   result={inside:write(join(stage,'inside.txt')),temp:write(join(temp,'foreign-temp.txt')),ambient:write(join(ambient,'forbidden.txt'))}
 }else throw Error('unknown canary mode')
