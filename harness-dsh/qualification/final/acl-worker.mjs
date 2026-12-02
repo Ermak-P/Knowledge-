@@ -14,7 +14,7 @@ let packageRoot,entry
 if(desktopAsar){
   // Electron's patched require/fs handle the virtual ASAR path. Do not
   // call native realpath on virtual directories or extract native modules.
-  const archive=realpathSync.native(join(dirname(process.execPath),'resources','app.asar'))
+  const archive=join(realpathSync.native(join(dirname(realpathSync.native(process.execPath)),'resources')),'app.asar')
   packageRoot=join(archive,'dsh','node_modules',pkgName)
   if(process.env.ELECTRON_RUN_AS_NODE!=='1'||resolve(requestedPackage).toLowerCase()!==packageRoot.toLowerCase())throw Error('unexpected Desktop ASAR package root')
   entry=join(packageRoot,'lib','index.js')
@@ -51,7 +51,7 @@ const readResult=(raw)=>{
   return JSON.parse(lines[0].slice(marker.length))
 }
 async function confined(sandbox,command,args,cwd){
-  const child=sandbox.spawn({command,args,cwd})
+  const child=await sandbox.spawn({command,args,cwd})
   if(!child||typeof child.wait!=='function')throw Error('unsupported AclSandbox child API')
   return await child.wait()
 }
