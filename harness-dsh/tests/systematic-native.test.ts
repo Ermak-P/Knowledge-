@@ -235,10 +235,26 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings){
   // Requirement-derived deterministic property checks, separate from the
   // frozen repair contract. They do not authorize a repair or change a suite.
   if(s.property){
-    writeFileSync(join(candidate,'ArithmeticTests','Properties.cs'),propertySource(s))
+    const propertyFile=join(candidate,'ArithmeticTests','Properties.cs')
+    const fscheck=nunitSettings?.versions?.['FsCheck.NUnit']
+    const generated=fscheck&&['calculator','json'].includes(s.id)
+    const body=s.id==='calculator'?'Subject.Run(a,b) == unchecked(a+b)':'Subject.Run(a) == a'
+    const source=generated?'using FsCheck.NUnit; using SystematicFixture; namespace SystematicQualification; public class RequirementProperties { [Property(MaxTest=100)] public bool Property(int a'+(s.id==='calculator'?',int b':'')+') => '+body+'; }':propertySource(s)
+    writeFileSync(propertyFile,source)
     const property=await check(candidate,candidateFresh)
     assert.equal(property.result.classifier,'test_pass',property.result.summary)
     assert.ok(property.result.results.some(r=>r.method==='SystematicQualification.RequirementProperties.Property'))
+    if(generated){
+      // The same generated property must kill a known incorrect implementation.
+      // Use a deterministic always-wrong arithmetic mutant, not a tautology.
+      const sourcePath=join(candidate,subject),original=readFileSync(sourcePath,'utf8')
+      writeFileSync(sourcePath,productionSource(s.id==='calculator'?'public static int Run(int a, int b) => unchecked(a+b+1);':'public static int Run(int value) => unchecked(value+1);'))
+      const negative=await check(candidate,candidateFresh)
+      assert.equal(negative.result.classifier,'test_failure',negative.result.summary)
+      assert.ok(negative.result.failures.some(r=>r.method==='SystematicQualification.RequirementProperties.Property'))
+      writeFileSync(sourcePath,original)
+      t.diagnostic('FsCheck.NUnit '+fscheck+' property pass and known mutant rejected')
+    }
   }
   t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:!publish,scope:publish?'synthetic native replay and atomic fixture publication':'synthetic native replay; no live publication'}))
 }
