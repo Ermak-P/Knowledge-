@@ -10,16 +10,28 @@ import {copyOfflineDotnetFixture} from './fixtures/offline-dotnet.ts'
 import {runQualificationProcess} from '../scripts/qualification-process.mjs'
 const packageName='@deepseek-ai/dsh-sandbox-windows-acl'
 function installedPackage(){
-  const install=process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,'Programs','DeepSeek Harness','resources'):null
-  const roots=[join(fileURLToPath(new URL('../',import.meta.url)),'node_modules',packageName),...(install?[join(install,'dsh-runtime','node_modules',packageName),join(install,'runtime','cli','node_modules',packageName),join(install,'app.asar.unpacked','dsh','node_modules',packageName),join(install,'app.asar.unpacked','node_modules',packageName)]:[])]
+  const install=process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,'Programs','DeepSeek Harness'):null
   const explicit=process.env.DSH_ACL_PACKAGE_ROOT
+  const env={...process.env}
+  delete env.ELECTRON_RUN_AS_NODE
+  // Prefer the actual installed Desktop. Its Electron Node runtime is
+  // needed for both virtual ASAR resolution and bundled native modules.
+  if(!explicit&&install){
+    const exe=join(install,'DeepSeek Harness.exe'),asar=join(install,'resources','app.asar')
+    if(existsSync(exe)&&existsSync(asar)){
+      const root=join(realpathSync.native(asar),'dsh','node_modules',packageName)
+      return {exe:realpathSync.native(exe),root,mode:'desktop-asar',env:{...env,ELECTRON_RUN_AS_NODE:'1'}}
+    }
+  }
+  const resources=install?join(install,'resources'):null
+  const roots=[join(fileURLToPath(new URL('../',import.meta.url)),'node_modules',packageName),...(resources?[join(resources,'dsh-runtime','node_modules',packageName),join(resources,'runtime','cli','node_modules',packageName),join(resources,'app.asar.unpacked','dsh','node_modules',packageName),join(resources,'app.asar.unpacked','node_modules',packageName)]:[])]
   const candidates=explicit?[explicit]:roots
   for(const p of candidates){
     if(!isAbsolute(p)||!existsSync(join(p,'package.json')))continue
     const pkg=JSON.parse(readFileSync(join(p,'package.json'),'utf8'))
-    if(pkg.name===packageName)return realpathSync.native(p)
+    if(pkg.name===packageName)return {exe:process.execPath,root:realpathSync.native(p),mode:'package-directory',env}
   }
-  throw Error('ACL package unavailable to local Node; set DSH_ACL_PACKAGE_ROOT to the installed package directory. Checked: '+candidates.join('; ')+'; app.asar-only runtime is not a Node directory. No package was downloaded.')
+  throw Error('ACL package unavailable; no installed Desktop ASAR or trusted package directory. Checked: '+candidates.join('; ')+'. No package was downloaded.')
 }
 function sdk(){
   for(const p of (process.env.PATH??process.env.Path??'').split(delimiter)){
@@ -65,7 +77,8 @@ public class IsolationTests
 }
 `;
 test('installed DSH AclSandbox qualification on disposable sibling workspaces',{skip:process.platform!=='win32',timeout:360000},t=>{
-  const packageRoot=installedPackage(),dotnet=sdk()
+  const installed=installedPackage(),dotnet=sdk()
+  t.diagnostic(JSON.stringify({loader:installed.mode,packageRoot:installed.root,workerExecutable:installed.exe,canaryNode:process.execPath}))
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-acl-pilot-')))
   let cleanup=true
   t.after(()=>{if(cleanup)rmSync(base,{recursive:true,force:true});else t.diagnostic('cleanup unconfirmed; retain '+base)})
@@ -76,15 +89,16 @@ test('installed DSH AclSandbox qualification on disposable sibling workspaces',{
   copyOfflineDotnetFixture(stage)
   cpSync(fileURLToPath(new URL('../qualification/final/acl-probe.mjs',import.meta.url)),join(base,'probe.mjs'))
   writeFileSync(join(stage,'ArithmeticTests','IsolationTests.cs'),fixtureTest)
-  const worker=fileURLToPath(new URL('../qualification/final/acl-worker.mjs',import.meta.url))
-  const value=runQualificationProcess(process.execPath,[worker,base,packageRoot,dotnet],{cwd:base,env:{...process.env},encoding:'utf8',timeout:300000,maxBuffer:4*1024*1024,windowsHide:false})
-  if(value.cleanupUnverified)cleanup=false
+  const worker=fileURLToPath(new URL('../qualification/final/acl-bootstrap.cjs',import.meta.url))
+  const value=runQualificationProcess(installed.exe,[worker,base,installed.root,dotnet,process.execPath,installed.mode],{cwd:base,env:installed.env,encoding:'utf8',timeout:300000,maxBuffer:4*1024*1024,windowsHide:false})
+  if(value.cleanupUnverified){cleanup=false;t.diagnostic('cleanup unconfirmed; control directory: '+String(value.controlDirectory??'unknown'))}
   assert.ifError(value.error)
   assert.equal(value.status,0,String(value.stderr??'').slice(-4000))
   const reports=value.stdout.split(/\r?\n/).filter(s=>s.startsWith('HARNESS_ACL_REPORT:'))
   assert.equal(reports.length,1,'missing worker report')
   const report=JSON.parse(reports[0].slice('HARNESS_ACL_REPORT:'.length))
   t.diagnostic(JSON.stringify(report))
+  assert.equal(report.loader,installed.mode,'unexpected worker loader')
   assert.equal(report.qualified,false,'pilot must not grant production replay authority')
   const required=['workspace write','private temp write','outside overwrite denied','outside creation denied','outside delete denied','ambient temp denied','nested restricted process','protected canary unchanged','offline restore','dotnet build','dotnet test and inherited child restriction','existing hard-link alias denied','junction alias denied','child-created hard-link cannot mutate outside','protected canary still unchanged','tempDir null preserves workspace write','tempDir null denies ambient temp','tempDir null denies previously granted temp','pre-grant hard-link alias denied','protected bytes preserved']
   assert.deepEqual(required.filter(name=>!report.checks.some(c=>c.name===name&&c.passed===true)),[],'ACL pilot failed/missing checks')
