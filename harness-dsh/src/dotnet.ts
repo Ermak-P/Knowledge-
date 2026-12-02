@@ -15,7 +15,7 @@ import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiled-output-seal.ts'
 import {prepareSemanticFacts,semanticBuildArgument} from './semantic-build.ts'
-import {parseGraphRecords,sealEvaluatedGraph,graphSummary} from './msbuild-graph.ts'
+import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from './msbuild-graph.ts'
 import { PlanScopeError } from './planning-boundary.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
@@ -502,7 +502,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const evaluate=async(framework,graph=undefined)=>{
         const remaining=Math.floor(timeoutMs-(performance.now()-started))
         if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
-        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output):msbuildEvaluationArgs(quote,framework))
+        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly):msbuildEvaluationArgs(quote,framework))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
           evalControl=realpathSync.native(evalControl)
@@ -512,7 +512,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
             policy=refreshed
           }
-          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined)
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly)
         }
         const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
@@ -530,12 +530,15 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const evaluateGraph=async()=>{
       const probe=join(temp,'GraphProbe.proj'),output=join(temp,'evaluated-graph.tsv')
       copyFileSync(fileURLToPath(new URL('../tools/semantic-facts/GraphProbe.proj',import.meta.url)),probe)
-      await evaluate(undefined,{probe,output})
+      const assembly=validateNativeTaskAssembly(root,criterion.nativeTaskAssembly)
+      const taskHash=createHash('sha256').update(readFileSync(assembly)).digest('hex')
+      await evaluate(undefined,{probe,output,assembly})
+      if(createHash('sha256').update(readFileSync(validateNativeTaskAssembly(root,assembly))).digest('hex')!==taskHash)throw Error('native graph task assembly changed')
       const info=lstatSync(output)
       if(!info.isFile()||info.isSymbolicLink()||info.size>16*1024*1024)throw Error('invalid MSBuild graph output')
       const graph=parseGraphRecords(readFileSync(output,'utf8'))
       if(realpathSync.native(graph.entry)!==realpathSync.native(path))throw Error('evaluated graph entry mismatch')
-      return graphSummary(sealEvaluatedGraph(root,graph,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))}))
+      return {...graphSummary(sealEvaluatedGraph(root,graph,{budgetMs:Math.min(60000,Math.max(1,timeoutMs-(performance.now()-started)))})),taskAssemblyHash:taskHash}
     }
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell
