@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 
+import {semanticBuildArgument} from './semantic-build.ts'
+
 export const WINDOWS_JOB_CLEANUP_MS=12000
 export class WindowsJobCleanupError extends Error {
   constructor(controlDir,detail){
@@ -34,8 +36,8 @@ export function msbuildEvaluationArgs(quote,framework){
   if(framework!==undefined&&!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(framework))throw Error('unsupported TargetFramework value')
   return ['-nologo','-nodeReuse:false','-getProperty:TargetFramework,TargetFrameworks,TargetFrameworkVersion,TargetPath,IsTestProject,MSBuildProjectFullPath','-getItem:Compile,EmbeddedResource,AdditionalFiles,AnalyzerConfigFiles',...(framework===undefined?[]:['-p:TargetFramework='+framework])].map(quote).join(' ')
 }
-export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined,semanticBuild=false,noBuild=false){
-  if(!['build','test','msbuild'].includes(kind)||semanticBuild&&kind!=='build'||noBuild&&kind!=='test')throw Error('unsupported Windows .NET command')
+export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined,semanticBuild=false,noBuild=false,semanticHook=undefined){
+  if(!['build','test','msbuild'].includes(kind)||semanticBuild&&kind!=='build'||noBuild&&kind!=='test'||semanticHook&&!semanticBuild)throw Error('unsupported Windows .NET command')
   const controlArg=quote(controlDir).replaceAll('/','\\')
   // Diagnose only a supervisor infrastructure exit using the same native shell/token.
   // The healthy path has no probe or additional process. Never retry the supervisor.
@@ -44,6 +46,7 @@ export function windowsDotnetCommand(quote,helper,controlDir,kind,target,results
     quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+(kind==='msbuild'?' '+msbuildEvaluationArgs(quote,framework):' --disable-build-servers')+
     (semanticBuild?' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true':'')+
     (noBuild?' --no-build --no-restore':'')+
+    (semanticHook?semanticBuildArgument(quote,semanticHook):'')+
     // VSTest must use the same dotnet application as its parent, rather than
     // a generated testhost.exe that may inherit a different integrity label.
     // A single PowerShell expression preserves spaces in the resolved path.
