@@ -1,7 +1,7 @@
 // Orchestration for a future qualified native adapter. No production role
 // receives live test writes through this module. The adapter owns isolation,
 // actual test execution, source-change comparison and atomic publication.
-import { validateReplay, validateDefectProof } from './systematic-tdd-policy.ts'
+import { validateReplay, validateDefectProof, assertMintedDefectProof } from './systematic-tdd-policy.ts'
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const steps=['stage','repair','analyze','red','review','green','dispose']
 export async function controlledTestRepair({adapter,store,proof,oldContract,live,hash,clock=Date.now,signal,defectSignature,mode='publish'}){
@@ -9,6 +9,7 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
   let reservation,staging,published=false,publicationStarted=false
   const guard=()=>{
     if(signal?.aborted)throw Error('controlled test repair cancelled')
+    assertMintedDefectProof(proof)
     const state=live()
     const invalid=validateDefectProof(proof,state,hash,clock())
     if(invalid)throw Error(invalid)
