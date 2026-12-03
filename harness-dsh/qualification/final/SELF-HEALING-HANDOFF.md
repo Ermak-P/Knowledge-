@@ -1,0 +1,43 @@
+# Self-Healing Harness — Codex handoff
+
+Branch: `codex/dsh-systematic-tdd`. Implementation base: `cf38e1ae116d6b7feed7163fe3f5d9668afa3ff3`. Source/test snapshot: `bc6245f86cf9472af5b7db9ed72dba4277a9ef87`.
+
+## Delivered in this increment
+
+- Host recovery policy and bounded corrective activations are connected to the real engineering/lifecycle path. Evidence-based progress, repeat/cycle detection, diagnostic retry, configurable recovery budgets and trace summary.
+- Pure XState v5 coordinator definition and separate real-library qualification tests. **Not yet wired into production transitions; the actual XState package is not vendored.**
+- Controlled frozen-test repair continuation seam: only the original in-process publication result may be consumed; qualified old and replacement RED checkpoints, unchanged command and test identities, independent staged evidence, receipt invalidation and a fresh live GREEN are required. The lifecycle continues the existing task, not a new Coding attempt.
+- Recovery confirmation for already-replaced files, requiring independently authorized intent, matching bytes and workspace, fresh verification; does not replay replacement or overwrite user edits. Not yet connected to automatic startup settlement.
+- Tests of the continuation path using the real controlled-repair protocol with synthetic trusted adapters, including forged receipt, inventory drift and fresh-GREEN rejection.
+
+## Qualification status (do not change to PASS without evidence)
+
+101 scenario/test functions passed in a JS isolate using source from the branch and injected test doubles: 61 lifecycle scenarios, 9 recovery policy tests, 15 systematic TDD tests, 16 run-failure tests. This is not an npm run, native DSH run or Windows qualification. The real XState coordinator and disk-publication suites were not executed. Earlier isolated loader omitted a schema export; corrected loader passed all 61 lifecycle scenarios.
+
+The environment could not obtain npm registry tarballs (DNS/network denied), had Node 22 rather than the required target Node 24/26, and no .NET SDK/Windows. Do not claim production recovery, sandbox isolation, durable session recovery or offline install qualified. Keep `qualification/final/STATE.json` gates and `replayEligible:false` for observed-only checkpoints. See existing CONTINUATION.md.
+
+## Codex: implement and qualify remaining work in this same branch
+
+1. **P0-A XState dependency.** On a connected machine obtain genuine `xstate@5.33.4` via npm pack, verify registry integrity and license, place the exact tarball in vendor, update package.json/package-lock and dependency audit according to existing vendoring convention. No fake package, runtime shim, floating range or new state-machine dependency. Install with empty npm cache and network disabled on a clean checkout (all existing dependencies must also be available). Run `npm run test:recovery-fsm` against actual XState; inspect guards, pure transitions, graph exploration termination and negative paths. Run on supported Node 24/26.
+2. **P0-B integration.** Wire the coordinator into the Host lifecycle using pure transitions, keep effects/journals in Host. Replace overlapping legacy loops incrementally, with parity tests; policy counters must not be reset by retry, role handoff, checkpoint or return to caller. Every repair and transient retry must reserve budget first; currently transient reservation exists but not all infrastructure retry paths use it. Verify restart/diagnosis/repair counters across role and stage changes. Check wall time for native commands as well as agent activations. Token accounting is measured after settlement; unknown usage is surfaced, not proven zero. Qualify provider-side hard caps separately. Preserve user abort semantics and external-change blocking. Check duplicate event delivery, partial progress, unchanged inputs and alternating failures. Do not use failure text alone as a proof of ownership.
+3. **P0-C real frozen-test repair adapter.** Integrate `recoverFrozenTest` with existing controlled repair and checkpoint/publication infrastructure. Capture a truly executable RED checkpoint, not just observed source inventory. Seal compiler and runtime dependencies, SDK and offline NuGet closure; use private staging and SDK/feed, no Git worktrees, no global ACL relaxation. Map actual TRX identities into the live contract. Produce host-bound DefectProof from actual independent diagnosis and artifacts; Testing may propose a candidate but cannot write live frozen tests. Execute replay RED, requirement-specific negative control, staged GREEN, independent review, and atomic publication. Capture the replacement qualified RED checkpoint and bind its exact fingerprint/test patch to the in-process receipt. Fresh live GREEN must actually execute without using earlier cached results. Keep production port disabled until real isolation and replay gates pass. Cover runtime-generated files, links, path escapes and process-tree cancellation.
+4. **Durability/publication.** Connect confirmation of already-replaced files to the existing phase/intent/receipt journal under the workspace lock; validate the original transaction and proof, settle journal only once. No automatic retry of an ambiguous replace or rollback over changed user files. Treat an already-written receipt as a durable observation, not as live authorization. Reconcile after crash, cancellation, conflicting file content or foreign journal. Do not introduce a second independent state journal.
+5. **Native qualification.** Existing Windows isolation blocker (Hyper-V authorization denied) remains open. Use a permitted isolated environment with private SDK/feed and verify effective access/grant boundary, native cancellation, cleanup and evidence. Run full regression, NUnit/xUnit and representative real DSH tasks. Preserve fail-closed behavior where production recovery cannot be qualified.
+
+## Configuration
+
+Engineering config `recoveryLimits` supports:
+```json
+{"maxRepairAttemptsPerDefect":3,"maxAgentRestarts":2,"maxAdditionalDiagnoses":1,"maxTaskRecoveryAttempts":5,"maxRecoveryWallTimeMs":600000,"maxRecoveryTokens":50000,"maxTransientRetries":1}
+```
+Existing local safety caps remain; these values are shared upper bounds, not permission to expand scope or bypass validation.
+
+## Acceptance commands
+
+- `npm test`
+- `npm run test:recovery`
+- `npm run test:recovery-fsm` (after authentic XState vendoring)
+- `npm run test:systematic-native` in the required native environment
+- Existing publication fault-injection, offline-install and real DSH qualification scripts.
+
+Report actual results separately from mocks, commit only verified changes to TDD, and leave explicit blockers rather than manufacturing a successful qualification.
