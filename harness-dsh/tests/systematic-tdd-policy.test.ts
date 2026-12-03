@@ -33,6 +33,8 @@ test('independent GREEN diagnosis binds observed paths, all failures and frozen 
   assert.match(validateGreenDiagnosis(task,evidence,{...r,structured:{...d,testIdentities:[]}}),/incomplete/)
   assert.match(validateGreenDiagnosis(task,evidence,{...r,structured:{...d,criterionIds:['invented']}}),/unknown/)
   assert.match(validateGreenDiagnosis(task,evidence,{...r,structured:{...d,paths:task.testFiles}}),/both/)
+  assert.equal(validateGreenDiagnosis(task,evidence,{...r,structured:{...d,classification:'contract-defect'}}),null)
+  assert.match(validateGreenDiagnosis(task,evidence,{...r,structured:{...d,classification:'contract-defect',testIdentities:[]}}),/bound criteria and failures/)
 })
 test('proof rejects expiry, stale fingerprints, foreign actors and changed artifacts',()=>{
   assert.equal(validateDefectProof(proof,live,h,100),null)

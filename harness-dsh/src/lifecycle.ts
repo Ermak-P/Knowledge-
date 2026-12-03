@@ -498,7 +498,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const evidence=greenDiagnosticInput(g)
     if(!evidence)throw Error('GREEN diagnosis: incomplete actual failure evidence; '+g.reason)
     if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
-    const reviewed=await child('verification',s,{...taskPrompt(s),mode:'green-diagnosis',request,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[]},greenDiagnosisSchema)
+    const reviewed=await child('verification',s,{...taskPrompt(s),mode:'green-diagnosis',request,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
+      executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
+        redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
+        greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}},greenDiagnosisSchema)
     const invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
     if(invalid)throw Error(invalid)
     if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale')
