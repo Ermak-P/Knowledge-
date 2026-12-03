@@ -1396,3 +1396,53 @@ test('exact arithmetic oracle catches the December 3 frozen console test before 
   assert.equal(inspectTestSource('Tests/Other.cs',source).some(x=>x.kind==='incorrect-arithmetic-oracle'),false)
   for(const contract of [{criteria:[{desc:'Division-by-zero handling'}]},{...task,objective:'Display the rounded result'},{criteria:[...task.criteria,{desc:'Limit precision to 1 decimal place'}]}])assert.equal(inspectTestSource('Tests/Other.cs',source,contract).some(x=>x.kind==='incorrect-arithmetic-oracle'),false)
 })
+
+
+test('captured text oracle rejects a trailing delimiter failure without application-specific rules',()=>{
+  const task={objective:'Write a human-readable result to the console',criteria:[{desc:'Display the result through a TextWriter'}]}
+  const source=String.raw`
+private static void Capture(IEnumerable<string> inputs, out string output)
+{
+    var reader = new StringReader(string.Join("\n", inputs));
+    var writer = new StringWriter();
+    Application.Execute(reader, writer);
+    output = writer.ToString();
+}
+private static List<string> SplitLines(string text)
+{
+    return text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None).ToList();
+}
+[Test]
+public void SuccessfulResult()
+{
+    Capture(new[] { "sample" }, out var output);
+    var lines = SplitLines(output);
+    var resultLine = lines.Last();
+    var value = decimal.Parse(resultLine, CultureInfo.InvariantCulture);
+    Assert.That(value, Is.EqualTo(7m));
+}
+[Test]
+public void ReportsError()
+{
+    Capture(new[] { "invalid" }, out var output);
+    var lines = SplitLines(output);
+    Assert.That(lines.Any(line => line.Contains("error")), Is.True);
+}
+`
+  const findings=(text,contract=task)=>inspectTestSource('Tests/OutputTests.cs',text,contract).filter(x=>x.kind==='captured-text-boundary')
+  assert.equal(findings(source).length,1)
+  assert.equal(findings(source)[0].scope,'SuccessfulResult')
+  assert.match(findings(source)[0].detail,/final empty token/)
+  // Modified chains outside the deliberately narrow rule remain subject to
+  // semantic review; zero findings is not proof of correct test semantics.
+  for(const fixed of [
+    source.replace('StringSplitOptions.None','StringSplitOptions.RemoveEmptyEntries'),
+    source.replace('lines.Last()','lines.Last(line => !string.IsNullOrWhiteSpace(line))'),
+    source.replace('text.Split','text.TrimEnd().Split'),
+    source.replace('output = writer.ToString();','output = writer.ToString().TrimEnd();'),
+    source.replace('decimal.Parse(resultLine,','decimal.Parse(resultLine.Trim(),'),
+    source.replace('Assert.That(value, Is.EqualTo(7m));','Assert.That(value, Is.GreaterThan(0m));')
+  ])assert.equal(findings(fixed).length,0)
+  assert.equal(findings(source,{...task,criteria:[{desc:'Exact output without a trailing newline'}]}).length,0)
+  assert.equal(findings(source,{objective:'Parse a binary data stream',criteria:[]}).length,0)
+})

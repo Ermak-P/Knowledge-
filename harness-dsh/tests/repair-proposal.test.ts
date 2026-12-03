@@ -80,3 +80,16 @@ test('frozen proposal schema and role expose no write, read, shell, MCP or check
   assert.equal(proposalToolAllowed('structured_output'),true)
   for(const name of ['read','glob','grep','write','edit','apply_patch','bash','pwsh','run_code','harness_run_check','mcp__knowledge__knowledge_context'])assert.equal(proposalToolAllowed(name),false)
 })
+
+test('independent diagnosis may cite several test sources but nominate only the proven defective file',async t=>{
+  const x=setup(t),other='Tests/OtherTests.cs'
+  writeFileSync(join(x.workspace,other),'// independent reference test')
+  x.options.state.task.testFiles.push(other)
+  const review={...x.options.review,observedPaths:[...x.options.review.observedPaths,other],structured:{...x.options.review.structured,paths:[...x.options.review.structured.paths,other],repairPaths:[x.testPath]}}
+  const r=await prepareFrozenTestProposal({...x.options,review})
+  assert.equal(r.status,'unverified-proposal')
+  assert.equal(r.path,x.testPath)
+  assert.equal(readFileSync(join(x.workspace,x.testPath),'utf8'),x.wrong)
+  assert.equal(readFileSync(join(x.workspace,other),'utf8'),'// independent reference test')
+  await assert.rejects(()=>prepareFrozenTestProposal({...x.options,review:{...review,structured:{...review.structured,repairPaths:[x.testPath,other]}}}),/exactly one/)
+})

@@ -71,6 +71,36 @@ function exactArithmeticFinding(scenario,task){
   return {index:assertions[0].index,detail:'Independent exact arithmetic: '+left+' '+op+' '+right+' = '+actual.n+(actual.d===1n?'':'/'+actual.d)+', not '+assertions[0][1]+'. Correct the expected result from the planned arithmetic requirement; never alter production to match a wrong oracle. Preserve the test and its intended coverage.'}
 }
 
+// Boundary analysis of a common BCL text oracle, independent of the app's
+// domain. Recognize only a straight-line chain over captured writer output:
+// no inferred data flow, no guessed methods, and no exact-format contracts.
+// The counterexample is any valid result followed by a line terminator.
+function capturedTextBoundaryFinding(code,scenario,task){
+  const contract=[task?.objective??'',...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
+  if(!/\b(?:console|TextWriter|human.readable)\b/i.test(contract)||!/\b(?:output|result|writes?|display\w*)\b/i.test(contract)||
+    /\b(?:exact (?:text|output|format)|without (?:a )?(?:final |trailing )?(?:newline|line terminator)|no (?:final |trailing )?(?:newline|line terminator)|byte.for.byte)\b/i.test(contract))return null
+  // Recognize local helpers whose entire body is a newline Split preserving
+  // empty entries. A trim, predicate, or RemoveEmptyEntries is not this case.
+  const splitHelpers=[...code.matchAll(/(?:^|\n)\s*(?:private|internal|public)\s+static\s+(?:List\s*<\s*string\s*>|string\s*\[\s*\]|IEnumerable\s*<\s*string\s*>)\s+(\w+)\s*\(\s*string\s+(\w+)\s*\)\s*\{\s*return\s+\2\.Split\s*\(\s*new\s*\[\s*\]\s*\{\s*"(?:\\r\\n|\\n)"(?:\s*,\s*"(?:\\r\\n|\\n)")?\s*\}\s*,\s*(?:System\.)?StringSplitOptions\.None\s*\)(?:\.ToList\s*\(\s*\))?\s*;\s*\}/g)]
+  if(!splitHelpers.length)return null
+  const captures=[...code.matchAll(/(?:^|\n)\s*(?:private|internal|public)\s+static\s+void\s+(\w+)\s*\([^)]*\bout\s+string\s+(\w+)\s*\)\s*\{([^{}]*)\}/g)].filter(m=>{
+    const writers=[...m[3].matchAll(/\b(?:var|StringWriter)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringWriter\s*\(\s*\)\s*;/g)]
+    return writers.length===1&&new RegExp('\\b'+m[2]+'\\s*=\\s*'+writers[0][1]+'\\.ToString\\s*\\(\\s*\\)\\s*;\\s*$').test(m[3])&&[...m[3].matchAll(new RegExp('\\b'+m[2]+'\\b','g'))].length===1
+  })
+  for(const cap of captures)for(const split of splitHelpers){
+    const call=new RegExp('\\b'+cap[1]+'\\s*\\([^;]*\\bout\\s+var\\s+(\\w+)\\s*\\)\\s*;','g')
+    for(const m of scenario.matchAll(call)){
+      const tail=scenario.slice(m.index+m[0].length)
+      const chain=new RegExp('^\\s*(?:var|List\\s*<\\s*string\\s*>|string\\s*\\[\\s*\\])\\s+(\\w+)\\s*=\\s*'+split[1]+'\\s*\\(\\s*'+m[1]+'\\s*\\)\\s*;\\s*(?:var|string)\\s+(\\w+)\\s*=\\s*\\1\\.Last\\s*\\(\\s*\\)\\s*;\\s*(?:var|decimal|double|float|int|long)\\s+(\\w+)\\s*=\\s*(?:decimal|double|float|int|long|System\\.(?:Decimal|Double|Single|Int32|Int64))\\.Parse\\s*\\(\\s*\\2\\s*[,)]([^;]*);').exec(tail)
+      if(!chain)continue
+      const after=tail.slice(chain[0].length),value=chain[3]
+      if(!new RegExp('(?:Assert\\s*\\.\\s*That\\s*\\(\\s*'+value+'\\s*,\\s*Is\\.EqualTo\\s*\\(|'+value+'\\.Should\\s*\\(\\s*\\)\\s*\\.Be\\s*\\(|Assert\\s*\\.\\s*(?:Equal|AreEqual)\\s*\\([^;]*,\\s*'+value+'\\s*\\))').test(after))continue
+      return {index:m.index+m[0].length+chain[0].indexOf('.Parse'),detail:'Captured output can validly end in a line terminator. Split with StringSplitOptions.None preserves a final empty token, so Last() then Parse() fails before the value assertion even for correct output (e.g. "7\\n"). Select the intended result by an explicit output contract; tolerate permitted terminators/labels without weakening the value or error assertion. Do not change production to accommodate this test helper.'}
+    }
+  }
+  return null
+}
+
 export function inspectTestSource(path,source,task){
   // Preserve line numbers and ordinary C# string literals while discarding
   // comments. This intentionally recognizes common assertion idioms only.
@@ -108,6 +138,8 @@ export function inspectTestSource(path,source,task){
     if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(!tests.length)continue
+    const boundary=capturedTextBoundaryFinding(code,scenarioBody,task)
+    if(boundary)add({index:start+boundary.index},'captured-text-boundary',boundary.detail)
     const arithmetic=exactArithmeticFinding(scenarioBody,task)
     if(arithmetic)add({index:start+arithmetic.index},'incorrect-arithmetic-oracle',arithmetic.detail)
     const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow|NonNumeric|EndOfInput|ReturnsNonZero)\w*\s*\(/i.test(scenarioBody)
