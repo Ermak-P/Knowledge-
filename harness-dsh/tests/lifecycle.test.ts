@@ -4,6 +4,9 @@ import { test } from 'node:test'
 import * as core from '../src/lifecycle.ts'
 
 import { mockLibraries } from './mock-libraries.ts'
+import {createRecoveryPolicy,recoveryActivation} from '../src/recovery-policy.ts'
+import {canonical,mintDefectProof} from '../src/systematic-tdd-policy.ts'
+import {controlledTestRepair} from '../src/controlled-test-repair.ts'
 
 function fixture(core){
   let version=1,available=true
@@ -151,7 +154,7 @@ async function lifecycleCases(core,check){
           const paths=[...s.task.testFiles,...s.task.codingFiles]
           if(opts.strictReview){
             const fault=opts.strictGreenFault?.(counts.get(key),extra)
-            const classification=opts.independentDiagnosis,analysis={failureIds:extra.diagnosticInventory.map(r=>r.id),diagnostic:fault==='message'?'invented diagnostic':extra.diagnosticInventory[0].diagnostic,classification,criterionIds:[s.task.criteria[0].id],anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:classification==='test-defect'?s.task.testFiles[0]:'',detail:'Observed test and production source compared'}
+            const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis,analysis={failureIds:extra.diagnosticInventory.map(r=>r.id),diagnostic:fault==='message'?'invented diagnostic':extra.diagnosticInventory[0].diagnostic,classification,criterionIds:[s.task.criteria[0].id],anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:classification==='test-defect'?s.task.testFiles[0]:'',detail:'Observed test and production source compared'}
             return {structured:{classification,detail:'Independent interpretation',analyses:[analysis]},observedPaths:paths,fingerprint:f.fingerprint()}
           }
           return {structured:{classification:opts.independentDiagnosis,detail:'Independently checked actual failure against requirement',criterionIds:[s.task.criteria[0].id],testIdentities:extra.actualGreenFailures.failures.map(r=>r.identity),paths},observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint()}
@@ -185,8 +188,55 @@ async function lifecycleCases(core,check){
       host.readReviewSource=()=> 'source witness'
       host.confirmReviewSnapshot=fp=>!opts.strictStaleAfterBinding&&fp.tree===f.fingerprint().tree
     }
+    if(opts.recoveryLimits){
+      const policy=createRecoveryPolicy(opts.recoveryLimits),spawn=host.spawn
+      host.recoveryPolicy=policy
+      host.spawn=async(role,state,extra,...rest)=>{
+        const attempt=recoveryActivation(role,extra,state)
+        if(!attempt)return spawn(role,state,extra,...rest)
+        const ticket=policy.reserve({taskId:state?.task.id??'@root',role,stage:extra.mode??role,...attempt})
+        let outcome='failed'
+        try{const v=await spawn(role,state,extra,...rest);outcome=v.structured.verdict;return v}
+        finally{policy.settle(ticket,null,outcome)}
+      }
+    }
+    if(opts.qualifiedRepair){
+      // Synthetic trusted host: exercises continuation, not native qualification.
+      const a='a'.repeat(64),b='b'.repeat(64)
+      const h=value=>{let n=2166136261;for(const c of value)n=Math.imul(n^c.charCodeAt(0),16777619)>>>0;return n.toString(16).padStart(8,'0').repeat(8)}
+      const red=host.red
+      host.red=async(...args)=>({...await red(...args),checkpoint:{replayEligible:true,checkpointHash:a},commandHash:a,testPatchHash:a,fingerprint:a,
+        workspaceFingerprint:f.fingerprint(),baseline:[],newProject:true,recovered:false,redResults:['T'],redExpected:['T'],redCaseInventory:['T'],
+        testProject:{targets:[],inputs:args[0].task.testFiles},failureEvidence:{failed:1,groups:[{message:'stub',tests:[{name:'T'}]}]},redDiagnostic:{classifier:'test_failure'}})
+      host.confirmReviewSnapshot=fp=>fp.tree===f.fingerprint().tree
+      host.invalidateRepairReceipts=async()=>{calls.push('invalidate-after-repair');return true}
+      host.freshGreenAfterTestRepair=async(state,nextRed)=>{
+        calls.push('fresh-green-after-repair');check.equal(nextRed.testPatchHash,b)
+        if(opts.qualifiedRepair==='fresh-fail')return {status:'fail',reason:'fresh test failed'}
+        await f.capture(state,'pass',{role:'host',value:{classifier:'test_pass'}})
+        return {status:'pass',run:{classifier:'test_pass',fingerprint:f.fingerprint()}}
+      }
+      host.recoverFrozenTest=async(state,g,e,review,propose,signal)=>{
+        calls.push('qualified-repair')
+        const ids=e.failures.map(x=>x.identity),criterionIds=[state.task.criteria[0].id]
+        const contract={testIdentities:ids,expectedFailures:ids,criterionIds,commandHash:a}
+        const live=()=>({runId:'r',taskId:state.task.id,testContractId:h(canonical(contract)),checkpointId:a,checkpointHash:a,frozenTestHash:a,commandHash:a,
+          workspaceFingerprint:f.fingerprint().tree,verifierIdentity:'v',testingIdentity:'t',codingIdentity:'c',independentVerifier:true,criterionIds,failedIdentities:ids,
+          testPaths:state.task.testFiles,productionPaths:state.task.codingFiles,evidenceArtifacts:[{id:'trx',sha256:a}]})
+        const proof=mintDefectProof(live(),{evidenceType:'requirement-contradiction',criterionIds,testIdentities:ids,authorizedPaths:state.task.testFiles,justification:'synthetic test oracle defect'},{proofId:'fixture',now:100,ttlMs:1000},h)
+        const receipt=(kind,extra)=>({kind,verified:true,candidateHash:b,evidenceHash:a,...extra})
+        const adapter={qualified:true,stage:async()=>({isolated:true,checkpointHash:a}),repair:async()=>({candidateHash:b,paths:state.task.testFiles}),
+          analyze:async()=>receipt('semantic',{status:'pass'}),red:async()=>receipt('red',{status:'valid_red',checkpointHash:a,redFingerprint:b,testPatchHash:b,contract}),
+          negative:async()=>receipt('negative',{status:'valid_red',contract,mutantHash:b,criterionIds,failedTestIdentities:ids}),green:async()=>receipt('green',{status:'valid_green',contract}),
+          review:async()=>receipt('review',{status:'pass',redEvidenceHash:a,negativeEvidenceHash:a,greenEvidenceHash:a,independent:true,requirementsPreserved:true,assertionsPreserved:true}),
+          publish:async()=>{f.edit();return {committed:true,candidateHash:b,receiptsInvalidated:true,workspaceFingerprint:f.fingerprint().tree,journal:'fixture-publication'}},dispose:async()=>{}}
+        const published=await controlledTestRepair({adapter,store:{reserve:()=>({record:()=>{},finish:()=>{}})},proof,oldContract:contract,live,hash:h,clock:()=>100,signal,defectSignature:a})
+        return {published:opts.qualifiedRepair==='forged'?{...published}:published,red:{...state.red,checkpoint:{replayEligible:true,checkpointHash:b},testPatchHash:b,fingerprint:b,workspaceFingerprint:{available:true,tree:'replayed-red'},
+          ...(opts.qualifiedRepair==='inventory'?{redCaseInventory:['changed']}: {})}}
+      }
+    }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
-    return {f,events,calls,counts,codingCalls,fingerprintCalls:()=>fingerprintCalls,execute}
+    return {f,events,calls,counts,codingCalls,recoveryPolicy:host.recoveryPolicy,fingerprintCalls:()=>fingerprintCalls,execute}
   }
   await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
     const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
@@ -668,6 +718,24 @@ async function lifecycleCases(core,check){
     check.equal(fixed.codingCalls.length,1);check.equal(fixed.calls.filter(c=>c==='green-diagnosis:a').length,2)
     check.deepEqual(r.lastFailure.independentDiagnosis.repairPaths,['Tests/aTests.cs'])
     check.equal(r.lastFailure.independentDiagnosis.analyses[0].diagnostic,"The input string '' was not in a correct format.")
+  })
+  await run('bounded recovery retries inconclusive independent diagnosis and stops before over-budget activation',async()=>{
+    const make=limits=>{
+      const task=fixture(core).task('a','test',true);let x,greens=0
+      x=scenario({tasks:[task],strictReview:true,independentDiagnosis:'production-defect',greenClassification:n=>n===1?'insufficient-evidence':'production-defect',recoveryLimits:limits,greenResult:()=>++greens===1?{status:'fail',reason:'assertion failed',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'assertion failed'}]}}:{status:'pass',reason:'green'}})
+      return x
+    }
+    const good=make({maxTaskRecoveryAttempts:3}),r=await good.execute();check.equal(r.status,'completed',r.reason);check.equal(good.codingCalls.length,2);check.equal(good.recoveryPolicy.snapshot()[0].attempts,3)
+    const bounded=make({maxTaskRecoveryAttempts:2}),blocked=await bounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/recovery attempt budget exhausted/);check.equal(bounded.codingCalls.length,1)
+  })
+  await run('qualified test repair continues original task only after fresh live GREEN and exact host receipt',async()=>{
+    for(const mode of ['success','forged','inventory','fresh-fail']){
+      const task=fixture(core).task('a','test',true);let x
+      x=scenario({tasks:[task],independentDiagnosis:'test-defect',qualifiedRepair:mode,greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
+      const r=await x.execute();check.equal(x.codingCalls.length,1,r.reason)
+      if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'b'.repeat(64));check.equal(x.calls.filter(c=>c==='fresh-green-after-repair').length,1)}
+      else {check.equal(r.status,'blocked',r.reason);check.match(r.reason,mode==='forged'?/not issued/:mode==='inventory'?/changed redCaseInventory/:/fresh GREEN unverified/);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'a'.repeat(64))}
+    }
   })
   return cases
 }
