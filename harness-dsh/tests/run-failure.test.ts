@@ -119,3 +119,17 @@ test('RED input drift is classified separately from a generic engineering failur
   assert.equal(failureClass('Error: invalid RED: inputs changed during RED: test inputs: content changed: Tests/A.cs'),'concurrent-workspace-change')
   assert.equal(failureClass('Error: invalid RED: inputs changed during RED: production/outside-test scope: fingerprint unavailable: budget exhausted'),'fingerprint-unavailable')
 })
+
+test('structured GREEN rejection and test defects preserve trusted failure routing before diagnostic keywords',()=>{
+  for(const [reason,classification] of [
+    ['GREEN diagnosis evidence rejected: changed the observed diagnostic','green-diagnosis-evidence-rejected'],
+    ['GREEN test-defect: controlled test repair unavailable','green-test-defect'],
+    ['GREEN contract-defect: contradictory requirement','green-contract-defect'],
+    ['GREEN insufficient-evidence: mixed causes','green-insufficient-evidence']
+  ]){
+    const r=blockedResult('r','green-diagnosis',reason+'; actual assertion contains Access is denied and error CS1234')
+    assert.equal(r.failureClass,classification)
+    assert.match(r.recommendedAction,/lastFailure first/)
+    assert.match(r.recommendedAction,/Do not modify frozen tests/)
+  }
+})
