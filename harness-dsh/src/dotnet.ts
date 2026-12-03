@@ -466,21 +466,25 @@ export function reusableCheck(receipt,criterion,policyMode,before,compare,signal
 export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined,recoveryScope=undefined){
   const started=performance.now(),before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
-  if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
+  if(signal.aborted)return unknown('check cancelled before launch')
+  if(!before?.available||!before.tree)return unknown('check fingerprint unavailable: '+(before?.reason??'no tree'))
   let temp,retainTemp=false,diagnosticShell,diagnosticPhase='unverified',diagnosticSummary='',diagnosticFiles,diagnosticProject,reused=false
   const retain=()=>{if(!retainEvidence)return;try{retainEvidence({criterion,shell:diagnosticShell,files:diagnosticFiles??[],phase:diagnosticPhase,summary:diagnosticSummary,reused,project:diagnosticProject})}catch(error){console.warn('[harness-dsh] evidence retention failed: '+String(error).slice(0,500))}}
   const releases=[]
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
-    if(recoveryScope){const scope=recoveryScope(performance.now()-started);signal=scope.signal;timeoutMs=scope.timeoutMs}
+    const scope=recoveryScope?.(performance.now()-started)
+    const recoveryDeadline=scope&&scope.signal!==signal
+    if(recoveryDeadline){signal=scope.signal;timeoutMs=scope.timeoutMs}
     const remaining=()=>Math.floor(timeoutMs-(performance.now()-started))
+    const recoveryExpired=()=>recoveryDeadline&&remaining()<=0
     const target=safePath(root,criterion.target)
     const path=resolve(root,target)
     if(existsSync(path)&&!gitContainsPath(root,target))return unknown('check target is outside the fingerprint scope')
     if(criterion.kind==='file'){
       const exists=existsSync(path)&&lstatSync(path).isFile()
       const after=fresh()
-      return {kind:'file',outcome:!signal.aborted&&remaining()>0&&compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
+      return {kind:'file',outcome:!signal.aborted&&!recoveryExpired()&&compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
     }
     if(!['build','test'].includes(criterion.kind)||!existsSync(path))return unknown('unknown or missing check target')
     // Resolve the actual session policy, not the executor's advertised
@@ -499,7 +503,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(reason)return unknown(reason)
       if(prepared.policyMode!==(policy?.mode??null))return unknown('prepared compilation sandbox policy changed')
     }
-    if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out during setup')
+    if(signal.aborted||recoveryExpired())return unknown('check cancelled or timed out during setup')
     const cached=semanticBuild||prepared?undefined:reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
     if(cached){reused=true;diagnosticPhase='reused';diagnosticSummary=cached.summary;return cached}
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
@@ -607,8 +611,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       await readGraph(dir,undefined)
       if(signal.aborted||compare(before,fresh())!=='same')return unknown('workspace changed during semantic hook inspection')
     }
-    if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out before command launch')
-    request.timeoutMs=Math.max(1,remaining())
+    if(signal.aborted||recoveryExpired())return unknown('check cancelled or timed out before command launch')
+    if(recoveryDeadline)request.timeoutMs=Math.max(1,remaining())
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell
     if(criterion.kind==='test'&&temp&&retainEvidence){try{diagnosticFiles=trxFiles(temp)}catch{}}
@@ -635,7 +639,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         preparedOutputs={project,outputs:outputSeal(project),...graph,...(facts?{facts}:{}),...(observedInputs?{observedInputs}:{})}
       }
       const after=fresh()
-      if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out during freshness validation')
+      if(signal.aborted||recoveryExpired())return unknown('check cancelled or timed out during freshness validation')
       if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
@@ -666,7 +670,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(prepared.semanticCompilation.observedInputs)verifyInputs(prepared.semanticCompilation.observedInputs)
     }
     const after=fresh()
-    if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out during freshness validation')
+    if(signal.aborted||recoveryExpired())return unknown('check cancelled or timed out during freshness validation')
       if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
     const initialClassifier=classifyTest(shell,trx)
     const compileErrors=initialClassifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]

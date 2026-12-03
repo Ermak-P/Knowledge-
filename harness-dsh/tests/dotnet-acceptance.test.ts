@@ -26,7 +26,7 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   await ctx.plugin(LocalSubprocess)
   await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
   const parser=createTrxParser(xml)
-  const fresh=createWorkspaceFingerprint(root,stalegreen)
+  const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
   const retained=createCheckEvidence(evidenceBase(root,process.env.DSH_QUALIFICATION_EVIDENCE))
   if(retained)t.diagnostic('TRX evidence: '+retained.directory)
   const check=(kind,target,options={})=>runCheck(ctx,{session:{}},root,{kind,target},fresh,stalegreen.compareFingerprints,options.parser??parser,options.signal??new AbortController().signal,options.timeout??120000,undefined,undefined,retained?.capture)

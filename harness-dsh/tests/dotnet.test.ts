@@ -126,6 +126,14 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(calls,1)
 })
 
+test('a failed initial seal reports its actual diagnostic before shell execution',async()=>{
+  const result=await runCheck({shell:null},{session:{}},'unused',{kind:'test',target:'unused'},
+    ()=>({available:false,reason:'workspace seal budget exhausted'}),()=>assert.fail('unexpected comparison'),undefined,new AbortController().signal)
+  assert.equal(result.outcome,'unverified')
+  assert.equal(result.summary,'check fingerprint unavailable: workspace seal budget exhausted')
+  assert.equal(result.exitCode,null)
+})
+
 test('fingerprint resolves a root alias without allowing descendant path escapes',t=>{
   const parent=mkdtempSync(join(tmpdir(),'dsh fingerprint alias '))
   t.after(()=>rmSync(parent,{recursive:true,force:true}))
