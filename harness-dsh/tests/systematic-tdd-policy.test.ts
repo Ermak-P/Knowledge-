@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../src/systematic-tdd-policy.ts'
-import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis} from '../src/test-review-policy.ts'
+import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput,validateCoverageAudit} from '../src/test-review-policy.ts'
 import {controlledTestRepair} from '../src/controlled-test-repair.ts'
 // Explicit deterministic test double for the injected digest function.
 // The disk-store tests exercise real SHA-256.
@@ -165,4 +165,25 @@ test('GREEN diagnosis binds exact runner messages and source anchors, not invent
   const mixed=validateGroundedGreenDiagnosis(task,{...e,failures:[...e.failures,{...e.failures[0],identity:'other'}]},[...inventory,{...inventory[0],id:'F2',identity:'other'}],{structured:{classification:'insufficient-evidence',detail:'Mixed causes',analyses:[analysis,other]},observedPaths:Object.keys(sources)},p=>sources[p])
   assert.equal(mixed.structured.classification,'insufficient-evidence')
   assert.deepEqual(mixed.structured.repairPaths,[])
+})
+
+test('pre-freeze coverage audit accounts for all methods, parameterized rows and semantic criteria',()=>{
+  const t={...task,criteria:[{id:'api',kind:'review',target:'Src/Parser.cs',desc:'Parser consumes each token'},{id:'coverage',kind:'review',target:'Tests/ParserTests.cs',desc:'Test each token'}]}
+  const red={failureEvidence:{failed:3,groups:[{message:'NotImplementedException',tests:[{...row,name:'Parse(1)'},{...row,name:'Parse(2)'},{...row,name:'Other',method:'ParserTests.Other'}]}]}}
+  const input=coverageAuditInput(t,red)
+  assert.deepEqual(input.tests,[{id:'T1',method:'ParserTests.Other',cases:1},{id:'T2',method:'ParserTests.Parse',cases:2}])
+  const text='void Other() { Assert.Equal(2, Call()); }\nvoid Parse() { Assert.Equal(3, Call()); }'
+  const tests=input.tests.map((x,i)=>({id:x.id,verdict:'pass',positive:'Correct output reaches expected value',negative:'Wrong output fails equality',anchors:[{path:t.testFiles[0],line:i+1,excerpt:text.split('\n')[i]}]}))
+  const criteria=input.criteria.map(x=>({id:x.id,status:'covered',testIds:['T1','T2'],detail:'Every required token checked'}))
+  const d={verdict:'pass',detail:'Traced test witnesses',tests,criteria}
+  const validate=structured=>validateCoverageAudit(t,input,{structured,observedPaths:t.testFiles},()=>text)
+  assert.equal(validate(d),null)
+  assert.match(validate({...d,tests:tests.slice(0,1)}),/omitted/)
+  assert.match(validate({...d,criteria:criteria.slice(0,1)}),/omitted/)
+  assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'structural',testIds:[]}]}),/cannot be waived/)
+  assert.match(validate({...d,tests:[tests[0],{...tests[1],anchors:tests[0].anchors}]}),/does not cite/)
+  assert.match(validate({...d,tests:[tests[0],{...tests[1],anchors:[{...tests[1].anchors[0],excerpt:'invented assertion'}]}]}),/does not match/)
+  assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'gap'}]}),/overall verdict/)
+  assert.equal(validate({...d,verdict:'rework',criteria:[criteria[0],{...criteria[1],status:'gap'}]}),null)
+  assert.equal(coverageAuditInput(t,{failureEvidence:{...red.failureEvidence,failed:4}}),null)
 })

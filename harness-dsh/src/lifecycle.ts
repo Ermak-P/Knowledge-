@@ -2,7 +2,7 @@ import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis } from './test-review-policy.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -319,7 +319,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -520,6 +520,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(!invalid)break
     }
     if(invalid)throw Error('GREEN diagnosis evidence rejected: '+invalid+'; '+g.reason)
+    if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
     const d=reviewed.structured
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     if(d.classification==='test-defect'&&host.prepareFrozenTestProposal){
@@ -762,7 +763,20 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
               const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
-                const reviewed=await child('verification',s,{...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{})},resultSchema)
+                const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
+                if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
+                const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{})}
+                let reviewed,invalid
+                for(let audit=0;audit<(strict?2:1);audit++){
+                  reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},strict?coverageAuditSchema:resultSchema)
+                  if(strict){
+                    if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
+                    invalid=validateCoverageAudit(s.task,auditInventory,reviewed,host.readReviewSource)
+                  }
+                  if(!invalid)break
+                }
+                if(invalid)throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)
+                if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint))throw Error('independent test review evidence stale after source binding')
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
                 if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
                   const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
@@ -775,8 +789,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
                   coverageRepairUsed=true;preserveExpected(expected)
                   if(Array.isArray(red.redResults))preserveInventory(red.redResults.map(name=>({name})))
-                  progress('red-test-coverage-repair',s.task,reviewed.structured.detail)
-                  const repaired=await repairTests({coverageIssues:reviewed.structured.detail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
+                  if(Array.isArray(red.redCaseInventory))requiredCaseInventory=[...red.redCaseInventory]
+                  const coverageDetail=strict?JSON.stringify({summary:reviewed.structured.detail,tests:reviewed.structured.tests.filter(t=>t.verdict!=='pass'),criteria:reviewed.structured.criteria.filter(c=>['gap','blocked'].includes(c.status))}):reviewed.structured.detail
+                  progress('red-test-coverage-repair',s.task,coverageDetail)
+                  const repaired=await repairTests({coverageIssues:coverageDetail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
                   if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
                   if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
                   expectedAfterScaffold=repaired.structured.expectedFailures

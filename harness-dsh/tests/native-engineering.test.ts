@@ -35,6 +35,11 @@ const buildTask={id:'dotnet',objective:'Implement the calculator',codingFiles:[s
   {id:'build',desc:'Solution compiles',kind:'build',target:'Acceptance.sln'},
 ]}
 const output=(args)=>['structured_output',args]
+function auditWitness(path,text,name,id,positive,negative){
+  const lines=text.split(/\r?\n/),line=lines.findIndex(x=>new RegExp('\\b'+name+'\\s*\\(').test(x))+1
+  assert.ok(line>0,'missing fixture test method '+name)
+  return {id,verdict:'pass',positive,negative,anchors:[{path,line,excerpt:lines[line-1].trim()}]}
+}
 
 class Script extends LlmAdapter {
   requests=0
@@ -143,13 +148,13 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   const refactored=updatedCode.replace('left == 10 && right == 5','(left, right) == (10, 5)')
   const workflow=recovery?[
     readFile(testFile),output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
-    readFile(source),readFile(testFile),output(pass),
+    readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,readFileSync(join(root,testFile),'utf8'),'AddsTwoNumbers','T1','Correct sum satisfies equality','Wrong sum fails equality')],criteria:[]}),
     readFile(source),codeFile(source,good),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
     output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
-    readFile(source),readFile(testFile),output(pass),
+    readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,updatedTest,'AppliesSpecialCase','T1','Special case returns 16','Ordinary sum 15 fails equality')],criteria:[]}),
     readFile(source),codeFile(source,updatedCode),output(pass),
     readFile(source),codeFile(source,refactored),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
@@ -376,7 +381,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
     // Independent read-only test review follows actual RED, before Coding.
-    read(source),read(engine),read(testSource),output(pass),
+    read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:[{id:'api',status:'structural',testIds:[],detail:'Main and Run signatures and delegation inspected in scaffold'},{id:'engine-api',status:'structural',testIds:[],detail:'Add signature inspected in scaffold'},{id:'coverage',status:'covered',testIds:['T1','T2','T3','T4','T5'],detail:'All actual fixture methods and parameterized arithmetic cases covered'}]}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
     read(source),read(engine),write(engine,engineImpl.replace('=> left + right;', '{ return left + right; }')),output(pass),
     read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),

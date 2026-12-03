@@ -117,3 +117,61 @@ export function validateGroundedGreenDiagnosis(task,evidence,input,review,readSo
   const invalid=validateGreenDiagnosis(task,evidence,{...review,structured})
   return invalid?fail(invalid):{structured}
 }
+
+// Pre-freeze review requires both a positive witness and a counterexample.
+// Actual RED caused by a scaffold exception does not establish that a
+// correct implementation can satisfy a test's own setup and assertions.
+const verdicts=['pass','rework','blocked']
+export const coverageAuditSchema=record({
+  verdict:enumeration(verdicts),detail:stringSchema,
+  tests:{type:'array',items:record({id:stringSchema,verdict:enumeration(verdicts),positive:stringSchema,negative:stringSchema,anchors})},
+  criteria:{type:'array',items:record({id:stringSchema,status:enumeration(['covered','structural','gap','blocked']),testIds:strings,detail:stringSchema})}
+})
+const ordered=(a,b)=>a<b?-1:a>b?1:0
+export function coverageAuditInput(task,red){
+  const evidence=red?.failureEvidence
+  if(!Array.isArray(evidence?.groups)||!evidence.groups.length||!Number.isSafeInteger(evidence.failed)||evidence.failed<1)return null
+  const methods=new Map(),identities=new Set()
+  for(const g of evidence.groups){
+    if(!nonblank(g.message)||!Array.isArray(g.tests)||!g.tests.length)return null
+    for(const row of g.tests){
+      if(!nonblank(row?.name)||row.diagnosticTruncated===true)return null
+      const identity=JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.framework??null,row.method??null,row.name])
+      if(identities.has(identity))return null
+      identities.add(identity)
+      const method=nonblank(row.method)?row.method:row.name
+      methods.set(method,(methods.get(method)??0)+1)
+    }
+  }
+  if(identities.size!==evidence.failed||methods.size>256)return null
+  const tests=[...methods].sort(([a],[b])=>ordered(a,b)).map(([method,cases],i)=>({id:'T'+(i+1),method,cases}))
+  return {tests,criteria:task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,target:c.target})),caseCount:identities.size}
+}
+export function validateCoverageAudit(task,input,review,readSource){
+  const d=review?.structured
+  if(!input||!exactKeys(d,coverageAuditSchema.required)||!verdicts.includes(d.verdict)||!bounded(d.detail,4000)||!Array.isArray(d.tests)||!Array.isArray(d.criteria))return 'invalid structured RED coverage audit'
+  if(!exactInventory(d.tests.map(x=>x?.id),input.tests.map(x=>x.id))||!exactInventory(d.criteria.map(x=>x?.id),input.criteria.map(x=>x.id)))return 'RED coverage audit omitted, duplicated or invented a test or criterion'
+  const check=sourceAnchorValidator(task,review,readSource),byTest=new Map()
+  for(const row of d.tests){
+    if(!exactKeys(row,['id','verdict','positive','negative','anchors'])||!verdicts.includes(row.verdict)||!bounded(row.positive)||!bounded(row.negative))return 'invalid RED test witness: '+row.id
+    const invalid=check(row.anchors)
+    if(invalid)return invalid
+    if(row.verdict==='pass'){
+      const expected=input.tests.find(t=>t.id===row.id),name=expected.method.split('.').at(-1)
+      const testAnchors=row.anchors.filter(a=>task.testFiles.includes(a.path)&&/\.cs$/i.test(a.path))
+      if(!testAnchors.length)return 'RED witness lacks actual assigned test source: '+row.id
+      // For ordinary named C# methods, cite the method itself. Unknown
+      // display-name conventions are not guessed from a test label.
+      if(/^[A-Za-z_]\w*$/.test(name)&&expected.method.includes('.')&&!testAnchors.some(a=>new RegExp('\\b'+name+'\\b').test(a.excerpt)))return 'RED witness does not cite its test method: '+row.id
+    }
+    byTest.set(row.id,row.verdict)
+  }
+  for(const row of d.criteria){
+    if(!exactKeys(row,['id','status','testIds','detail'])||!['covered','structural','gap','blocked'].includes(row.status)||!bounded(row.detail)||!unique(row.testIds)||row.testIds.some(id=>!byTest.has(id)))return 'invalid RED criterion witness: '+row.id
+    const criterion=input.criteria.find(c=>c.id===row.id)
+    if(row.status==='covered'&&(!row.testIds.length||row.testIds.some(id=>byTest.get(id)!=='pass')))return 'RED criterion lacks passing witnesses: '+row.id
+    if(row.status==='structural'&&(row.testIds.length||task.testFiles.includes(criterion.target)&&/\.cs$/i.test(criterion.target)))return 'test coverage criterion cannot be waived as structural: '+row.id
+  }
+  const overall=d.tests.some(t=>t.verdict==='blocked')||d.criteria.some(c=>c.status==='blocked')?'blocked':d.tests.some(t=>t.verdict==='rework')||d.criteria.some(c=>c.status==='gap')?'rework':'pass'
+  return overall===d.verdict?null:'RED coverage audit overall verdict contradicts its witnesses'
+}
