@@ -29,13 +29,13 @@ export function inspectPublicationJournal({workspace,journal,terminalRecorded=fa
     if(!inside(root,target)||target===root)throw Error('target escapes workspace')
     const hash=p=>{const b=read(p);return b===null?null:sha(b)}
     const actual={live:terminalRecorded?null:hash(target),original:hash(join(dir,'original.cs')),replacement:hash(join(dir,'replacement.cs')),backup:hash(join(dir,'previous.cs'))}
-    const extra={path:i.path,expectedHash:i.expectedHash,candidateHash:i.candidateHash,actual}
+    const extra={path:i.path,proofId:i.proofId,expectedHash:i.expectedHash,candidateHash:i.candidateHash,expectedWorkspace:i.expectedWorkspace,outside:i.outside,actual}
     if(actual.original!==i.expectedHash||actual.replacement!==null&&actual.replacement!==i.candidateHash||actual.backup!==null&&actual.backup!==i.expectedHash)return blocked('journal-integrity-conflict','Original, replacement or backup differs from durable intent; preserve the journal.',extra)
     const receiptBytes=read(join(dir,'receipt.json'),65536)
     if(receiptBytes){
       const receipt=JSON.parse(receiptBytes.toString('utf8'))
       if(receipt.version!==1||receipt.proofId!==i.proofId||receipt.path!==i.path||receipt.expectedHash!==i.expectedHash||receipt.candidateHash!==i.candidateHash||receipt.receiptsInvalidated!==true||typeof receipt.workspaceFingerprint!=='string'||!receipt.workspaceFingerprint)return blocked('receipt-integrity-conflict','Receipt is not bound to the durable intent.',extra)
-      if((terminalRecorded||actual.live===i.candidateHash)&&actual.backup===i.expectedHash&&actual.replacement===null)return blocked('recorded-completion','Recorded replacement and receipt agree; fresh independent verification and explicit host recovery are still required.',extra)
+      if((terminalRecorded||actual.live===i.candidateHash)&&actual.backup===i.expectedHash&&actual.replacement===null)return blocked('recorded-completion','Recorded replacement and receipt agree; fresh independent verification and explicit host recovery are still required.',{...extra,receiptFingerprint:receipt.workspaceFingerprint})
       return blocked('live-conflict','Receipt exists but current files differ; never overwrite user changes.',extra)
     }
     if(actual.live===i.expectedHash&&actual.backup===null&&actual.replacement===i.candidateHash)return blocked('not-replaced','Original is still present; do not automatically retry or reuse invalidated evidence.',extra)

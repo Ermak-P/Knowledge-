@@ -5,7 +5,7 @@ import {existsSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,realp
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {inspectPublicationJournal} from '../src/publication-recovery.ts'
-import {publishSingleTestFile} from '../src/test-publication.ts'
+import {publishSingleTestFile,confirmReplacedPublication} from '../src/test-publication.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 function setup(t){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-recovery-'))),workspace=join(base,'workspace'),proofId=sha('proof'),journal=join(base,proofId)
@@ -93,4 +93,50 @@ test('failed fresh verification leaves a recoverable journal with no completion 
   assert.deepEqual(f.calls,['invalidate','replace'])
   assert.equal(f.inspect().classification,'replaced-unverified')
   assert.equal(existsSync(join(f.journal,'receipt.json')),false)
+})
+
+
+function recoveryArgs(f,overrides={}){
+  return {workspace:f.args.workspace,journal:f.journal,expected:{proofId:f.args.proofId,path:f.args.path,expectedHash:f.args.expectedHash,candidateHash:f.args.candidateHash,expectedWorkspace:f.args.expectedWorkspace},
+    assertOwned:f.args.assertOwned,fresh:f.args.fresh,compare:f.args.compare,invalidate:f.args.invalidate,verifyPublished:f.args.verifyPublished,authorize:async()=>true,...overrides}
+}
+test('already replaced candidate can be confirmed after a fresh check; no second replacement',async t=>{
+  const f=publication(t)
+  await assert.rejects(publishSingleTestFile({...f.args,verifyPublished:async()=>false}),/did not pass/)
+  assert.equal(f.inspect().classification,'replaced-unverified')
+  const before=readFileSync(f.target,'utf8')
+  const result=await confirmReplacedPublication(recoveryArgs(f))
+  assert.equal(result.status,'confirmed')
+  assert.equal(f.inspect().classification,'recorded-completion')
+  assert.equal(readFileSync(f.target,'utf8'),before)
+  assert.deepEqual(f.calls,['invalidate','replace','invalidate','verify'])
+  // Existing receipt is immutable; a further confirmation still requires a
+  // fresh live check and must not attempt to create or overwrite it.
+  const receipt=readFileSync(join(f.journal,'receipt.json'),'utf8')
+  assert.equal((await confirmReplacedPublication(recoveryArgs(f))).status,'confirmed')
+  assert.equal(readFileSync(join(f.journal,'receipt.json'),'utf8'),receipt)
+  assert.equal(f.calls.filter(x=>x==='replace').length,1)
+})
+test('recovery will not republish a not-replaced journal or overwrite a user edit',async t=>{
+  const f=publication(t)
+  await assert.rejects(publishSingleTestFile({...f.args,replace:async()=>{throw Error('interrupted before replacement')}}),/interrupted/)
+  assert.equal(f.inspect().classification,'not-replaced')
+  await assert.rejects(confirmReplacedPublication(recoveryArgs(f)),/not-replaced/)
+  assert.equal(readFileSync(f.target,'utf8'),'original')
+  assert.equal(existsSync(join(f.journal,'receipt.json')),false)
+  const g=publication(t)
+  await assert.rejects(publishSingleTestFile({...g.args,verifyPublished:async()=>false}),/did not pass/)
+  writeFileSync(g.target,'later user edit')
+  await assert.rejects(confirmReplacedPublication(recoveryArgs(g)),/live-conflict/)
+  assert.equal(readFileSync(g.target,'utf8'),'later user edit')
+})
+test('confirmation rejects foreign authority, neighbor edits, failed GREEN and stale input',async t=>{
+  const f=publication(t)
+  await assert.rejects(publishSingleTestFile({...f.args,verifyPublished:async()=>false}),/did not pass/)
+  await assert.rejects(confirmReplacedPublication(recoveryArgs(f,{authorize:async()=>false})),/authority rejected/)
+  await assert.rejects(confirmReplacedPublication(recoveryArgs(f,{verifyPublished:async()=>false})),/GREEN failed/)
+  await assert.rejects(confirmReplacedPublication(recoveryArgs(f,{verifyPublished:async()=>{writeFileSync(f.neighbor,'later edit');return true}})),/inputs changed/)
+  assert.equal(existsSync(join(f.journal,'receipt.json')),false)
+  await assert.rejects(confirmReplacedPublication(recoveryArgs(f)),/non-test workspace changed/)
+  assert.equal(readFileSync(f.neighbor,'utf8'),'later edit')
 })

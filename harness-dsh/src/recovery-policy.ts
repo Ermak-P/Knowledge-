@@ -31,7 +31,7 @@ function counted(values){
 }
 function subset(a,b){const counts=new Map(b);return a.every(([key,n])=>(counts.get(key)??0)>=n)}
 const size=a=>a.reduce((sum,[,n])=>sum+n,0)
-export function greenObservation(g){
+export function greenObservation(g,commandHash=null){
   if(g?.status!=='fail'||!g.run?.fingerprint?.available||!nonblank(g.run.fingerprint.tree))return null
   const kind=g.failure?.classifier
   if(!['compile_failure','test_failure'].includes(kind)||g.run.classifier!==kind)return null
@@ -42,11 +42,11 @@ export function greenObservation(g){
   // The inventory is supplied by the real runner, not inferred from failed
   // rows; without it a test count reduction cannot prove progress.
   const results=g.run.results
-  const inventory=kind==='test_failure'&&Array.isArray(results)&&results.length===g.run.failed+g.run.passed+(g.run.skipped??0)?counted(results.map(testIdentity)):null
-  return {kind,input:g.run.fingerprint.tree,errors,inventory,signature:stable([kind,errors])}
+  const inventory=kind==='test_failure'&&Array.isArray(results)&&results.length===g.run.failed+g.run.passed+(g.run.skipped??0)&&results.every(r=>['Passed','Failed','NotExecuted','Skipped'].includes(r.outcome))?counted(results.filter(r=>['Passed','Failed'].includes(r.outcome)).map(testIdentity)):null
+  return {kind,input:g.run.fingerprint.tree,commandHash,errors,inventory,signature:stable([kind,errors])}
 }
 export function compareRecoveryProgress(previous,next){
-  if(!previous||!next)return 'unknown'
+  if(!previous||!next||previous.commandHash!==next.commandHash)return 'unknown'
   if(previous.input===next.input)return previous.signature===next.signature?'unchanged':'inconsistent'
   if(previous.kind!==next.kind)return 'unknown'
   if(previous.kind==='test_failure'&&(!previous.inventory||!next.inventory||!subset(previous.inventory,next.inventory)))return 'unknown'
@@ -67,15 +67,15 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   let sequence=0
   const task=id=>{
     if(!nonblank(id))throw Error('invalid recovery task identity')
-    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,diagnoses:0,transient:0,tokens:0,usageUnknown:0,byDefect:new Map(),history:[]})
+    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,diagnoses:0,transient:0,tokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,spentMs:0})
     return tasks.get(id)
   }
-  const elapsed=s=>s.started===null?0:Math.max(0,clock()-s.started)
+  const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
   const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
   function assertRemaining(id){
     if(signal?.aborted)throw Error('recovery cancelled')
     const s=task(id)
-    if(s.started!==null&&elapsed(s)>=limits.maxRecoveryWallTimeMs)throw Error('recovery time budget exhausted: '+id)
+    if(elapsed(s)>=limits.maxRecoveryWallTimeMs)throw Error('recovery time budget exhausted: '+id)
     if(s.tokens>=limits.maxRecoveryTokens)throw Error('recovery token budget exhausted: '+id)
     return s
   }
@@ -110,21 +110,26 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     else s.usageUnknown++
     onEvent({event:'settled',...ticket,outcome,tokens:s.tokens,unknownUsage:s.usageUnknown})
   }
-  function observeGreen(taskId,g){
-    const next=greenObservation(g)
+  function observeGreen(taskId,g,commandHash){
+    const next=greenObservation(g,commandHash)
     if(!next)return {stop:false,progress:'unknown'}
     const s=task(taskId),prev=s.history.at(-1)
-    const progress=compareRecoveryProgress(prev,next)
+    const progress=compareRecoveryProgress(s.history.length>s.episodeStart?prev:null,next)
     const entry={...next,progress}
     s.history.push(entry)
     // Same input with a different result is flaky or incomplete evidence;
     // never treat it as a fresh success. Alternating errors are evaluated
     // before admitting another repair, not after starting a writable child.
-    const stop=progress==='unchanged'||progress==='inconsistent'||recoveryCycle(s.history)
+    const stop=progress==='unchanged'||progress==='inconsistent'||recoveryCycle(s.history.slice(s.episodeStart))
     onEvent({event:'green-observed',taskId,progress,stop,signature:next.signature.slice(0,1000)})
-    return {stop,progress,reason:stop?'repeated GREEN failure on unchanged inputs or recovery cycle':null}
+    return {stop,progress,signature:next.signature,reason:stop?'repeated GREEN failure on unchanged inputs or recovery cycle':null}
   }
-  return {limits,reserve,settle,assertRemaining,observeGreen,remainingMs:id=>Math.max(0,limits.maxRecoveryWallTimeMs-elapsed(task(id))),snapshot:()=>[...tasks.values()].filter(s=>s.started!==null||s.history.length).map(summary)}
+  function verified(taskId){
+    const s=tasks.get(taskId);if(!s)return
+    s.episodeStart=s.history.length
+    if(s.started!==null){s.spentMs=elapsed(s);s.started=null}
+  }
+  return {limits,reserve,settle,assertRemaining,observeGreen,verified,remainingMs:id=>Math.max(0,limits.maxRecoveryWallTimeMs-elapsed(task(id))),snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
 }
 // Map only explicit corrective activations. Normal first-pass roles do not
 // spend the recovery budget. Existing permissions are applied independently.
@@ -138,7 +143,7 @@ export function recoveryActivation(role,extra,state){
   if(mode==='RED-repair')return {kind:'repair',signature:extra.compileRepair?'test compilation':extra.qualityIssues?'test quality':extra.coverageIssues?'coverage':'RED outcome'}
   if(mode==='refactor'&&extra.repairEvidence)return {kind:'repair',signature:'refactor regression'}
   if(mode==='frozen-test-proposal')return {kind:'repair',signature:'frozen test proposal'}
-  if(role==='coding'&&mode==='repair'&&state?.attempts>1)return {kind:'repair',signature:state.lastGreenFailure?.signature??'implementation or review'}
+  if(role==='coding'&&mode==='repair'&&state?.attempts>1)return {kind:'repair',signature:state.lastGreenFailure?.recoverySignature??state.lastGreenFailure?.signature??'implementation or review'}
   if(role==='coding'&&mode==='scaffold'&&extra.repairEvidence)return {kind:'repair',signature:'scaffold recovery'}
   return null
 }
