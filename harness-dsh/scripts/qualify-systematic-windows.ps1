@@ -33,7 +33,8 @@ function Set-RunVariable($Name, $Value) {
     if (-not $savedEnvironment.ContainsKey($Name)) {
         $savedEnvironment[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
     }
-    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+    if ($null -eq $Value) { Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue }
+    else { Set-Item -LiteralPath "Env:$Name" -Value $Value }
 }
 
 function Get-Sha256([string]$Path) {
@@ -98,7 +99,7 @@ function Get-SourceIdentity([switch]$Recheck) {
     return @{ sourceMode = 'archive'; archiveRevision = 'sha256:' + $digest; archiveLabel = $ArchiveRevision }
 }
 
-function Invoke-Suite($Name, [string[]]$Arguments, [bool]$Optional = $false, [string]$RequiredDiagnostic, [int]$MinimumDiagnostics = 1) {
+function Invoke-Suite($Name, [string[]]$Arguments, [bool]$Optional = $false, [string]$RequiredDiagnostic, [int]$MinimumDiagnostics = 1, [int]$MaximumSkips = -1) {
     if ($script:cleanupUnconfirmed) {
         Add-Result $Name 'NOT RUN' 'Earlier native process or fixture cleanup is unconfirmed.'
         return
@@ -120,6 +121,7 @@ function Invoke-Suite($Name, [string[]]$Arguments, [bool]$Optional = $false, [st
     }
     $timer.Stop()
     if (-not (Test-Path -LiteralPath $log -PathType Leaf)) { New-Item -ItemType File -Path $log | Out-Null }
+    $skipSummary = @(Select-String -LiteralPath $log -Pattern '^# skipped ([0-9]+)\s*$')
     if (Select-String -LiteralPath $log -Pattern 'cleanup\s+(is\s+)?unconfirmed|cleanup\s+uncertain|retained fixture and profile journal' -Quiet) {
         $script:cleanupUnconfirmed = $true
         Add-Result $Name 'BLOCKED' 'Investigate the retained job or fixture before running additional native qualification.' $timer.ElapsedMilliseconds $exitCode
@@ -131,6 +133,9 @@ function Invoke-Suite($Name, [string[]]$Arguments, [bool]$Optional = $false, [st
     }
     elseif ($Arguments[0] -eq 'run' -and -not (Select-String -LiteralPath $log -Pattern '^# pass [1-9][0-9]*\s*$' -Quiet)) {
         Add-Result $Name 'FAIL' 'The suite reported no passing tests.' $timer.ElapsedMilliseconds $exitCode
+    }
+    elseif ($MaximumSkips -ge 0 -and ($skipSummary.Count -ne 1 -or [int]$skipSummary[0].Matches[0].Groups[1].Value -gt $MaximumSkips)) {
+        Add-Result $Name 'FAIL' 'The suite skipped required tests or omitted its skip summary.' $timer.ElapsedMilliseconds $exitCode
     }
     elseif ($RequiredDiagnostic -and @(Select-String -LiteralPath $log -SimpleMatch $RequiredDiagnostic).Count -lt $MinimumDiagnostics) {
         Add-Result $Name 'FAIL' 'The suite did not report the required native fixture result.' $timer.ElapsedMilliseconds $exitCode
@@ -162,8 +167,11 @@ try {
     Set-RunVariable 'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE' 'true'
     Set-RunVariable 'NuGetAudit' 'false'
     Set-RunVariable 'npm_config_offline' 'true'
+    # A qualification driver can itself be launched by node:test. Newer Node
+    # inherits this worker marker through npm and suppresses nested test runs.
+    Set-RunVariable 'NODE_TEST_CONTEXT' $null
     Set-RunVariable 'NODE_OPTIONS' '--test-reporter=tap'
-    foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_SYSTEMATIC_PUBLISH', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_STRYKER_EXE')) {
+    foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_SYSTEMATIC_PUBLISH', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_STRYKER_EXE', 'DSH_LOCAL_PROPOSAL_MODEL')) {
         Set-RunVariable $variable $null
     }
     New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
@@ -176,11 +184,14 @@ try {
         if ($results[$results.Count - 1].status -ne 'PASS') { throw 'Offline npm install failed.' }
     }
 
-    Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation') $false '"status":"pilot-passed"'
-    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:native-publication-recovery', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical')) {
-        Invoke-Suite ($target.Replace(':', '-')) @('run', $target)
+    Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation') $false '"status":"pilot-passed"' 1 0
+    Set-RunVariable 'DSH_DOTNET_ACCEPTANCE' '1'
+    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:native-publication-recovery', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical', 'test:coverage:publication')) {
+        # The Knowledge MCP integration and real local model smoke are optional offline.
+        $skipBudget = if ($target -eq 'test:native') { 2 } else { 0 }
+        Invoke-Suite ($target.Replace(':', '-')) @('run', $target) -MaximumSkips $skipBudget
     }
-    Invoke-Suite 'systematic-native-xunit' @('run', 'test:systematic-native') $false 'synthetic native replay; no live publication' 6
+    Invoke-Suite 'systematic-native-xunit' @('run', 'test:systematic-native') $false 'synthetic native replay; no live publication' 6 0
 
     if ([string]::IsNullOrWhiteSpace($NUnitCache)) {
         $NUnitCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
@@ -195,7 +206,7 @@ try {
         Set-RunVariable 'DSH_NUNIT_PACKAGE_CACHE' (Resolve-Path -LiteralPath $NUnitCache).Path
         Set-RunVariable 'DSH_SYSTEMATIC_FRAMEWORK' 'nunit'
         Set-RunVariable 'DSH_SYSTEMATIC_PUBLISH' '1'
-        Invoke-Suite 'systematic-native-nunit-publication' @('run', 'test:systematic-native') $false 'synthetic native replay and atomic fixture publication' 6
+        Invoke-Suite 'systematic-native-nunit-publication' @('run', 'test:systematic-native') $false 'synthetic native replay and atomic fixture publication' 6 0
     }
 
     Set-RunVariable 'DSH_SYSTEMATIC_PUBLISH' $null
@@ -239,7 +250,7 @@ catch {
 finally {
     Set-Location -LiteralPath $oldLocation.Path
     foreach ($variable in $savedEnvironment.Keys) {
-        [Environment]::SetEnvironmentVariable($variable, $savedEnvironment[$variable], 'Process')
+        Set-RunVariable $variable $savedEnvironment[$variable]
     }
     ConvertTo-Json -Depth 5 -InputObject ($results.ToArray()) | Set-Content -LiteralPath (Join-Path $output 'results.json') -Encoding UTF8
     $environmentFile = Join-Path $output 'environment.json'

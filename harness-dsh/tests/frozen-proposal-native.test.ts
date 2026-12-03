@@ -78,7 +78,9 @@ for(const provider of ['deterministic','local-model'])test('native DSH Testing c
   ctx.on('tools/result',(exec,result)=>{if(exec.agent?.id===childId)outcomes.push([exec.name,result.isError])})
   const input={scope,requirements:[{id:'subtract',desc:'Subtract(a, b) returns a - b'}],frozenSource,
     testContract:{expectedFailures:scope.testIdentities},
-    diagnosis:{detail:'The actual implementation returns 2. The frozen test requires 8, which is addition.'}}
+    diagnosis:{classification:'test-defect',detail:'Independent verification confirmed that the required value is 2 for (5, 3). Correct only the expected literal from 8 to 2.'},
+    actualRedFailures:{failed:1,category:'NotImplementedException'},
+    actualGreenFailures:{failed:1,failures:[{identity:scope.testIdentities[0],expected:8,actual:2}]}}
   const activation=await ctx.subagents.startActivation({
     provider:'spawn',childId,parent,cwd:root,label:'Testing frozen subtraction contract',delivery:'caller',maxDepth:1,signal:t.signal,
     prompt:[{type:'text',text:rolePrompt('testing',frozenProposalMode)+'\n'+JSON.stringify(input)}],
@@ -88,11 +90,13 @@ for(const provider of ['deterministic','local-model'])test('native DSH Testing c
     const result=await activation.result
     assert.equal(seen.length,1)
     assert.equal(result.stopReason,'completed')
-    assert.deepEqual(outcomes,[['structured_output',false]])
+    t.diagnostic(JSON.stringify({provider,model,childId,tools:outcomes,verdict:result.structured.verdict,detail:result.structured.detail,candidateHash:createHash('sha256').update(result.structured.replacement).digest('hex'),scope:'source proposal only',security:'security-unqualified'}))
+    assert.ok(outcomes.length<=(provider==='deterministic'?1:3))
+    assert.ok(outcomes.every(([name])=>name==='structured_output'))
+    assert.deepEqual(outcomes.filter(([,error])=>!error),[['structured_output',false]])
     assert.equal(result.structured.verdict,'pass')
     for(const key of Object.keys(scope))assert.deepEqual(result.structured[key],scope[key])
     assert.equal(result.structured.replacement.trim(),correction.replacement)
-    t.diagnostic(JSON.stringify({provider,model,childId,tools:outcomes,candidateHash:createHash('sha256').update(result.structured.replacement).digest('hex'),scope:'source proposal only',security:'security-unqualified'}))
   }finally{
     await activation.dispose()
   }

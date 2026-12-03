@@ -37,6 +37,7 @@
     "test:appcontainer-isolation": "node --experimental-strip-types --test tests/appcontainer-isolation-native.test.ts",
     "test:windows-qualification-driver": "node --test tests/windows-qualification-driver.test.ts",
     "test:native-publication-recovery": "node --test tests/native-publication-recovery.test.ts",
+    "test:coverage:publication": "c8 --all --extension .ts --include src/test-publication.ts --check-coverage --lines 100 --functions 100 --branches 70 --reporter=text --reporter=json-summary --reports-dir coverage/publication node --test tests/publication-recovery.test.ts",
     "test:coverage:systematic-critical": "c8 --all --extension .ts --extension .mjs --include src/compiler-provenance.ts --include src/observed-input-seal.ts --include src/controlled-test-repair.ts --include src/tdd-checkpoint-store.ts --include src/publication-recovery.ts --include src/test-publication.ts --include src/semantic-advisory-cache.ts --include scripts/qualification-process.mjs --reporter=text --reporter=json-summary --reports-dir coverage/systematic-critical node --test tests/systematic-tdd-policy.test.ts tests/tdd-checkpoint-store.test.ts tests/compiler-provenance.test.ts tests/observed-input-seal.test.ts tests/semantic-advisory-cache.test.ts tests/publication-recovery.test.ts tests/native-publication-recovery.test.ts tests/dotnet.test.ts tests/qualification.test.ts"
   },
   "devDependencies": {

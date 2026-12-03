@@ -26,7 +26,8 @@ for(const mode of ['archive','git']){
     }
     cpSync(driver,join(root,'scripts','qualify-systematic-windows.ps1'))
     const secret='fixture-secret-marker'
-    writeFileSync(join(root,'tests','skip.test.mjs'),"import test from 'node:test'; test.skip('skipped mandatory test',()=>{});\n")
+    const passed=mode==='archive'?'test("successful check",t=>t.diagnostic(\'{"status":"pilot-passed"}\'));':''
+    writeFileSync(join(root,'tests','skip.test.mjs'),"import test from 'node:test'; "+passed+"test.skip('skipped mandatory test',()=>{});\n")
     writeFileSync(join(root,'tests','command-error.mjs'),"console.error('"+secret+"'); process.exit(7);\n")
     writeFileSync(join(root,'tests','cleanup.mjs'),"console.log('cleanup unconfirmed'); process.exit(1);\n")
     writeFileSync(join(root,'package.json'),JSON.stringify({scripts:{'test:appcontainer-isolation':'node --test tests/skip.test.mjs',test:'node tests/command-error.mjs','test:unit':'node tests/cleanup.mjs'}}))
@@ -63,6 +64,7 @@ for(const mode of ['archive','git']){
     }
     assert.equal(rows.find(r=>r.name==='appcontainer-isolation').status,'FAIL')
     assert.equal(rows.find(r=>r.name==='appcontainer-isolation').exitCode,0)
+    if(mode==='archive')assert.match(rows.find(r=>r.name==='appcontainer-isolation').detail,/skipped required tests/,readFileSync(join(dir,'appcontainer-isolation.log'),'utf8'))
     assert.equal(rows.find(r=>r.name==='test').exitCode,7)
     assert.equal(rows.find(r=>r.name==='test-unit').status,'BLOCKED')
     assert.equal(rows.find(r=>r.name==='test-native').status,'NOT RUN')
