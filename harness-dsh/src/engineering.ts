@@ -466,8 +466,8 @@ export function mountEngineering(ctx,config,libs,xml){
     }:undefined
     const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck)
     run.repairHints=tdd.repairHints
-    const greenCheck=async(state,red,checkSignal)=>{
-      const g=await tdd.green(state,red,checkSignal,checkCurrent)
+    const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
+      const g=await tdd.green(state,red,checkSignal,runner)
       // A raw test pass is not acceptance if the frozen TDD inventory or
       // command changed. Never capture that raw pass as usable evidence.
       if(g.run||g.status==='blocked')await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.status==='blocked'?{kind:'test',exitCode:null,fingerprint:{available:false,tree:null},...g.run,outcome:'unverified',summary:g.reason}:g.run)
@@ -592,6 +592,9 @@ export function mountEngineering(ctx,config,libs,xml){
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,
       testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
       green:greenCheck,
+      // Available only to a future qualified adapter; bypass cached Coding receipts.
+      invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},
+      freshGreenAfterTestRepair:(state,red,checkSignal)=>greenCheck(state,red,checkSignal,checkRaw),
       refactorPaths:state=>tdd.refactorPaths(state),
       async runRefactor(state,red,paths,snapshot,action,checkSignal,recovery){
         const result=await tdd.runRefactor(state,red,paths,snapshot,action,checkSignal,recovery&&{
