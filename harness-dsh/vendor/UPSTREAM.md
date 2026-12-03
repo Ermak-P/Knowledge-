@@ -13,6 +13,10 @@ See [SHA256SUMS](SHA256SUMS) for the SHA-256 digests and [THIRD_PARTY_NOTICES.md
 
 `stalegreen-0.1.1.tgz` is the unchanged [public npm archive](https://registry.npmjs.org/stalegreen/-/stalegreen-0.1.1.tgz). Its SHA-512 matches the existing lockfile entry for `stalegreen@0.1.1`. The corporate registry serves the package metadata but returns HTTP 404 for the tarball. The upstream repository is [pavangupta352/stalegreen](https://github.com/pavangupta352/stalegreen). The package copyright and MIT license are preserved inside the archive and separately in [LICENSE-stalegreen-MIT.txt](LICENSE-stalegreen-MIT.txt). Its SHA-256 is recorded in [SHA256SUMS](SHA256SUMS).
 
+## XState
+
+`xstate-5.33.4.tgz` is the unmodified [npm archive](https://registry.npmjs.org/xstate/-/xstate-5.33.4.tgz) retrieved with `npm pack xstate@5.33.4`. Its SHA-512 was verified against the npm registry integrity pinned in the lockfile. It has no runtime dependencies and contains the MIT license and copyright notice.
+
 ## npm production archives
 
 The following tarballs are unchanged npm registry downloads. Each archive was checked against the original SHA-512 integrity in the Harness 0.2.2 lockfile.

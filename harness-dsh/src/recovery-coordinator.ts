@@ -70,7 +70,7 @@ export function createRecoveryMachine({setup,assign}){
         PUBLICATION_INDETERMINATE:{target:'blocked',actions:error}
       }},
       live_green:{on:{
-        LIVE_GREEN_CONFIRMED:{target:'accepting_contract',guard:'liveGreen'},
+        LIVE_GREEN_CONFIRMED:{target:'accepting_contract',guard:'liveGreen',actions:live},
         LIVE_GREEN_FAILED:{target:'blocked',actions:error}
       }},
       accepting_contract:{on:{
