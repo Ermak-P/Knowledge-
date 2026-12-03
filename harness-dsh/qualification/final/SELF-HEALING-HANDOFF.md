@@ -2,6 +2,32 @@
 
 Branch: `codex/dsh-systematic-tdd`. Implementation base: `cf38e1ae116d6b7feed7163fe3f5d9668afa3ff3`. Source/test snapshot: `bc6245f86cf9472af5b7db9ed72dba4277a9ef87`.
 
+## Windows follow-up on the same branch
+
+- The source lockfile pins the original XState 5.33.4 tarball. Registry SHA-512, archive SHA-256, and license are recorded in the dependency audit. The real-library suite runs with the normal npm regression suite. Both development and production-only installation succeeded in clean clones with empty npm caches and an unreachable registry on Node 24.23.0.
+- The Host uses the pure coordinator for GREEN ownership, corrective reservations, verification, and acceptance of the exact replacement contract. Role activations and native checks share a remaining wall-time budget during recovery. The existing bounded fingerprint retry reserves transient budget first. Same-session planning continuations preserve budget counters, while durable DSH session restart remains a separate gate. Provider usage is measured after activation and unknown usage remains visible.
+- The publication intent now binds the workspace and exact bytes to the existing repair phase chain before native replacement. Startup detects matched interrupted intents. Store settlement requires the original proof, a matching phase chain, the workspace lock, independently established authority, receipt invalidation, and a fresh verification. The persisted result records settlement only and cannot resume a live frozen contract. Production startup keeps blocking pending transactions until a qualified recovery adapter supplies that authority.
+- Standard NUnit fixtures now restore from a checked-in NuGet closure and an exact lockfile in a disposable cache. `-NUnitCache` is only needed for explicitly supplied optional local packages. The xUnit, NUnit and AppContainer fixtures exercise native SDK, TRX and process supervision in their respective fixture environments.
+
+Production isolation, the Host adapter for executable RED capture and frozen-test repair, and automatic startup settlement still require qualification. `STATE.json` remains the gating record. Production source observations retain `replayEligible:false`.
+
+Observed on Windows x64 with Node 24.23.0 and .NET SDK 10.0.404:
+
+| Check | Observed result |
+| --- | --- |
+| `npm test`, `test:recovery`, `test:recovery-fsm` | 410, 13 and 6 passed respectively. |
+| `test:systematic-native`, xUnit and locked NUnit publication runs | 8 passed in each run, including six scenarios per framework. The NUnit run used native atomic replacement on the disposable fixture workspace. |
+| `test:native` with `DSH_DOTNET_ACCEPTANCE=1` | 25 passed. Optional Knowledge MCP and the standalone local-model case were skipped in that invocation. |
+| `test:acceptance` | SDK build, TRX, stale evidence rejection and live testhost cancellation passed in a Unicode workspace. The fixture uses the Host's 60 s fingerprint budget after a 5 s scan hit a real Git timeout under load. |
+| Windows publication fault injection and driver | 9 passed across both suites. The publication coverage gate also passed. |
+| `test:appcontainer-isolation` | The private-SDK pilot passed. Its result retained `qualified:false` and `productionReplay:false`. |
+| Native Testing with local `qwen3.5:2b` | 3 passed including a real model call. The candidate stayed a proposal with only `structured_output` available. |
+| Installed DSH 0.2.2-rc.5 headless with local Qwen | The plugin loaded. One model call reached `harness_run` and stopped in Planning because the default headless profile lacked the preset registry. Temporary overlays with the registry did not yield a completed task. Direct write and shell attempts were denied, and the requested file was absent. |
+
+The current Windows account still receives an authorization error from Hyper-V. A provider-enforced hard token cap and a full model-driven frozen-test repair remain open. For local DSH deployment and reproduction, use the [Windows DSH procedures](../../DSH_LOCAL_VALIDATION.md) with a disposable workspace and a configured native preset and model provider.
+
+The sections below record the original handoff and its acceptance criteria.
+
 ## Delivered in this increment
 
 - Host recovery policy and bounded corrective activations are connected to the real engineering/lifecycle path. Evidence-based progress, repeat/cycle detection, diagnostic retry, configurable recovery budgets and trace summary.
