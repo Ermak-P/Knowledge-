@@ -24,7 +24,16 @@ function setup(t){
   const green={status:'fail',run:{fingerprint:fresh(),classifier:'test_failure',passed:0,failed:1,failures:[{name:'T',method:'Tests.CalcTests.T',adapter:'nunit',framework:'net10.0',source:'Tests.dll',message:'expected 6, actual 5'}]},failure:{signature:sha('failure'),classifier:'test_failure'}}
   const evidence=greenDiagnosticInput(green),review={structured:{classification:'test-defect',detail:'Incorrect expectation',criterionIds:['test'],testIdentities:evidence.failures.map(f=>f.identity),paths:[app,testPath]},observedPaths:[app,testPath],fingerprint:fresh(),producer:{agentId:'v',sessionId:'v'}}
   let calls=0
-  const propose=async(extra,schema)=>{calls++;assert.equal(extra.mode,frozenProposalMode);assert.equal(extra.target,testPath);assert.equal(schema,frozenProposalSchema);assert.equal(extra.sourceSnapshots.find(s=>s.path===testPath).red,wrong);assert.match(extra.sourceSnapshots.find(s=>s.path===app).green,/a\+b/);return {structured:{verdict:'pass',detail:'Correct expected sum',replacement:good},producer:{agentId:'t',sessionId:'t'},fingerprint:fresh()}}
+  const propose=async(extra,schema)=>{
+    calls++
+    assert.equal(extra.mode,frozenProposalMode)
+    assert.deepEqual(extra.scope,{path:testPath,criterionIds:['test'],testIdentities:evidence.failures.map(f=>f.identity)})
+    assert.equal(schema,frozenProposalSchema)
+    assert.equal(extra.frozenSource,wrong)
+    assert.equal(extra.requirements[0].desc,'2+3=5')
+    assert.equal(extra.sourceSnapshots,undefined)
+    return {structured:{verdict:'pass',detail:'Correct expected sum',...extra.scope,expectedRed:'The original stub throws',expectedGreen:'The implementation returns 5',replacement:good},producer:{agentId:'t',sessionId:'t'},fingerprint:fresh()}
+  }
   const options={store,workspace,runId,state:{task,red},green,evidence,review,request:'Add two values',testProjects:['Tests/CalcTests.csproj'],fresh,compare,checkTdd:()=>readFileSync(join(workspace,testPath),'utf8')===wrong,assertOwned(){},signal:new AbortController().signal,propose}
   return {options,base,workspace,testPath,app,wrong,good,propose,calls:()=>calls}
 }
@@ -36,8 +45,20 @@ test('frozen repair proposal preserves live files and stores exact bounded artif
   assert.equal(candidate,'\uFEFF'+x.good.replaceAll('\n','\r\n'))
   const manifest=JSON.parse(readFileSync(join(r.directory,'manifest.json'),'utf8'))
   assert.equal(manifest.status,'unverified-proposal');assert.equal(manifest.candidateHash,sha(candidate));assert.equal(manifest.expectedHash,sha(x.wrong))
+  assert.deepEqual(manifest.criterionIds,['test'])
+  assert.deepEqual(manifest.testIdentities,x.options.review.structured.testIdentities)
   assert.throws(()=>x.options.store.materialize({checkpointHash:x.options.state.red.checkpoint.checkpointHash,workspace:x.workspace,stagingParent:x.base,verifyExternal:()=>true}),/not qualified/)
   await assert.rejects(()=>prepareFrozenTestProposal(x.options),/EEXIST/)
+})
+test('proposal rejects mismatched scope, requirement or test identities and extra fields',async t=>{
+  const x=setup(t)
+  for(const change of [{path:x.app},{criterionIds:['other']},{testIdentities:['guessed']},{expectedRed:''},{publish:true}]){
+    await assert.rejects(()=>prepareFrozenTestProposal({...x.options,propose:async(...args)=>{
+      const result=await x.propose(...args)
+      return {...result,structured:{...result.structured,...change}}
+    }}),/invalid frozen test proposal/)
+  }
+  assert.equal(readdirSync(join(x.base,'store','proposals')).length,0)
 })
 test('proposal refuses stale or non-independent diagnosis and out-of-scope source',async t=>{
   const x=setup(t)

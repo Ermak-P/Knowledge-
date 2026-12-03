@@ -10,9 +10,16 @@ const sha=b=>createHash('sha256').update(b).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const text=v=>typeof v==='string'&&v.trim().length>0
 export const frozenProposalMode='frozen-test-proposal'
-export const frozenProposalSchema={type:'object',properties:{verdict:{type:'string',enum:['pass','blocked']},detail:{type:'string'},replacement:{type:'string'}},required:['verdict','detail','replacement'],additionalProperties:false}
+const stringList={type:'array',items:{type:'string'}}
+const proposalProperties={
+  verdict:{type:'string',enum:['pass','blocked']},detail:{type:'string'},path:{type:'string'},
+  criterionIds:stringList,testIdentities:stringList,expectedRed:{type:'string'},expectedGreen:{type:'string'},
+  replacement:{type:'string'}
+}
+export const frozenProposalSchema={type:'object',properties:proposalProperties,required:Object.keys(proposalProperties),additionalProperties:false}
 export function proposalToolAllowed(name){return name==='structured_output'}
 const maxSourceBytes=48*1024,maxCandidateBytes=48*1024
+const sameList=(actual,expected)=>Array.isArray(actual)&&actual.length===expected.length&&new Set(actual).size===actual.length&&actual.every(v=>expected.includes(v))
 function decode(bytes){
   // The host cannot faithfully preserve non-UTF8 text with this interface.
   if(bytes.includes(0))throw Error('proposal source is not UTF-8 text')
@@ -26,35 +33,34 @@ function readSource(root,path,limit){
   decode(bytes)
   return bytes
 }
-export async function prepareFrozenTestProposal({store,workspace,runId,state,green,evidence,review,request,testProjects,fresh,compare,checkTdd,assertOwned,signal,propose}){
+export async function prepareFrozenTestProposal({store,workspace,runId,state,green,evidence,review,testProjects,fresh,compare,checkTdd,assertOwned,signal,propose}){
   const task=state.task,red=state.red,cp=red?.checkpoint,d=review?.structured
   const invalid=validateGreenDiagnosis(task,evidence,review)
   if(invalid||d.classification!=='test-defect'||!review.producer?.agentId||!review.producer?.sessionId)throw Error(invalid??'independent test-defect diagnosis required')
   if(!red?.valid||!hex(cp?.checkpointHash)||!hex(red.commandHash)||!hex(evidence.signature)||!red.workspaceFingerprint?.available||!text(red.workspaceFingerprint.tree))throw Error('proposal requires persisted trusted RED and exact failed GREEN evidence')
   const candidates=d.paths.filter(p=>task.testFiles.includes(p)&&/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects)&&!task.codingFiles.some(c=>c.toLowerCase()===p.toLowerCase()))
   if(candidates.length!==1)throw Error('proposal requires exactly one independently cited assigned test source')
-  const path=candidates[0],paths=[...new Set([...d.paths,...task.testFiles.filter(p=>/\.cs$/i.test(p))])].sort()
-  if(paths.length>24||paths.some(p=>!/\.cs$/i.test(p)))throw Error('proposal source scope exceeds supported C# inventory')
+  const path=candidates[0]
   const live=green.run?.fingerprint
   const guard=()=>{signal?.throwIfAborted();assertOwned();if(!live?.available||!live.tree||compare(live,review.fingerprint)!=='same'||compare(live,fresh())!=='same'||!checkTdd(state,red))throw Error('frozen proposal evidence stale')}
   guard()
-  const before=store.readReviewSources({checkpointHash:cp.checkpointHash,runId,taskId:task.id,commandHash:red.commandHash,sourceFingerprint:red.workspaceFingerprint.tree,paths,maxBytes:maxSourceBytes})
-  let budget=maxSourceBytes
-  const sources=paths.map(p=>{
-    const original=before.get(p),current=readSource(workspace,p,budget)
-    if(!original)throw Error('missing original source: '+p)
-    if(task.testFiles.includes(p)&&!current.equals(original))throw Error('frozen test differs from persisted RED: '+p)
-    budget-=original.length+current.length
-    if(budget<0)throw Error('proposal source budget exceeded')
-    return {path:p,red:decode(original),...(current.equals(original)?{}:{green:decode(current)})}
-  })
+  const before=store.readReviewSources({checkpointHash:cp.checkpointHash,runId,taskId:task.id,commandHash:red.commandHash,sourceFingerprint:red.workspaceFingerprint.tree,paths:[path],maxBytes:maxSourceBytes})
   const original=before.get(path),expectedHash=sha(original)
+  if(!readSource(workspace,path,maxSourceBytes).equals(original))throw Error('frozen test differs from persisted RED: '+path)
   guard()
-  const result=await propose({request,task,mode:frozenProposalMode,target:path,diagnosis:d,actualGreenFailures:evidence,actualRedFailures:red.failureEvidence,sourceSnapshots:sources},frozenProposalSchema)
+  const scope={path,criterionIds:[...d.criterionIds],testIdentities:[...d.testIdentities]}
+  const result=await propose({
+    mode:frozenProposalMode,scope:structuredClone(scope),requirements:task.criteria.filter(c=>scope.criterionIds.includes(c.id)),
+    frozenSource:decode(original),testContract:{expectedFailures:red.redExpected??[],scenarios:red.redCaseInventory??[],commandHash:red.commandHash},
+    diagnosis:d,actualGreenFailures:evidence,actualRedFailures:red.failureEvidence
+  },frozenProposalSchema)
   guard()
   if(!result?.producer?.agentId||!result.producer.sessionId||result.producer.agentId===review.producer.agentId||result.producer.sessionId===review.producer.sessionId||compare(live,result.fingerprint)!=='same')throw Error('proposal producer or freshness unverified')
   const value=result.structured
-  if(!value||!['pass','blocked'].includes(value.verdict)||!text(value.detail)||value.detail.length>4000||typeof value.replacement!=='string')throw Error('invalid frozen test proposal result')
+  if(!value||Object.keys(value).length!==frozenProposalSchema.required.length||!frozenProposalSchema.required.every(k=>Object.hasOwn(value,k))||
+    !['pass','blocked'].includes(value.verdict)||!text(value.detail)||value.detail.length>4000||typeof value.replacement!=='string'||
+    value.path!==path||!sameList(value.criterionIds,scope.criterionIds)||!sameList(value.testIdentities,scope.testIdentities)||
+    ![value.expectedRed,value.expectedGreen].every(v=>typeof v==='string'&&v.length<=2000&&(value.verdict==='blocked'||text(v))))throw Error('invalid frozen test proposal result')
   if(value.verdict==='blocked')throw Error('Testing could not propose a repair: '+value.detail)
   if(!text(value.replacement)||value.replacement.includes('\0')||Buffer.byteLength(value.replacement)>maxCandidateBytes)throw Error('invalid or oversized test replacement')
   // Retain the source's BOM and newline convention. No decoding repair or
@@ -65,7 +71,7 @@ export async function prepareFrozenTestProposal({store,workspace,runId,state,gre
   const candidate=Buffer.from(replacement,'utf8'),candidateHash=sha(candidate)
   if(candidateHash===expectedHash||candidate.length>maxCandidateBytes)throw Error('proposal made no source change or exceeds limit')
   guard()
-  const manifest={schemaVersion:1,status:'unverified-proposal',runId,taskId:task.id,checkpointHash:cp.checkpointHash,commandHash:red.commandHash,workspaceFingerprint:live.tree,defectSignature:evidence.signature,path,expectedHash,candidateHash,verifierIdentity:review.producer.agentId,testingIdentity:result.producer.agentId,diagnosisHash:sha(canonical(d)),evidenceHash:sha(canonical(evidence)),detail:value.detail}
+  const manifest={schemaVersion:1,status:'unverified-proposal',runId,taskId:task.id,checkpointHash:cp.checkpointHash,commandHash:red.commandHash,workspaceFingerprint:live.tree,defectSignature:evidence.signature,...scope,expectedHash,candidateHash,verifierIdentity:review.producer.agentId,testingIdentity:result.producer.agentId,diagnosisHash:sha(canonical(d)),evidenceHash:sha(canonical(evidence)),detail:value.detail,expectedRed:value.expectedRed,expectedGreen:value.expectedGreen}
   const saved=store.saveReviewProposal({manifest,candidate})
   guard()
   return {...saved,status:'unverified-proposal',candidateHash,path,reason:'candidate saved only; isolated replay and independent acceptance not established'}

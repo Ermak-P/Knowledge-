@@ -506,7 +506,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     if(d.classification==='test-defect'&&host.prepareFrozenTestProposal){
       progress('frozen-test-proposal',s.task,'Preparing one isolated source proposal; no live test writes')
-      const proposed=await host.prepareFrozenTestProposal(s,g,evidence,reviewed,request,(extra,schema)=>child('testing',s,extra,schema),signal)
+      const proposed=await host.prepareFrozenTestProposal(s,g,evidence,reviewed,(extra,schema)=>child('testing',s,extra,schema),signal)
       check()
       if(!host.checkTdd(s,s.red))throw Error('frozen tests changed during proposal')
       if(proposed?.status!=='unverified-proposal'||typeof proposed.directory!=='string'||!proposed.directory||typeof proposed.proposalId!=='string')throw Error('frozen test proposal was not persisted')
