@@ -2,7 +2,7 @@
 import { evidenceBase, createCheckEvidence } from './check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { realpathSync, existsSync, statSync, readFileSync } from 'node:fs'
+import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering } from './lifecycle.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles } from './dotnet.ts'
@@ -522,6 +522,15 @@ export function mountEngineering(ctx,config,libs,xml){
       scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
       scaffoldApiIssues:tdd.apiIssues,scaffoldStubIssues:tdd.scaffoldStubIssues,apiContractIssues:tdd.modifierIssues,friendGrantDigest:tdd.friendGrantDigest,
       independentGreenDiagnosis:true,
+      readReviewSource(path){
+        lock.assertOwned()
+        const file=resolve(root,safePath(root,path,'hash')),st=lstatSync(file)
+        if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2*1024*1024||realpathSync.native(file)!==file)throw Error('review source unavailable: '+path)
+        const bytes=readFileSync(file)
+        if(bytes.length!==st.size)throw Error('review source changed: '+path)
+        const encoding=bytes[0]===0xff&&bytes[1]===0xfe?'utf-16le':bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':'utf-8'
+        return new TextDecoder(encoding,{fatal:true}).decode(bytes)
+      },
       ...(tddStore&&config.experimentalFrozenTestProposal===true?{prepareFrozenTestProposal(state,green,evidence,review,propose,checkSignal){
         return prepareFrozenTestProposal({store:tddStore,workspace:root,runId:run.id,state,green,evidence,review,testProjects:run.testProjects,fresh,compare:s.compareFingerprints,checkTdd:tdd.checkTdd,assertOwned:lock.assertOwned,signal:checkSignal,propose})
       }}:{}),
@@ -635,7 +644,8 @@ export function mountEngineering(ctx,config,libs,xml){
           const accessRepair=extra.mode==='RED-repair'&&extra.compileRepair?.errors?.every(e=>e.code==='CS0122')
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
-          const prompt=rolePrompt(role,extra.mode)+'\n'+(extra.mode===frozenProposalMode?JSON.stringify(extra):JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.projectPaths),sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})}))
+          const evidenceInstructions=extra.diagnosticInventory?' The supplied structured output schema supersedes the legacy output fields above. Return one analysis per failure or group sharing the identical diagnostic and cause. Use every supplied F id exactly once. Copy diagnosticInventory.diagnostic verbatim into diagnostic; never replace the observed value with a predicted one. Cite exact single-line source excerpts on both sides, path and 1-based line. Distinguish observed failure, direct cause, and additional latent defects; do not present a hypothetical as a runner result. If causes differ or evidence is incomplete, return insufficient-evidence. repairPath is exactly the defective assigned test source for test-defect, otherwise empty; other inspected paths are not repair targets. If reviewCorrection is supplied, reread exact evidence and correct the invalid diagnosis.':''
+          const prompt=rolePrompt(role,extra.mode)+evidenceInstructions+'\n'+(extra.mode===frozenProposalMode?JSON.stringify(extra):JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.projectPaths),sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})}))
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:outputLimits[role]}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})

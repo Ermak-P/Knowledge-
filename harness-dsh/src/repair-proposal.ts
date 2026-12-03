@@ -38,8 +38,9 @@ export async function prepareFrozenTestProposal({store,workspace,runId,state,gre
   const invalid=validateGreenDiagnosis(task,evidence,review)
   if(invalid||d.classification!=='test-defect'||!review.producer?.agentId||!review.producer?.sessionId)throw Error(invalid??'independent test-defect diagnosis required')
   if(!red?.valid||!hex(cp?.checkpointHash)||!hex(red.commandHash)||!hex(evidence.signature)||!red.workspaceFingerprint?.available||!text(red.workspaceFingerprint.tree))throw Error('proposal requires persisted trusted RED and exact failed GREEN evidence')
-  const candidates=d.paths.filter(p=>task.testFiles.includes(p)&&/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects)&&!task.codingFiles.some(c=>c.toLowerCase()===p.toLowerCase()))
-  if(candidates.length!==1)throw Error('proposal requires exactly one independently cited assigned test source')
+  const nominated=Array.isArray(d.repairPaths)?d.repairPaths:d.paths
+  const candidates=nominated.filter(p=>d.paths.includes(p)&&task.testFiles.includes(p)&&/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects)&&!task.codingFiles.some(c=>c.toLowerCase()===p.toLowerCase()))
+  if(candidates.length!==1||Array.isArray(d.repairPaths)&&candidates.length!==nominated.length)throw Error('proposal requires exactly one independently cited assigned test source')
   const path=candidates[0]
   const live=green.run?.fingerprint
   const guard=()=>{signal?.throwIfAborted();assertOwned();if(!live?.available||!live.tree||compare(live,review.fingerprint)!=='same'||compare(live,fresh())!=='same'||!checkTdd(state,red))throw Error('frozen proposal evidence stale')}

@@ -2,7 +2,7 @@ import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis } from './test-review-policy.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis } from './test-review-policy.ts'
 
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
@@ -319,7 +319,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema})){
+  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -502,13 +502,24 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const evidence=greenDiagnosticInput(g)
     if(!evidence)throw Error('GREEN diagnosis: incomplete actual failure evidence; '+g.reason)
     if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
-    const reviewed=await child('verification',s,{...taskPrompt(s),mode:'green-diagnosis',request,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
-      executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
+    const strict=typeof host.readReviewSource==='function',diagnosticInventory=strict?groundedGreenInput(evidence):null
+    if(strict&&!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
+    const payload={...taskPrompt(s),mode:'green-diagnosis',request,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
+      ...(strict?{diagnosticInventory}:{}),executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
-        greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}},greenDiagnosisSchema)
-    const invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
-    if(invalid)throw Error(invalid)
-    if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale')
+        greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
+    let reviewed,invalid
+    for(let attempt=0;attempt<(strict?2:1);attempt++){
+      reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}: {})},strict?groundedGreenDiagnosisSchema:greenDiagnosisSchema)
+      if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale; '+g.reason)
+      if(strict){
+        const validated=validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
+        invalid=validated.error
+        if(!invalid)reviewed={...reviewed,structured:validated.structured}
+      }else invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
+      if(!invalid)break
+    }
+    if(invalid)throw Error('GREEN diagnosis evidence rejected: '+invalid+'; '+g.reason)
     const d=reviewed.structured
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     if(d.classification==='test-defect'&&host.prepareFrozenTestProposal){
@@ -518,15 +529,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(!host.checkTdd(s,s.red))throw Error('frozen tests changed during proposal')
       if(proposed?.status!=='unverified-proposal'||typeof proposed.directory!=='string'||!proposed.directory||typeof proposed.proposalId!=='string')throw Error('frozen test proposal was not persisted')
       s.lastGreenFailure={...s.lastGreenFailure,testRepairProposal:{status:proposed.status,proposalId:proposed.proposalId,directory:proposed.directory,path:proposed.path}}
-      throw Error('GREEN test-defect: unverified repair proposal saved at '+proposed.directory+'; isolated replay/publication not qualified. '+d.detail+'; trusted GREEN: '+g.reason)
+      throw Error('GREEN test-defect: unverified repair proposal saved at '+proposed.directory+'; isolated replay/publication not qualified; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
     }
     if(d.classification!=='production-defect'){
       // Frozen tests must remain immutable until a qualified isolated
       // replay/transaction adapter is available. Do not downgrade a defect
       // report to an ordinary Coding repair.
-      throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)'+(s.red?.checkpoint?.reason?'; '+s.red.checkpoint.reason:''):'')+'; trusted GREEN: '+g.reason)
+      throw Error('GREEN '+d.classification+': '+(d.classification==='test-defect'?'controlled test repair unavailable (isolated replay not qualified); ':'')+'trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail+(s.red?.checkpoint?.reason?'; checkpoint: '+s.red.checkpoint.reason:''))
     }
-    return d.detail
+    return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
     progress('verification',s.task)

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../src/systematic-tdd-policy.ts'
-import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis} from '../src/test-review-policy.ts'
+import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis} from '../src/test-review-policy.ts'
 import {controlledTestRepair} from '../src/controlled-test-repair.ts'
 // Explicit deterministic test double for the injected digest function.
 // The disk-store tests exercise real SHA-256.
@@ -144,4 +144,25 @@ test('only an original immutable host-issued proof grants repair authority',asyn
   const adapter={qualified:true,...Object.fromEntries(['stage','repair','analyze','red','negative','review','green','publish','dispose'].map(k=>[k,async()=>{called=true}]))}
   const result=await controlledTestRepair({adapter,store:{reserve(){called=true}},proof:copy,oldContract,live:()=>live,hash:h,clock:()=>100,defectSignature:hex})
   assert.equal(result.status,'blocked');assert.match(result.reason,/not issued/);assert.equal(called,false)
+})
+
+test('GREEN diagnosis binds exact runner messages and source anchors, not invented values or repair paths',()=>{
+  const actual={...row,message:"System.FormatException : The input string '' was not in a correct format."}
+  const e=greenDiagnosticInput({...g,run:{...g.run,failures:[actual]}})
+  const inventory=groundedGreenInput(e),sources={'Src/Parser.cs':'writer.WriteLine(result);','Tests/ParserTests.cs':'decimal.Parse(lines.Last());'}
+  const anchor=(path)=>({path,line:1,excerpt:sources[path]})
+  const analysis={failureIds:['F1'],diagnostic:actual.message,classification:'test-defect',criterionIds:['parse'],anchors:Object.keys(sources).map(anchor),repairPath:'Tests/ParserTests.cs',detail:'Test parses final empty token; labelled output is a separate concern.'}
+  const validate=(a,classification='test-defect',observedPaths=Object.keys(sources),input=inventory)=>validateGroundedGreenDiagnosis(task,e,input,{structured:{classification,detail:'Actual failure interpreted separately',analyses:[a]},observedPaths},p=>sources[p])
+  assert.deepEqual(validate(analysis).structured.repairPaths,task.testFiles)
+  assert.deepEqual(validate(analysis).structured.testIdentities,e.failures.map(x=>x.identity))
+  assert.match(validate({...analysis,diagnostic:"System.FormatException : The input string 'Result: 4' was not in a correct format."}).error,/changed the observed diagnostic/)
+  assert.match(validate({...analysis,anchors:[anchor('Src/Parser.cs'),{...anchor('Tests/ParserTests.cs'),line:2}]}).error,/does not match/)
+  assert.match(validate({...analysis,repairPath:'Src/Parser.cs'}).error,/repair source/)
+  assert.match(validate(analysis,'production-defect').error,/overall/)
+  assert.match(validate(analysis,'test-defect',task.testFiles).error,/unobserved/)
+  assert.match(validate(analysis,'test-defect',Object.keys(sources),inventory.map(x=>({...x,truncated:true}))).error,/complete observed/)
+  const other={...analysis,failureIds:['F2'],classification:'production-defect',repairPath:''}
+  const mixed=validateGroundedGreenDiagnosis(task,{...e,failures:[...e.failures,{...e.failures[0],identity:'other'}]},[...inventory,{...inventory[0],id:'F2',identity:'other'}],{structured:{classification:'insufficient-evidence',detail:'Mixed causes',analyses:[analysis,other]},observedPaths:Object.keys(sources)},p=>sources[p])
+  assert.equal(mixed.structured.classification,'insufficient-evidence')
+  assert.deepEqual(mixed.structured.repairPaths,[])
 })
