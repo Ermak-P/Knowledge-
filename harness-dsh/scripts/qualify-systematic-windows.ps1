@@ -171,12 +171,12 @@ try {
     # inherits this worker marker through npm and suppresses nested test runs.
     Set-RunVariable 'NODE_TEST_CONTEXT' $null
     Set-RunVariable 'NODE_OPTIONS' '--test-reporter=tap'
-    foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_SYSTEMATIC_PUBLISH', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_STRYKER_EXE', 'DSH_LOCAL_PROPOSAL_MODEL')) {
+    foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_SYSTEMATIC_PUBLISH', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_NUNIT_PACKAGE_CACHE', 'DSH_STRYKER_EXE', 'DSH_LOCAL_PROPOSAL_MODEL')) {
         Set-RunVariable $variable $null
     }
     New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
     Set-RunVariable 'DSH_QUALIFICATION_EVIDENCE' $evidenceDirectory
-    $requiredPackages = @('fast-xml-parser', 'c8', '@deepseek-ai/dsh-agent-loop-testkit')
+    $requiredPackages = @('fast-xml-parser', 'c8', 'xstate', '@deepseek-ai/dsh-agent-loop-testkit')
     $missingPackages = @($requiredPackages | Where-Object { -not (Test-Path -LiteralPath "node_modules/$_/package.json" -PathType Leaf) })
     if ($missingPackages.Count -gt 0) {
         Set-RunVariable 'npm_config_cache' (Join-Path $output 'npm-cache')
@@ -186,24 +186,21 @@ try {
 
     Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation') $false '"status":"pilot-passed"' 1 0
     Set-RunVariable 'DSH_DOTNET_ACCEPTANCE' '1'
-    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:native-publication-recovery', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical', 'test:coverage:publication')) {
+    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:recovery', 'test:recovery-fsm', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:native-publication-recovery', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical', 'test:coverage:publication')) {
         # The Knowledge MCP integration and real local model smoke are optional offline.
         $skipBudget = if ($target -eq 'test:native') { 2 } else { 0 }
         Invoke-Suite ($target.Replace(':', '-')) @('run', $target) -MaximumSkips $skipBudget
     }
     Invoke-Suite 'systematic-native-xunit' @('run', 'test:systematic-native') $false 'synthetic native replay; no live publication' 6 0
 
-    if ([string]::IsNullOrWhiteSpace($NUnitCache)) {
-        $NUnitCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
-    }
     if ($cleanupUnconfirmed) {
         Add-Result 'systematic-native-nunit-publication' 'NOT RUN' 'Earlier native cleanup is unconfirmed.'
     }
-    elseif (-not (Test-Path -LiteralPath $NUnitCache -PathType Container)) {
+    elseif ($NUnitCache -and -not (Test-Path -LiteralPath $NUnitCache -PathType Container)) {
         Add-Result 'systematic-native-nunit-publication' 'BLOCKED' 'Local NUnit package cache is unavailable.'
     }
     else {
-        Set-RunVariable 'DSH_NUNIT_PACKAGE_CACHE' (Resolve-Path -LiteralPath $NUnitCache).Path
+        if ($NUnitCache) { Set-RunVariable 'DSH_NUNIT_PACKAGE_CACHE' (Resolve-Path -LiteralPath $NUnitCache).Path }
         Set-RunVariable 'DSH_SYSTEMATIC_FRAMEWORK' 'nunit'
         Set-RunVariable 'DSH_SYSTEMATIC_PUBLISH' '1'
         Invoke-Suite 'systematic-native-nunit-publication' @('run', 'test:systematic-native') $false 'synthetic native replay and atomic fixture publication' 6 0

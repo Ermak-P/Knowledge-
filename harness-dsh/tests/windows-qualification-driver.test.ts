@@ -20,7 +20,7 @@ for(const mode of ['archive','git']){
     for(const name of ['src','scripts','tests','fixtures','qualification','tools','vendor'])mkdirSync(join(root,name))
     for(const name of copies)writeFileSync(join(root,name),'qualification driver smoke fixture\n')
     writeFileSync(join(root,'.gitignore'),'node_modules/\n')
-    for(const name of ['fast-xml-parser','c8','@deepseek-ai/dsh-agent-loop-testkit']){
+    for(const name of ['fast-xml-parser','c8','xstate','@deepseek-ai/dsh-agent-loop-testkit']){
       mkdirSync(join(root,'node_modules',name),{recursive:true})
       writeFileSync(join(root,'node_modules',name,'package.json'),'{}')
     }
