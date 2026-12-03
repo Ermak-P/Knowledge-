@@ -507,6 +507,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // fixtures can still exercise the legacy loop without a real TRX oracle.
     if(!host.independentGreenDiagnosis)return g.reason
     const route=classifyGreen(g,s.task)
+    const recovery=host.recoveryPolicy,id=s.task.id
+    if(route==='production-defect'||route==='review')recovery?.beginGreenDiagnosis(id,route)
     if(route==='production-defect')return g.reason
     if(route!=='review')throw Error('GREEN diagnosis unavailable: '+g.reason)
     const evidence=greenDiagnosticInput(g)
@@ -544,24 +546,39 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // and replacement RED; a serialized proposal cannot thaw frozen tests.
     if(d.classification==='test-defect'&&typeof host.recoverFrozenTest==='function'&&s.red.checkpoint?.replayEligible===true){
       if(typeof host.invalidateRepairReceipts!=='function'||typeof host.freshGreenAfterTestRepair!=='function'||typeof host.confirmReviewSnapshot!=='function')throw Error('qualified frozen repair continuation hooks unavailable')
+      recovery?.classifyGreenRepair(id,'testing',{requiresPublication:true})
       const previousRed=s.red
       progress('frozen-test-recovery',s.task,'Qualified isolated recovery; no agent writes live tests')
-      const repaired=await host.recoverFrozenTest(s,g,evidence,reviewed,(extra,schema)=>child('testing',s,extra,schema),signal)
-      check()
+      const ticket=recovery?.reserve({taskId:id,kind:'repair',role:'testing',stage:'frozen-test-recovery',signature:s.lastGreenFailure?.recoverySignature??'frozen test repair'})
+      let repaired,deadline=signal
+      try{
+        deadline=recovery?.operationSignal(id,signal)??signal
+        repaired=await host.recoverFrozenTest(s,g,evidence,reviewed,(extra,schema)=>child('testing',s,extra,schema),deadline)
+      }
+      finally{if(ticket)recovery.settle(ticket,null,repaired?.published?.status??'failed')}
+      check();recovery?.assertRemaining(id)
       if(s.red!==previousRed)throw Error('frozen test contract changed outside Host acceptance')
       if(repaired?.published?.status!=='published')throw Error('controlled test repair blocked: '+String(repaired?.published?.reason??'unverified publication'))
       const nextRed=freeze(repaired.red)
       const publication=consumePublishedRepair(repaired.published,{runId,taskId:s.task.id,previousRed,nextRed})
+      const {candidateHash,workspaceFingerprint}=publication
+      // Only consumePublishedRepair can establish that the real staged
+      // protocol issued the receipt for this run and replacement RED.
+      recovery?.frozenStep(id,'ATTEMPT_APPLIED')
+      recovery?.frozenStep(id,'VERIFICATION_PASSED',{candidateHash,verified:true,red:true,negative:true,green:true,independentReview:true})
       s.lastGreenFailure={...s.lastGreenFailure,testRepairPublication:publication}
       const snapshot={available:true,tree:publication.workspaceFingerprint}
       if(!host.confirmReviewSnapshot(snapshot)||!host.checkTdd(s,nextRed))throw Error('published test repair differs from live inputs')
       await book.invalidateAfterTestRepair()
       if(await host.invalidateRepairReceipts()!==true)throw Error('published test repair receipt invalidation unconfirmed')
+      recovery?.frozenStep(id,'PUBLICATION_CONFIRMED',{candidateHash,receiptConfirmed:true,receiptsInvalidated:true})
       progress('green-after-test-repair',s.task,'Fresh live GREEN for the replacement frozen contract')
-      const verified=await host.freshGreenAfterTestRepair(s,nextRed,signal)
-      check()
+      const verified=await host.freshGreenAfterTestRepair(s,nextRed,deadline)
+      check();recovery?.assertRemaining(id)
       if(verified?.status!=='pass'||verified.run?.classifier!=='test_pass'||!verified.run.fingerprint?.available||
         book.lib.s.compareFingerprints(snapshot,verified.run.fingerprint)!=='same'||!host.confirmReviewSnapshot(verified.run.fingerprint)||!host.checkTdd(s,nextRed))throw Error('published test repair fresh GREEN unverified: '+String(verified?.reason??'missing runner evidence'))
+      recovery?.frozenStep(id,'LIVE_GREEN_CONFIRMED',{candidateHash,workspaceFingerprint,verified:true})
+      recovery?.frozenStep(id,'CONTRACT_ACCEPTED',{candidateHash,workspaceFingerprint,contractAccepted:true})
       s.red=nextRed;s.greenPassed=true;s.lastGreenFailure=null
       progress('frozen-test-recovered',s.task,'Replacement RED contract accepted after fresh live GREEN')
       return {recoveredGreen:verified}
@@ -581,6 +598,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // report to an ordinary Coding repair.
       throw Error('GREEN '+d.classification+': '+(d.classification==='test-defect'?'controlled test repair unavailable (isolated replay not qualified); ':'')+'trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail+(s.red?.checkpoint?.reason?'; checkpoint: '+s.red.checkpoint.reason:''))
     }
+    recovery?.classifyGreenRepair(id,'coding')
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
@@ -627,6 +645,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           return {...gate,status:'fail'}
         }
         if(result?.outcome==='unverified')return evaluate()
+        if(c.kind==='test'&&result?.outcome==='pass')host.recoveryPolicy?.finishGreenAttempt(s.task.id,true)
         lastCheckSnapshot=result?.outcome==='pass'?result.fingerprint:undefined
       }
       if(checks.length){
@@ -672,6 +691,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     activeState=s
     while(s.attempts<maxAttempts){
       check();s.attempts++
+      host.recoveryPolicy?.retryUnverifiedGreenRepair(s.task.id)
       let greenSnapshot
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
@@ -942,6 +962,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           else{reason=diagnosed;if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         }
         if(g.status==='blocked')throw Error(g.reason)
+        if(g.status==='pass')host.recoveryPolicy?.finishGreenAttempt(s.task.id,true)
       }
       if(!recoveredGreen&&unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
@@ -974,6 +995,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(diagnosed?.recoveredGreen)g=diagnosed.recoveredGreen
           else{reason=diagnosed;if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         }
+        host.recoveryPolicy?.finishGreenAttempt(s.task.id,true)
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]
@@ -1098,7 +1120,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       for(const [s,why] of affected)await execute(s,why)
     }
     throw Error('final review repair limit reached')
-  }catch(error){const status=signal.aborted?'cancelled':'blocked',failedStage=stage;progress(status,null,String(error));return {status,failedStage,reason:String(error),...(activeState?.lastGreenFailure?{lastFailure:activeState.lastGreenFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}}
+  }catch(error){
+    const status=signal.aborted?'cancelled':'blocked',failedStage=stage
+    if(activeState)host.recoveryPolicy?.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
+    progress(status,null,String(error))
+    return {status,failedStage,reason:String(error),...(activeState?.lastGreenFailure?{lastFailure:activeState.lastGreenFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
+  }
 }
 
 export { freeze, validatePlan, planSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }

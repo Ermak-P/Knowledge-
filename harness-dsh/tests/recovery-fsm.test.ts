@@ -50,7 +50,18 @@ test('global terminal events stop every nonterminal phase, and duplicate/unreser
   const c=path([start,deterministic()])
   assert.throws(()=>c.send({...attempt,budgetReserved:false}),/invalid recovery transition/)
   c.send(attempt);assert.throws(()=>c.send(attempt),/invalid recovery transition/)
-  c.send({type:'ATTEMPT_FAILED',attemptId:'a'});assert.equal(c.state,'classifying')
+  c.send({type:'ATTEMPT_FAILED',attemptId:'a'});assert.equal(c.state,'repairing')
+  assert.throws(()=>c.send(attempt),/invalid recovery transition/)
+  c.send({...attempt,attemptId:'b'})
+  assert.throws(()=>c.send(applied),/invalid recovery transition/)
+})
+test('the coordinator owns its failure and decision identities',()=>{
+  const submittedFailure={...failure},submittedDecision=decision()
+  const c=path([{...start,failure:submittedFailure},{...deterministic(),decision:submittedDecision}])
+  submittedFailure.failureId='mutated'
+  submittedDecision.decisionId='mutated'
+  assert.equal(c.context.failure.failureId,'f')
+  assert.equal(c.send(attempt),'repair_in_progress')
 })
 test('graph utilities explore finite representative events; explicit tests cover guards and loops',()=>{
   const machine=createRecoveryMachine(xstate)

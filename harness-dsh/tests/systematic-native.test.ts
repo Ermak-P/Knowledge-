@@ -231,7 +231,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
       assertScope()
       const journalParent=store.publicationDirectory()
       helper.assertUnchanged()
-      return publishSingleTestFile({workspace:root,staging:candidate,path:testPath,authorizedPaths:data.authorizedPaths,expectedHash:proof.frozenTestHash,candidateHash:data.candidateHash,expectedWorkspace:data.expectedWorkspace,journalParent,proofId:sha(proof.proofId),signal:t.signal,assertOwned:lock.assertOwned,fresh,compare:stalegreen.compareFingerprints,
+      return publishSingleTestFile({workspace:root,staging:candidate,path:testPath,authorizedPaths:data.authorizedPaths,expectedHash:proof.frozenTestHash,candidateHash:data.candidateHash,expectedWorkspace:data.expectedWorkspace,journalParent,proofId:sha(proof.proofId),signal:t.signal,assertOwned:lock.assertOwned,fresh,compare:stalegreen.compareFingerprints,bindIntent:data.bindIntent,
         async invalidate(){return await book.invalidateAfterTestRepair()===1&&(await book.evaluateInitial(state)).status==='blocked'},
         async replace(args){
           const native=runQualificationProcess('dotnet',nativePublishArgs(helper,args),{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:1024*1024,windowsHide:true})

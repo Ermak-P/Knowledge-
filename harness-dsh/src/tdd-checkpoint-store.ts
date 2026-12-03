@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, readdirSync, rmSync } from 'node:fs'
 import { inspectPublicationJournal } from './publication-recovery.ts'
+import { confirmReplacedPublication } from './test-publication.ts'
 import { resolve, relative, isAbsolute, join, dirname, basename, sep } from 'node:path'
 import { canonical, relativeInput, checkpointManifest, validateDefectProof, assertMintedDefectProof } from './systematic-tdd-policy.ts'
 
@@ -90,20 +91,26 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     return manifest
   }
   const taskPath=(runId,taskId)=>join(journal,sha(canonical([runId,taskId])))
-  const readAttempts=dir=>readdirSync(dir).sort().map(name=>{
-    if(!/^attempt-[12]$/.test(name))throw Error('unknown repair journal entry')
+  const readAttempts=dir=>readdirSync(dir).sort().map((name,index)=>{
+    if(index>1||name!=='attempt-'+(index+1))throw Error('unknown repair journal entry')
     const folder=join(dir,name);plain(folder,true)
     const reservationBytes=readRegular(join(folder,'reservation.json'),1024*1024)
     const reservation=JSON.parse(reservationBytes.toString('utf8'))
     const proofBytes=readRegular(join(folder,'proof.json'),1024*1024)
     const proof=JSON.parse(proofBytes.toString('utf8'))
-    if(reservation.schemaVersion!==1||!hex(reservation.proofHash)||!hex(reservation.defectSignature)||sha(proofBytes)!==reservation.proofHash||reservation.proofId!==proof.proofId||reservation.taskId!==proof.taskId||reservation.contractId!==proof.testContractId)throw Error('corrupt repair reservation')
+    if(reservation.schemaVersion!==1||reservation.attempt!==index+1||taskPath(proof.runId,proof.taskId)!==dir||!hex(reservation.proofHash)||!hex(reservation.defectSignature)||sha(proofBytes)!==reservation.proofHash||reservation.proofId!==proof.proofId||reservation.taskId!==proof.taskId||reservation.contractId!==proof.testContractId)throw Error('corrupt repair reservation')
     const reservationHash=sha(reservationBytes),trace=repairTrace(folder,reservationHash,reservation.journalPhases)
     const terminal=existsSync(join(folder,'terminal.json'))?JSON.parse(readRegular(join(folder,'terminal.json'),1024*1024).toString('utf8')):null
     if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==reservationHash||!['rejected','published','cancelled','prepared'].includes(terminal.status)||
       reservation.journalPhases===true&&(terminal.phaseHash!==trace.head||['published','prepared'].includes(terminal.status)&&trace.lastPhase!=='settled')))throw Error('corrupt repair terminal state')
-    return {folder,reservation,terminal,proof,trace}
+    return {folder,reservation,reservationHash,terminal,proof,trace}
   })
+  const publicationPhaseMatches=(row,intent)=>{
+    const review=row.trace.phases.find(p=>p.phase==='review')
+    const publish=row.trace.phases.find(p=>p.phase==='publication')
+    return !!review&&!!publish&&hex(intent.intentHash)&&publish.evidenceHash===sha(canonical(['publish',row.proof.workspaceFingerprint,review.evidenceHash,intent.intentHash]))
+  }
+  const settlementHash=(candidateHash,fingerprint)=>sha(canonical([candidateHash,true,fingerprint]))
   return {
     publicationDirectory(){checked();return publication},
     capture({workspace,runId,taskId,closure,paths,externalInputs,commandHash,fresh,signal,observedOnly=false}){
@@ -240,7 +247,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
             if(row.terminal?.status==='published'){
               const id=sha(row.reservation.proofId)
               if(published.has(id))throw Error('duplicate published proof')
-              published.set(id,{...info,proof:row.proof})
+              published.set(id,{...info,row})
             }
           }
         }catch(error){throw Error('repair reservation requires recovery at '+dir+': '+String(error))}
@@ -249,14 +256,77 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
         const directory=join(publication,id),record=published.get(id)
         if(!hex(id))throw Error('unknown publication journal entry at '+directory)
         const result=inspectPublicationJournal({workspace,journal:directory,terminalRecorded:!!record})
-        if(!record||result.classification!=='recorded-completion'||result.expectedHash!==record.proof.frozenTestHash||record.candidateHash&&result.candidateHash!==record.candidateHash||
-          record.proof.authorizedPaths?.length!==1||result.path!==record.proof.authorizedPaths[0]){
+        const proof=record?.row.proof
+        const phases=record?.row.trace.phases??[]
+        const settled=phases.at(-1)?.evidenceHash
+        // Historical receipts used a pre-intent publication hash. They can
+        // describe a completed transaction but cannot authorize settlement.
+        const bound=phases.length===repairPhases.length&&result.classification==='recorded-completion'&&(result.workspace===undefined?
+          settled===sha(canonical([result.candidateHash,true]))&&phases.at(-2).evidenceHash===sha(canonical(['publish',proof.workspaceFingerprint,phases.at(-3).evidenceHash])):
+          publicationPhaseMatches(record.row,result)&&settled===settlementHash(result.candidateHash,result.receiptFingerprint))
+        if(!record||result.classification!=='recorded-completion'||result.expectedHash!==proof.frozenTestHash||record.candidateHash&&result.candidateHash!==record.candidateHash||
+          proof.authorizedPaths?.length!==1||result.path!==proof.authorizedPaths[0]||result.expectedWorkspace!==proof.workspaceFingerprint||!bound){
           pending.push({taskId:record?.taskId??'publication',proofId:record?.proofId??id,directory,reason:record?result.classification:'publication without matching terminal reservation: '+result.classification})
         }
         published.delete(id)
       }
       for(const record of published.values())pending.push({taskId:record.taskId,proofId:record.proofId,directory:record.directory,reason:'published reservation missing its publication journal'})
       return pending
+    },
+    // Called only by a qualified Host with the workspace lock and an
+    // independently verified original execution context. The result is an
+    // observation of journal settlement. It is never a live repair receipt.
+    async settleReplacedPublication({workspace,runId,taskId,proofId,signal,fresh,compare,invalidate,verifyPublished,authorize}){
+      const check=()=>{checked();if(signal?.aborted)throw Error('publication settlement cancelled')}
+      const lookup=()=>{
+        check()
+        const dir=taskPath(runId,taskId)
+        if(!existsSync(dir))throw Error('original transaction not found')
+        plain(dir,true)
+        if(realpathSync.native(dir)!==dir)throw Error('original transaction directory changed')
+        const row=readAttempts(dir).find(r=>r.proof.proofId===proofId)
+        if(!row||row.proof.runId!==runId||row.proof.taskId!==taskId||!['publication','settled'].includes(row.trace.lastPhase))throw Error('original transaction has no bound publication phase')
+        return row
+      }
+      const original=lookup(),{proof,trace}=original
+      const checkpoint=load(proof.checkpointHash)
+      const [path]=proof.authorizedPaths
+      if(checkpoint.replayEligible===false||checkpoint.runId!==runId||checkpoint.taskId!==taskId||checkpoint.commandHash!==proof.commandHash||
+        trace.phases[0].evidenceHash!==proof.checkpointHash||proof.authorizedPaths.length!==1||!checkpoint.entries.some(e=>e.path===path&&e.sha256===proof.frozenTestHash))throw Error('original transaction checkpoint or proof differs')
+      const journalId=sha(proofId),publicationJournal=join(publication,journalId)
+      const expected={proofId:journalId,path,expectedHash:proof.frozenTestHash,candidateHash:trace.candidateHash,expectedWorkspace:proof.workspaceFingerprint}
+      const validateIntent=intent=>{
+        if(Object.keys(expected).some(k=>expected[k]!==intent[k])||intent.workspace!==realpathSync.native(workspace)||!publicationPhaseMatches(original,intent))throw Error('publication intent differs from original repair phase')
+      }
+      const unchanged=()=>{
+        const current=lookup()
+        if(current.terminal||current.reservationHash!==original.reservationHash||current.trace.head!==trace.head)throw Error('original transaction changed during settlement')
+      }
+      if(original.terminal){
+        const intent=inspectPublicationJournal({workspace,journal:publicationJournal,terminalRecorded:true})
+        validateIntent(intent)
+        if(original.terminal.status!=='published'||intent.classification!=='recorded-completion'||trace.phases.at(-1).evidenceHash!==settlementHash(trace.candidateHash,intent.receiptFingerprint))throw Error('original transaction has a conflicting terminal record')
+        return {status:'already-settled'}
+      }
+      if(typeof authorize!=='function')throw Error('publication recovery authority unavailable')
+      const confirmed=await confirmReplacedPublication({workspace,journal:publicationJournal,expected,signal,assertOwned:unchanged,fresh,compare,invalidate,verifyPublished,
+        async authorize(observed){
+          validateIntent(observed.intent)
+          return authorize(structuredClone({...observed,proof,checkpoint,phases:trace.phases}))
+        }})
+      unchanged()
+      const evidenceHash=settlementHash(trace.candidateHash,confirmed.workspaceFingerprint)
+      let phaseHash=trace.head
+      if(trace.lastPhase==='settled'){
+        if(trace.phases.at(-1).evidenceHash!==evidenceHash)throw Error('existing settlement differs from confirmed receipt')
+      }else{
+        const phase=canonical({version:1,phase:'settled',previous:trace.head,candidateHash:trace.candidateHash,evidenceHash})
+        durableNew(join(original.folder,phaseFile(trace.count)),phase)
+        phaseHash=sha(phase)
+      }
+      check()
+      durableNew(join(original.folder,'terminal.json'),canonical({schemaVersion:1,status:'published',reservationHash:original.reservationHash,phaseHash}))
+      return {status:'settled'}
     },
     inspect(runId,taskId){
       checked()

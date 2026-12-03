@@ -25,11 +25,12 @@ export function inspectPublicationJournal({workspace,journal,terminalRecorded=fa
     if(!raw)return blocked('incomplete-intent','Publication intent was not durably recorded; preserve all files.')
     const i=JSON.parse(raw.toString('utf8'))
     if(i.version!==1||!hex(i.proofId)||i.proofId!==basename(dir)||!relativeInput(i.path)||!/\.cs$/i.test(i.path)||!hex(i.expectedHash)||!hex(i.candidateHash)||i.expectedHash===i.candidateHash||typeof i.expectedWorkspace!=='string'||!i.expectedWorkspace||typeof i.outside!=='string'||!i.outside)throw Error('invalid publication intent')
+    if(i.workspace!==undefined&&i.workspace!==root)throw Error('publication intent belongs to a different workspace')
     const target=resolve(root,i.path)
     if(!inside(root,target)||target===root)throw Error('target escapes workspace')
     const hash=p=>{const b=read(p);return b===null?null:sha(b)}
     const actual={live:terminalRecorded?null:hash(target),original:hash(join(dir,'original.cs')),replacement:hash(join(dir,'replacement.cs')),backup:hash(join(dir,'previous.cs'))}
-    const extra={path:i.path,proofId:i.proofId,expectedHash:i.expectedHash,candidateHash:i.candidateHash,expectedWorkspace:i.expectedWorkspace,outside:i.outside,actual}
+    const extra={path:i.path,proofId:i.proofId,expectedHash:i.expectedHash,candidateHash:i.candidateHash,expectedWorkspace:i.expectedWorkspace,workspace:i.workspace,outside:i.outside,intentHash:sha(raw),actual}
     if(actual.original!==i.expectedHash||actual.replacement!==null&&actual.replacement!==i.candidateHash||actual.backup!==null&&actual.backup!==i.expectedHash)return blocked('journal-integrity-conflict','Original, replacement or backup differs from durable intent; preserve the journal.',extra)
     const receiptBytes=read(join(dir,'receipt.json'),65536)
     if(receiptBytes){

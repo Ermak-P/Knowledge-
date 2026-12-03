@@ -93,7 +93,7 @@ function repairFixture(options={}){
     negative:async()=>{calls.push('negative');return receipt('negative',{status:options.survived?'valid_green':'valid_red',contract:oldContract,mutantHash:other,criterionIds:options.wrongRequirement?['other']:proof.criterionIds,failedTestIdentities:options.unrelatedFailure?['other']:proof.testIdentities,candidateHash:options.foreignCandidate?hex:other})},
     review:async()=>{calls.push('review');return receipt('review',{status:'pass',redEvidenceHash:hex,negativeEvidenceHash:options.staleReview?other:hex,greenEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
     green:async()=>{calls.push('green');if(options.expire)now=1100;return receipt('green',{status:'valid_green',contract:oldContract})},
-    publish:async()=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');return {committed:true,candidateHash:other,receiptsInvalidated:true,workspaceFingerprint:'published-tree',journal:'private-publication'}},
+    publish:async(_staging,data)=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');if(!options.unboundIntent)data.bindIntent(hex);return {committed:true,candidateHash:other,receiptsInvalidated:true,workspaceFingerprint:'published-tree',journal:'private-publication'}},
     dispose:async()=>{calls.push('dispose');if(options.cleanupCrash)throw Error('cleanup interrupted')}
   }
   const phases=[]
@@ -121,6 +121,10 @@ test('unsafe changes, lost tests, invalid RED, weaker tests and expired evidence
 test('uncertain publication retains evidence and does not mark the transaction complete',async()=>{
   const x=repairFixture({crash:true}),r=await x.run()
   assert.equal(r.status,'blocked');assert.equal(r.manualRecovery,true);assert.deepEqual(x.terminal,[]);assert.equal(x.calls.includes('dispose'),false)
+})
+test('a publisher cannot claim completion without binding the durable intent',async()=>{
+  const x=repairFixture({unboundIntent:true}),r=await x.run()
+  assert.equal(r.status,'blocked');assert.equal(r.manualRecovery,true);assert.deepEqual(x.terminal,[])
 })
 test('uncertain materialization or disposal keeps the repair reservation pending',async()=>{
   for(const option of ['stagingCrash','cleanupCrash']){

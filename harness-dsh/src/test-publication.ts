@@ -10,9 +10,11 @@ const sha=b=>createHash('sha256').update(b).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const inside=(root,p)=>{const r=relative(root,p);return r!==''&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)}
 function regular(path){
-  const st=lstatSync(path)
-  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>2*1024*1024||realpathSync.native(path)!==path)throw Error('unsupported publication file '+path)
-  return readFileSync(path)
+  const st=lstatSync(path,{bigint:true})
+  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1n||st.size>2097152n||realpathSync.native(path)!==path)throw Error('unsupported publication file '+path)
+  const bytes=readFileSync(path),after=lstatSync(path,{bigint:true})
+  if(BigInt(bytes.length)!==st.size||['dev','ino','size','mtimeNs','ctimeNs','nlink'].some(k=>st[k]!==after[k]))throw Error('publication file changed during read: '+path)
+  return bytes
 }
 function newFile(path,data){
   const fd=openSync(path,'wx',0o600)
@@ -23,7 +25,7 @@ function requireSnapshot(fresh){
   if(!fp?.available||!fp.tree)throw Error('publication fingerprint unavailable')
   return fp
 }
-export async function publishSingleTestFile({workspace,staging,path,authorizedPaths,expectedHash,candidateHash,expectedWorkspace,journalParent,proofId,signal,assertOwned,fresh,compare,replace,invalidate,verifyPublished}){
+export async function publishSingleTestFile({workspace,staging,path,authorizedPaths,expectedHash,candidateHash,expectedWorkspace,journalParent,proofId,signal,assertOwned,fresh,compare,replace,invalidate,verifyPublished,bindIntent}){
   if(!relativeInput(path)||!path.toLowerCase().endsWith('.cs')||!Array.isArray(authorizedPaths)||authorizedPaths.length!==1||authorizedPaths[0]!==path||!hex(expectedHash)||!hex(candidateHash)||expectedHash===candidateHash||!hex(proofId))throw Error('single-file test publication contract invalid')
   if([assertOwned,fresh,compare,replace,invalidate,verifyPublished].some(fn=>typeof fn!=='function'))throw Error('publication native adapter missing')
   workspace=realpathSync.native(workspace);staging=realpathSync.native(staging);journalParent=realpathSync.native(journalParent)
@@ -42,22 +44,25 @@ export async function publishSingleTestFile({workspace,staging,path,authorizedPa
   newFile(replacement,candidateBytes)
   newFile(join(dir,'original.cs'),regular(target))
   if(sha(regular(join(dir,'original.cs')))!==expectedHash)throw Error('live test changed during journal preparation')
-  newFile(join(dir,'intent.json'),canonical({version:1,path,proofId,expectedHash,candidateHash,expectedWorkspace,outside:outside.tree}))
+  const intent=canonical({version:1,path,proofId,expectedHash,candidateHash,expectedWorkspace,workspace,outside:outside.tree})
+  const intentPath=join(dir,'intent.json')
+  newFile(intentPath,intent)
+  bindIntent?.(sha(intent))
   check()
   if(requireSnapshot(fresh).tree!==expectedWorkspace||sha(regular(target))!==expectedHash)throw Error('live publication inputs changed after journal preparation')
   // Invalidate before any live mutation; never let old GREEN authorize the
   // newly published file, even if the process crashes immediately afterwards.
   if(await invalidate()!==true)throw Error('dependent evidence invalidation unconfirmed')
   check()
-  if(requireSnapshot(fresh).tree!==expectedWorkspace||sha(regular(target))!==expectedHash)throw Error('live publication inputs changed before native replacement')
+  if(requireSnapshot(fresh).tree!==expectedWorkspace||sha(regular(target))!==expectedHash||sha(regular(intentPath))!==sha(intent))throw Error('live publication inputs changed before native replacement')
   const result=await replace({target,replacement,backup,expectedHash,candidateHash,signal})
-  if(result?.verified!==true||!existsSync(backup)||sha(regular(backup))!==expectedHash||sha(regular(target))!==candidateHash)throw Error('native publication uncertain; keep journal '+dir)
+  if(result?.verified!==true||existsSync(replacement)||!existsSync(backup)||sha(regular(backup))!==expectedHash||sha(regular(target))!==candidateHash)throw Error('native publication uncertain; keep journal '+dir)
   check()
   if(compare(outside,requireSnapshot(()=>fresh(['./'+path])))!=='same')throw Error('non-test workspace changed during publication; keep journal '+dir)
   const snapshot=requireSnapshot(fresh)
   if(await verifyPublished(snapshot)!==true)throw Error('published test did not pass live verification; keep journal '+dir)
   check()
-  if(compare(snapshot,requireSnapshot(fresh))!=='same'||sha(regular(target))!==candidateHash)throw Error('publication changed after live verification; keep journal '+dir)
+  if(compare(snapshot,requireSnapshot(fresh))!=='same'||sha(regular(target))!==candidateHash||sha(regular(intentPath))!==sha(intent))throw Error('publication changed after live verification; keep journal '+dir)
   newFile(join(dir,'receipt.json'),canonical({version:1,proofId,path,expectedHash,candidateHash,workspaceFingerprint:snapshot.tree,receiptsInvalidated:true}))
   return {committed:true,candidateHash,receiptsInvalidated:true,journal:dir,workspaceFingerprint:snapshot.tree}
 }
@@ -92,7 +97,7 @@ export async function confirmReplacedPublication({workspace,journal,expected,sig
   if(await authorize({intent:before,workspaceFingerprint:snapshot.tree})!==true)throw Error('publication recovery authority rejected')
   const unchanged=()=>{
     const now=inspect()
-    if(now.classification!==before.classification||now.outside!==before.outside||now.receiptFingerprint!==before.receiptFingerprint||
+    if(now.classification!==before.classification||now.intentHash!==before.intentHash||now.receiptFingerprint!==before.receiptFingerprint||
       compare(snapshot,requireSnapshot(fresh))!=='same'||compare(outside,requireSnapshot(()=>fresh(['./'+before.path])))!=='same')throw Error('publication recovery inputs changed')
   }
   unchanged()
@@ -105,6 +110,6 @@ export async function confirmReplacedPublication({workspace,journal,expected,sig
     newFile(join(journal,'receipt.json'),canonical({version:1,proofId:before.proofId,path:before.path,expectedHash:before.expectedHash,candidateHash:before.candidateHash,workspaceFingerprint:snapshot.tree,receiptsInvalidated:true}))
   }
   const confirmed=inspect()
-  if(confirmed.classification!=='recorded-completion'||confirmed.receiptFingerprint!==snapshot.tree||compare(snapshot,requireSnapshot(fresh))!=='same')throw Error('publication recovery confirmation uncertain')
+  if(confirmed.classification!=='recorded-completion'||confirmed.intentHash!==before.intentHash||confirmed.receiptFingerprint!==snapshot.tree||compare(snapshot,requireSnapshot(fresh))!=='same')throw Error('publication recovery confirmation uncertain')
   return {status:'confirmed',candidateHash:before.candidateHash,workspaceFingerprint:snapshot.tree,journal,receiptsInvalidated:true}
 }

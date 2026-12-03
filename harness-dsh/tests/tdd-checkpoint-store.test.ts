@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,readdirSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,readdirSync,renameSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {openTddStore} from '../src/tdd-checkpoint-store.ts'
-import {mintDefectProof} from '../src/systematic-tdd-policy.ts'
+import {canonical,mintDefectProof} from '../src/systematic-tdd-policy.ts'
+import {publishSingleTestFile} from '../src/test-publication.ts'
 
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function fixture(t){
@@ -45,7 +46,7 @@ function proofFixture(f,frozen='frozen'){
   const cp=f.capture(),live={runId:'r',taskId:'t',testContractId:'contract',checkpointId:cp.checkpointId,checkpointHash:cp.checkpointHash,frozenTestHash:hash(frozen),commandHash:hash('command'),workspaceFingerprint:'current',verifierIdentity:'v',testingIdentity:'t',codingIdentity:'c',independentVerifier:true,criterionIds:['criterion'],failedIdentities:['identity'],testPaths:['Tests/ParserTests.cs'],productionPaths:['Src/Parser.cs'],evidenceArtifacts:[{id:'trx',sha256:hash('trx')}]}
   const mint=id=>mintDefectProof(live,{evidenceType:'requirement-contradiction',criterionIds:live.criterionIds,testIdentities:live.failedIdentities,authorizedPaths:live.testPaths,justification:'reviewed requirement'},{proofId:id,now:100,ttlMs:1000},hash)
   const reserve=(id,sig,journalPhases=false)=>f.store().reserve({proof:mint(id),live,now:200,defectSignature:hash(sig),journalPhases})
-  return {reserve}
+  return {reserve,live}
 }
 test('proof consumption and repair budgets survive reopening the journal',t=>{
   const f=fixture(t),p=proofFixture(f)
@@ -120,4 +121,55 @@ test('startup blocks orphan and missing publication journals across new run IDs'
   const pending=f.store().pendingRepairs(f.workspace)
   assert.equal(pending.length,2)
   assert.ok(pending.some(entry=>entry.reason==='published reservation missing its publication journal'))
+})
+
+async function interruptedPublication(t,{receipt=false}={}){
+  const f=fixture(t),p=proofFixture(f),proofId='interrupted',path='Tests/ParserTests.cs',candidateHash=hash('candidate')
+  const target=join(f.workspace,path),staging=join(f.stagingParent,'candidate'),journalParent=f.store().publicationDirectory()
+  const journal=join(journalParent,hash(proofId)),reservation=p.reserve(proofId,'defect',true)
+  mkdirSync(join(staging,'Tests'),{recursive:true});writeFileSync(join(staging,path),'candidate')
+  reservation.record('stage',{candidateHash:null,evidenceHash:p.live.checkpointHash})
+  for(const phase of ['candidate','semantic','red','negative','green','review'])reservation.record(phase,{candidateHash,evidenceHash:hash(phase)})
+  const fresh=(ignored=[])=>({available:true,tree:ignored.length?hash(readFileSync(join(f.workspace,'Src/Parser.cs'))):readFileSync(target,'utf8')==='frozen'?'current':'published'})
+  const compare=(a,b)=>a.tree===b.tree?'same':'different'
+  const publishing=publishSingleTestFile({workspace:f.workspace,staging,path,authorizedPaths:[path],expectedHash:hash('frozen'),candidateHash,expectedWorkspace:'current',journalParent,proofId:hash(proofId),fresh,compare,assertOwned:()=>{},
+    bindIntent:intentHash=>reservation.record('publication',{candidateHash,evidenceHash:hash(canonical(['publish','current',hash('review'),intentHash]))}),
+    replace:async({target,replacement,backup})=>{writeFileSync(backup,readFileSync(target));renameSync(replacement,target);return {verified:true}},
+    invalidate:async()=>true,verifyPublished:async()=>receipt})
+  if(receipt)await publishing
+  else await assert.rejects(publishing,/did not pass live verification/)
+  const args={workspace:f.workspace,runId:'r',taskId:'t',proofId,fresh,compare,authorize:async()=>true,invalidate:async()=>true,verifyPublished:async()=>true}
+  return {f,args,journal,target,reservation,candidateHash}
+}
+
+test('startup settlement binds the original proof, phases and publication intent, and records completion once',async t=>{
+  for(const [receipt,settledPhase] of [[false,false],[true,false],[true,true]]){
+    const x=await interruptedPublication(t,{receipt}),s=x.f.store()
+    if(settledPhase)x.reservation.record('settled',{candidateHash:x.candidateHash,evidenceHash:hash(canonical([x.candidateHash,true,'published']))})
+    let verification=0
+    const args={...x.args,authorize:async evidence=>{
+      assert.equal(evidence.proof.proofId,x.args.proofId)
+      assert.equal(evidence.phases.at(-1).phase,settledPhase?'settled':'publication')
+      assert.notEqual(evidence.checkpoint.replayEligible,false)
+      return true
+    },verifyPublished:async()=>{verification++;return true}}
+    assert.equal((await s.settleReplacedPublication(args)).status,'settled')
+    assert.equal((await x.f.store().settleReplacedPublication(args)).status,'already-settled')
+    assert.equal(verification,1)
+    assert.deepEqual(s.pendingRepairs(x.f.workspace),[])
+    assert.equal(s.inspect('r','t')[0].terminal.status,'published')
+  }
+})
+
+test('startup settlement leaves changed inputs, foreign authorization or cancelling verification pending',async t=>{
+  const x=await interruptedPublication(t,{receipt:true}),s=x.f.store()
+  await assert.rejects(s.settleReplacedPublication({...x.args,runId:'foreign'}),/original transaction/)
+  await assert.rejects(s.settleReplacedPublication({...x.args,authorize:async()=>false}),/authority rejected/)
+  const controller=new AbortController()
+  await assert.rejects(s.settleReplacedPublication({...x.args,signal:controller.signal,verifyPublished:async()=>{controller.abort();return true}}),/cancelled/)
+  const intentPath=join(x.journal,'intent.json'),intent=JSON.parse(readFileSync(intentPath,'utf8'))
+  writeFileSync(intentPath,JSON.stringify({...intent,outside:hash('foreign')}))
+  await assert.rejects(s.settleReplacedPublication({...x.args,fresh:(ignore=[])=>ignore.length?{available:true,tree:hash('foreign')}:x.args.fresh()}),/intent.*phase/)
+  assert.equal(s.inspect('r','t')[0].terminal,null)
+  assert.equal(readFileSync(x.target,'utf8'),'candidate')
 })

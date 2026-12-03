@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createFingerprintRecovery,budgetError,contentTimeout,fingerprintTimeout} from '../src/fingerprint-recovery.ts'
+import {createRecoveryPolicy} from '../src/recovery-policy.ts'
 const timedOut={available:false,tree:null,reason:'ETIMEDOUT',retryableTimeout:true}
 const good={available:true,tree:'new-snapshot'}
 test('one full recovery promotes budget without reusing any snapshot',()=>{
@@ -45,4 +46,13 @@ test('timeout classification uses typed errors or exact upstream budget reasons'
   assert.equal(fingerprintTimeout(Error('timeout.cs')),false)
   for(const reason of ['budget','budget-exhausted','timeout','timed out'])assert.equal(contentTimeout(reason),true)
   for(const reason of ['Git-ignored .NET input: timeout.cs','EACCES timeout.cs','workspace changed during fingerprint'])assert.equal(contentTimeout(reason),false)
+})
+test('a transient workspace scan must reserve shared budget before repeating',()=>{
+  const policy=createRecoveryPolicy({maxTransientRetries:0})
+  let calls=0
+  const recovery=createFingerprintRecovery(()=>{calls++;return timedOut},()=>{},5000,30000,
+    id=>policy.reserve({taskId:id,kind:'transient',role:'host',stage:'fingerprint',signature:'scan timeout'}))
+  assert.match(recovery.fresh([],'task').reason,/transient retry budget exhausted/)
+  assert.equal(calls,1)
+  assert.equal(recovery.state().retries,0)
 })

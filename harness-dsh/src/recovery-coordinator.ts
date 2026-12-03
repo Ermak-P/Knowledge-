@@ -9,9 +9,9 @@ const validDecision=d=>d&&text(d.decisionId)&&text(d.failureId)&&
   (!d.requiresPublication||d.role==='testing'&&d.requiresDefectProof===true)
 export function createRecoveryMachine({setup,assign}){
   if(typeof setup!=='function'||typeof assign!=='function')throw Error('actual XState v5 setup and assign required')
-  const begin=assign({failure:({event})=>event.failure,decision:()=>null,attemptId:()=>null,candidateHash:()=>null,liveFingerprint:()=>null,diagnosticUsed:()=>false})
-  const decision=assign({decision:({event})=>event.decision})
-  const attempt=assign({attemptId:({event})=>event.attemptId})
+  const begin=assign({failure:({event})=>Object.freeze({...event.failure})})
+  const decision=assign({decision:({event})=>Object.freeze({...event.decision})})
+  const attempt=assign({attemptId:({event})=>event.attemptId,usedAttemptIds:({context,event})=>[...context.usedAttemptIds,event.attemptId]})
   const resetAttempt=assign({decision:()=>null,attemptId:()=>null,candidateHash:()=>null,liveFingerprint:()=>null})
   const candidate=assign({candidateHash:({event})=>event.candidateHash})
   const live=assign({liveFingerprint:({event})=>event.workspaceFingerprint})
@@ -22,7 +22,7 @@ export function createRecoveryMachine({setup,assign}){
     ambiguous:({event})=>['medium','low','unknown'].includes(event.confidence),
     diagnosed:({context,event})=>event.evidenceValidated===true&&validDecision(event.decision)&&event.decision.failureId===context.failure?.failureId,
     canDiagnose:({context,event})=>!context.diagnosticUsed&&event.budgetReserved===true,
-    reserved:({context,event})=>event.budgetReserved===true&&text(event.attemptId)&&event.decisionId===context.decision?.decisionId,
+    reserved:({context,event})=>event.budgetReserved===true&&text(event.attemptId)&&!context.usedAttemptIds.includes(event.attemptId)&&event.decisionId===context.decision?.decisionId,
     currentAttempt:({context,event})=>event.attemptId===context.attemptId,
     ordinaryVerified:({context,event})=>event.attemptId===context.attemptId&&event.verified===true&&context.decision?.requiresPublication===false,
     frozenVerified:({context,event})=>event.attemptId===context.attemptId&&event.verified===true&&context.decision?.requiresPublication===true&&hex(event.candidateHash)&&event.red===true&&event.negative===true&&event.green===true&&event.independentReview===true,
@@ -30,7 +30,7 @@ export function createRecoveryMachine({setup,assign}){
     liveGreen:({context,event})=>event.attemptId===context.attemptId&&event.candidateHash===context.candidateHash&&event.verified===true&&text(event.workspaceFingerprint),
     contractAccepted:({context,event})=>event.attemptId===context.attemptId&&event.candidateHash===context.candidateHash&&event.workspaceFingerprint===context.liveFingerprint&&event.contractAccepted===true
   }}).createMachine({
-    id:'recovery',initial:'idle',context:{failure:null,decision:null,attemptId:null,candidateHash:null,liveFingerprint:null,diagnosticUsed:false,reason:null},
+    id:'recovery',initial:'idle',context:{failure:null,decision:null,attemptId:null,usedAttemptIds:[],candidateHash:null,liveFingerprint:null,diagnosticUsed:false,reason:null},
     // All active phases handle cancellation, interference and unavailable
     // infrastructure. Final states reject further events in the wrapper.
     on:{
@@ -56,7 +56,7 @@ export function createRecoveryMachine({setup,assign}){
       repairing:{on:{ATTEMPT_STARTED:{target:'repair_in_progress',guard:'reserved',actions:attempt}}},
       repair_in_progress:{on:{
         ATTEMPT_APPLIED:{target:'verifying',guard:'currentAttempt'},
-        ATTEMPT_FAILED:{target:'classifying',guard:'currentAttempt',actions:resetAttempt}
+        ATTEMPT_FAILED:{target:'repairing',guard:'currentAttempt',actions:assign({attemptId:()=>null})}
       }},
       verifying:{on:{
         VERIFICATION_PASSED:[

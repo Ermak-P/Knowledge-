@@ -64,8 +64,8 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
     // fingerprint is a precondition; independent filesystem writers can race it.
     const before=guard()
     const verified={candidateHash:key,expectedWorkspace:before.workspaceFingerprint,authorizedPaths:proof.authorizedPaths,red,negative,green,review,signal}
-    record('publication',hash(canonical([mode,before.workspaceFingerprint,review.evidenceHash])))
     if(mode==='prepare-only'){
+      record('publication',hash(canonical([mode,before.workspaceFingerprint,review.evidenceHash])))
       const prepared=await adapter.prepare(staging,verified)
       guard()
       if(prepared?.candidateHash!==key||!hex(prepared.artifactHash)||prepared.liveWorkspaceUnchanged!==true)throw Error('prepared candidate artifact unverified')
@@ -75,10 +75,16 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
       return {status:'prepared',contract:red.contract,candidateHash:key,artifactHash:prepared.artifactHash}
     }
     publicationStarted=true
-    const result=await adapter.publish(staging,verified)
-    if(result?.committed!==true||result.candidateHash!==key||result.receiptsInvalidated!==true)throw Error('publication or receipt invalidation uncertain; manual recovery required')
+    let intentBound=false
+    const result=await adapter.publish(staging,{...verified,bindIntent(intentHash){
+      guard()
+      if(intentBound||!hex(intentHash))throw Error('invalid or duplicate publication intent')
+      record('publication',hash(canonical([mode,before.workspaceFingerprint,review.evidenceHash,intentHash])))
+      intentBound=true
+    }})
+    if(!intentBound||result?.committed!==true||result.candidateHash!==key||result.receiptsInvalidated!==true||typeof result.workspaceFingerprint!=='string'||!result.workspaceFingerprint)throw Error('publication or receipt invalidation uncertain; manual recovery required')
     await dispose()
-    record('settled',hash(canonical([result.candidateHash,result.receiptsInvalidated])))
+    record('settled',hash(canonical([key,true,result.workspaceFingerprint])))
     reservation.finish('published')
     const completed=Object.freeze({status:'published',contract:JSON.parse(canonical(red.contract)),candidateHash:key})
     publishedRepairs.set(completed,{runId:proof.runId,taskId:proof.taskId,checkpointHash:proof.checkpointHash,commandHash:proof.commandHash,

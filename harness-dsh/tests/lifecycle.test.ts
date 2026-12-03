@@ -103,7 +103,7 @@ async function lifecycleCases(core,check){
     f.edit();await status(f,a,'blocked')
   })
   function scenario(opts={}){
-    const f=fixture(core),events=[],calls=[],signal={aborted:false},counts=new Map(),codingCalls=[]
+    const f=fixture(core),events=[],calls=[],abort=new AbortController(),signal=abort.signal,counts=new Map(),codingCalls=[]
     let fingerprintCalls=0
     f.book.fingerprint=()=>{fingerprintCalls++;return f.fingerprint()}
     const tasks=opts.tasks??[f.task('a'),f.task('b')]
@@ -148,7 +148,7 @@ async function lifecycleCases(core,check){
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
-        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
+        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
           const paths=[...s.task.testFiles,...s.task.codingFiles]
@@ -229,7 +229,7 @@ async function lifecycleCases(core,check){
           analyze:async()=>receipt('semantic',{status:'pass'}),red:async()=>receipt('red',{status:'valid_red',checkpointHash:a,redFingerprint:b,testPatchHash:b,contract}),
           negative:async()=>receipt('negative',{status:'valid_red',contract,mutantHash:b,criterionIds,failedTestIdentities:ids}),green:async()=>receipt('green',{status:'valid_green',contract}),
           review:async()=>receipt('review',{status:'pass',redEvidenceHash:a,negativeEvidenceHash:a,greenEvidenceHash:a,independent:true,requirementsPreserved:true,assertionsPreserved:true}),
-          publish:async()=>{f.edit();return {committed:true,candidateHash:b,receiptsInvalidated:true,workspaceFingerprint:f.fingerprint().tree,journal:'fixture-publication'}},dispose:async()=>{}}
+          publish:async(_staging,data)=>{data.bindIntent(b);f.edit();return {committed:true,candidateHash:b,receiptsInvalidated:true,workspaceFingerprint:f.fingerprint().tree,journal:'fixture-publication'}},dispose:async()=>{}}
         const published=await controlledTestRepair({adapter,store:{reserve:()=>({record:()=>{},finish:()=>{}})},proof,oldContract:contract,live,hash:h,clock:()=>100,signal,defectSignature:a})
         return {published:opts.qualifiedRepair==='forged'?{...published}:published,red:{...state.red,checkpoint:{replayEligible:true,checkpointHash:b},testPatchHash:b,fingerprint:b,workspaceFingerprint:{available:true,tree:'replayed-red'},
           ...(opts.qualifiedRepair==='inventory'?{redCaseInventory:['changed']}: {})}}
@@ -726,15 +726,17 @@ async function lifecycleCases(core,check){
       return x
     }
     const good=make({maxTaskRecoveryAttempts:3}),r=await good.execute();check.equal(r.status,'completed',r.reason);check.equal(good.codingCalls.length,2);check.equal(good.recoveryPolicy.snapshot()[0].attempts,3)
+    check.equal(good.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')
     const bounded=make({maxTaskRecoveryAttempts:2}),blocked=await bounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/recovery attempt budget exhausted/);check.equal(bounded.codingCalls.length,1)
   })
   await run('qualified test repair continues original task only after fresh live GREEN and exact host receipt',async()=>{
     for(const mode of ['success','forged','inventory','fresh-fail']){
       const task=fixture(core).task('a','test',true);let x
-      x=scenario({tasks:[task],independentDiagnosis:'test-defect',qualifiedRepair:mode,greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
+      x=scenario({tasks:[task],independentDiagnosis:'test-defect',qualifiedRepair:mode,recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
       const r=await x.execute();check.equal(x.codingCalls.length,1,r.reason)
       if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'b'.repeat(64));check.equal(x.calls.filter(c=>c==='fresh-green-after-repair').length,1)}
       else {check.equal(r.status,'blocked',r.reason);check.match(r.reason,mode==='forged'?/not issued/:mode==='inventory'?/changed redCaseInventory/:/fresh GREEN unverified/);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'a'.repeat(64))}
+      check.equal(x.recoveryPolicy.snapshot()[0].recoveryPhase,mode==='success'?'completed':'blocked')
     }
   })
   return cases

@@ -205,10 +205,10 @@ export function mountEngineering(ctx,config,libs,xml){
     if(config.fingerprintMetrics===true||!metrics.available)console.log('[harness-dsh-fingerprint] '+JSON.stringify({runId:run.id,...run.lastFingerprint}))
   },{strategy:fingerprintStrategy})
   const primary=computeFresh(budgetMs),recovery=recoveryBudgetMs===budgetMs?primary:computeFresh(recoveryBudgetMs)
-  const fresh=(ignore=[])=>{
+  const fresh=(ignore=[],taskId='@root')=>{
     const run=runs.values().next().value
     if(!run)return {available:false,tree:null,reason:'no active workspace lock'}
-    return run.fingerprintRecovery.fresh(ignore)
+    return run.fingerprintRecovery.fresh(ignore,taskId)
   }
   const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
   const own=(agent)=>!!agent&&ctx.agents.get(agent.id)===agent
@@ -236,6 +236,15 @@ export function mountEngineering(ctx,config,libs,xml){
   const failProcessCleanup=(run,error)=>{
     run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000)
     run.abort.abort(error)
+  }
+  const checkWithRecoveryBudget=async(run,agent,state,criterion,signal,reuse=undefined)=>{
+    const taskId=state?.task.id??'@root'
+    const result=await runCheck(ctx,agent,root,criterion,()=>fresh([],taskId),s.compareFingerprints,xml,signal,timeoutMs,
+      error=>failProcessCleanup(run,error),reuse,run.retainedEvidence?.capture,elapsed=>({
+        signal:run.recovery.operationSignal(taskId,signal),timeoutMs:Math.min(timeoutMs,elapsed+run.recovery.boundedMs(taskId,timeoutMs))
+      }))
+    if(!signal.aborted&&!result.cleanupIncomplete)run.recovery.boundedMs(taskId,timeoutMs)
+    return result
   }
   const allowedWrite=(a,agent,args)=>{
     if(!a.state||readOnlyRole(a.role,a.mode)||a.run.teardownFailed||a.run.signal.aborted||!['coding','testing'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
@@ -372,7 +381,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(guardedTddTest)a.greenCheckRunning=true
     let pending,value
     try{
-      pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error),reuse,a.run.retainedEvidence?.capture)
+      pending=checkWithRecoveryBudget(a.run,exec.agent,a.state,c,signal,reuse)
       a.run.checks.add(pending)
       value=await pending
       if(guardedTddTest&&value.outcome==='fail'&&value.fingerprint?.available){a.greenCheckFailed=true;a.run.failedCodingChecks.add(a.state)}
@@ -423,11 +432,22 @@ export function mountEngineering(ctx,config,libs,xml){
     const unfinished=tddStore?.pendingRepairs(root)[0]
     if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
-    run.recovery=createRecoveryPolicy(recoveryConfig,{signal,clock:()=>performance.now(),onEvent:event=>console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}))})
-    run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
+    const recoveryRuntime={signal,onEvent:event=>console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}))}
+    run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})
+    run.recovery.bindRuntime(recoveryRuntime)
+    run.fingerprintRecovery=createFingerprintRecovery((ignore,budget,taskId)=>{
+      const bounded=run.recovery.boundedMs(taskId,budget)
+      const scan=bounded===budgetMs?primary:bounded===recoveryBudgetMs?recovery:computeFresh(bounded)
+      const result=scan(ignore)
+      run.recovery.boundedMs(taskId,budget)
+      return result
+    },()=>{
       run.lock.assertOwned()
       if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
-    },budgetMs,recoveryBudgetMs)
+    },budgetMs,recoveryBudgetMs,taskId=>{
+      const ticket=run.recovery.reserve({taskId,kind:'transient',role:'host',stage:'fingerprint',signature:'workspace fingerprint timeout'})
+      return outcome=>run.recovery.settle(ticket,'no-model',outcome)
+    })
     runs.set(run.id,run)
     if(retainedEvidence)log(run,{phase:'check-evidence-directory',detail:retainedEvidence.directory})
     hideRootAgentTools(parent)
@@ -448,8 +468,8 @@ export function mountEngineering(ctx,config,libs,xml){
     run.phase='sandbox-preflight'
     const preflight=await probeNativeSandbox(ctx,parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const checkRaw=(_state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error),undefined,run.retainedEvidence?.capture)
-    const checkCurrent=(state,c,checkSignal)=>runCheck(ctx,parent,root,c,()=>fresh(),s.compareFingerprints,xml,checkSignal,timeoutMs,error=>failProcessCleanup(run,error),run.checkReceipts.get(state)?.get(c.id),run.retainedEvidence?.capture)
+    const checkRaw=(state,c,checkSignal)=>checkWithRecoveryBudget(run,parent,state,c,checkSignal)
+    const checkCurrent=(state,c,checkSignal)=>checkWithRecoveryBudget(run,parent,state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
     const captureTrusted=async(state,c,value)=>{
       await run.book.capture({taskId:state.task.id,role:'host',agentId:'harness:'+run.id,sessionId:sessionId(parent)},{callId:randomUUID(),name:commandTool,arguments:{criterion_id:c.id},isError:false,value:resultForCapture(value)})
       log(run,{taskId:state.task.id,phase:'check:'+c.kind,detail:JSON.stringify(diagnostic(value))})
@@ -487,7 +507,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const questions=raw.questions??[]
         if(questions.length){
           const token=randomUUID()
-          pendingPlans.set(sid,{kind:'clarification',request,basis,token,requireApproval,questions})
+          pendingPlans.set(sid,{kind:'clarification',request,basis,token,requireApproval,questions,recovery:run.recovery})
           return {status:'awaiting_clarification',questions,answerCommand:'ANSWER '+token+' <answers>',cancelCommand:'CANCEL '+token}
         }
         if(approved)return null
@@ -495,7 +515,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(requireApproval||protectedFiles.length){
           const token=randomUUID(),snapshot=plannedFingerprint
           if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
-          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true,controlFiles:protectedFiles})
+          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
           return planApprovalResponse(pendingPlans.get(sid))
         }
         return null
@@ -621,17 +641,20 @@ export function mountEngineering(ctx,config,libs,xml){
         for(let retry=0;retry<=recoveryConfig.maxAgentRestarts;retry++){
           const attempt=retry?{kind:'restart',signature:extra.agentRecovery?.reason??'interruption'}:initialRecovery
           const ticket=attempt?run.recovery.reserve({taskId,role,stage,...attempt}):null
-          const deadline=ticket?AbortSignal.timeout(Math.max(1,Math.ceil(run.recovery.remainingMs(taskId)))):null
-          const activationSignal=deadline?AbortSignal.any([childSignal,deadline]):childSignal
+          let activationSignal=childSignal
           let usage=null,outcome='failed'
           try{
             let result
-            try{result=await host.spawnOnce(role,state,extra,schema,activationSignal,value=>{usage=value});outcome=result.structured?.verdict??'completed'}
+            try{
+              activationSignal=run.recovery.operationSignal(taskId,childSignal)
+              result=await host.spawnOnce(role,state,extra,schema,activationSignal,value=>{usage=value})
+              outcome=result.structured?.verdict??'completed'
+            }
             finally{if(ticket)run.recovery.settle(ticket,usage,outcome)}
-            if(ticket)run.recovery.assertRemaining(taskId)
+            if(!childSignal.aborted)run.recovery.boundedMs(taskId,timeoutMs)
             return result
           }catch(error){
-            if(deadline?.aborted&&!childSignal.aborted)throw Error('recovery time budget exhausted: '+taskId)
+            if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
             if(retry>=recoveryConfig.maxAgentRestarts||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
             await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
             if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
@@ -705,7 +728,8 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
     const result=await runEngineering(host,run.book,request,basis,run.id,sessionId(parent),signal,maxAttempts)
-    if(!['awaiting_clarification','awaiting_plan_approval'].includes(result.status))pendingPlans.delete(sid)
+    if(['awaiting_clarification','awaiting_plan_approval'].includes(result.status))run.recovery.verified('@root')
+    else pendingPlans.delete(sid)
     lock.assertOwned()
     if(result.status==='blocked'){
       blockedTurns.set(sid,seq)

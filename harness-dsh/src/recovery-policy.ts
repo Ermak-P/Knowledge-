@@ -1,3 +1,6 @@
+import * as xstate from 'xstate'
+import {createRecoveryCoordinator} from './recovery-coordinator.ts'
+
 // One Host-owned recovery budget and history per run. No authority to edit
 // files is granted here. Existing scoped role, freeze and evidence gates
 // remain authoritative. Keep actual observations separate from interpretation.
@@ -16,6 +19,7 @@ export function recoveryLimits(overrides={}){
 }
 const stable=v=>JSON.stringify(v)
 const nonblank=v=>typeof v==='string'&&v.trim().length>0
+const exhausted=(limit,id)=>Object.assign(Error('recovery '+limit+' budget exhausted: '+id),{code:'BUDGET_EXHAUSTED'})
 // Retain error codes, exception types and actual values. Strip only known
 // volatile locations and final project suffixes, not all numbers or strings.
 export function normalizeDiagnostic(value){
@@ -64,39 +68,80 @@ export function recoveryCycle(history){
 // count; unknown token usage is surfaced and never credited as measured zero.
 export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEvent=()=>{}}={}){
   const limits=recoveryLimits(overrides),tasks=new Map(),tickets=new Map()
-  let sequence=0
+  let sequence=0,failureSequence=0
   const task=id=>{
     if(!nonblank(id))throw Error('invalid recovery task identity')
     if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,diagnoses:0,transient:0,tokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,spentMs:0})
     return tasks.get(id)
   }
   const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
-  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
+  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),...(s.coordinator?{recoveryPhase:s.coordinator.state}:{}),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
+  const step=(s,type,data={})=>{
+    const phase=s.coordinator.send({type,...data})
+    onEvent({event:'recovery-transition',taskId:s.id,type,phase})
+  }
+  function beginGreenDiagnosis(id,route){
+    const s=task(id)
+    finishGreenAttempt(id,false)
+    s.coordinator=createRecoveryCoordinator(xstate)
+    step(s,'FAILURE_DETECTED',{failure:{failureId:String(++failureSequence),taskId:id}})
+    if(route==='production-defect')classifyGreenRepair(id,'coding',{deterministic:true})
+    else step(s,'CLASSIFICATION_AMBIGUOUS',{confidence:'unknown'})
+  }
+  function classifyGreenRepair(id,role,{deterministic=false,requiresPublication=false}={}){
+    const s=task(id),{failure}=s.coordinator.context
+    const decision={decisionId:failure.failureId+':'+role,failureId:failure.failureId,role,requiresPublication,requiresDefectProof:requiresPublication}
+    if(deterministic)step(s,'CLASSIFICATION_DETERMINISTIC',{confidence:'high',decision})
+    else step(s,'VERIFICATION_CLASSIFIED',{decision,evidenceValidated:true})
+  }
+  function finishGreenAttempt(id,verified){
+    const s=tasks.get(id)
+    if(s?.coordinator?.state!=='repair_in_progress'||s.coordinator.context.decision.requiresPublication)return
+    const {attemptId}=s.coordinator.context
+    step(s,'ATTEMPT_APPLIED',{attemptId})
+    step(s,verified?'VERIFICATION_PASSED':'VERIFICATION_FAILED',{attemptId,verified})
+  }
+  function retryUnverifiedGreenRepair(id){
+    const s=tasks.get(id)
+    if(s?.coordinator?.state==='repair_in_progress')step(s,'ATTEMPT_FAILED',{attemptId:s.coordinator.context.attemptId})
+  }
+  function endGreen(id,type,reason){
+    const s=tasks.get(id)
+    if(s?.coordinator&&!['completed','blocked','cancelled'].includes(s.coordinator.state))step(s,type,{reason})
+  }
+  function frozenStep(id,type,data={}){
+    const s=task(id),{attemptId}=s.coordinator.context
+    step(s,type,{...data,attemptId})
+  }
   function assertRemaining(id){
     if(signal?.aborted)throw Error('recovery cancelled')
     const s=task(id)
-    if(elapsed(s)>=limits.maxRecoveryWallTimeMs)throw Error('recovery time budget exhausted: '+id)
-    if(s.tokens>=limits.maxRecoveryTokens)throw Error('recovery token budget exhausted: '+id)
+    if(elapsed(s)>=limits.maxRecoveryWallTimeMs)throw exhausted('time',id)
+    if(s.tokens>=limits.maxRecoveryTokens)throw exhausted('token',id)
     return s
   }
   function reserve({taskId,kind,role,stage,signature}){
     if(!['repair','restart','diagnosis','diagnosis-correction','transient'].includes(kind)||!nonblank(role)||!nonblank(stage)||!nonblank(signature))throw Error('invalid recovery attempt')
     const s=assertRemaining(taskId)
-    if(s.attempts>=limits.maxTaskRecoveryAttempts)throw Error('recovery attempt budget exhausted: '+taskId)
-    if(kind==='restart'&&s.restarts>=limits.maxAgentRestarts)throw Error('recovery agent restart budget exhausted: '+taskId)
-    if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw Error('recovery diagnosis budget exhausted: '+taskId)
-    if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw Error('recovery transient retry budget exhausted: '+taskId)
-    const defect=stable([role,stage,signature])
-    if(kind==='repair'&&(s.byDefect.get(defect)??0)>=limits.maxRepairAttemptsPerDefect)throw Error('recovery defect budget exhausted: '+taskId)
+    if(s.attempts>=limits.maxTaskRecoveryAttempts)throw exhausted('attempt',taskId)
+    if(kind==='restart'&&s.restarts>=limits.maxAgentRestarts)throw exhausted('agent restart',taskId)
+    if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
+    if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw exhausted('transient retry',taskId)
+    if(kind==='repair'&&(s.byDefect.get(signature)??0)>=limits.maxRepairAttemptsPerDefect)throw exhausted('defect',taskId)
+    const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&stage==='frozen-test-recovery')
+    const decision=coordinatedRepair?s.coordinator.context.decision:null
+    if(decision&&role!==decision.role)throw Error('recovery role differs from verified route')
     if(s.started===null)s.started=clock()
     s.attempts++
     if(kind==='restart')s.restarts++
     if(kind==='diagnosis-correction')s.diagnoses++
     if(kind==='transient')s.transient++
-    if(kind==='repair')s.byDefect.set(defect,(s.byDefect.get(defect)??0)+1)
+    if(kind==='repair')s.byDefect.set(signature,(s.byDefect.get(signature)??0)+1)
     const ticket=Object.freeze({id:++sequence,taskId,kind,role,stage})
     tickets.set(ticket,{s,settled:false})
     onEvent({event:'reserved',...ticket,attempt:s.attempts})
+    if(kind==='diagnosis-correction'&&stage==='green-diagnosis'&&s.coordinator?.state==='awaiting_verification')step(s,'VERIFICATION_INSUFFICIENT',{budgetReserved:true})
+    if(decision)step(s,'ATTEMPT_STARTED',{attemptId:String(ticket.id),decisionId:decision.decisionId,budgetReserved:true})
     return ticket
   }
   function settle(ticket,usage,outcome){
@@ -107,7 +152,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     // The current DSH session usage may report both message and attempt
     // totals. Use the existing accounting, conservatively, until qualified.
     if(usage&&usage.settledAttempts>0&&Number.isFinite(usage.inputTokens)&&usage.inputTokens>=0&&Number.isFinite(usage.outputTokens)&&usage.outputTokens>=0)s.tokens+=usage.inputTokens+usage.outputTokens
-    else s.usageUnknown++
+    else if(usage!=='no-model')s.usageUnknown++
     onEvent({event:'settled',...ticket,outcome,tokens:s.tokens,unknownUsage:s.usageUnknown})
   }
   function observeGreen(taskId,g,commandHash){
@@ -121,6 +166,8 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     // never treat it as a fresh success. Alternating errors are evaluated
     // before admitting another repair, not after starting a writable child.
     const stop=progress==='unchanged'||progress==='inconsistent'||recoveryCycle(s.history.slice(s.episodeStart))
+    if(stop)endGreen(taskId,progress==='inconsistent'?'INFRASTRUCTURE_FAILURE':'CYCLE_DETECTED','Repeated or inconsistent GREEN observation')
+    else finishGreenAttempt(taskId,false)
     onEvent({event:'green-observed',taskId,progress,stop,signature:next.signature.slice(0,1000)})
     return {stop,progress,signature:next.signature,reason:stop?'repeated GREEN failure on unchanged inputs or recovery cycle':null}
   }
@@ -129,7 +176,23 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     s.episodeStart=s.history.length
     if(s.started!==null){s.spentMs=elapsed(s);s.started=null}
   }
-  return {limits,reserve,settle,assertRemaining,observeGreen,verified,remainingMs:id=>Math.max(0,limits.maxRecoveryWallTimeMs-elapsed(task(id))),snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
+  function bindRuntime(runtime){
+    signal=runtime.signal
+    onEvent=runtime.onEvent
+  }
+  function operationSignal(id,parent){
+    if(parent.aborted)return parent
+    const remaining=boundedMs(id,Infinity)
+    return remaining===Infinity?parent:AbortSignal.any([parent,AbortSignal.timeout(remaining)])
+  }
+  function boundedMs(id,maxMs){
+    const s=tasks.get(id)
+    if(!s||s.started===null)return maxMs
+    assertRemaining(id)
+    return Math.min(maxMs,Math.max(1,Math.floor(limits.maxRecoveryWallTimeMs-elapsed(s))))
+  }
+  return {limits,reserve,settle,assertRemaining,observeGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,frozenStep,
+    operationSignal,boundedMs,snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
 }
 // Map only explicit corrective activations. Normal first-pass roles do not
 // spend the recovery budget. Existing permissions are applied independently.
@@ -143,7 +206,7 @@ export function recoveryActivation(role,extra,state){
   if(mode==='RED-repair')return {kind:'repair',signature:extra.compileRepair?'test compilation':extra.qualityIssues?'test quality':extra.coverageIssues?'coverage':'RED outcome'}
   if(mode==='refactor'&&extra.repairEvidence)return {kind:'repair',signature:'refactor regression'}
   if(mode==='frozen-test-proposal')return {kind:'repair',signature:'frozen test proposal'}
-  if(role==='coding'&&mode==='repair'&&state?.attempts>1)return {kind:'repair',signature:state.lastGreenFailure?.recoverySignature??state.lastGreenFailure?.signature??'implementation or review'}
+  if(role==='coding'&&mode==='repair'&&(state?.attempts>1||state?.lastGreenFailure?.source==='GREEN'||state?.red?.recovered===true))return {kind:'repair',signature:state.lastGreenFailure?.recoverySignature??state.lastGreenFailure?.signature??'implementation or review'}
   if(role==='coding'&&mode==='scaffold'&&extra.repairEvidence)return {kind:'repair',signature:'scaffold recovery'}
   return null
 }

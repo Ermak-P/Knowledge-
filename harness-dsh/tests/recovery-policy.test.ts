@@ -21,6 +21,37 @@ test('additional diagnosis, restart and transient budgets cannot bypass the tota
   }
   assert.equal(p.snapshot()[0].unknownUsage,3)
 })
+test('moving the same proven defect across role or stage does not restore its repair budget',()=>{
+  const p=createRecoveryPolicy({maxRepairAttemptsPerDefect:1})
+  reserve(p)
+  assert.throws(()=>p.reserve({taskId:'task',kind:'repair',role:'testing',stage:'RED',signature:'defect'}),/defect budget/)
+})
+test('native operations inherit the remaining wall time and preserve user cancellation',()=>{
+  let time=0
+  const p=createRecoveryPolicy({maxRecoveryWallTimeMs:1000},{clock:()=>time})
+  const user=new AbortController()
+  assert.equal(p.operationSignal('task',user.signal),user.signal)
+  reserve(p)
+  time=900
+  assert.equal(p.boundedMs('task',300000),100)
+  const check=p.operationSignal('task',user.signal)
+  user.abort(new Error('user cancelled'))
+  assert.equal(check.reason,user.signal.reason)
+  time=1000
+  assert.throws(()=>p.boundedMs('task',300000),/time budget exhausted/)
+})
+test('a resumed user turn rebinds cancellation and events without restoring the budget',()=>{
+  const earlier=new AbortController(),later=new AbortController(),events=[]
+  let time=0
+  const p=createRecoveryPolicy({maxAgentRestarts:1,maxRecoveryWallTimeMs:1000},{signal:earlier.signal,clock:()=>time})
+  p.settle(reserve(p,'restart'),null,'failed')
+  time=100;p.verified('task');earlier.abort();time=10000
+  p.bindRuntime({signal:later.signal,onEvent:event=>events.push(event)})
+  assert.throws(()=>reserve(p,'restart'),/restart budget exhausted/)
+  const ticket=reserve(p,'repair')
+  assert.equal(p.boundedMs('task',300000),900)
+  assert.equal(events[0].id,ticket.id)
+})
 test('time, tokens and cancellation stop later reservations; invalid settings fail early',()=>{
   let time=0;const controller=new AbortController()
   const p=createRecoveryPolicy({maxRecoveryWallTimeMs:1000,maxRecoveryTokens:512},{clock:()=>time,signal:controller.signal})

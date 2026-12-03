@@ -463,7 +463,7 @@ export function reusableCheck(receipt,criterion,policyMode,before,compare,signal
   if(criterion.kind==='test'&&!(value.classifier==='test_pass'&&value.outcome==='pass'||value.classifier==='test_failure'&&value.outcome==='fail'))return undefined
   return {...value,fingerprint:before,reused:true}
 }
-export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined){
+export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined,recoveryScope=undefined){
   const started=performance.now(),before=fresh()
   const unknown=reason=>({kind:criterion.kind,outcome:'unverified',summary:String(reason).slice(0,4000),fingerprint:{available:false,tree:null,reason:String(reason)},exitCode:null})
   if(signal.aborted||!before?.available)return unknown('cancelled or freshness unavailable')
@@ -472,13 +472,15 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
   const releases=[]
   const sandboxPolicy=ctx.shell.sandboxMode===undefined?undefined:ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy
   try{
+    if(recoveryScope){const scope=recoveryScope(performance.now()-started);signal=scope.signal;timeoutMs=scope.timeoutMs}
+    const remaining=()=>Math.floor(timeoutMs-(performance.now()-started))
     const target=safePath(root,criterion.target)
     const path=resolve(root,target)
     if(existsSync(path)&&!gitContainsPath(root,target))return unknown('check target is outside the fingerprint scope')
     if(criterion.kind==='file'){
       const exists=existsSync(path)&&lstatSync(path).isFile()
       const after=fresh()
-      return {kind:'file',outcome:compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
+      return {kind:'file',outcome:!signal.aborted&&remaining()>0&&compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
     }
     if(!['build','test'].includes(criterion.kind)||!existsSync(path))return unknown('unknown or missing check target')
     // Resolve the actual session policy, not the executor's advertised
@@ -497,6 +499,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(reason)return unknown(reason)
       if(prepared.policyMode!==(policy?.mode??null))return unknown('prepared compilation sandbox policy changed')
     }
+    if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out during setup')
     const cached=semanticBuild||prepared?undefined:reusableCheck(reuse,criterion,policy?.mode??null,before,compare,signal)
     if(cached){reused=true;diagnosticPhase='reused';diagnosticSummary=cached.summary;return cached}
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
@@ -542,8 +545,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
     const evaluate=async(framework,graph=undefined)=>{
-        const remaining=Math.floor(timeoutMs-(performance.now()-started))
-        if(signal.aborted||remaining<=0)throw Error('test project evaluation cancelled or timed out')
+        const evaluationTimeout=remaining()
+        if(signal.aborted||evaluationTimeout<=0)throw Error('test project evaluation cancelled or timed out')
         let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
@@ -556,7 +559,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
           }
           evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?.binlog)
         }
-        const spec={...request,command:evalCommand,timeoutMs:remaining,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
+        const spec={...request,command:evalCommand,timeoutMs:evaluationTimeout,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
         if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
         if(graph)return graph.output
@@ -604,6 +607,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       await readGraph(dir,undefined)
       if(signal.aborted||compare(before,fresh())!=='same')return unknown('workspace changed during semantic hook inspection')
     }
+    if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out before command launch')
+    request.timeoutMs=Math.max(1,remaining())
     const shell=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     diagnosticShell=shell
     if(criterion.kind==='test'&&temp&&retainEvidence){try{diagnosticFiles=trxFiles(temp)}catch{}}
@@ -630,7 +635,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         preparedOutputs={project,outputs:outputSeal(project),...graph,...(facts?{facts}:{}),...(observedInputs?{observedInputs}:{})}
       }
       const after=fresh()
-      if(signal.aborted)return unknown('check cancelled during freshness validation')
+      if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out during freshness validation')
       if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
       const compileErrors=outcome==='fail'&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
       diagnosticPhase=outcome;diagnosticSummary=text.slice(-4000)
@@ -661,7 +666,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(prepared.semanticCompilation.observedInputs)verifyInputs(prepared.semanticCompilation.observedInputs)
     }
     const after=fresh()
-    if(signal.aborted)return unknown('check cancelled during freshness validation')
+    if(signal.aborted||remaining()<=0)return unknown('check cancelled or timed out during freshness validation')
       if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
     const initialClassifier=classifyTest(shell,trx)
     const compileErrors=initialClassifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
