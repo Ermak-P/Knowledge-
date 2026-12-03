@@ -1,5 +1,24 @@
 # Systematic TDD qualification and independent review
 
+## Implementation continuation · 2026-12-03
+
+The current four-gate snapshot and resume instructions are in
+[CONTINUATION.md](CONTINUATION.md). Functional and security qualification
+advance independently. The Host policy, publication tests, native
+fixture, DSH child and packaging are discussed in
+[Workstream A](WORKSTREAM-A-STATUS.md) and
+[Workstream B](WORKSTREAM-B-STATUS.md).
+
+| Gate | Status at handoff | Evidence |
+| --- | --- | --- |
+| Functional implementation | BLOCKED | Authored repair phases, persistent reservations and publication guards are security-unqualified. Production still ends at proposal persistence. |
+| Real DSH/model-driven qualification | BLOCKED | A genuine DSH child exercised deterministic structured output. The local model smoke and complete lifecycle carry separate evidence. |
+| Windows security qualification | BLOCKED | Prior native AppContainer evidence is scoped. Private staging, effective token access and publication concurrency are open. |
+| Packaging and offline qualification | NOT QUALIFIED | Supported Node, direct publication coverage and both driver unit checks passed. Use the current packet to verify full archive execution for the exported HEAD. |
+
+Production replay and trusted cross-run acceptance remain disabled.
+Independent DeepSeek implementation review is outstanding.
+
 ## Windows run on 2026-12-03
 
 **BLOCKED.** Native Windows fixtures established private
