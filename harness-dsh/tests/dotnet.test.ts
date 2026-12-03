@@ -1394,4 +1394,5 @@ test('exact arithmetic oracle catches the December 3 frozen console test before 
   assert.equal(findings(source.replace('-12.5\\n0.5\\n*','1\\n0\\n/')).length,0)
   assert.equal(findings(source.replace('Program.Run(input, output)','Custom.Run(input, output)').replace('var lines =','output.WriteLine("override");\n        var lines =')).length,0)
   assert.equal(inspectTestSource('Tests/Other.cs',source).some(x=>x.kind==='incorrect-arithmetic-oracle'),false)
+  for(const contract of [{criteria:[{desc:'Division-by-zero handling'}]},{...task,objective:'Display the rounded result'},{criteria:[...task.criteria,{desc:'Limit precision to 1 decimal place'}]}])assert.equal(inspectTestSource('Tests/Other.cs',source,contract).some(x=>x.kind==='incorrect-arithmetic-oracle'),false)
 })

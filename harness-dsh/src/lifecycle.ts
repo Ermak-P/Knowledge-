@@ -518,7 +518,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(!host.checkTdd(s,s.red))throw Error('frozen tests changed during proposal')
       if(proposed?.status!=='unverified-proposal'||typeof proposed.directory!=='string'||!proposed.directory||typeof proposed.proposalId!=='string')throw Error('frozen test proposal was not persisted')
       s.lastGreenFailure={...s.lastGreenFailure,testRepairProposal:{status:proposed.status,proposalId:proposed.proposalId,directory:proposed.directory,path:proposed.path}}
-      throw Error('GREEN test-defect: unverified repair proposal saved at '+proposed.directory+'; isolated replay/publication not qualified. '+d.detail)
+      throw Error('GREEN test-defect: unverified repair proposal saved at '+proposed.directory+'; isolated replay/publication not qualified. '+d.detail+'; trusted GREEN: '+g.reason)
     }
     if(d.classification!=='production-defect'){
       // Frozen tests must remain immutable until a qualified isolated

@@ -470,4 +470,7 @@ test('failed trusted TDD diagnostic latches the Coding check budget',()=>{
   const a={checkCalls:1,testCalls:1,greenCheckFailed:true}
   for(const kind of ['build','test','file'])assert.equal(reserveCodingCheck(a,kind),false)
   assert.equal(a.checkCalls,1);assert.equal(a.testCalls,1)
+  const running={checkCalls:1,testCalls:1,greenCheckRunning:true}
+  for(const kind of ['build','test','file'])assert.equal(reserveCodingCheck(running,kind),false)
+  running.greenCheckRunning=false;assert.equal(reserveCodingCheck(running,'build'),true)
 })

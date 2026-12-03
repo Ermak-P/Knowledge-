@@ -14,8 +14,14 @@ function nonBinaryFraction(literal){
 // hard findings to small binary-exact operands/results so decimal formatting,
 // floating-point rounding, helper transforms and custom operators remain the
 // responsibility of the semantic reviewer.
-function arithmeticContract(task){
-  return !!task?.criteria?.some(c=>/\b(?:arithmetic|addition|subtraction|multiplication|division)\b|\+\s*,\s*-\s*,\s*\*\s*,\s*\//i.test(c.desc??''))
+function arithmeticContract(task,op){
+  const descriptions=(task?.criteria??[]).map(c=>c.desc??'')
+  const all=[task?.objective??'',...descriptions].join('\n')
+  // A literal whole-line value may be rounded or transformed under a domain
+  // contract. Do not claim an exact contradiction for those requirements.
+  if(/\b(?:round\w*|truncat\w*|precision|decimal places?|significant digits?|fixed.point|integer division|percent\w*|currency|scale\w*|convert\w*)\b/i.test(all))return false
+  const word={'+':'addition','-':'subtraction','*':'multiplication','/':'division'}[op]
+  return descriptions.some(d=>/\+\s*,\s*-\s*,\s*\*\s*,\s*\//.test(d)||/\barithmetic\b/i.test(d)&&new RegExp('\\b'+word+'\\b','i').test(d))
 }
 function fraction(n,d){
   if(d===0n)return null
@@ -40,10 +46,11 @@ function exactArithmetic(left,right,op){
   return binaryExact(r)?r:null
 }
 function exactArithmeticFinding(scenario,task){
-  if(!arithmeticContract(task)||!/\b(?:void|Task)\s+\w*(?:WritesCorrectResult|DisplaysCorrectResult|OutputsCorrectResult)\w*\s*\(/.test(scenario))return null
+  if(!task||!/\b(?:void|Task)\s+\w*(?:WritesCorrectResult|DisplaysCorrectResult|OutputsCorrectResult)\w*\s*\(/.test(scenario))return null
   const inputs=[...scenario.matchAll(/(?:^|\n)\s*(?:using\s+)?(?:var|StringReader)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringReader\s*\(\s*"([+-]?\d{1,9}(?:\.\d{1,8})?)\\(?:r\\)?n([+-]?\d{1,9}(?:\.\d{1,8})?)\\(?:r\\)?n([+*/-])(?:\\(?:r\\)?n)?"\s*\)\s*;/g)]
   if(inputs.length!==1)return null
   const [,,left,right,op]=inputs[0],input=inputs[0][1]
+  if(!arithmeticContract(task,op))return null
   const writers=[...scenario.matchAll(/(?:^|\n)\s*(?:using\s+)?(?:var|StringWriter)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringWriter\s*\(\s*\)\s*;/g)]
   if(writers.length!==1)return null
   const output=writers[0][1]

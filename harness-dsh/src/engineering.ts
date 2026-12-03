@@ -80,7 +80,7 @@ function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP
 const canCheck=a=>!!a?.state&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED','RED-contract','RED-repair',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&['scaffold','refactor'].includes(a.mode))
 // Count requests, including cache hits; mandatory host checks are independent.
 export function reserveCodingCheck(assignment,kind){
-  if(assignment.greenCheckFailed||assignment.checkCalls>=3||kind==='test'&&assignment.testCalls>=2)return false
+  if(assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=3||kind==='test'&&assignment.testCalls>=2)return false
   assignment.checkCalls++;if(kind==='test')assignment.testCalls++
   return true
 }
@@ -237,7 +237,7 @@ export function mountEngineering(ctx,config,libs,xml){
   }
   const allowedWrite=(a,agent,args)=>{
     if(!a.state||readOnlyRole(a.role,a.mode)||a.run.teardownFailed||a.run.signal.aborted||!['coding','testing'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
-    if(a.role==='testing'&&a.state.red?.valid||a.role==='coding'&&a.greenCheckFailed)return false
+    if(a.role==='testing'&&a.state.red?.valid||a.role==='coding'&&(a.greenCheckFailed||a.greenCheckRunning))return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
     const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles)
@@ -291,6 +291,7 @@ export function mountEngineering(ctx,config,libs,xml){
       return undefined
     }
     if(a?.greenCheckFailed&&['write','edit',commandTool].includes(exec.name))return deny('trusted TDD test check failed; return structured output to Harness for independent GREEN diagnosis before further changes')
+    if(a?.greenCheckRunning&&['write','edit',commandTool].includes(exec.name))return deny('trusted TDD test check in progress; wait for the result before another mutation or check')
     if(exec.name===commandTool&&canCheck(a))return undefined
     if(a&&['write','edit'].includes(exec.name)){
       try{if(allowedWrite(a,exec.agent,exec.arguments))return undefined}catch{}
@@ -365,14 +366,18 @@ export function mountEngineering(ctx,config,libs,xml){
     if(signal.aborted)throw Error('check cancelled')
     if(a.role==='coding'&&!reserveCodingCheck(a,c.kind))return JSON.stringify({outcome:'not-run',reason:'Coding diagnostic check limit reached; return control to Harness for mandatory verification'})
     const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):undefined
-    const pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error),reuse,a.run.retainedEvidence?.capture)
-    a.run.checks.add(pending)
-    let value
-    try{value=await pending}finally{a.run.checks.delete(pending)}
+    const guardedTddTest=a.role==='coding'&&a.state.red?.valid&&c.kind==='test'
+    if(guardedTddTest)a.greenCheckRunning=true
+    let pending,value
+    try{
+      pending=runCheck(ctx,exec.agent,root,c,()=>fresh(),s.compareFingerprints,xml,signal,timeoutMs,error=>failProcessCleanup(a.run,error),reuse,a.run.retainedEvidence?.capture)
+      a.run.checks.add(pending)
+      value=await pending
+      if(guardedTddTest&&value.outcome==='fail'&&value.fingerprint?.available){a.greenCheckFailed=true;a.run.failedCodingChecks.add(a.state)}
+    }finally{if(pending)a.run.checks.delete(pending);if(guardedTddTest)a.greenCheckRunning=false}
     const sourceHints=a.role==='coding'&&value.classifier==='test_failure'?a.run.repairHints?.(a.state,greenFailure(value))??[]:[]
     // A trusted failed TDD test ends this Coding activation's mutation authority.
     // Do not allow the same agent to remove requested behavior to satisfy a bad oracle.
-    if(a.role==='coding'&&a.state.red?.valid&&c.kind==='test'&&value.outcome==='fail'&&value.fingerprint?.available)a.greenCheckFailed=true
     const rendered=JSON.stringify({...diagnostic(value,sourceHints),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the observed failure to Harness for independent GREEN diagnosis.'}:{})})
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c})
     return rendered
@@ -415,7 +420,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const tddStore=checkpointBase?openTddStore(resolve(checkpointBase,'harness-tdd-'+createHash('sha256').update(root).digest('hex').slice(0,32)),lock.assertOwned,checkpointLimits):null
     const unfinished=tddStore?.pendingRepairs(root)[0]
     if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
-    run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
+    run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
       run.lock.assertOwned()
       if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
@@ -548,7 +553,7 @@ export function mountEngineering(ctx,config,libs,xml){
         }
       }}:{}),
       reviewProductionPaths:state=>state.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
-      hasFailedCodingCheck:state=>[...(run.checkReceipts.get(state)?.values()??[])].some(r=>r.value?.kind==='test'&&r.value.outcome==='fail'),
+      hasFailedCodingCheck:state=>run.failedCodingChecks.has(state),
       coverageReview:state=>state.task.tdd&&state.task.testFiles.some(p=>/\.cs$/i.test(p)),
       scaffoldPaths(state){
         const task=state.task
@@ -591,11 +596,17 @@ export function mountEngineering(ctx,config,libs,xml){
         return {paths,diff,scope:'HEAD diff may include pre-existing edits; changed paths are measured against the run baseline. New files must be read directly.'}
       },
       async spawn(role,state,extra,schema,childSignal){
+        // The routing flag belongs to this Coding invocation, not a stale
+        // receipt left by an earlier activation. Keep receipts for reuse.
+        if(role==='coding'&&state)run.failedCodingChecks.delete(state)
         for(let retry=0;retry<2;retry++){
           try{return await host.spawnOnce(role,state,extra,schema,childSignal)}catch(error){
             if(retry||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
             await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
             if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
+            // Do not grant a fresh writable child after a trusted failed
+            // test merely because the earlier child exhausted its budget.
+            if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}
             if(error.readOnlySnapshot&&s.compareFingerprints(error.readOnlySnapshot,fresh())!=='same')throw Error(role+' workspace changed during interrupted read-only agent')
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+error.agentStop})
             extra={...extra,agentRecovery:{reason:error.agentStop,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
