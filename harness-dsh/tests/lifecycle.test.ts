@@ -40,6 +40,17 @@ async function lifecycleCases(core,check){
     check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Tests\\oneTests.cs']}]}),/overlapping/)
     check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Src\\..\\one.cs']}]}),/invalid plan path/)
   })
+  await run('semantic source requirements cannot be accepted as file existence',()=>{
+    const f=fixture(core),t=f.task('one','test',true)
+    const criteria=[...t.criteria,
+      {id:'program',kind:'file',target:'one.cs',desc:'Program declares Main and prompts for two numbers'},
+      {id:'project',kind:'file',target:'App.csproj',desc:'Project references required SDK'},
+      {id:'exists',kind:'file',target:'one.cs',desc:'Source file exists'}]
+    const [normalized]=core.validatePlan({tasks:[{...t,criteria}]})
+    check.deepEqual(normalized.criteria.map(c=>c.kind),['test','review','review','file'])
+    check.equal(criteria[1].kind,'file')
+    check.equal(normalized.criteria[1].desc,criteria[1].desc)
+  })
   await run('independent immutable contracts; missing and cross-task evidence blocked',async()=>{
     const f=fixture(core),a=f.add(f.task('a')),b=f.add(f.task('b'))
     check.notEqual(a.identity.contractId,b.identity.contractId);check.equal(Object.isFrozen(a.contract),true)
@@ -97,6 +108,7 @@ async function lifecycleCases(core,check){
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       independentGreenDiagnosis:!!opts.independentDiagnosis,
+      hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
       ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
       coverageReview:()=>!!opts.coverage,
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
@@ -133,7 +145,7 @@ async function lifecycleCases(core,check){
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
-        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}}}
+        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){signal.aborted=true;return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
           const paths=[...s.task.testFiles,...s.task.codingFiles]
@@ -584,6 +596,24 @@ async function lifecycleCases(core,check){
       const x=make('production-defect',extra);check.equal((await x.execute()).status,'blocked');check.equal(x.codingCalls.length,1)
     }
     const infra=make('infrastructure');check.equal((await infra.execute()).status,'blocked');check.equal(infra.codingCalls.length,1)
+    // A child-observed failed check must be independently diagnosed even if
+    // the child asks for rework or returns without changing any source.
+    for(const extra of [
+      {codingVerdict:()=> 'rework'},
+      {codingVerdict:()=> 'blocked'},
+      {codingVerdict:()=> 'pass',trackCoding:true,noChange:()=>true}
+    ]){
+      const handoff=make('test-defect',{failedCodingCheck:()=>true,...extra})
+      const outcome=await handoff.execute()
+      check.equal(outcome.status,'blocked');check.match(outcome.reason,/controlled test repair unavailable/)
+      check.match(outcome.reason,/trusted GREEN: actual failed assertion/)
+      check.equal(handoff.codingCalls.length,1)
+      check.equal(handoff.calls.filter(c=>c==='green-diagnosis:a').length,1)
+    }
+    const repaired=make('production-defect',{failedCodingCheck:(_s,n)=>n===1,codingVerdict:(_extra,n)=>n===1?'rework':'pass'})
+    check.equal((await repaired.execute()).status,'completed')
+    check.equal(repaired.calls.filter(c=>c==='green-diagnosis:a').length,1)
+    check.equal(repaired.codingCalls.length,2)
     const shadow=make('test-defect',{proposal:async()=>({status:'unverified-proposal',proposalId:'p',directory:'private-journal',path:'Tests/aTests.cs'})});const result=await shadow.execute();check.equal(result.status,'blocked');check.equal(result.lastFailure.testRepairProposal.proposalId,'p');check.equal(shadow.codingCalls.length,1);check.equal(shadow.calls.filter(c=>c==='frozen-proposal:a').length,1)
     const noProposal=make('production-defect',{proposal:async()=>{throw Error('unexpected proposal')}});check.equal((await noProposal.execute()).status,'completed');check.equal(noProposal.calls.some(c=>c.startsWith('frozen-proposal:')),false)
   })

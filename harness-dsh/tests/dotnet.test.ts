@@ -1366,3 +1366,33 @@ test('xUnit failure correlation handles real XML attributes and escaped paramete
   assert.throws(()=>summarizeTrx([parse(raw.replace('</RunInfos>','<RunInfo outcome="Error"><Text>Test host process crashed</Text></RunInfo></RunInfos>'))],{requireIdentity:true}),/run-level infrastructure/)
   assert.throws(()=>parse('<!DOCTYPE TestRun [<!ENTITY x "injected">]>'+raw),/invalid or unsafe/)
 })
+
+
+test('exact arithmetic oracle catches the December 3 frozen console test before RED',()=>{
+  const task={criteria:[{desc:'CalculatorEngine supports +, -, *, / with correct arithmetic results'}]}
+  const source=String.raw`
+    [Test]
+    public void Run_WithValidNegativeAndDecimalInput_WritesCorrectResult()
+    {
+        var input = new StringReader("-12.5\n0.5\n*\n");
+        var output = new StringWriter();
+        var exitCode = Program.Run(input, output);
+        exitCode.Should().Be(0);
+        var lines = output.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+        lines.Should().Contain("-25");
+    }
+  `
+  const findings=src=>inspectTestSource('Tests/CalculatorEngineTests.cs',src,task).filter(x=>x.kind==='incorrect-arithmetic-oracle')
+  assert.equal(findings(source).length,1)
+  assert.match(findings(source)[0].detail,/-12\.5 \* 0\.5 = -25\/4, not -25/)
+  assert.equal(findings(source)[0].scope,'Run_WithValidNegativeAndDecimalInput_WritesCorrectResult')
+  assert.equal(findings(source.replace('Contain("-25")','Contain("-6.25")')).length,0)
+  assert.equal(findings(source.replace('Contain("-25")','Contain("Result: -6.25")')).length,0)
+  assert.equal(findings(source.replace('Contain("-25")','Contain("Result: -25")')).length,1)
+  assert.equal(findings(source.replace('-12.5\\n0.5\\n*','0.1\\n0.2\\n+')).length,0)
+  assert.equal(findings(source.replace('-12.5\\n0.5\\n*','1\\n3\\n/')).length,0)
+  assert.equal(findings(source.replace('-12.5\\n0.5\\n*','1\\n0\\n/')).length,0)
+  assert.equal(findings(source.replace('Program.Run(input, output)','Custom.Run(input, output)').replace('var lines =','output.WriteLine("override");\n        var lines =')).length,0)
+  assert.equal(inspectTestSource('Tests/Other.cs',source).some(x=>x.kind==='incorrect-arithmetic-oracle'),false)
+  for(const contract of [{criteria:[{desc:'Division-by-zero handling'}]},{...task,objective:'Display the rounded result'},{criteria:[...task.criteria,{desc:'Limit precision to 1 decimal place'}]}])assert.equal(inspectTestSource('Tests/Other.cs',source,contract).some(x=>x.kind==='incorrect-arithmetic-oracle'),false)
+})
