@@ -546,7 +546,7 @@ export function mountEngineering(ctx,config,libs,xml){
       scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
       scaffoldApiIssues:tdd.apiIssues,scaffoldStubIssues:tdd.scaffoldStubIssues,apiContractIssues:tdd.modifierIssues,friendGrantDigest:tdd.friendGrantDigest,
       independentGreenDiagnosis:true,
-      confirmReviewSnapshot(expected){lock.assertOwned();return s.compareFingerprints(expected,fresh())==='same'},
+      confirmReviewSnapshot(expected,taskId){lock.assertOwned();return s.compareFingerprints(expected,fresh([],taskId))==='same'},
       readReviewSource(path){
         lock.assertOwned()
         const file=resolve(root,safePath(root,path,'hash')),st=lstatSync(file)
@@ -661,7 +661,7 @@ export function mountEngineering(ctx,config,libs,xml){
             // Do not grant a fresh writable child after a trusted failed
             // test merely because the earlier child exhausted its budget.
             if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}
-            if(error.readOnlySnapshot&&s.compareFingerprints(error.readOnlySnapshot,fresh())!=='same')throw Error(role+' workspace changed during interrupted read-only agent')
+            if(error.readOnlySnapshot&&s.compareFingerprints(error.readOnlySnapshot,fresh([],taskId))!=='same')throw Error(role+' workspace changed during interrupted read-only agent')
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+error.agentStop})
             extra={...extra,agentRecovery:{reason:error.agentStop,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
@@ -670,7 +670,8 @@ export function mountEngineering(ctx,config,libs,xml){
       async spawnOnce(role,state,extra,schema,childSignal,onUsage){
         if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
         const readOnly=readOnlyRole(role,extra.mode)
-        const before=readOnly?fresh():null,id=randomUUID()
+        const taskId=state?.task.id??'@root'
+        const before=readOnly?fresh([],taskId):null,id=randomUUID()
         if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
         const writablePaths=role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
         const reusable=role==='planning'&&extra.correction&&run.planningSnapshot&&s.compareFingerprints(run.planningSnapshot,before)==='same'?run.planningReads:[]
@@ -701,7 +702,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(childSignal.aborted)throw Error('cancelled')
           if(interrupted||recoverableAgentStop(result.stopReason)){const error=Error(role+' failed: '+(interrupted?'agent-no-progress: '+interrupted:result.stopReason));error.agentStop=interrupted?'agent-no-progress':result.stopReason;throw error}
           if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
-          const after=readOnly?fresh():null
+          const after=readOnly?fresh([],taskId):null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
           if(readOnly&&s.compareFingerprints(before,after)!=='same')throw Error(role+' workspace changed')
           if(role==='planning'){

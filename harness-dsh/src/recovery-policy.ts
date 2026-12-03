@@ -62,7 +62,7 @@ export function recoveryCycle(history){
   if(history.length<4)return false
   const [a,b,c,d]=history.slice(-4)
   return a.signature===c.signature&&b.signature===d.signature&&a.signature!==b.signature&&
-    [b,c,d].every(x=>x.progress!=='progress')
+    [b,c,d].every(x=>x.commandHash===a.commandHash&&x.progress!=='progress')
 }
 // Host-private attempt reservations. Even rejected or interrupted attempts
 // count; unknown token usage is surfaced and never credited as measured zero.

@@ -234,7 +234,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     // Never forget unfinished transactions just because a new run ID was minted.
     pendingRepairs(workspace){
       checked()
-      const pending=[],published=new Map()
+      const pending=[],published=new Map(),unsettled=new Map()
       for(const name of readdirSync(journal)){
         if(!hex(name))throw Error('unknown repair journal directory')
         const dir=join(journal,name)
@@ -243,7 +243,11 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
           if(realpathSync.native(dir)!==dir)throw Error('noncanonical repair journal directory')
           for(const row of readAttempts(dir)){
             const info={taskId:row.reservation.taskId,proofId:row.reservation.proofId,directory:row.folder,...(row.trace.lastPhase?{lastPhase:row.trace.lastPhase,candidateHash:row.trace.candidateHash}:{})}
-            if(!row.terminal)pending.push(info)
+            if(!row.terminal){
+              const id=sha(row.reservation.proofId)
+              if(unsettled.has(id))throw Error('duplicate unfinished proof')
+              unsettled.set(id,{info,row});pending.push(info)
+            }
             if(row.terminal?.status==='published'){
               const id=sha(row.reservation.proofId)
               if(published.has(id))throw Error('duplicate published proof')
@@ -253,9 +257,12 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
         }catch(error){throw Error('repair reservation requires recovery at '+dir+': '+String(error))}
       }
       for(const id of readdirSync(publication)){
-        const directory=join(publication,id),record=published.get(id)
+        const directory=join(publication,id),record=published.get(id),interrupted=unsettled.get(id)
         if(!hex(id))throw Error('unknown publication journal entry at '+directory)
         const result=inspectPublicationJournal({workspace,journal:directory,terminalRecorded:!!record})
+        if(interrupted){
+          interrupted.info.reason=result.classification+(publicationPhaseMatches(interrupted.row,result)?'; awaiting independent publication confirmation':'; no matching bound publication phase')
+        }
         const proof=record?.row.proof
         const phases=record?.row.trace.phases??[]
         const settled=phases.at(-1)?.evidenceHash

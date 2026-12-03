@@ -538,7 +538,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
     }
     if(invalid)throw Error('GREEN diagnosis evidence rejected: '+invalid+'; '+g.reason)
-    if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
+    if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint,id))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
     const d=reviewed.structured
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     // The real adapter is deliberately absent until native qualification.
@@ -568,7 +568,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       recovery?.frozenStep(id,'VERIFICATION_PASSED',{candidateHash,verified:true,red:true,negative:true,green:true,independentReview:true})
       s.lastGreenFailure={...s.lastGreenFailure,testRepairPublication:publication}
       const snapshot={available:true,tree:publication.workspaceFingerprint}
-      if(!host.confirmReviewSnapshot(snapshot)||!host.checkTdd(s,nextRed))throw Error('published test repair differs from live inputs')
+      if(!host.confirmReviewSnapshot(snapshot,id)||!host.checkTdd(s,nextRed))throw Error('published test repair differs from live inputs')
       await book.invalidateAfterTestRepair()
       if(await host.invalidateRepairReceipts()!==true)throw Error('published test repair receipt invalidation unconfirmed')
       recovery?.frozenStep(id,'PUBLICATION_CONFIRMED',{candidateHash,receiptConfirmed:true,receiptsInvalidated:true})
@@ -576,7 +576,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const verified=await host.freshGreenAfterTestRepair(s,nextRed,deadline)
       check();recovery?.assertRemaining(id)
       if(verified?.status!=='pass'||verified.run?.classifier!=='test_pass'||!verified.run.fingerprint?.available||
-        book.lib.s.compareFingerprints(snapshot,verified.run.fingerprint)!=='same'||!host.confirmReviewSnapshot(verified.run.fingerprint)||!host.checkTdd(s,nextRed))throw Error('published test repair fresh GREEN unverified: '+String(verified?.reason??'missing runner evidence'))
+        book.lib.s.compareFingerprints(snapshot,verified.run.fingerprint)!=='same'||!host.confirmReviewSnapshot(verified.run.fingerprint,id)||!host.checkTdd(s,nextRed))throw Error('published test repair fresh GREEN unverified: '+String(verified?.reason??'missing runner evidence'))
       recovery?.frozenStep(id,'LIVE_GREEN_CONFIRMED',{candidateHash,workspaceFingerprint,verified:true})
       recovery?.frozenStep(id,'CONTRACT_ACCEPTED',{candidateHash,workspaceFingerprint,contractAccepted:true})
       s.red=nextRed;s.greenPassed=true;s.lastGreenFailure=null
@@ -846,7 +846,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   if(!invalid)break
                 }
                 if(invalid)throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)
-                if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint))throw Error('independent test review evidence stale after source binding')
+                if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint,s.task.id))throw Error('independent test review evidence stale after source binding')
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
                 if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
                   const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))

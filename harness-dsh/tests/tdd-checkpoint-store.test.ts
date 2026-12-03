@@ -145,6 +145,7 @@ async function interruptedPublication(t,{receipt=false}={}){
 test('startup settlement binds the original proof, phases and publication intent, and records completion once',async t=>{
   for(const [receipt,settledPhase] of [[false,false],[true,false],[true,true]]){
     const x=await interruptedPublication(t,{receipt}),s=x.f.store()
+    assert.match(s.pendingRepairs(x.f.workspace)[0].reason,/awaiting independent publication confirmation/)
     if(settledPhase)x.reservation.record('settled',{candidateHash:x.candidateHash,evidenceHash:hash(canonical([x.candidateHash,true,'published']))})
     let verification=0
     const args={...x.args,authorize:async evidence=>{

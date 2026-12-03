@@ -105,6 +105,11 @@ test('a failed test becoming skipped is not verified progress',()=>{
   assert.equal(compareRecoveryProgress(greenObservation(first,'cmd'),greenObservation(second,'cmd')),'progress')
   assert.equal(compareRecoveryProgress(greenObservation(first,'cmd'),greenObservation(second,'another')),'unknown')
 })
+test('alternating diagnostics from different commands cannot establish a recovery cycle',()=>{
+  const event=(signature,commandHash)=>({signature,commandHash,progress:'unknown'})
+  assert.equal(recoveryCycle([event('A','one'),event('B','two'),event('A','one'),event('B','two')]),false)
+  assert.equal(recoveryCycle([event('A','one'),event('B','one'),event('A','one'),event('B','one')]),true)
+})
 test('verified recovery stops the elapsed clock and starts a new cycle window without replenishing budgets',()=>{
   let time=0
   const p=createRecoveryPolicy({maxTaskRecoveryAttempts:2,maxRecoveryWallTimeMs:1000},{clock:()=>time})
