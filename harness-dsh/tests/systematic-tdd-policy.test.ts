@@ -11,10 +11,10 @@ const task={id:'parser',criteria:[{id:'parse',desc:'preserve tokens'}],codingFil
 const row={source:'Tests.dll',method:'ParserTests.Parse',adapter:'xunit',framework:'net10.0',name:'Parse',message:'Expected tokens',stackTrace:'at ParserTests.Parse()'}
 const g={status:'fail',reason:'test failed',run:{fingerprint:{available:true,tree:'current'},classifier:'test_failure',failed:1,passed:1,failures:[row]},failure:{classifier:'test_failure',signature:hex}}
 const evidence=greenDiagnosticInput(g)
-const live={runId:'run',taskId:'parser',testContractId:'contract',checkpointId:hex,checkpointHash:hex,frozenTestHash:hex,commandHash:hex,workspaceFingerprint:'tree',verifierIdentity:'v',testingIdentity:'t',codingIdentity:'c',independentVerifier:true,criterionIds:['parse'],failedIdentities:[evidence.failures[0].identity],testPaths:task.testFiles,productionPaths:task.codingFiles,evidenceArtifacts:[{id:'trx',sha256:hex}]}
+const oldContract={testIdentities:[evidence.failures[0].identity],expectedFailures:[evidence.failures[0].identity],criterionIds:['parse'],commandHash:hex}
+const live={runId:'run',taskId:'parser',testContractId:h(canonical(oldContract)),checkpointId:hex,checkpointHash:hex,frozenTestHash:hex,commandHash:hex,workspaceFingerprint:'tree',verifierIdentity:'v',testingIdentity:'t',codingIdentity:'c',independentVerifier:true,criterionIds:['parse'],failedIdentities:[evidence.failures[0].identity],testPaths:task.testFiles,productionPaths:task.codingFiles,evidenceArtifacts:[{id:'trx',sha256:hex}]}
 const diagnosis={evidenceType:'requirement-contradiction',criterionIds:live.criterionIds,testIdentities:live.failedIdentities,authorizedPaths:task.testFiles,justification:'Token count expectation contradicts the request'}
 const proof=mintDefectProof(live,diagnosis,{proofId:'p',now:100,ttlMs:1000},h)
-const oldContract={testIdentities:live.failedIdentities,expectedFailures:live.failedIdentities,criterionIds:live.criterionIds,commandHash:hex}
 test('trusted GREEN routing distinguishes compile, test and infrastructure evidence',()=>{
   assert.equal(classifyGreen(g,task),'review')
   assert.equal(classifyGreen({...g,status:'blocked'},task),'blocked')
@@ -88,22 +88,30 @@ function repairFixture(options={}){
     repair:async()=>{calls.push('repair');return {candidateHash:other,paths:options.badScope?task.codingFiles:task.testFiles}},
     analyze:async()=>{calls.push('analyze');return receipt('semantic',{status:'pass'})},
     red:async()=>{calls.push('red');return receipt('red',{status:options.badRed?'valid_green':'valid_red',checkpointHash:hex,contract:options.drop?{...oldContract,testIdentities:[]}:oldContract})},
-    review:async()=>{calls.push('review');return receipt('review',{status:'pass',redEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
+    negative:async()=>{calls.push('negative');return receipt('negative',{status:options.survived?'valid_green':'valid_red',contract:oldContract,mutantHash:other,criterionIds:options.wrongRequirement?['other']:proof.criterionIds,failedTestIdentities:options.unrelatedFailure?['other']:proof.testIdentities,candidateHash:options.foreignCandidate?hex:other})},
+    review:async()=>{calls.push('review');return receipt('review',{status:'pass',redEvidenceHash:hex,negativeEvidenceHash:options.staleReview?other:hex,greenEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
     green:async()=>{calls.push('green');if(options.expire)now=1100;return receipt('green',{status:'valid_green',contract:oldContract})},
     publish:async()=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');return {committed:true,candidateHash:other,receiptsInvalidated:true}},
     dispose:async()=>{calls.push('dispose');if(options.cleanupCrash)throw Error('cleanup interrupted')}
   }
-  const store={reserve:()=>{calls.push('reserve');return {finish:s=>terminal.push(s)}}}
-  return {calls,terminal,run:()=>controlledTestRepair({adapter,store,proof,oldContract,live:()=>live,hash:h,clock:()=>now,signal:{aborted:false},defectSignature:hex})}
+  const phases=[]
+  const store={reserve:()=>{calls.push('reserve');return {record:(phase,data)=>phases.push([phase,data.candidateHash]),finish:s=>terminal.push(s)}}}
+  return {calls,terminal,phases,run:()=>controlledTestRepair({adapter,store,proof,oldContract:options.foreignContract?{...oldContract,expectedFailures:['changed']}:oldContract,live:()=>live,hash:h,clock:()=>now,signal:{aborted:false},defectSignature:hex})}
 }
-test('controlled test repair requires semantic pass, re-RED, independent review, GREEN, then publish',async()=>{
+test('controlled test repair requires re-RED, targeted negative control, GREEN, and independent verification before publication',async()=>{
   const x=repairFixture()
   assert.equal((await x.run()).status,'published')
-  assert.deepEqual(x.calls,['reserve','stage','repair','analyze','red','review','green','publish','dispose'])
+  assert.deepEqual(x.calls,['reserve','stage','repair','analyze','red','negative','green','review','publish','dispose'])
+  assert.deepEqual(x.phases,[['stage',null],...['candidate','semantic','red','negative','green','review','publication','settled'].map(phase=>[phase,other])])
   assert.deepEqual(x.terminal,['published'])
 })
+test('a changed frozen contract cannot consume a repair reservation',async()=>{
+  const x=repairFixture({foreignContract:true})
+  assert.match((await x.run()).reason,/contract differs/)
+  assert.deepEqual(x.calls,[])
+})
 test('unsafe changes, lost tests, invalid RED, weaker tests and expired evidence cannot publish',async()=>{
-  for(const options of [{badScope:true},{badRed:true},{drop:true},{weaken:true},{expire:true}]){
+  for(const options of [{badScope:true},{badRed:true},{drop:true},{weaken:true},{expire:true},{survived:true},{wrongRequirement:true},{unrelatedFailure:true},{foreignCandidate:true},{staleReview:true}]){
     const x=repairFixture(options);assert.equal((await x.run()).status,'blocked');assert.equal(x.calls.includes('publish'),false);assert.deepEqual(x.terminal,['rejected'])
   }
   assert.match(validateReplay(oldContract,{...oldContract,criterionIds:['changed']}),/criterionIds/)
@@ -131,7 +139,7 @@ test('only an original immutable host-issued proof grants repair authority',asyn
   assert.throws(()=>assertMintedDefectProof(copy),/not issued/)
   assert.throws(()=>assertMintedDefectProof({...proof,justification:'different rationale'}),/not issued/)
   let called=false
-  const adapter={qualified:true,...Object.fromEntries(['stage','repair','analyze','red','review','green','publish','dispose'].map(k=>[k,async()=>{called=true}]))}
+  const adapter={qualified:true,...Object.fromEntries(['stage','repair','analyze','red','negative','review','green','publish','dispose'].map(k=>[k,async()=>{called=true}]))}
   const result=await controlledTestRepair({adapter,store:{reserve(){called=true}},proof:copy,oldContract,live:()=>live,hash:h,clock:()=>100,defectSignature:hex})
   assert.equal(result.status,'blocked');assert.match(result.reason,/not issued/);assert.equal(called,false)
 })

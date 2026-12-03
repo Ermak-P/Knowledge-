@@ -12,12 +12,13 @@ function fixture(t){
   const root=mkdtempSync(join(tmpdir(),'dsh-checkpoint-test-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const workspace=join(root,'workspace'),stagingParent=join(root,'staging'),directory=join(root,'store')
-  mkdirSync(workspace);mkdirSync(stagingParent);mkdirSync(join(workspace,'Src'))
+  mkdirSync(workspace);mkdirSync(stagingParent);mkdirSync(join(workspace,'Src'));mkdirSync(join(workspace,'Tests'))
   writeFileSync(join(workspace,'Src','Parser.cs'),'dirty scaffold')
   writeFileSync(join(workspace,'Directory.Build.props'),'dirty MSBuild input')
+  writeFileSync(join(workspace,'Tests','ParserTests.cs'),'frozen')
   const store=()=>openTddStore(directory,()=>{})
   let tree='original'
-  const capture=()=>store().capture({workspace,runId:'r',taskId:'t',closure:{qualified:true,identity:hash('closure')},paths:['Src/Parser.cs','Directory.Build.props','Src/Deleted.cs'],externalInputs:[{id:'sdk',sha256:hash('sdk')}],commandHash:hash('command'),fresh:()=>({available:true,tree})})
+  const capture=()=>store().capture({workspace,runId:'r',taskId:'t',closure:{qualified:true,identity:hash('closure')},paths:['Src/Parser.cs','Directory.Build.props','Src/Deleted.cs','Tests/ParserTests.cs'],externalInputs:[{id:'sdk',sha256:hash('sdk')}],commandHash:hash('command'),fresh:()=>({available:true,tree})})
   return {workspace,stagingParent,directory,store,capture,edit:()=>tree='changed'}
 }
 test('persistent checkpoint restores dirty files and explicit deletions without modifying the workspace',t=>{
@@ -40,10 +41,10 @@ test('modified checkpoint blob fails replay and never alters workspace',t=>{
   assert.throws(()=>f.store().materialize({checkpointHash:cp.checkpointHash,workspace:f.workspace,stagingParent:f.stagingParent,verifyExternal:()=>true}),/corrupted/)
   assert.equal(readFileSync(join(f.workspace,'Src','Parser.cs'),'utf8'),'dirty scaffold')
 })
-function proofFixture(f){
-  const cp=f.capture(),live={runId:'r',taskId:'t',testContractId:'contract',checkpointId:cp.checkpointId,checkpointHash:cp.checkpointHash,frozenTestHash:hash('frozen'),commandHash:hash('command'),workspaceFingerprint:'current',verifierIdentity:'v',testingIdentity:'t',codingIdentity:'c',independentVerifier:true,criterionIds:['criterion'],failedIdentities:['identity'],testPaths:['Tests/ParserTests.cs'],productionPaths:['Src/Parser.cs'],evidenceArtifacts:[{id:'trx',sha256:hash('trx')}]}
+function proofFixture(f,frozen='frozen'){
+  const cp=f.capture(),live={runId:'r',taskId:'t',testContractId:'contract',checkpointId:cp.checkpointId,checkpointHash:cp.checkpointHash,frozenTestHash:hash(frozen),commandHash:hash('command'),workspaceFingerprint:'current',verifierIdentity:'v',testingIdentity:'t',codingIdentity:'c',independentVerifier:true,criterionIds:['criterion'],failedIdentities:['identity'],testPaths:['Tests/ParserTests.cs'],productionPaths:['Src/Parser.cs'],evidenceArtifacts:[{id:'trx',sha256:hash('trx')}]}
   const mint=id=>mintDefectProof(live,{evidenceType:'requirement-contradiction',criterionIds:live.criterionIds,testIdentities:live.failedIdentities,authorizedPaths:live.testPaths,justification:'reviewed requirement'},{proofId:id,now:100,ttlMs:1000},hash)
-  const reserve=(id,sig)=>f.store().reserve({proof:mint(id),live,now:200,defectSignature:hash(sig)})
+  const reserve=(id,sig,journalPhases=false)=>f.store().reserve({proof:mint(id),live,now:200,defectSignature:hash(sig),journalPhases})
   return {reserve}
 }
 test('proof consumption and repair budgets survive reopening the journal',t=>{
@@ -54,6 +55,31 @@ test('proof consumption and repair budgets survive reopening the journal',t=>{
   p.reserve('second','b').finish('cancelled')
   assert.throws(()=>p.reserve('third','c'),/limit/)
   assert.equal(f.store().inspect('r','t').length,2)
+})
+test('a proof with a different frozen test hash cannot reserve a journaled repair',t=>{
+  const f=fixture(t),p=proofFixture(f,'wrong')
+  assert.throws(()=>p.reserve('wrong','a',true),/frozen checkpoint/)
+  assert.deepEqual(f.store().inspect('r','t'),[])
+})
+test('startup identifies the last durable phase and rejects candidate changes after binding',t=>{
+  const f=fixture(t),p=proofFixture(f),reservation=p.reserve('trace','a',true)
+  const key=hash('candidate'),record=(phase,evidenceHash=hash(phase),candidateHash=key)=>reservation.record(phase,{candidateHash,evidenceHash})
+  assert.throws(()=>record('candidate'),/out of order/)
+  record('stage',hash('stage'),null)
+  record('candidate')
+  assert.throws(()=>record('semantic',hash('compilation'),hash('other candidate')),/candidate/)
+  record('semantic')
+  assert.throws(()=>reservation.finish('published'),/incomplete/)
+  const [pending]=f.store().pendingRepairs()
+  assert.equal(pending.lastPhase,'semantic')
+  assert.equal(pending.candidateHash,key)
+  assert.equal(f.store().inspect('r','t')[0].lastPhase,'semantic')
+  assert.throws(()=>p.reserve('second','b'),/unfinished/)
+  reservation.finish('rejected')
+  assert.deepEqual(f.store().pendingRepairs(),[])
+  assert.throws(()=>record('red'),/terminal/)
+  writeFileSync(join(pending.directory,'phase-03.json'),'{}')
+  assert.throws(()=>f.store().pendingRepairs(),/requires recovery/)
 })
 test('interrupted journal blocks another repair rather than assuming rollback',t=>{
   const f=fixture(t),p=proofFixture(f)

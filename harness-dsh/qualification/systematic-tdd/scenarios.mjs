@@ -37,6 +37,15 @@ export const scenarios=[
     'Assert.Equal(8,Subject.Run(4));',
     'Assert.Equal(7,Subject.Run(4));')
 ]
+// Each control violates the named requirement while preserving the API.
+export const negativeControls={
+  calculator:'public static int Run(int a, int b) => a-b;',
+  parser:'public static string[] Run(string input) => new[] { "Accepted input: "+input };',
+  collections:'public static int[] Run(int[] values) => System.Linq.Enumerable.ToArray(System.Linq.Enumerable.OrderBy(System.Linq.Enumerable.Distinct(values), v => v));',
+  json:'public static int Run(int value) => System.Text.Json.JsonSerializer.Deserialize<int>(System.Text.Json.JsonSerializer.Serialize(value+1));',
+  async:'public static System.Threading.Tasks.Task<int> Run(int value) => System.Threading.Tasks.Task.FromResult(value);',
+  'multi-class':'public static int Run(int value) => value;'
+}
 export const productionSource=body=>'#if !HARNESS_DIRTY_INPUT\n#error Missing dirty MSBuild import\n#endif\nnamespace SystematicFixture; public static class Subject { '+body+' }\n'
 export function testSource(s,correct){
   return 'using Xunit; using SystematicFixture; namespace SystematicQualification; public class ContractTests { [Fact] public '+(s.id==='async'?'async System.Threading.Tasks.Task':'void')+' Contract() { '+(correct?s.good:s.bad)+' } [Fact] public void Preserve() { Assert.Equal(3, NewlyCreated.Offset); } }\n'

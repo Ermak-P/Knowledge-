@@ -9,6 +9,22 @@ import { canonical, relativeInput, checkpointManifest, validateDefectProof, asse
 
 const sha=data=>createHash('sha256').update(data).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
+const repairPhases=['stage','candidate','semantic','red','negative','green','review','publication','settled']
+const phaseFile=index=>'phase-'+String(index+1).padStart(2,'0')+'.json'
+function repairTrace(folder,reservationHash,journalPhases){
+  const files=readdirSync(folder).filter(name=>name.startsWith('phase-')).sort()
+  let head=reservationHash,lastPhase=null,candidateHash=null
+  const phases=[]
+  for(const [index,name] of files.entries()){
+    if(journalPhases!==true||index>=repairPhases.length||name!==phaseFile(index))throw Error('invalid repair phase inventory')
+    const bytes=readRegular(join(folder,name),4096),row=JSON.parse(bytes.toString('utf8'))
+    if(row.version!==1||row.previous!==head||row.phase!==repairPhases[index]||!hex(row.evidenceHash)||
+      (index===0?row.candidateHash!==null:!hex(row.candidateHash)||index>1&&row.candidateHash!==candidateHash))throw Error('invalid repair phase evidence')
+    head=sha(bytes);lastPhase=row.phase;candidateHash=row.candidateHash
+    phases.push({phase:row.phase,candidateHash,evidenceHash:row.evidenceHash,recordHash:head})
+  }
+  return {count:files.length,head,lastPhase,candidateHash,phases}
+}
 const inside=(root,p)=>{const r=relative(root,p);return r!==''&&r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)}
 function plain(path,dir=false){
   const s=lstatSync(path)
@@ -82,9 +98,11 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     const proofBytes=readRegular(join(folder,'proof.json'),1024*1024)
     const proof=JSON.parse(proofBytes.toString('utf8'))
     if(reservation.schemaVersion!==1||!hex(reservation.proofHash)||!hex(reservation.defectSignature)||sha(proofBytes)!==reservation.proofHash||reservation.proofId!==proof.proofId||reservation.taskId!==proof.taskId||reservation.contractId!==proof.testContractId)throw Error('corrupt repair reservation')
+    const reservationHash=sha(reservationBytes),trace=repairTrace(folder,reservationHash,reservation.journalPhases)
     const terminal=existsSync(join(folder,'terminal.json'))?JSON.parse(readRegular(join(folder,'terminal.json'),1024*1024).toString('utf8')):null
-    if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==sha(reservationBytes)||!['rejected','published','cancelled','prepared'].includes(terminal.status)))throw Error('corrupt repair terminal state')
-    return {folder,reservation,terminal,proof}
+    if(terminal&&(terminal.schemaVersion!==1||terminal.reservationHash!==reservationHash||!['rejected','published','cancelled','prepared'].includes(terminal.status)||
+      reservation.journalPhases===true&&(terminal.phaseHash!==trace.head||['published','prepared'].includes(terminal.status)&&trace.lastPhase!=='settled')))throw Error('corrupt repair terminal state')
+    return {folder,reservation,terminal,proof,trace}
   })
   return {
     publicationDirectory(){checked();return publication},
@@ -167,13 +185,14 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
     },
     // Reserve before granting any repair capability. Interrupted reservation,
     // unknown terminal state and partial files deliberately block recovery.
-    reserve({proof,live,now,defectSignature}){
+    reserve({proof,live,now,defectSignature,journalPhases=false}){
       checked()
       assertMintedDefectProof(proof)
       const invalid=validateDefectProof(proof,live,sha,now)
       if(invalid)throw Error(invalid)
       const checkpoint=load(proof.checkpointHash)
       if(checkpoint.replayEligible===false||proof.checkpointId!==proof.checkpointHash||checkpoint.runId!==proof.runId||checkpoint.taskId!==proof.taskId||checkpoint.commandHash!==proof.commandHash)throw Error('proof checkpoint is unqualified or belongs to a different contract')
+      if(journalPhases&&(proof.authorizedPaths.length!==1||!checkpoint.entries.some(e=>e.path===proof.authorizedPaths[0]&&e.kind==='file'&&e.sha256===proof.frozenTestHash)))throw Error('proof does not match the frozen checkpoint test source')
       if(!hex(defectSignature))throw Error('invalid trusted defect signature')
       const dir=privateDir(taskPath(proof.runId,proof.taskId)),attempts=readAttempts(dir)
       if(attempts.some(a=>!a.terminal||!['rejected','published','cancelled','prepared'].includes(a.terminal.status)))throw Error('unfinished test repair; manual recovery required')
@@ -182,16 +201,27 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       if(attempts.length>=2)throw Error('controlled test repair limit reached')
       const folder=join(dir,'attempt-'+(attempts.length+1))
       mkdirSync(folder) // exclusive, persistent reservation
-      const reservation={schemaVersion:1,proofId:proof.proofId,proofHash:sha(canonical(proof)),defectSignature,createdAt:now,taskId:proof.taskId,contractId:proof.testContractId}
+      const attempt=attempts.length+1
+      const reservation={schemaVersion:1,proofId:proof.proofId,proofHash:sha(canonical(proof)),defectSignature,createdAt:now,taskId:proof.taskId,contractId:proof.testContractId,attempt,...(journalPhases?{journalPhases:true}:{})}
       durableNew(join(folder,'proof.json'),canonical(proof))
       const reservationBytes=canonical(reservation)
       durableNew(join(folder,'reservation.json'),reservationBytes)
-      return {attempt:attempts.length+1,finish(status){
+      const reservationHash=sha(reservationBytes),terminalPath=join(folder,'terminal.json')
+      return {attempt,record(phase,{candidateHash,evidenceHash}){
+        checked()
+        if(!journalPhases||existsSync(terminalPath))throw Error('repair phase recording unavailable or terminal')
+        const trace=repairTrace(folder,reservationHash,true)
+        if(phase!==repairPhases[trace.count])throw Error('repair phase out of order')
+        if(!hex(evidenceHash)||(trace.count===0?candidateHash!==null:!hex(candidateHash)||trace.count>1&&candidateHash!==trace.candidateHash))throw Error('invalid candidate or repair evidence')
+        durableNew(join(folder,phaseFile(trace.count)),canonical({version:1,phase,previous:trace.head,candidateHash,evidenceHash}))
+      },finish(status){
         checked()
         // This ledger records a terminal status; it never authorizes or
         // performs publication, which requires the qualified native adapter.
         if(!['rejected','published','cancelled','prepared'].includes(status))throw Error('invalid repair terminal status')
-        durableNew(join(folder,'terminal.json'),canonical({schemaVersion:1,status,reservationHash:sha(reservationBytes)}))
+        const trace=repairTrace(folder,reservationHash,journalPhases)
+        if(journalPhases&&['published','prepared'].includes(status)&&trace.lastPhase!=='settled')throw Error('incomplete repair phase journal')
+        durableNew(terminalPath,canonical({schemaVersion:1,status,reservationHash,...(journalPhases?{phaseHash:trace.head}:{})}))
       }}
     },
     // Never forget unfinished transactions just because a new run ID was minted.
@@ -205,7 +235,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
           plain(dir,true)
           if(realpathSync.native(dir)!==dir)throw Error('noncanonical repair journal directory')
           for(const row of readAttempts(dir)){
-            const info={taskId:row.reservation.taskId,proofId:row.reservation.proofId,directory:row.folder}
+            const info={taskId:row.reservation.taskId,proofId:row.reservation.proofId,directory:row.folder,...(row.trace.lastPhase?{lastPhase:row.trace.lastPhase,candidateHash:row.trace.candidateHash}:{})}
             if(!row.terminal)pending.push(info)
             if(row.terminal?.status==='published'){
               const id=sha(row.reservation.proofId)
@@ -219,7 +249,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
         const directory=join(publication,id),record=published.get(id)
         if(!hex(id))throw Error('unknown publication journal entry at '+directory)
         const result=inspectPublicationJournal({workspace,journal:directory,terminalRecorded:!!record})
-        if(!record||result.classification!=='recorded-completion'||result.expectedHash!==record.proof.frozenTestHash||
+        if(!record||result.classification!=='recorded-completion'||result.expectedHash!==record.proof.frozenTestHash||record.candidateHash&&result.candidateHash!==record.candidateHash||
           record.proof.authorizedPaths?.length!==1||result.path!==record.proof.authorizedPaths[0]){
           pending.push({taskId:record?.taskId??'publication',proofId:record?.proofId??id,directory,reason:record?result.classification:'publication without matching terminal reservation: '+result.classification})
         }
@@ -234,7 +264,7 @@ export function openTddStore(directory,assertOwned,{maxBytes=128*1024*1024,maxFi
       try{plain(dir,true)}catch(error){if(error.code==='ENOENT')return [];throw error}
       try{
         if(realpathSync.native(dir)!==dir)throw Error('noncanonical repair journal directory')
-        return readAttempts(dir).map(({reservation,terminal})=>({reservation,terminal}))
+        return readAttempts(dir).map(({reservation,terminal,trace})=>({reservation,terminal,...(trace.lastPhase?{lastPhase:trace.lastPhase,candidateHash:trace.candidateHash,phases:trace.phases}:{})}))
       }catch(error){throw Error('repair reservation requires recovery at '+dir+': '+String(error))}
     }
   }

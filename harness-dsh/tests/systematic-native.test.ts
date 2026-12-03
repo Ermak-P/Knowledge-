@@ -29,7 +29,7 @@ import * as evidenceLib from '@bpc-oss/dsh-evidence'
 import {verifyRed} from '../src/reprolab/red-verifier.ts'
 import {verifyGreen} from '../src/reprolab/green-verifier.ts'
 import {redMismatch} from '../src/tdd.ts'
-import {scenarios,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../qualification/systematic-tdd/scenarios.mjs'
+import {scenarios,negativeControls,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../qualification/systematic-tdd/scenarios.mjs'
 import {nunitOfflineSettings,initializeNunitFixture,verifyNunitPackages} from './fixtures/nunit-offline.ts'
 import {qualifyStryker} from './fixtures/stryker-qualification.ts'
 import {buildNativeTasks,nativePublishArgs} from './fixtures/native-tasks.ts'
@@ -134,7 +134,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   ]
   const live=()=>({runId:s.id,taskId:'contract',testContractId:sha(canonical(oldContract)),checkpointId:preRed.checkpointHash,checkpointHash:preRed.checkpointHash,frozenTestHash:sha(readFileSync(join(root,testPath))),commandHash,workspaceFingerprint:fresh().tree,verifierIdentity:'fixture-independent-oracle',testingIdentity:'fixture-defective-test-author',codingIdentity:'fixture-correct-implementation-author',independentVerifier:true,criterionIds:['contract'],failedIdentities:contract(root,failedGreen.result).testIdentities.filter(id=>JSON.parse(id)[3]==='SystematicQualification.ContractTests.Contract'),testPaths:[testPath],productionPaths:[subject],evidenceArtifacts})
   const proof=mintDefectProof(live(),{evidenceType:'requirement-contradiction',criterionIds:['contract'],testIdentities:live().failedIdentities,authorizedPaths:[testPath],justification:s.requirement},{proofId:randomUUID(),now:Date.now(),ttlMs:20*60*1000},sha)
-  let control,candidate,controlFresh,candidateFresh,compilation,repeatRed,repeatGreen
+  let control,candidate,controlFresh,candidateFresh,compilation,repeatRed,repeatGreen,negativeMs
   const receipt=(kind,key,evidence,extra)=>({kind,candidateHash:key,evidenceHash:sha(JSON.stringify(evidence)),verified:true,...extra})
   const candidateHash=()=>sha(readFileSync(join(candidate,testPath)))
   const assertScope=()=>{
@@ -180,13 +180,36 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
       assertScope()
       return receipt('red',key,repeatRed.result,{status:'valid_red',checkpointHash:preRed.checkpointHash,contract:contract(control,repeatRed.result),testPatchHash,redFingerprint:verified.fingerprint})
     },
-    async review(_staging,key,red){
+    async negative(_staging,key,issuedProof){
+      const mutation=negativeControls[s.id]
+      assert.ok(mutation,'Host requirement-derived control required')
+      const {staging:mutant}=store.materialize({checkpointHash:current.checkpointHash,workspace:root,stagingParent,verifyExternal,signal:t.signal})
+      try{
+        git(mutant,'init','-q')
+        writeFileSync(join(mutant,testPath),readFileSync(join(candidate,testPath)))
+        const mutationBytes=productionSource(mutation),mutantHash=sha(mutationBytes)
+        assert.notEqual(mutantHash,originalState[subject])
+        writeFileSync(join(mutant,subject),mutationBytes)
+        const {result,elapsedMs}=await check(mutant,freshOf(mutant))
+        negativeMs=elapsedMs
+        actual(result,'test_failure')
+        assert.equal(sha(readFileSync(join(mutant,testPath))),key)
+        assert.equal(sha(readFileSync(join(mutant,subject))),mutantHash)
+        equalOutside(mutant,originalState,[subject,testPath])
+        assertScope()
+        return receipt('negative',key,{result,mutantHash},{status:'valid_red',mutantHash,contract:contract(mutant,result),criterionIds:issuedProof.criterionIds,failedTestIdentities:resultInventory(mutant,{results:result.failures})})
+      }finally{
+        if(cleanupConfirmed)rmSync(mutant,{recursive:true,force:true})
+      }
+    },
+    async review(_staging,key,{red,negative,green}){
       // Independent, authored fixture oracle, NOT a mock model approval.
       assert.equal(readFileSync(join(control,testPath),'utf8'),testSource(s,true),s.requirement)
       assert.equal(readFileSync(join(candidate,testPath),'utf8'),testSource(s,true),s.requirement)
       assert.equal(validateReplay(oldContract,red.contract),null)
       assertScope()
-      return receipt('review',key,{requirement:s.requirement,test:testSource(s,true),red:red.evidenceHash},{status:'pass',redEvidenceHash:red.evidenceHash,independent:true,requirementsPreserved:true,assertionsPreserved:true})
+      const binding={redEvidenceHash:red.evidenceHash,negativeEvidenceHash:negative.evidenceHash,greenEvidenceHash:green.evidenceHash}
+      return receipt('review',key,{requirement:s.requirement,test:testSource(s,true),...binding},{status:'pass',...binding,independent:true,requirementsPreserved:true,assertionsPreserved:true})
     },
     async green(_staging,key){
       repeatGreen=await check(candidate,candidateFresh)
@@ -199,7 +222,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     },
     async prepare(_staging,data){
       assertScope()
-      const artifact={version:1,fixture:s.id,checkpoint:preRed.checkpointHash,path:testPath,previousHash:proof.frozenTestHash,candidateHash:data.candidateHash,content:readFileSync(join(candidate,testPath),'utf8'),red:data.red.evidenceHash,review:data.review.evidenceHash,green:data.green.evidenceHash}
+      const artifact={version:1,fixture:s.id,checkpoint:preRed.checkpointHash,path:testPath,previousHash:proof.frozenTestHash,candidateHash:data.candidateHash,content:readFileSync(join(candidate,testPath),'utf8'),red:data.red.evidenceHash,negative:data.negative.evidenceHash,review:data.review.evidenceHash,green:data.green.evidenceHash}
       const text=canonical(artifact)
       writeFileSync(join(base,'prepared-repair.json'),text,{flag:'wx'})
       return {candidateHash:data.candidateHash,artifactHash:sha(text),liveWorkspaceUnchanged:true}
@@ -232,7 +255,11 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   if(prepared.manualRecovery)publicationUncertain=true
   const expectedStatus=publish?'published':'prepared'
   assert.equal(prepared.status,expectedStatus,prepared.reason)
-  assert.equal(store.inspect(s.id,'contract')[0].terminal.status,expectedStatus)
+  const [repairRecord]=store.inspect(s.id,'contract')
+  assert.equal(repairRecord.terminal.status,expectedStatus)
+  assert.equal(repairRecord.lastPhase,'settled')
+  assert.equal(repairRecord.candidateHash,prepared.candidateHash)
+  if(retained)writeFileSync(join(retained.directory,'repair-evidence.json'),JSON.stringify({scenario:s.id,qualification:'security-unqualified',candidateHash:prepared.candidateHash,checkpointHash:preRed.checkpointHash,...repairRecord}),{flag:'wx'})
   assert.equal(store.pendingRepairs(root).length,0)
   if(publish){
     equalOutside(root,originalState,[testPath])
@@ -270,7 +297,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
       t.diagnostic('FsCheck.NUnit '+fscheck+' property pass and known mutant rejected')
     }
   }
-  t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:!publish,scope:publish?'synthetic native replay and atomic fixture publication':'synthetic native replay; no live publication'}))
+  t.diagnostic(JSON.stringify({scenario:s.id,baselineRedMs:baseline.elapsedMs,failedGreenMs:failedGreen.elapsedMs,preRedCompilationMs:compilation.elapsedMs,repeatedRedMs:repeatRed.elapsedMs,negativeMs,repeatedGreenMs:repeatGreen.elapsedMs,originalUntouched:!publish,scope:publish?'synthetic native replay and atomic fixture publication':'synthetic native replay; no live publication'}))
 }
 
 test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for six .NET task types', {timeout:24*60*1000},async t=>{
