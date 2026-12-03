@@ -71,7 +71,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     return tasks.get(id)
   }
   const elapsed=s=>s.started===null?0:Math.max(0,clock()-s.started)
-  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),history:s.history.map(x=>({...x}))})
+  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
   function assertRemaining(id){
     if(signal?.aborted)throw Error('recovery cancelled')
     const s=task(id)
@@ -139,5 +139,6 @@ export function recoveryActivation(role,extra,state){
   if(mode==='refactor'&&extra.repairEvidence)return {kind:'repair',signature:'refactor regression'}
   if(mode==='frozen-test-proposal')return {kind:'repair',signature:'frozen test proposal'}
   if(role==='coding'&&mode==='repair'&&state?.attempts>1)return {kind:'repair',signature:state.lastGreenFailure?.signature??'implementation or review'}
+  if(role==='coding'&&mode==='scaffold'&&extra.repairEvidence)return {kind:'repair',signature:'scaffold recovery'}
   return null
 }

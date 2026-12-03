@@ -491,7 +491,16 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
     s.greenPassed=false
     progress('green-failure',s.task,g.reason)
+    // Shared Host history sees trusted failures before another writable
+    // activation. The legacy same-signature guard remains only for hosts
+    // without the policy or incomplete observations.
+    if(host.recoveryPolicy){
+      const observation=host.recoveryPolicy.observeGreen(s.task.id,g.run?g:{status:g.outcome==='fail'?'fail':'blocked',run:g,failure:g.failure,reason:g.reason})
+      s.lastGreenFailure={...s.lastGreenFailure,recoveryProgress:observation.progress}
+      if(observation.stop)throw Error('repeated GREEN failure after repair: '+observation.reason+'; '+g.reason)
+    }
   }
+  const repeatedGreen=s=>s.lastGreenFailure?.repeats>=2&&(!host.recoveryPolicy||s.lastGreenFailure.recoveryProgress==='unknown')
   const diagnose=async(s,g)=>{
     // Production composition opts into this route. Host-neutral historical
     // fixtures can still exercise the legacy loop without a real TRX oracle.
@@ -508,16 +517,22 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       ...(strict?{diagnosticInventory}:{}),executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
-    let reviewed,invalid
+    let reviewed,invalid,diagnosticCorrection
     for(let attempt=0;attempt<(strict?2:1);attempt++){
-      reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}: {})},strict?groundedGreenDiagnosisSchema:greenDiagnosisSchema)
+      reviewed=await child('verification',s,{...payload,...(invalid||diagnosticCorrection?{reviewCorrection:invalid??diagnosticCorrection}: {})},strict?groundedGreenDiagnosisSchema:greenDiagnosisSchema)
       if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale; '+g.reason)
       if(strict){
         const validated=validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
         invalid=validated.error
         if(!invalid)reviewed={...reviewed,structured:validated.structured}
       }else invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
-      if(!invalid)break
+      if(!invalid){
+        if(strict&&attempt===0&&reviewed.structured.classification==='insufficient-evidence'){
+          diagnosticCorrection='The first independent diagnosis was inconclusive. Identify missing evidence, reread the actual assigned sources and stack traces, distinguish mixed causes, and return insufficient-evidence again if no safe owner can be established. Do not invent facts or modify files.'
+          continue
+        }
+        break
+      }
     }
     if(invalid)throw Error('GREEN diagnosis evidence rejected: '+invalid+'; '+g.reason)
     if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
@@ -571,7 +586,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         check()
         const result=await host.check(s,c,signal)
         check()
-        if(s.red&&c.kind==='test'&&result?.failure){rememberGreen(s,result);if(host.independentGreenDiagnosis&&result.outcome==='fail')await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason});if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+result.reason)}
+        if(s.red&&c.kind==='test'&&result?.failure){rememberGreen(s,result);if(host.independentGreenDiagnosis&&result.outcome==='fail')await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason});if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+result.reason)}
         if(c.kind==='build'&&result?.outcome==='fail'){
           gate=await evaluate()
           return {...gate,status:'fail'}
@@ -670,7 +685,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(lastCompileCounts){
             const prior=[...lastCompileCounts.values()].reduce((a,b)=>a+b,0)
             const persistent=[...counts].reduce((n,[k,v])=>n+Math.min(v,lastCompileCounts.get(k)??0),0)
-            if(persistent>=prior)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(errors))
+            if(persistent>=prior&&!host.recoveryPolicy)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(errors))
           }
           compileRepairs++;lastCompileCounts=counts
         }
@@ -707,7 +722,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(lastQuality){
             const persistent=[...next].reduce((n,[k,v])=>n+Math.min(v,lastQuality.get(k)??0),0)
             const previous=[...lastQuality.values()].reduce((a,b)=>a+b,0)
-            if(persistent>=previous)throw Error('RED test quality failed: previous findings persist; '+JSON.stringify(issues.slice(0,8)))
+            if(persistent>=previous&&!host.recoveryPolicy)throw Error('RED test quality failed: previous findings persist; '+JSON.stringify(issues.slice(0,8)))
           }
           qualityRepairCount++;lastQuality=next
         }
@@ -885,14 +900,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.red&&host.independentGreenDiagnosis&&host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')){
         const g=await host.green(s,s.red,signal)
         check()
-        if(g.status==='fail'){s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason);continue}
+        if(g.status==='fail'){s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g);if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         if(g.status==='blocked')throw Error(g.reason)
       }
       if(unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
         if(diagnostic)s.lastGreenFailure=diagnostic
         progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
-        if(priorFailure||s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
+        if((priorFailure&&!host.recoveryPolicy)||s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
         reason='Coding made no changes after verified RED. Implement the actual behavior; do not return scaffold completion.'
         continue
       }
@@ -914,7 +929,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
         if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
-        if(g.status==='fail'){s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason);continue}
+        if(g.status==='fail'){s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g);if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]

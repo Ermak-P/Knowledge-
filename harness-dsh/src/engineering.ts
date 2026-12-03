@@ -17,6 +17,7 @@ import { handoffJournal, handoffStage } from './handoff-state.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
+import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
 import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
 
@@ -169,6 +170,7 @@ export function mountEngineering(ctx,config,libs,xml){
   if(config.experimentalCompilerProvenance!==undefined&&typeof config.experimentalCompilerProvenance!=='boolean'||config.experimentalCompilerProvenance===true&&config.experimentalEvaluatedGraph!==true)throw Error('experimentalCompilerProvenance requires experimentalEvaluatedGraph: true')
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean'||config.experimentalFrozenTestProposal===true&&!checkpointBase)throw Error('experimentalFrozenTestProposal requires experimentalCheckpointDirectory')
+  const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
   const fingerprintStrategy=config.fingerprintStrategy??'auto'
@@ -421,6 +423,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const unfinished=tddStore?.pendingRepairs(root)[0]
     if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
+    run.recovery=createRecoveryPolicy(recoveryConfig,{signal,clock:()=>performance.now(),onEvent:event=>console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}))})
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>(budget===budgetMs?primary:recovery)(ignore),()=>{
       run.lock.assertOwned()
       if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
@@ -477,6 +480,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     const host={
       assertSupportedJsonSchema:libs.schemaValidator,
+      recoveryPolicy:run.recovery,
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
       async planningDecision(raw,plan,plannedFingerprint){
         if(signal.aborted)throw Error('cancelled')
@@ -609,9 +613,23 @@ export function mountEngineering(ctx,config,libs,xml){
         // The routing flag belongs to this Coding invocation, not a stale
         // receipt left by an earlier activation. Keep receipts for reuse.
         if(role==='coding'&&state)run.failedCodingChecks.delete(state)
-        for(let retry=0;retry<2;retry++){
-          try{return await host.spawnOnce(role,state,extra,schema,childSignal)}catch(error){
-            if(retry||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
+        const taskId=state?.task.id??'@root',stage=extra.mode??role
+        const initialRecovery=recoveryActivation(role,extra,state)
+        for(let retry=0;retry<=recoveryConfig.maxAgentRestarts;retry++){
+          const attempt=retry?{kind:'restart',signature:extra.agentRecovery?.reason??'interruption'}:initialRecovery
+          const ticket=attempt?run.recovery.reserve({taskId,role,stage,...attempt}):null
+          const deadline=ticket?AbortSignal.timeout(Math.max(1,Math.ceil(run.recovery.remainingMs(taskId)))):null
+          const activationSignal=deadline?AbortSignal.any([childSignal,deadline]):childSignal
+          let usage=null,outcome='failed'
+          try{
+            let result
+            try{result=await host.spawnOnce(role,state,extra,schema,activationSignal,value=>{usage=value});outcome=result.structured?.verdict??'completed'}
+            finally{if(ticket)run.recovery.settle(ticket,usage,outcome)}
+            if(ticket)run.recovery.assertRemaining(taskId)
+            return result
+          }catch(error){
+            if(deadline?.aborted&&!childSignal.aborted)throw Error('recovery time budget exhausted: '+taskId)
+            if(retry>=recoveryConfig.maxAgentRestarts||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
             await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
             if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
             // Do not grant a fresh writable child after a trusted failed
@@ -623,7 +641,7 @@ export function mountEngineering(ctx,config,libs,xml){
           }
         }
       },
-      async spawnOnce(role,state,extra,schema,childSignal){
+      async spawnOnce(role,state,extra,schema,childSignal,onUsage){
         if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
         const readOnly=readOnlyRole(role,extra.mode)
         const before=readOnly?fresh():null,id=randomUUID()
@@ -678,6 +696,7 @@ export function mountEngineering(ctx,config,libs,xml){
         }finally{
           attemptSignal.removeEventListener('abort',cancel)
           try{const session=(subject??ctx.agents.get(id))?.session;const events=session?.ownEvents?.()??session?.snapshotEvents?.();if(events)usage=agentUsage(events)}catch{}
+          onUsage?.(usage)
           try{if(activation)await(disposal??activation.dispose());if(interrupted&&!activation)throw Error('interrupted activation did not return a disposable handle')}catch(error){run.teardownFailed=true;handoffOutcome={status:'blocked',detail:'Agent cleanup failed: '+String(error)};throw error}finally{assignments.delete(id);handoffJournal.leave(run.id,id,handoffOutcome);console.log('[harness-dsh-agent] '+JSON.stringify({runId:run.id,role,taskId:state?.task.id??null,mode:a.mode??null,status:handoffOutcome.status,elapsedMs:Math.round(performance.now()-a.startedAt),toolResults:a.toolResults,discoveryResults:a.discoveryResults,discoveryChars:a.discoveryChars,outputLimit:reviewBudget,stream:monitor.stats(),usage}))}
         }
       }
@@ -689,6 +708,8 @@ export function mountEngineering(ctx,config,libs,xml){
       blockedTurns.set(sid,seq)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{})}
     }else displayResult=result
+    const recoverySummary=run.recovery.snapshot()
+    if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
     return JSON.stringify(displayResult)
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)
