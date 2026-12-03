@@ -59,7 +59,7 @@ export async function publishSingleTestFile({workspace,staging,path,authorizedPa
   check()
   if(compare(snapshot,requireSnapshot(fresh))!=='same'||sha(regular(target))!==candidateHash)throw Error('publication changed after live verification; keep journal '+dir)
   newFile(join(dir,'receipt.json'),canonical({version:1,proofId,path,expectedHash,candidateHash,workspaceFingerprint:snapshot.tree,receiptsInvalidated:true}))
-  return {committed:true,candidateHash,receiptsInvalidated:true,journal:dir}
+  return {committed:true,candidateHash,receiptsInvalidated:true,journal:dir,workspaceFingerprint:snapshot.tree}
 }
 
 

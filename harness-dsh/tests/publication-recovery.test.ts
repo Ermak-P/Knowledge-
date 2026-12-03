@@ -65,7 +65,7 @@ test('publication journals intent and original bytes before replacement and reco
     assert.equal(f.inspect().classification,'not-replaced')
     return replace(args)
   }
-  assert.deepEqual(await publishSingleTestFile(f.args),{committed:true,candidateHash:f.args.candidateHash,receiptsInvalidated:true,journal:f.journal})
+  assert.deepEqual(await publishSingleTestFile(f.args),{committed:true,candidateHash:f.args.candidateHash,receiptsInvalidated:true,journal:f.journal,workspaceFingerprint:f.args.fresh().tree})
   assert.deepEqual(f.calls,['invalidate','replace','verify'])
   assert.equal(f.inspect().classification,'recorded-completion')
 })

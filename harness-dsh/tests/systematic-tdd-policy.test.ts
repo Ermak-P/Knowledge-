@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../src/systematic-tdd-policy.ts'
 import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput,validateCoverageAudit} from '../src/test-review-policy.ts'
-import {controlledTestRepair} from '../src/controlled-test-repair.ts'
+import {controlledTestRepair,consumePublishedRepair} from '../src/controlled-test-repair.ts'
 // Explicit deterministic test double for the injected digest function.
 // The disk-store tests exercise real SHA-256.
 const h=s=>{let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619)>>>0;return n.toString(16).padStart(8,'0').repeat(8)}
@@ -89,11 +89,11 @@ function repairFixture(options={}){
     stage:async()=>{calls.push('stage');if(options.stagingCrash)throw Error('materialization interrupted');return {isolated:true,checkpointHash:hex}},
     repair:async()=>{calls.push('repair');return {candidateHash:other,paths:options.badScope?task.codingFiles:task.testFiles}},
     analyze:async()=>{calls.push('analyze');return receipt('semantic',{status:'pass'})},
-    red:async()=>{calls.push('red');return receipt('red',{status:options.badRed?'valid_green':'valid_red',checkpointHash:hex,contract:options.drop?{...oldContract,testIdentities:[]}:oldContract})},
+    red:async()=>{calls.push('red');return receipt('red',{status:options.badRed?'valid_green':'valid_red',checkpointHash:hex,redFingerprint:other,testPatchHash:other,contract:options.drop?{...oldContract,testIdentities:[]}:oldContract})},
     negative:async()=>{calls.push('negative');return receipt('negative',{status:options.survived?'valid_green':'valid_red',contract:oldContract,mutantHash:other,criterionIds:options.wrongRequirement?['other']:proof.criterionIds,failedTestIdentities:options.unrelatedFailure?['other']:proof.testIdentities,candidateHash:options.foreignCandidate?hex:other})},
     review:async()=>{calls.push('review');return receipt('review',{status:'pass',redEvidenceHash:hex,negativeEvidenceHash:options.staleReview?other:hex,greenEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
     green:async()=>{calls.push('green');if(options.expire)now=1100;return receipt('green',{status:'valid_green',contract:oldContract})},
-    publish:async()=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');return {committed:true,candidateHash:other,receiptsInvalidated:true}},
+    publish:async()=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');return {committed:true,candidateHash:other,receiptsInvalidated:true,workspaceFingerprint:'published-tree',journal:'private-publication'}},
     dispose:async()=>{calls.push('dispose');if(options.cleanupCrash)throw Error('cleanup interrupted')}
   }
   const phases=[]
@@ -186,4 +186,20 @@ test('pre-freeze coverage audit accounts for all methods, parameterized rows and
   assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'gap'}]}),/overall verdict/)
   assert.equal(validate({...d,verdict:'rework',criteria:[criteria[0],{...criteria[1],status:'gap'}]}),null)
   assert.equal(coverageAuditInput(t,{failureEvidence:{...red.failureEvidence,failed:4}}),null)
+})
+
+
+test('live continuation consumes only the original completed protocol and exact replacement RED',async()=>{
+  const x=repairFixture(),published=await x.run()
+  const previousRed={valid:true,checkpoint:{replayEligible:true,checkpointHash:hex},commandHash:hex,testPatchHash:hex,
+    redResults:['T'],redExpected:['T'],redCaseInventory:['identity'],baseline:[],testProject:{targets:[],inputs:[]},newProject:true}
+  const nextRed={...previousRed,checkpoint:{replayEligible:true,checkpointHash:other},testPatchHash:other,fingerprint:other,
+    workspaceFingerprint:{available:true,tree:'red-control'},failureEvidence:{groups:[{message:'stub',tests:[{name:'T'}]}]},redDiagnostic:{classifier:'test_failure'}}
+  const args={runId:live.runId,taskId:live.taskId,previousRed,nextRed}
+  assert.throws(()=>consumePublishedRepair({...published},args),/not issued/)
+  assert.throws(()=>consumePublishedRepair(published,{...args,runId:'foreign'}),/different frozen contract/)
+  assert.throws(()=>consumePublishedRepair(published,{...args,nextRed:{...nextRed,redCaseInventory:['different']}}),/changed redCaseInventory/)
+  assert.throws(()=>consumePublishedRepair(published,{...args,nextRed:{...nextRed,checkpoint:{...nextRed.checkpoint,replayEligible:false}}}),/checkpoint invalid/)
+  assert.deepEqual(consumePublishedRepair(published,args),{candidateHash:other,workspaceFingerprint:'published-tree',journal:'private-publication'})
+  assert.throws(()=>consumePublishedRepair(published,args),/already consumed/)
 })

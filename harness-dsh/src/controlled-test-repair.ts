@@ -5,6 +5,8 @@ import { canonical, validateReplay, validateDefectProof, assertMintedDefectProof
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const steps=['stage','repair','analyze','red','negative','green','review','dispose']
 const sameSet=(actual,expected)=>Array.isArray(actual)&&actual.every(v=>typeof v==='string')&&canonical([...actual].sort())===canonical([...expected].sort())
+// In-process receipt; serialized results never confer live write or resume authority.
+const publishedRepairs=new WeakMap()
 export async function controlledTestRepair({adapter,store,proof,oldContract,live,hash,clock=Date.now,signal,defectSignature,mode='publish'}){
   if(!['publish','prepare-only'].includes(mode)||adapter?.qualified!==true||[...steps,mode==='publish'?'publish':'prepare'].some(k=>typeof adapter[k]!=='function')||typeof live!=='function')return {status:'blocked',reason:'isolated replay/publication adapter not qualified'}
   let reservation,staging,stagingStarted=false,publicationStarted=false,disposalStarted=false
@@ -78,7 +80,11 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
     await dispose()
     record('settled',hash(canonical([result.candidateHash,result.receiptsInvalidated])))
     reservation.finish('published')
-    return {status:'published',contract:red.contract,candidateHash:key}
+    const completed=Object.freeze({status:'published',contract:JSON.parse(canonical(red.contract)),candidateHash:key})
+    publishedRepairs.set(completed,{runId:proof.runId,taskId:proof.taskId,checkpointHash:proof.checkpointHash,commandHash:proof.commandHash,
+      candidateHash:key,contract:canonical(red.contract),redFingerprint:red.redFingerprint,testPatchHash:red.testPatchHash,
+      workspaceFingerprint:result.workspaceFingerprint,journal:result.journal})
+    return completed
   }catch(error){
     // Once publication begins, a throw may mean partial writes. Leave the
     // reservation unfinished. Never retry or restore over user changes.
@@ -91,4 +97,30 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
       return {status:'blocked',reason:String(error)+'; settlement unconfirmed: '+String(recoveryError),manualRecovery:true}
     }
   }
+}
+
+
+// Host-only seam for the production lifecycle. A qualified replay adapter
+// must map staging identities back to the exact live test project and
+// capture a new executable RED checkpoint. A proposal cannot thaw tests.
+export function consumePublishedRepair(result,{runId,taskId,previousRed,nextRed}){
+  const receipt=publishedRepairs.get(result)
+  if(!receipt||result.status!=='published'||receipt.candidateHash!==result.candidateHash||receipt.contract!==canonical(result.contract))throw Error('published repair was not issued by this host or was already consumed')
+  if(receipt.runId!==runId||receipt.taskId!==taskId||!previousRed?.valid||previousRed.checkpoint?.replayEligible!==true||
+    previousRed.checkpoint.checkpointHash!==receipt.checkpointHash||previousRed.commandHash!==receipt.commandHash)throw Error('published repair belongs to a different frozen contract')
+  if(!hex(receipt.redFingerprint)||!hex(receipt.testPatchHash)||typeof receipt.workspaceFingerprint!=='string'||!receipt.workspaceFingerprint||
+    typeof receipt.journal!=='string'||!receipt.journal)throw Error('published repair lacks candidate-bound live publication or RED evidence')
+  if(!nextRed?.valid||nextRed.commandHash!==previousRed.commandHash||nextRed.testPatchHash!==receipt.testPatchHash||
+    nextRed.testPatchHash===previousRed.testPatchHash||nextRed.fingerprint!==receipt.redFingerprint||
+    !nextRed.workspaceFingerprint?.available||!nextRed.workspaceFingerprint.tree||
+    nextRed.checkpoint?.replayEligible!==true||!hex(nextRed.checkpoint.checkpointHash)||nextRed.checkpoint.checkpointHash===receipt.checkpointHash||
+    !nextRed.failureEvidence?.groups?.length||nextRed.redDiagnostic?.classifier!=='test_failure')throw Error('replacement RED receipt or executable checkpoint invalid')
+  for(const key of ['redResults','redExpected','redCaseInventory','baseline']){
+    if(!Array.isArray(previousRed[key])||!sameSet(nextRed[key],previousRed[key]))throw Error('replacement RED changed '+key)
+  }
+  if(!previousRed.testProject||canonical(nextRed.testProject??null)!==canonical(previousRed.testProject)||
+    nextRed.newProject!==previousRed.newProject||nextRed.recovered!==previousRed.recovered||
+    previousRed.semanticCompilation?.compilerProvenance&&!nextRed.semanticCompilation?.compilerProvenance)throw Error('replacement RED changed evaluated project or baseline provenance')
+  publishedRepairs.delete(result)
+  return Object.freeze({candidateHash:receipt.candidateHash,workspaceFingerprint:receipt.workspaceFingerprint,journal:receipt.journal})
 }
