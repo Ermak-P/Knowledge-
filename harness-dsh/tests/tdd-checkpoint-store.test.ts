@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,readdirSync,renameSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,readdirSync,renameSync,linkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
@@ -171,6 +171,18 @@ test('startup settlement leaves changed inputs, foreign authorization or cancell
   const intentPath=join(x.journal,'intent.json'),intent=JSON.parse(readFileSync(intentPath,'utf8'))
   writeFileSync(intentPath,JSON.stringify({...intent,outside:hash('foreign')}))
   await assert.rejects(s.settleReplacedPublication({...x.args,fresh:(ignore=[])=>ignore.length?{available:true,tree:hash('foreign')}:x.args.fresh()}),/intent.*phase/)
+  assert.equal(s.inspect('r','t')[0].terminal,null)
+  assert.equal(readFileSync(x.target,'utf8'),'candidate')
+})
+
+test('a publication journal cannot settle against a second workspace or a hardlinked test',async t=>{
+  const x=await interruptedPublication(t),s=x.f.store()
+  const other=join(x.f.stagingParent,'other-workspace')
+  mkdirSync(join(other,'Tests'),{recursive:true})
+  writeFileSync(join(other,'Tests','ParserTests.cs'),'candidate')
+  await assert.rejects(s.settleReplacedPublication({...x.args,workspace:other}),/invalid-or-inaccessible-journal/)
+  linkSync(x.target,join(other,'Linked.cs'))
+  await assert.rejects(s.settleReplacedPublication(x.args),/invalid-or-inaccessible-journal/)
   assert.equal(s.inspect('r','t')[0].terminal,null)
   assert.equal(readFileSync(x.target,'utf8'),'candidate')
 })
