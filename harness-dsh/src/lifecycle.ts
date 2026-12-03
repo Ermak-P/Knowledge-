@@ -24,7 +24,11 @@ function validatePlan(raw){
     const criteria=t.criteria.map(c=>{
       if(!str(c.id)||! /^[a-zA-Z0-9_-]{1,48}$/.test(c.id)||cids.has(c.id)||!str(c.desc)||!['build','test','file','review'].includes(c.kind)||!str(c.target))throw Error('invalid acceptance criterion')
       cids.add(c.id)
-      return {id:c.id,desc:c.desc,kind:c.kind,target:normalizePlanPath(c.target)}
+      // Existence cannot certify source content or behavioral/API semantics.
+      // Normalize before approval/freeze; never silently drop such a criterion.
+      const target=normalizePlanPath(c.target)
+      const kind=c.kind==='file'&&/\.cs(?:proj)?$/i.test(target)&&/\b(?:declares?|implements?|supports?|prompts?|reads?|writes?|calls?|returns?|contains?|covers?|validates?|handles?|references?|targets?)\b/i.test(c.desc)?'review':c.kind
+      return {id:c.id,desc:c.desc,kind,target}
     })
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))throw Error('TDD requires test files and exactly one frozen test criterion')
     // Context is optional advisory discovery, not a scope/acceptance authority.
@@ -520,7 +524,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // Frozen tests must remain immutable until a qualified isolated
       // replay/transaction adapter is available. Do not downgrade a defect
       // report to an ordinary Coding repair.
-      throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)'+(s.red?.checkpoint?.reason?'; '+s.red.checkpoint.reason:''):''))
+      throw Error('GREEN '+d.classification+': '+d.detail+(d.classification==='test-defect'?'; controlled test repair unavailable (isolated replay not qualified)'+(s.red?.checkpoint?.reason?'; '+s.red.checkpoint.reason:''):'')+'; trusted GREEN: '+g.reason)
     }
     return d.detail
   }
@@ -848,6 +852,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
       const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)
+      // A non-pass model verdict must not bypass trusted GREEN routing. In
+      // particular, rework and no-change exits after a failed child test used
+      // to permit another Coding activation without independent diagnosis.
+      if(s.red&&host.independentGreenDiagnosis&&host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')){
+        const g=await host.green(s,s.red,signal)
+        check()
+        if(g.status==='fail'){s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason);continue}
+        if(g.status==='blocked')throw Error(g.reason)
+      }
       if(unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
         if(diagnostic)s.lastGreenFailure=diagnostic
@@ -858,12 +871,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
       if(coded.structured.verdict!=='pass'){
-        if(s.red&&host.independentGreenDiagnosis&&host.hasFailedCodingCheck?.(s)){
-          const g=await host.green(s,s.red,signal)
-          check()
-          if(g.status==='fail'){rememberGreen(s,g);reason=await diagnose(s,g);if(s.lastGreenFailure?.repeats>=2)throw Error('repeated GREEN failure after repair: '+g.reason);continue}
-          if(g.status==='blocked')throw Error(g.reason)
-        }
         throw Error('Coding did not complete: '+coded.structured.detail)
       }
       if(!s.task.tdd&&(s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){

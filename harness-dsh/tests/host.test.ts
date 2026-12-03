@@ -464,3 +464,10 @@ test('Coding repair traces actual input and does not infer stale binaries from r
   assert.match(prompt,/not evidence of stale binaries/)
   assert.match(prompt,/sourceHints/)
 })
+
+
+test('failed trusted TDD diagnostic latches the Coding check budget',()=>{
+  const a={checkCalls:1,testCalls:1,greenCheckFailed:true}
+  for(const kind of ['build','test','file'])assert.equal(reserveCodingCheck(a,kind),false)
+  assert.equal(a.checkCalls,1);assert.equal(a.testCalls,1)
+})

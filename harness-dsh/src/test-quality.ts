@@ -9,7 +9,62 @@ function nonBinaryFraction(literal){
   if(!match)return false
   return BigInt(match[1]+match[2])%(5n**BigInt(match[2].length))!==0n
 }
-export function inspectTestSource(path,source){
+// Narrow independent oracle for explicitly planned plain arithmetic and the
+// literal console test idiom. Use exact rationals, not Number/eval. Restrict
+// hard findings to small binary-exact operands/results so decimal formatting,
+// floating-point rounding, helper transforms and custom operators remain the
+// responsibility of the semantic reviewer.
+function arithmeticContract(task){
+  return !!task?.criteria?.some(c=>/\b(?:arithmetic|addition|subtraction|multiplication|division)\b|\+\s*,\s*-\s*,\s*\*\s*,\s*\//i.test(c.desc??''))
+}
+function fraction(n,d){
+  if(d===0n)return null
+  if(d<0n){n=-n;d=-d}
+  let a=n<0n?-n:n,b=d
+  while(b){const r=a%b;a=b;b=r}
+  return {n:n/a,d:d/a}
+}
+function decimalFraction(text){
+  const m=/^([+-]?)(\d{1,9})(?:\.(\d{1,8}))?$/.exec(text)
+  if(!m)return null
+  const digits=m[3]??'',n=BigInt(m[2]+digits)*(m[1]==='-'?-1n:1n)
+  return fraction(n,10n**BigInt(digits.length))
+}
+function binaryExact(v){
+  return !!v&&(v.d&(v.d-1n))===0n&&v.n>=-9007199254740991n&&v.n<=9007199254740991n
+}
+function exactArithmetic(left,right,op){
+  const a=decimalFraction(left),b=decimalFraction(right)
+  if(!binaryExact(a)||!binaryExact(b))return null
+  const r=op==='+'?fraction(a.n*b.d+b.n*a.d,a.d*b.d):op==='-'?fraction(a.n*b.d-b.n*a.d,a.d*b.d):op==='*'?fraction(a.n*b.n,a.d*b.d):op==='/'?fraction(a.n*b.d,a.d*b.n):null
+  return binaryExact(r)?r:null
+}
+function exactArithmeticFinding(scenario,task){
+  if(!arithmeticContract(task)||!/\b(?:void|Task)\s+\w*(?:WritesCorrectResult|DisplaysCorrectResult|OutputsCorrectResult)\w*\s*\(/.test(scenario))return null
+  const inputs=[...scenario.matchAll(/(?:^|\n)\s*(?:using\s+)?(?:var|StringReader)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringReader\s*\(\s*"([+-]?\d{1,9}(?:\.\d{1,8})?)\\(?:r\\)?n([+-]?\d{1,9}(?:\.\d{1,8})?)\\(?:r\\)?n([+*/-])(?:\\(?:r\\)?n)?"\s*\)\s*;/g)]
+  if(inputs.length!==1)return null
+  const [,,left,right,op]=inputs[0],input=inputs[0][1]
+  const writers=[...scenario.matchAll(/(?:^|\n)\s*(?:using\s+)?(?:var|StringWriter)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringWriter\s*\(\s*\)\s*;/g)]
+  if(writers.length!==1)return null
+  const output=writers[0][1]
+  const count=name=>[...scenario.matchAll(new RegExp('\\b'+name+'\\b','g'))].length
+  const call=new RegExp('\\b[\\w:.]+\\.Run\\s*\\(\\s*'+input+'\\s*,\\s*'+output+'\\s*\\)\\s*;')
+  const called=call.exec(scenario)
+  if(!called||called.index<inputs[0].index||called.index<writers[0].index||count(input)!==2||count(output)!==3)return null
+  const binding=new RegExp('(?:^|\\n)\\s*(?:var|string\\s*\\[\\s*\\])\\s+(\\w+)\\s*=\\s*'+output+'\\.ToString\\s*\\(\\s*\\)\\s*\\.Split\\s*\\([^;]*\\)\\s*;','g')
+  const bindings=[...scenario.matchAll(binding)]
+  if(bindings.length!==1||bindings[0].index<called.index)return null
+  const lines=bindings[0][1]
+  if(count(lines)!==2)return null
+  const assertion=new RegExp('\\b'+lines+'\\.Should\\s*\\(\\s*\\)\\s*\\.Contain\\s*\\(\\s*"(?:Result: )?([+-]?\\d{1,9}(?:\\.\\d{1,8})?)"\\s*\\)\\s*;','g')
+  const assertions=[...scenario.matchAll(assertion)]
+  if(assertions.length!==1||assertions[0].index<bindings[0].index)return null
+  const expected=decimalFraction(assertions[0][1]),actual=exactArithmetic(left,right,op)
+  if(!actual||!expected||expected.n===actual.n&&expected.d===actual.d)return null
+  return {index:assertions[0].index,detail:'Independent exact arithmetic: '+left+' '+op+' '+right+' = '+actual.n+(actual.d===1n?'':'/'+actual.d)+', not '+assertions[0][1]+'. Correct the expected result from the planned arithmetic requirement; never alter production to match a wrong oracle. Preserve the test and its intended coverage.'}
+}
+
+export function inspectTestSource(path,source,task){
   // Preserve line numbers and ordinary C# string literals while discarding
   // comments. This intentionally recognizes common assertion idioms only.
   const code=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.startsWith('//')||m.startsWith('/*')?m.replace(/[^\r\n]/g,' '):m)
@@ -46,6 +101,8 @@ export function inspectTestSource(path,source){
     if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(!tests.length)continue
+    const arithmetic=exactArithmeticFinding(scenarioBody,task)
+    if(arithmetic)add({index:start+arithmetic.index},'incorrect-arithmetic-oracle',arithmetic.detail)
     const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow|NonNumeric|EndOfInput|ReturnsNonZero)\w*\s*\(/i.test(scenarioBody)
     if(!errorIntent)continue
     // Recognize writer/alias output assertions. Mere nonemptiness, a nonzero
@@ -177,14 +234,14 @@ export function inspectTestSource(path,source){
   for(let i=0;i<issues.length;i++)issues[i].scope=testAt(positions[i])
   return issues
 }
-export function inspectAssignedTests(root,paths){
+export function inspectAssignedTests(root,paths,task){
   const issues=[]
   for(const p of [...new Set(paths)].filter(p=>/\.cs$/i.test(p))){
     const target=resolve(root,safePath(root,p,'hash'))
     if(!existsSync(target))continue
     const st=lstatSync(target)
     if(!st.isFile()||st.size>2*1024*1024)throw Error('test quality inspection unavailable: '+p)
-    issues.push(...inspectTestSource(p,readFileSync(target,'utf8')))
+    issues.push(...inspectTestSource(p,readFileSync(target,'utf8'),task))
     if(issues.length>100)throw Error('test quality inspection exceeds 100 findings; narrow task scope')
   }
   return issues
