@@ -289,8 +289,8 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
-      assert.match(prompt,/signed|decimal\/negative/)
-      assert.match(prompt,/input, output, invalid input/)
+      assert.match(prompt,/observable input\/output\/error contract/)
+      assert.match(prompt,/original request/)
       assert.match(prompt,/File criteria prove existence only/)
       const proposed=roles.length===1?{...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln'))}:rootPlan
       if(roles.length===2)assert.match(prompt,/outside its writable scope/)
@@ -352,19 +352,17 @@ test('Coding prompts distinguish scaffold, implementation, repair and refactor',
   assert.throws(()=>rolePrompt('coding','unknown'),/invalid Harness role instructions/)
 })
 
-test('Testing uses established exact-line assertion recipes and scaffold uses explicit imports',()=>{
+test('Testing requires actual framework APIs, behavioral assertions and scoped repair',()=>{
   for(const mode of ['RED','RED-repair']){
     const prompt=rolePrompt('testing',mode)
-    assert.ok(prompt.includes('Split(new[] { "\\r\\n", "\\n" }, System.StringSplitOptions.None)'))
-    assert.match(prompt,/Assert\.That\(lines, Does\.Contain\(expected\)\)/)
-    assert.match(prompt,/CollectionAssert\.Contains\(lines, expected\)/)
-    assert.match(prompt,/lines\.Should\(\)\.Contain\(expected\)/)
-    assert.match(prompt,/Do not invent ContainLine, SplitLines/)
-    assert.match(prompt,/single coherent edit per file/)
+    assert.match(prompt,/selected framework and actual assertion overloads/)
+    assert.match(prompt,/non-vacuous/)
+    assert.match(prompt,/test identities/)
+    assert.match(prompt,/structured_output/)
   }
-  assert.match(rolePrompt('testing','RED-repair'),/CS1061/)
-  assert.match(rolePrompt('coding','scaffold'),/TextReader\/TextWriter\/StringReader\/StringWriter require System\.IO/)
-  assert.match(rolePrompt('coding','scaffold'),/ImplicitUsings/)
+  assert.match(rolePrompt('testing','RED-repair'),/supplied compiler, quality, coverage or observed RED defects/)
+  assert.match(rolePrompt('coding','scaffold'),/compile-ready/)
+  assert.match(rolePrompt('coding','scaffold'),/accessible across assemblies/)
 })
 
 test('Coding diagnostic budget is bounded per activation and counts cached requests',()=>{
@@ -420,10 +418,10 @@ test('Testing mode prompts remain separate and prompt useful writes before exhau
   const red=rolePrompt('testing','RED'),repair=rolePrompt('testing','RED-repair'),contract=rolePrompt('testing','RED-contract')
   assert.match(red,/write the assigned csproj first/)
   assert.match(red,/nonempty expectedFailures/)
-  assert.match(repair,/CS1061/)
+  assert.match(repair,/preserve every valid test/)
   assert.doesNotMatch(repair,/write the assigned csproj first/)
   assert.match(contract,/Read-only/)
-  assert.doesNotMatch(contract,/Split\(new\[\]/)
+  assert.doesNotMatch(contract,/write the assigned csproj first/)
   assert.match(rolePrompt('testing','test and assess coverage'),/Independently assess coverage/)
 })
 
@@ -435,14 +433,21 @@ for(const stop of ['max-tokens','agent-no-progress'])test('host restarts interru
   await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop})
 })
 
-test('console planning and scaffold prompts distinguish entry point, injected testable API and placement',()=>{
+test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{
   const planning=rolePrompt('planning'),scaffold=rolePrompt('coding','scaffold')
-  assert.match(planning,/valid static Main\(\) or Main\(string\[\] args\)/)
-  assert.match(planning,/separate Run\(TextReader, TextWriter\)/)
-  assert.match(planning,/existing Tools\/Utilities\/Cli area/)
-  assert.match(scaffold,/legal static Main\(\) or Main\(string\[\] args\)/)
+  assert.match(planning,/separate sibling directories, not nested/)
+  assert.match(planning,/accessible API for direct cross-assembly tests/)
+  assert.match(planning,/legal entry point/)
+  assert.match(scaffold,/legal executable entry point/)
   assert.match(scaffold,/return blocked with the exact criterion/)
-  assert.match(scaffold,/do not read test project or test dependency catalogues/)
+  assert.match(scaffold,/No test edits/)
+})
+test('all role prompts are bounded and independent of the Calculator example',()=>{
+  for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
+    const prompt=rolePrompt(role,mode)
+    assert.ok(prompt.length<2600,role+'/'+mode+' '+prompt.length)
+    assert.doesNotMatch(prompt,/Calculator|TextReader|AllowLeadingSign/)
+  }
 })
 
 test('root tool mask hides todo_write and list_agents independently, preserves harness_run, and restores masks',()=>{
@@ -464,7 +469,7 @@ test('root tool mask hides todo_write and list_agents independently, preserves h
 
 test('Coding repair traces actual input and does not infer stale binaries from repeated failures',()=>{
   const prompt=rolePrompt('coding','repair')
-  assert.match(prompt,/AllowLeadingSign \| AllowDecimalPoint/)
+  assert.match(prompt,/repairEvidence as observed runner\/compiler facts/)
   assert.match(prompt,/early returns/)
   assert.match(prompt,/not evidence of stale binaries/)
   assert.match(prompt,/sourceHints/)
