@@ -40,6 +40,11 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
       if(!s||s.endedAt!==null)return
       s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
     },
+    verifyCompileRepair(id,agentId,taskId,{status,detail}){
+      const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
+      if(!s||s.taskId!==taskId||s.endedAt===null||s.status!=='completed'||!['baseline-compile-repair','red-compile-repair'].includes(s.stage)||!['pass','rework'].includes(status))return false
+      s.status=status;s.detail=text(detail);changed(r);return true
+    },
     finish(id,status,detail=''){
       const r=runs.get(id);if(!r)return
       r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail)
