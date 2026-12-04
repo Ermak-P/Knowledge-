@@ -412,7 +412,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
     if(!result.isError&&['read','glob','grep'].includes(exec.name)){
       a.discovery.add(planningReadKey(exec.name,exec.arguments??{}))
-      if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result.value)
+      if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result.value??result.content)
     }
     if(exec.name==='read'&&!result.isError){
       try{a.observed.add(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)))}catch{}
@@ -700,7 +700,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const result=await tdd.red(state,base,expected,signal)
         if(retainedEvidence)try{retainedEvidence.contract({firstCheck,lastCheck:retainedEvidence.stats().checks,taskId:state.task.id,expected,baselineFailures:base.failures,baselineRows:base.baselineFailureRows??[],result})}catch(error){console.warn('[harness-dsh] RED replay contract retention failed: '+String(error).slice(0,500))}
         return result
-      },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,
+      },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,compileRepairSuggestions:tdd.compileRepairSuggestions,
       testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
