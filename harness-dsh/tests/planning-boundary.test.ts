@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,validateConsoleEntryPoints,validateTestableApiContracts,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,validateConsoleEntryPoints,validateTestableApiContracts,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext,validateFrameworkContinuity,plannedFramework} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -167,4 +167,11 @@ test('December 4 archive: arbitrary internal Calculator with exposed public meth
     {id:'behavior',kind:'review',target:'Tests/T.cs',desc:'Tests cover all four operations, invalid input, prompt-before-read ordering and end-of-input'}]}
   assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
   assert.doesNotThrow(()=>validateTestableApiContracts([{...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace('internal static class','public static class')}))}]))
+})
+
+test('unrelated corrections cannot silently replace the chosen test framework',()=>{
+  const old={id:'calc',objective:'Create app (NUnit)',testFramework:'nunit'}
+  assert.throws(()=>validateFrameworkContinuity([old],[{...old,objective:'Create app (MSTest)',testFramework:'mstest'}]),/changed test framework/)
+  assert.throws(()=>plannedFramework({...old,testFramework:'mstest'}),/conflicts with objective/)
+  assert.doesNotThrow(()=>validateFrameworkContinuity([old],[{...old,objective:'Create app in sibling directory (NUnit)'}]))
 })

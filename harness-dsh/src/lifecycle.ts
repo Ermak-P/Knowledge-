@@ -1,6 +1,6 @@
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds, validateDirectTestApis, validateFrameworkContinuity } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds, validateDirectTestApis, validateFrameworkContinuity, plannedFramework } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 import { consumePublishedRepair } from './controlled-test-repair.ts'
 import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
@@ -57,6 +57,7 @@ function validatePlan(raw,onRename=()=>{}){
     const testApi=validateDirectTestApis({...t,codingFiles},path)
     if(t.testFramework!==undefined&&!['nunit','mstest','xunit'].includes(t.testFramework))fail('PLAN_TEST_FRAMEWORK',path+'.testFramework','invalid test framework')
     if(t.consoleInput!==undefined&&!['separate-lines','single-expression'].includes(t.consoleInput))fail('PLAN_CONSOLE_INPUT',path+'.consoleInput','invalid console input protocol')
+    plannedFramework(t)
     return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(context?{context}:{}),...(testApi!==undefined?{testApi}:{}),...(t.testFramework?{testFramework:t.testFramework}:{}),...(t.consoleInput?{consoleInput:t.consoleInput}:{})}
   }))
 }

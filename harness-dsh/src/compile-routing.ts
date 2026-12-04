@@ -87,7 +87,7 @@ export function accessibilityIssues(task,apis,friends=[]){
     const candidates=apis.filter(a=>a.path===api.path&&a.qualifiedName===api.type)
     const methods=candidates.flatMap(a=>a.methods??[]).filter(m=>m.name===api.member)
     if(candidates.length!==1||!methods.length)issues.push({path:api.path,type:api.type,member:api.member,reason:'planned direct test API absent or not established by bounded source inspection; verify exact declaration',repairable:candidates.length===1})
-    else if(methods.every(m=>m.access!=='public')&&methods.length>1)issues.push({path:api.path,type:api.type,member:api.member,reason:'no public overload established; resolve exact test binding before Testing',repairable:false})
+    else if(methods.length>1&&(candidates[0].access!=='public'||methods.every(m=>m.access!=='public'))&&!friends.length)issues.push({path:api.path,type:api.type,member:api.member,reason:'direct test overloads or their containing type are inaccessible; resolve exact binding before Testing',repairable:false})
   }
   return issues.slice(0,20)
 }

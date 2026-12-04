@@ -234,7 +234,10 @@ export function mountEngineering(ctx,config,libs,xml){
   const isRoot=(agent)=>own(agent)&&inProject(agent)&&ctx.subagents.rootOf(agent)===agent
   const blockedThisTurn=agent=>{const sid=sessionId(agent);if(!blockedTurns.has(sid))return false;try{return blockedTurns.get(sid)===userBasis(agent).seq}catch{return true}}
   const assignment=(agent)=>own(agent)?assignments.get(sessionId(agent)):undefined
-  const hiddenRootAgentTools=new Map()
+  const hiddenRootAgentTools=new Map(),terminalRootMasks=new Map()
+  const releaseTerminalMask=sid=>{const undo=terminalRootMasks.get(sid);terminalRootMasks.delete(sid);if(typeof undo==='function')try{undo()}catch{}}
+  const maskTerminalRoot=agent=>{const sid=sessionId(agent);releaseTerminalMask(sid);try{const undo=agent.ctx?.tools?.restrict({allow:[]});if(typeof undo==='function')terminalRootMasks.set(sid,undo)}catch{}}
+  ctx.on('session/event',(session,event)=>{if(event?.type==='turn/end'||event?.type==='turn/start')releaseTerminalMask(String(session.id))})
   const hideRootAgentTools=agent=>{
     if(!isRoot(agent)||hiddenRootAgentTools.has(sessionId(agent)))return
     const undo=maskRootAgentTools(ctx,agent)
@@ -418,11 +421,11 @@ export function mountEngineering(ctx,config,libs,xml){
     if(seenTurns.get(sid)===seq)throw Error('this user request already started a Harness run; a new user request is required')
     const decision=continuation(pending,current.request)
     if(decision.action==='waiting'||decision.action==='invalid'){
-      seenTurns.set(sid,seq)
+      seenTurns.set(sid,seq);maskTerminalRoot(parent)
       return JSON.stringify({...(pending?.kind==='approval'?planApprovalResponse(pending):{status:pending?'awaiting_clarification':'blocked',...(pending?{questions:pending.questions,answerCommand:'ANSWER '+pending.token+' <answers>',cancelCommand:'CANCEL '+pending.token}: {})}),reason:'No valid continuation command; pending plan unchanged',...(pending?{continuationToken:pending.token}: {})})
     }
     if(decision.action==='cancel'){
-      seenTurns.set(sid,seq);pendingPlans.delete(sid)
+      seenTurns.set(sid,seq);pendingPlans.delete(sid);maskTerminalRoot(parent)
       return JSON.stringify({status:'cancelled',reason:'User cancelled pending plan'})
     }
     const approved=decision.action==='approve'
@@ -433,7 +436,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const runId=randomUUID()
     let lock
     try{lock=acquireWorkspaceLock(root)}catch(error){
-      blockedTurns.set(sid,seq)
+      blockedTurns.set(sid,seq);maskTerminalRoot(parent)
       return JSON.stringify(blockedResult(runId,'workspace-lock',error))
     }
     if(pending)pendingPlans.delete(sid) // consume the old token before any new work
@@ -762,7 +765,7 @@ export function mountEngineering(ctx,config,libs,xml){
       displayResult={...blockedResult(runId,run?.phase??'setup',error),...(run?{fingerprint:fingerprintDiagnostic(run)}:{})}
       return JSON.stringify(displayResult)
     }finally{
-      if(!run){lock.release()}
+      if(!run){lock.release();maskTerminalRoot(parent)}
       else{
         let cleaned=false
         try{
@@ -774,14 +777,14 @@ export function mountEngineering(ctx,config,libs,xml){
         }finally{
           if(!cleaned){pendingPlans.delete(sid);blockedTurns.set(sid,seq)}
           handoffJournal.finish(run.id,run.teardownFailed?'blocked':cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked',run.teardownReason??(cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete'))
-          runs.delete(run.id)
+          runs.delete(run.id);maskTerminalRoot(parent)
           console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',...fingerprintDiagnostic(run)}))
         }
       }
     }
   }),{when:({agent})=>isRoot(agent)&&!blockedThisTurn(agent)}))
-  ctx.on('session/disposed',session=>{const sid=String(session.id);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);const undo=hiddenRootAgentTools.get(sid);if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.delete(sid)})
-  ctx.effect(()=>()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();for(const undo of hiddenRootAgentTools.values())if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.clear()})
+  ctx.on('session/disposed',session=>{const sid=String(session.id);releaseTerminalMask(sid);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);const undo=hiddenRootAgentTools.get(sid);if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.delete(sid)})
+  ctx.effect(()=>()=>{for(const sid of terminalRootMasks.keys())releaseTerminalMask(sid);for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();for(const undo of hiddenRootAgentTools.values())if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.clear()})
 }
 
 export async function apply(ctx,config){

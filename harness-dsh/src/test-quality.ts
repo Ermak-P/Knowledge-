@@ -183,8 +183,7 @@ export function inspectTestSource(path,source,task){
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(contract.separate){
       const positive=/\b(?:void|Task)\s+\w*(?:Adds|Subtracts|Multiplies|Divides|PrintsResult|WritesCorrectResult|DisplaysCorrectResult|PromptBeforeRead|WritesEachPrompt|Writes_Each_Prompt|ParsesSigned|Parses_Signed|DeclaredCulture|Declared_Culture)\w*\s*\(/i.test(scenarioBody)
-      const helperCalls=pinnedHelpers.map(n=>n.replace(/[.*+?^$(){}|[\]\\]/g,'\\    if(!tests.length)continue
-    const boundary=')).join('|')
+      const helperCalls=pinnedHelpers.join('|')
       const readers='(?:new\\s+(?:System\\.IO\\.)?StringReader|new\\s+PromptOrderingReader'+(helperCalls?'|(?:'+helperCalls+')':'')+')'
       const literals=new RegExp('\\b'+readers+'\\s*\\(\\s*"([^"\\r\\n]+)"','g')
       for(const m of scenarioBody.matchAll(literals)){

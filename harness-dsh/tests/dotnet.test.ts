@@ -1488,3 +1488,29 @@ class T {
   const good=source.replace('1.5 + 2.25','1.5\\n+\\n2.25').replace('Assert.That(ParseResultLine(output.ToString()), Is.EqualTo(3.75m))','Assert.AreEqual(3.75m, ParseResultLine(output.ToString()))').replace('.First(line => line.StartsWith("Result:")).Substring(7)','.Last()')
   assert.ok(!inspectTestSource('Tests/T.cs',good,task).some(x=>['foreign-assertion-api','wrong-console-input-protocol','overconstrained-result-format'].includes(x.kind)))
 })
+
+
+test('culture-pinning helper is recognized without rediscovery or inlining',()=>{
+  const source=String.raw`class T {
+  private static void Execute(string input, out int exitCode, out string output) {
+    var original = CultureInfo.CurrentCulture;
+    try {
+      CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+      var reader = new StringReader(input);
+      var writer = new StringWriter();
+      exitCode = App.Run(reader, writer);
+      output = writer.ToString();
+    }
+    finally { CultureInfo.CurrentCulture = original; }
+  }
+  [TestMethod]
+  public void Run_Adds_Two_Decimals() {
+    Execute("1.5 + 2.25", out var exitCode, out var output);
+    Assert.AreEqual(0, exitCode);
+  }
+}`
+  const task={objective:'two decimal operands; prompt-before-read ordering',criteria:[],consoleInput:'separate-lines'}
+  const findings=inspectTestSource('Tests/T.cs',source,task)
+  assert.ok(findings.some(x=>x.kind==='wrong-console-input-protocol'))
+  assert.ok(!findings.some(x=>x.kind==='uncontrolled-culture'))
+})
