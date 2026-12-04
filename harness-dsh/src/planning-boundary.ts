@@ -17,10 +17,10 @@ export function continuation(pending, request) {
 }
 
 export function validateQuestions(raw) {
-  if(!raw||!Array.isArray(raw.tasks))throw Error('planning must return tasks array')
+  if(!raw||!Array.isArray(raw.tasks))throw new PlanValidationError('PLAN_TASKS','tasks','planning must return tasks array')
   const questions=raw.questions===undefined?[]:raw.questions
-  if(!Array.isArray(questions)||questions.length>10||questions.some(q=>typeof q!=='string'||!q.trim()||q.length>2000))throw Error('invalid planning questions')
-  if(questions.length&&raw.tasks.length)throw new PlanScopeError('planning cannot return both tasks and clarification; return either tasks with no questions or questions with an empty tasks array')
+  if(!Array.isArray(questions)||questions.length>10||questions.some(q=>typeof q!=='string'||!q.trim()||q.length>2000))throw new PlanValidationError('PLAN_QUESTIONS','questions','invalid planning questions')
+  if(questions.length&&raw.tasks.length)throw new PlanValidationError('PLAN_MIXED_OUTPUT','questions','planning cannot return both tasks and clarification; return either tasks with no questions or questions with an empty tasks array')
   return questions
 }
 
@@ -98,7 +98,34 @@ export function planApprovalResponse(pending) {
 }
 
 // Recoverable plan contract defects, never an authorization grant.
-export class PlanScopeError extends Error {}
+export class PlanScopeError extends Error {
+  constructor(message,code='PLAN_SCOPE',path=null){
+    super(message)
+    this.name='PlanScopeError';this.code=code;this.path=path
+  }
+}
+export class PlanValidationError extends PlanScopeError {
+  constructor(code,path,detail){
+    super(code+' at '+path+': '+detail,code,path)
+    this.name='PlanValidationError'
+  }
+}
+export function planningDiagnostic(error){
+  return {code:error.code??'PLAN_SCOPE',path:error.path??null,reason:error.message}
+}
+// Acceptance IDs are local to a task and have no cross-references in planSchema.
+// Canonicalize only collisions in a tentative plan, keeping every criterion and
+// reserving all original IDs so a generated suffix cannot steal a later ID.
+export function uniqueCriterionIds(criteria,onRename=()=>{}){
+  const reserved=new Set(criteria.map(c=>c.id)),used=new Set()
+  return criteria.map((c,index)=>{
+    if(!used.has(c.id)){used.add(c.id);return c}
+    let suffix=2,id
+    do{const tail='-'+suffix++;id=c.id.slice(0,48-tail.length)+tail}while(reserved.has(id)||used.has(id))
+    used.add(id);onRename({index,originalId:c.id,id})
+    return {...c,id}
+  })
+}
 
 // Validate explicit C# console entry-point requirements before freezing the
 // engineering contract. This is a targeted lexical check, not a C# compiler.
@@ -147,7 +174,8 @@ export function validateTestableApiContracts(tasks){
         // A distinct explicitly qualified facade is not the internal Program.
         const qualified=directTests.some(v=>new RegExp('\\b'+type+'\\.\\w+\\s*\\(').test(v.desc))
         const distinctRun=/\b(?!Program\b)\w+\.Run\s*\(/.test(c.desc)&&type==='Program'&&!/\bProgram\.Run\s*\(/.test(c.desc)
-        const directRun=type==='Program'&&!distinctRun&&/\btestable\s+(?:Program\.)?Run\s*\(/i.test(c.desc)&&directTests.some(v=>/\bRun\s*\(\s*(?:System\.IO\.)?TextReader\b/.test(v.desc))
+        const declaredRun=/\b(?:testable\s+(?:Program\.)?Run|(?:public|internal|private|protected)\s+(?:static\s+)?(?:void|int|Task(?:\s*<\s*int\s*>)?)\s+(?:Program\.)?Run)\s*\(/i.test(c.desc)
+        const directRun=type==='Program'&&!distinctRun&&declaredRun&&directTests.some(v=>/\bRun\s*\(\s*(?:System\.IO\.)?TextReader\b/.test(v.desc))
         if((qualified||directRun)&&(t[1]==='file'||!friend))fail(t[1]+' '+type)
       }
       for(const m of c.desc.matchAll(/\b(private|internal|protected)\s+(?:static\s+)?(?:void|int|decimal|bool|string|Task(?:<int>)?)\s+(\w+)\s*\(/g)){

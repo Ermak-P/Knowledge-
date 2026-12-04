@@ -1,6 +1,6 @@
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 import { consumePublishedRepair } from './controlled-test-repair.ts'
 import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
@@ -8,33 +8,45 @@ import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGree
 
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
 
-function validatePlan(raw){
-  if(!raw||!Array.isArray(raw.tasks)||raw.tasks.length===0||raw.tasks.length>32)throw Error('plan must contain 1–32 tasks')
+function validatePlan(raw,onRename=()=>{}){
+  const fail=(code,path,detail)=>{throw new PlanValidationError(code,path,detail)}
+  if(!raw||!Array.isArray(raw.tasks)||raw.tasks.length===0||raw.tasks.length>32)fail('PLAN_TASKS','tasks','plan must contain 1–32 tasks')
   const ids=new Set()
-  const str=(v)=>typeof v==='string'&&v.trim().length>0&&v.length<=8000
-  const files=(v)=>{if(!Array.isArray(v)||v.length>100||v.some(x=>!str(x)))throw Error('invalid file scope');const paths=v.map(normalizePlanPath);if(new Set(paths).size!==paths.length)throw Error('duplicate normalized file scope');return paths}
-  return freeze(raw.tasks.map(t=>{
-    if(!str(t.id)||! /^[a-zA-Z0-9_-]{1,48}$/.test(t.id)||ids.has(t.id)||!str(t.objective))throw Error('invalid or duplicate task id/objective')
+  const str=v=>typeof v==='string'&&v.trim().length>0&&v.length<=8000
+  const validId=v=>str(v)&&/^[a-zA-Z0-9_-]{1,48}$/.test(v)
+  const pathValue=(v,path)=>{try{return normalizePlanPath(v)}catch(error){fail('PLAN_PATH',path,error.message)}}
+  const files=(v,path)=>{
+    if(!Array.isArray(v)||v.length>100)fail('PLAN_FILE_SCOPE',path,'invalid file scope')
+    const paths=v.map((x,i)=>{if(!str(x))fail('PLAN_FILE_SCOPE',path+'['+i+']','invalid file scope');return pathValue(x,path+'['+i+']')})
+    if(new Set(paths).size!==paths.length)fail('PLAN_FILE_SCOPE',path,'duplicate normalized file scope')
+    return paths
+  }
+  return freeze(raw.tasks.map((t,i)=>{
+    const path='tasks['+i+']'
+    if(!t||!validId(t.id)||ids.has(t.id))fail('PLAN_TASK_ID',path+'.id','invalid or duplicate task id')
+    if(!str(t.objective))fail('PLAN_OBJECTIVE',path+'.objective','invalid objective')
     ids.add(t.id)
-    if(t.refactor!==undefined&&typeof t.refactor!=='boolean')throw Error('invalid refactor flag')
-    if(t.refactor&&!t.tdd)throw Error('refactor stage requires TDD')
-    if(typeof t.tdd!=='boolean'||!Array.isArray(t.criteria)||!t.criteria.length||t.criteria.length>32)throw Error('invalid task criteria')
-    const codingFiles=files(t.codingFiles),testFiles=files(t.testFiles)
-    if(codingFiles.some(x=>testFiles.includes(x)))throw Error('overlapping coding/testing scope')
-    const cids=new Set()
-    const criteria=t.criteria.map(c=>{
-      if(!str(c.id)||! /^[a-zA-Z0-9_-]{1,48}$/.test(c.id)||cids.has(c.id)||!str(c.desc)||!['build','test','file','review'].includes(c.kind)||!str(c.target))throw Error('invalid acceptance criterion')
-      cids.add(c.id)
+    if(t.refactor!==undefined&&typeof t.refactor!=='boolean')fail('PLAN_REFACTOR',path+'.refactor','invalid refactor flag')
+    if(t.refactor&&!t.tdd)fail('PLAN_REFACTOR',path+'.refactor','refactor stage requires TDD')
+    if(typeof t.tdd!=='boolean')fail('PLAN_TDD',path+'.tdd','invalid TDD flag')
+    if(!Array.isArray(t.criteria)||!t.criteria.length||t.criteria.length>32)fail('PLAN_CRITERIA',path+'.criteria','invalid task criteria')
+    const codingFiles=files(t.codingFiles,path+'.codingFiles'),testFiles=files(t.testFiles,path+'.testFiles')
+    if(codingFiles.some(x=>testFiles.includes(x)))fail('PLAN_FILE_SCOPE',path+'.testFiles','overlapping coding/testing scope')
+    const validated=t.criteria.map((c,j)=>{
+      const field=path+'.criteria['+j+']'
+      if(!c||!validId(c.id))fail('PLAN_CRITERION_ID',field+'.id','invalid acceptance criterion id')
+      if(!str(c.desc))fail('PLAN_CRITERION_DESCRIPTION',field+'.desc','invalid acceptance criterion description')
+      if(!['build','test','file','review'].includes(c.kind))fail('PLAN_CRITERION_KIND',field+'.kind','invalid acceptance criterion kind')
+      if(!str(c.target))fail('PLAN_CRITERION_TARGET',field+'.target','invalid acceptance criterion target')
+      const target=pathValue(c.target,field+'.target')
       // Existence cannot certify source content or behavioral/API semantics.
-      // Normalize before approval/freeze; never silently drop such a criterion.
-      const target=normalizePlanPath(c.target)
       const kind=c.kind==='file'&&/\.cs(?:proj)?$/i.test(target)&&/\b(?:declares?|implements?|supports?|prompts?|reads?|writes?|calls?|returns?|contains?|covers?|validates?|handles?|references?|targets?)\b/i.test(c.desc)?'review':c.kind
       return {id:c.id,desc:c.desc,kind,target}
     })
-    if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))throw Error('TDD requires test files and exactly one frozen test criterion')
-    // Context is optional advisory discovery, not a scope/acceptance authority.
-    // A long model response must not discard a valid plan or trigger another LLM call.
-    if(t.context!==undefined&&typeof t.context!=='string')throw Error('invalid planning context type')
+    const criteria=uniqueCriterionIds(validated,change=>onRename({...change,taskId:t.id,path:path+'.criteria['+change.index+'].id'}))
+    if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))fail('PLAN_TDD_CRITERION',path+'.criteria','TDD requires test files and exactly one frozen test criterion')
+    // Context is advisory only; preserve the existing truncation policy.
+    if(t.context!==undefined&&typeof t.context!=='string')fail('PLAN_CONTEXT',path+'.context','invalid planning context type')
     let context=t.context?.trim()
     if(context&&context.length>2000){
       const marker='\n[advisory context truncated]\n'
@@ -1054,9 +1066,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){
-      // At most one read-only correction for a contradictory, unapproved plan.
+      // Never mutate a frozen/approved plan. Repair only tentative read-only output.
+      // Stop on a repeated defect or after three corrections (four activations).
       let correction
-      for(let attempt=0;attempt<2;attempt++){
+      const defects=new Set(),maxPlanCorrections=3
+      for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
         const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
         plan=undefined
         try{
@@ -1064,15 +1078,21 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(!host.planningDecision)throw Error('planning clarification unavailable')
             return await host.planningDecision(planned.structured,null,planned.fingerprint)
           }
-          plan=validatePlan(planned.structured)
+          plan=validatePlan(planned.structured,change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
           validateConsoleEntryPoints(plan)
           validateTestableApiContracts(plan)
           await host.validate(plan)
         }catch(error){
-          if(!(error instanceof PlanScopeError)||attempt!==0)throw error
-          // Never execute tentative tasks accompanied by unresolved questions.
-          if(!plan){try{plan=validatePlan(planned.structured)}catch{}}
-          correction={reason:error.message,...(plan?{previousPlan:plan}:{}),instruction:'Correct only the reported contradiction. If a console entry-point contract is invalid, keep a legal static Main and move injected input/output into a separate testable Run or equivalent method; keep the user requirements and assigned paths. Return either a complete plan or questions, never both. Keep user requirements and verified context; do not add unrequested work. If a protected file must change, declare it explicitly for user approval. Do not repeat discovery.'}
+          if(!(error instanceof PlanScopeError))throw error
+          check()
+          const diagnostic=planningDiagnostic(error)
+          const defect=JSON.stringify(diagnostic)
+          if(attempt===maxPlanCorrections||defects.has(defect))throw error
+          defects.add(defect)
+          // Preserve the exact tentative output if structural validation failed.
+          // It is advisory data, never an approval or grant of write authority.
+          correction={reason:error.message,diagnostic,attempt:attempt+1,previousPlan:plan??planned.structured.tasks, instruction:'Correct only the reported defect; preserve all requirements and unaffected criteria. Use unique criterion IDs within each task. If a direct test calls a method in another assembly, expose an accessible containing type and member or explicitly plan a matching authorized friend assembly. Use separate non-nested project directories and update every affected target/reference together. Keep a legal Main and separate injected I/O method. Return either a complete plan or questions, never both. Do not add unrequested work or silently widen scope. Do not repeat discovery; reuse prior verified facts and return structured_output directly.'}
+          progress('planning',null,'PLAN_REPAIR '+JSON.stringify(diagnostic))
           continue
         }
         acceptedPlan=plan

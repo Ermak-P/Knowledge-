@@ -90,7 +90,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   assert.equal(deny(parent,'write',{file_path:'Src/value.txt'}),true)
   assert.equal(deny(parent,'harness_run'),false)
   for(const name of ['read','glob','grep','mcp__knowledge__knowledge_context'])assert.equal(deny(parent,name),true,name+' must route to Planning')
-  assert.equal(deny(parent,'mcp__knowledge__knowledge_capabilities'),false)
+  assert.equal(deny(parent,'mcp__knowledge__knowledge_capabilities'),true)
+  assert.equal(deny(parent,'ask_user_question'),true)
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
@@ -101,6 +102,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   assert.deepEqual(shown.steps.map(s=>s.role),roles)
   assert.equal(shown.steps.every(s=>s.endedAt!==null),true)
   assert.equal(files.read('Src/value.txt'),'implemented');assert.equal(files.read('Tests/probe.txt'),'test fixture')
+  for(const name of ['read','glob','grep','pwsh','ask_user_question','harness_run','mcp__knowledge__knowledge_capabilities'])assert.equal(deny(parent,name),true,name+' must stop after result')
   await assert.rejects(()=>tool.execute({},exec(parent,'harness_run')))
   return result
 }
@@ -445,15 +447,17 @@ test('console planning and scaffold prompts distinguish entry point, injected te
 
 test('root tool mask hides todo_write and list_agents independently, preserves harness_run, and restores masks',()=>{
   for(const local of [null,'list_agents','todo_write']){
-    const visible=new Set(['harness_run','read','list_agents','todo_write'])
+    const visible=new Set(['harness_run','read','list_agents','todo_write','pwsh','bash','write','edit'])
     const agent={ctx:{tools:{restrict:({deny})=>{const name=deny[0];if(name===local)throw Error('scope-local tool');visible.delete(name);return ()=>visible.add(name)}}}}
     const ctx={tools:{definitions:()=>[...visible].map(name=>({name}))}}
     const undo=maskRootAgentTools(ctx,agent)
     assert.equal(visible.has('harness_run'),true);assert.equal(visible.has('read'),true)
     assert.equal(visible.has('list_agents'),local==='list_agents')
     assert.equal(visible.has('todo_write'),local==='todo_write')
+    for(const name of ['pwsh','bash','write','edit'])assert.equal(visible.has(name),false)
     undo()
     assert.equal(visible.has('list_agents'),true);assert.equal(visible.has('todo_write'),true)
+    for(const name of ['pwsh','bash','write','edit'])assert.equal(visible.has(name),true)
   }
 })
 

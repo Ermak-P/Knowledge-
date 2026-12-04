@@ -238,6 +238,39 @@ async function lifecycleCases(core,check){
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,codingCalls,recoveryPolicy:host.recoveryPolicy,fingerprintCalls:()=>fingerprintCalls,execute}
   }
+  await run('duplicate tentative criterion IDs are normalized without dropping requirements or stealing original IDs',async()=>{
+    const f=fixture(core),task=f.task('a')
+    const id='x'.repeat(48)
+    const criteria=[{...task.criteria[0],id,desc:'one'},{...task.criteria[0],id,desc:'two'},{...task.criteria[0],id:id.slice(0,46)+'-2',desc:'three'}]
+    const events=[]
+    const raw={tasks:[{...task,criteria}]}
+    const [plan]=core.validatePlan(raw,e=>events.push(e))
+    check.deepEqual(plan.criteria.map(c=>c.id),[id,id.slice(0,46)+'-3',id.slice(0,46)+'-2'])
+    check.deepEqual(plan.criteria.map(c=>c.desc),['one','two','three'])
+    check.equal(raw.tasks[0].criteria[1].id,id);check.equal(events.length,1)
+    check.ok(Object.isFrozen(plan.criteria))
+  })
+  await run('invalid criterion shape is repaired using a precise diagnostic and the previous raw plan',async()=>{
+    const f=fixture(core),task=f.task('a'),bad={...task,criteria:[{...task.criteria[0],id:'bad id'}]}
+    const x=scenario({tasks:[task],planResponse:(n,extra)=>{
+      if(n===1)return {tasks:[bad]}
+      check.equal(extra.correction.diagnostic.code,'PLAN_CRITERION_ID')
+      check.equal(extra.correction.diagnostic.path,'tasks[0].criteria[0].id')
+      check.deepEqual(extra.correction.previousPlan,[bad])
+      return {tasks:[task]}
+    }})
+    check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('planning:root'),2)
+    const repeat=scenario({tasks:[bad]})
+    check.equal((await repeat.execute()).status,'blocked');check.equal(repeat.counts.get('planning:root'),2)
+    check.equal(repeat.counts.get('coding:a'),undefined)
+  })
+  await run('distinct plan defects can use three repairs but no fourth repair',async()=>{
+    const f=fixture(core),task=f.task('a')
+    const errors=[{id:'invalid id'},{desc:''},{kind:'bad'},{target:''}]
+    const x=scenario({tasks:[task],planResponse:n=>({tasks:[{...task,criteria:[{...task.criteria[0],...errors[n-1]}]}]})})
+    check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('planning:root'),4)
+    check.equal(x.counts.get('coding:a'),undefined)
+  })
   await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
     const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
     const bad=scenario({mixedPlan:true,persistentMixed:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),2);check.equal(bad.counts.get('coding:a'),undefined)

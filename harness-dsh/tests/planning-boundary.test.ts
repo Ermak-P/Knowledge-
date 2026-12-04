@@ -148,3 +148,14 @@ test('utility placement derives nested source roots from real project inventory'
   assert.deepEqual(planningSourceRoots('Fix API',paths),[])
   assert.deepEqual(planningSourceRoots('Create console utility',['A/A.csproj']),[])
 })
+
+
+test('December 4: public Run inside internal static Program is not accessible to a separate test project',()=>{
+  const app='Src/Tools/Calculator/Program.cs',tests='Src/Tools/Calculator.UnitTests/RunTests.cs'
+  const task={id:'calculator',tdd:true,codingFiles:[app],testFiles:[tests,'Src/Tools/Calculator.UnitTests/Calculator.UnitTests.csproj'],criteria:[
+    {kind:'review',target:app,desc:'Program.cs contains internal static class Program with static int Main(string[] args) that delegates to public static int Run(TextReader input, TextWriter output); Run prompts for the first number.'},
+    {kind:'review',target:tests,desc:'RunTests.cs drives Run(TextReader, TextWriter) with scripted readers/writers.'}
+  ]}
+  assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
+  assert.doesNotThrow(()=>validateTestableApiContracts([{...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace('internal static class Program','public static class Program')}))}]))
+})
