@@ -20,7 +20,7 @@ import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
 import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
-import { selectProjectFactPaths } from './project-facts.ts'
+import { selectProjectFactPaths, applyKnownProjectFacts } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -510,7 +510,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const started=performance.now()
         const result=await runCheck(ctx,parent,root,{kind:'project-facts',target},()=>fresh(),s.compareFingerprints,xml,signal,Math.min(timeoutMs,30000),error=>failProcessCleanup(run,error))
         log(run,{phase:'project-facts',detail:JSON.stringify({target,outcome:result.outcome,elapsedMs:Math.round(performance.now()-started),reason:result.outcome==='pass'?undefined:result.summary})})
-        if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted)throw Error(result.summary)
+        if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted||result.outcome!=='pass'&&result.advisoryFallbackSafe!==true)throw Error(result.summary)
         if(result.outcome==='pass'){run.discoveredFacts.push(result.facts);if(result.facts.variants.some(v=>v.isTestProject)&&!run.testProjects.includes(target))run.testProjects.push(target)}
       }
     }
@@ -544,6 +544,7 @@ export function mountEngineering(ctx,config,libs,xml){
       return g
     }
     const host={
+      preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
       assertSupportedJsonSchema:libs.schemaValidator,
       recoveryPolicy:run.recovery,
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},

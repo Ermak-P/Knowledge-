@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {selectProjectFactPaths,projectFactsFromEvaluation} from '../src/project-facts.ts'
+import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts} from '../src/project-facts.ts'
 
 test('project facts are bounded and use existing relevant projects only',()=>{
  const paths=['Src/Backend/Alpha.csproj','Src/Tools/Example/Example.csproj','Src/Tools/Example.Tests/Example.Tests.csproj']
@@ -19,4 +19,16 @@ test('facts retain inner framework identity and only selected safe properties/it
  assert.doesNotMatch(JSON.stringify(r),/secret|\/external|PrivateAssets/)
  assert.throws(()=>projectFactsFromEvaluation('Other.csproj',['net8.0'],[doc('net8.0')],normalize),/identity/)
  assert.throws(()=>projectFactsFromEvaluation('Tests/T.csproj',['net10.0'],[doc('net8.0')],normalize),/identity/)
+})
+
+test('known unchanged test project supplies framework without altering original plan or new projects',()=>{
+ const fact=projectFactsFromEvaluation('Tests/T.csproj',['net8.0'],[doc('net8.0')],normalize)
+ const task={id:'a',objective:'change behavior',testFiles:['Tests/A.cs'],criteria:[{kind:'test',target:'Tests/T.csproj'}]},raw={tasks:[task]}
+ assert.equal(applyKnownProjectFacts(raw,[fact]).tasks[0].testFramework,'nunit')
+ assert.equal(task.testFramework,undefined)
+ assert.throws(()=>applyKnownProjectFacts({tasks:[{...task,testFramework:'mstest'}]},[fact]),/evaluates to nunit/)
+ const newProject={...task,criteria:[{kind:'test',target:'New/New.Tests.csproj'}]}
+ assert.deepEqual(applyKnownProjectFacts({tasks:[newProject]},[fact]).tasks[0],newProject)
+ const explicitProjectChange={...task,testFramework:'mstest',testFiles:['Tests/A.cs','Tests/T.csproj']}
+ assert.deepEqual(applyKnownProjectFacts({tasks:[explicitProjectChange]},[fact]).tasks[0],explicitProjectChange)
 })

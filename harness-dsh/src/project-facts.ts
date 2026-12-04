@@ -1,6 +1,6 @@
 // Bounded advisory project discovery. Evaluation is performed by the existing
 // supervised native .NET runner. These facts are NOT build/test receipts.
-import { planningPlacementHints } from './planning-boundary.ts'
+import { planningPlacementHints, PlanScopeError, plannedFramework } from './planning-boundary.ts'
 
 export function selectProjectFactPaths(request, projects, testProjects, limit=2){
   const lower=String(request).toLowerCase().replaceAll('\\','/')
@@ -40,4 +40,25 @@ export function projectFactsFromEvaluation(project,frameworks,docs,normalize){
     variants.push({framework,outputType:text(p.OutputType,40)??'',isTestProject:String(p.IsTestProject).toLowerCase()==='true',implicitUsings:text(p.ImplicitUsings,20)??'',nullable:text(p.Nullable,20)??'',languageVersion:text(p.LangVersion,40)??'',references:[...new Set(references)].sort(),externalReferences,packages,testFrameworks:frameworksDetected})
   }
   return {project,source:'msbuild-evaluation',variants,qualification:'Evaluated properties/items only; package resolution, imported targets and build/test success are not certified.'}
+}
+
+/** Facts constrain an existing, unchanged test project only. New projects
+ * and an explicitly scoped framework migration are still planning decisions.
+ * Do not rewrite a framework already selected by the user/model. */
+export function applyKnownProjectFacts(raw,facts){
+  if(!facts?.length||!Array.isArray(raw?.tasks))return raw
+  return {...raw,tasks:raw.tasks.map((task,index)=>{
+    if(!task||!Array.isArray(task.criteria)||!Array.isArray(task.testFiles))return task
+    const tests=task.criteria.filter(c=>c?.kind==='test')
+    if(tests.length!==1||typeof tests[0].target!=='string')return task
+    const target=tests[0].target.replaceAll('\\','/')
+    if(task.testFiles.some(p=>typeof p==='string'&&p.replaceAll('\\','/')===target))return task
+    const fact=facts.find(f=>f.project===target)
+    if(!fact?.variants?.length||!fact.variants.every(v=>v.isTestProject&&v.testFrameworks.length===1))return task
+    const actual=fact.variants[0].testFrameworks[0]
+    if(!fact.variants.every(v=>v.testFrameworks[0]===actual))return task
+    const chosen=plannedFramework(task)
+    if(chosen&&chosen!==actual)throw new PlanScopeError('Existing test project '+target+' evaluates to '+actual+', not '+chosen+'. Preserve the existing test framework; explicitly scope the project file only for an authorized migration.','PLAN_FRAMEWORK_FACT_CONFLICT','tasks['+index+'].testFramework')
+    return task.testFramework?task:{...task,testFramework:actual}
+  })}
 }

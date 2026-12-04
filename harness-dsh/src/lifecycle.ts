@@ -1088,7 +1088,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(!host.planningDecision)throw Error('planning clarification unavailable')
             return await host.planningDecision(planned.structured,null,planned.fingerprint)
           }
-          plan=validatePlan(planned.structured,change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
+          plan=validatePlan(host.preparePlan?host.preparePlan(planned.structured):planned.structured,change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
           if(!originalFrameworkPlan)originalFrameworkPlan=plan
           else validateFrameworkContinuity(originalFrameworkPlan,plan)
           validateConsoleEntryPoints(plan)

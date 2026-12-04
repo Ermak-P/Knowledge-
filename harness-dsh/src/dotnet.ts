@@ -572,20 +572,25 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
     }
     if(projectFacts){
+      let facts,discoveryError
+      try{
       const outer=await evaluate(undefined,undefined,true),frameworks=evaluatedFrameworks(outer)
       const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
       const docs=direct?[outer]:[]
       if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,true))
-      const facts=projectFactsFromEvaluation(target,frameworks,docs,value=>{
+      const known=new Set(gitFiles(root))
+      facts=projectFactsFromEvaluation(target,frameworks,docs,value=>{
         if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
         const real=realpathSync.native(value),relativePath=safePath(root,real,'hash')
-        if(!gitContainsPath(root,relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside tracked workspace scope')
+        if(!known.has(relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside tracked workspace scope')
         return relativePath
       })
+      }catch(error){if(error instanceof WindowsJobCleanupError)throw error;discoveryError=String(error)}
       const after=fresh()
       if(signal.aborted||recoveryExpired())return unknown('project facts cancelled or timed out')
-      if(compare(before,after)!=='same')return {...unknown('workspace changed during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
-      diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+frameworks.length+' framework(s)'
+      if(!after?.available||!after.tree||compare(before,after)!=='same')return {...unknown('workspace changed or fingerprint unavailable during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
+      if(discoveryError)return {...unknown(discoveryError),advisoryFallbackSafe:true}
+      diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+facts.variants.length+' framework(s)'
       return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts}
     }
     const evaluateProject=async()=>{
