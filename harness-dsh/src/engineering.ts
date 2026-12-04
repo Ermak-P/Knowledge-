@@ -20,7 +20,7 @@ import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
-import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
+import { createAgentProgress, roleOutputLimits, defaultAgentTextLimit, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
 import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
@@ -225,7 +225,7 @@ export function mountEngineering(ctx,config,libs,xml){
   if(!Number.isInteger(knowledgeReadTimeoutMs)||knowledgeReadTimeoutMs<1000||knowledgeReadTimeoutMs>60000)throw Error('invalid knowledgeReadTimeoutMs')
   const outputLimits={...roleOutputLimits,...(config.roleOutputLimits??{})}
   if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>32768))throw Error('invalid roleOutputLimits')
-  const agentTextLimit=config.agentTextLimit??8192
+  const agentTextLimit=config.agentTextLimit??defaultAgentTextLimit
   if(!Number.isInteger(agentTextLimit)||agentTextLimit<2048||agentTextLimit>131072)throw Error('invalid agentTextLimit')
   const trustedReads=new Set(config.readOnlyTools??[])
   if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')

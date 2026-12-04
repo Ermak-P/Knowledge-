@@ -37,6 +37,10 @@
         # experimentalFrozenTestProposal: true
         # off requests off only if the route advertises it; otherwise inherit.
         subagentReasoningEffort: 'off'
+        # Optional overrides; these are the current defaults (tokens per model response).
+        # roleOutputLimits: {planning: 32768, coding: 32768, testing: 16384, verification: 16384, reviewing: 16384}
+        # Continuous text/reasoning watchdog uses characters, not tokens.
+        # agentTextLimit: 131072
         presets:
           planning: standard
           coding: standard

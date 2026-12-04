@@ -387,7 +387,7 @@ test('Coding diagnostic budget is bounded per activation and counts cached reque
 
 
 test('agent progress distinguishes tool arguments from text, tracks repeated deliberation and stops once',()=>{
-  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r),{textLimit:8192})
   const frame=(type,text)=>m.frame({type:'chunk',chunk:{type,text,argumentsDelta:text}})
   m.frame({type:'start'})
   frame('tool-call-delta','x'.repeat(20000))

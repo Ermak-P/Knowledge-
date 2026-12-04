@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createAgentProgress,agentUsage,projectConventionFacts,recoverableAgentStop,roleOutputLimits} from '../src/agent-progress.ts'
+import {createAgentProgress,agentUsage,projectConventionFacts,recoverableAgentStop,roleOutputLimits,defaultAgentTextLimit} from '../src/agent-progress.ts'
 import {createFingerprintRecovery} from '../src/fingerprint-recovery.ts'
 
 const frame=(monitor,type,text)=>monitor.frame({type:'chunk',chunk:{type,text}})
+
+test('default role budgets allow long useful output and retain a bounded watchdog',()=>{
+  assert.deepEqual(roleOutputLimits,{planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
+  assert.equal(defaultAgentTextLimit,131072)
+  const stops=[],m=createAgentProgress('planning',r=>stops.push(r))
+  frame(m,'reasoning-delta','x'.repeat(65536))
+  frame(m,'text-delta','y'.repeat(65535))
+  assert.deepEqual(stops,[])
+  frame(m,'text-delta','z')
+  assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
+})
 test('watchdog handles missing frames, separate stream kinds, and resets only after tool settlement',()=>{
   const stops=[],m=createAgentProgress('planning',r=>stops.push(r),{textLimit:10})
   m.frame(null);m.frame({type:'end'});m.frame({type:'chunk'});m.frame({type:'start'})

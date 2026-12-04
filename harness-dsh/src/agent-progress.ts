@@ -1,7 +1,8 @@
 // Live DSH assistant-stream frames are presentation data, not evidence.
 // A character budget avoids pretending that deltas are tokenizer tokens.
-export const roleOutputLimits=Object.freeze({planning:4096,coding:8192,testing:8192,verification:4096,reviewing:4096})
-export function createAgentProgress(role,stop,{textLimit=8192,repetitionLimit=24}={}){
+export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
+export const defaultAgentTextLimit=131072
+export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
   const counts=new Map()
