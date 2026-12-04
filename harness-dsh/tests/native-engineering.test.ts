@@ -115,6 +115,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   else writeFileSync(join(root,'.gitignore'),'bin/\nobj/\n')
   const good=dotnet||tdd?readFileSync(join(root,source),'utf8'):''
   if(recovery)writeFileSync(join(root,source),good.replace('left + right','throw new System.NotImplementedException()'))
+  else if(tdd&&!wrongOracle)writeFileSync(join(root,source),good.replace('left + right','left == 10 && right == 5 ? throw new System.NotImplementedException() : left + right'))
   const bad=scenario==='build repair'?'not valid C#':good.replace('left + right','left - right')
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
@@ -162,7 +163,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:wrongOracle?[
     readFile(testFile),codeFile(testFile,updatedTest),output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
-    readFile(source),readFile(testFile),output({verdict:'blocked',detail:'The special case must return 16. An exception assertion rejects the correct result and accepts any thrown error.',tests:[{...auditWitness(testFile,updatedTest,'AppliesSpecialCase','T1','Correct Sum returns 16 and this ThrowsAny assertion fails','Throwing any exception incorrectly passes this test'),verdict:'blocked'}],criteria:[]}),
+    output({...testsPass,verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.',expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
   ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
     output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
@@ -303,9 +304,9 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.match(outcome.fingerprint.lastWorkspaceDifference.detail,/content digest unchanged; .*metadata changed.*\.gitignore/)
     assert.equal(existsSync(join(root,'value.txt')),false)
   }else if(wrongOracle){
-    assert.equal(checkedAdvisory,true,'review must receive lexical findings as evidence leads')
+    assert.equal(checkedAdvisory,false,'invalid RED cause must stop before coverage review')
     assert.equal(outcome.status,'blocked',outcome.reason)
-    assert.match(outcome.reason,/independent coverage review: The special case must return 16/)
+    assert.match(outcome.reason,/RED|exception oracle/i)
     assert.equal(readFileSync(join(root,source),'utf8'),good,'defective RED must not authorize Coding')
   }else if(limit||refusal||unavailable||replaced){
     assert.equal(outcome.status,'blocked')
@@ -448,7 +449,6 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:[{id:'api',status:'structural',testIds:[],detail:'Main and Run signatures and delegation inspected in scaffold'},{id:'engine-api',status:'structural',testIds:[],detail:'Add signature inspected in scaffold'},{id:'coverage',status:'covered',testIds:['T1','T2','T3','T4','T5'],detail:'All actual fixture methods and parameterized arithmetic cases covered'}]}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
-    read(source),read(engine),write(engine,engineImpl.replace('=> left + right;', '{ return left + right; }')),output(pass),
     read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
     // Final Reviewing must inspect all changed planned files, including both new projects.
     read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
@@ -469,9 +469,9 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.deepEqual(result.tasks,[{id:'calculator',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
-  assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl.replace('=> left + right;', '{ return left + right; }'))
+  assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl)
   assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
   const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
   assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
-  assert.ok(manifests.filter(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))).length>=2,'missing actual GREEN evidence before and after refactor')
+  assert.ok(manifests.filter(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))).length>=1,'missing actual GREEN evidence')
 })
