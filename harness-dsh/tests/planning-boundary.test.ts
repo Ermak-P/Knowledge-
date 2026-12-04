@@ -86,8 +86,11 @@ test('correction reuses bounded successful discovery and strips denial text from
   const entries=[]
   rememberPlanningRead(entries,'read',{file_path:'App.csproj'},'<Project/>')
   rememberPlanningRead(entries,'read',{file_path:'App.csproj'},'<Project/>')
-  rememberPlanningRead(entries,'grep',{pattern:'x'},'x'.repeat(1801))
-  assert.equal(entries.length,1)
+  rememberPlanningRead(entries,'grep',{pattern:'x'},'x'.repeat(10001))
+  rememberPlanningRead(entries,'read',{file_path:'Tests.cs'},[{type:'text',text:'source'.repeat(700)}])
+  rememberPlanningRead(entries,'grep',{pattern:'denied'},'Error: denied')
+  assert.equal(entries.length,2)
+  assert.equal(entries[1].value,'source'.repeat(700))
   const raw={tasks:[{context:'net10.0\nharness-dsh: operation is outside the assigned role or frozen task scope: write\nsandbox_permissions: danger-full-access\nMSTest'}]}
   assert.equal(cleanPlanningContext(raw).tasks[0].context,'net10.0\nMSTest')
   assert.match(raw.tasks[0].context,/danger-full-access/)
