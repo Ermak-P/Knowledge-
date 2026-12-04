@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../src/dotnet.ts'
-import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence, collectionOutputHints } from '../src/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence, collectionOutputHints, nunitDecimalCaseEdits } from '../src/tdd.ts'
 import { compilerComparison } from '../src/compiler-provenance.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../src/compile-routing.ts'
@@ -1624,4 +1624,31 @@ test('large located compiler diagnostic inventories are complete before scope au
     assert.equal(scopedCompileRepair(compilerDiagnostics(text+'\nApp/Outside.cs(2,3): error CS0103: unknown name',p=>p),[source]).length,0)
     assert.deepEqual(compilerDiagnostics(text+'\nerror NU1301: source unavailable',p=>p),[])
   }
+})
+
+test('compiler-located NUnit decimal attribute recovery preserves exact rows and unaffected test methods',()=>{
+  const source=[
+    'using NUnit.Framework;',
+    'class Tests {',
+    '    [TestCase(2.5m, 3.5m, 6.0m)]',
+    '    [TestCase(1m, 3m, 0.3333333333333333333333333333m)]',
+    '    public void Value(decimal a, decimal b, decimal expected) {}',
+    '    [TestCase(null)]',
+    '    public void Null(string value) {}',
+    '}'
+  ].join('\r\n')
+  const error={code:'CS0182',line:4}
+  const edits=nunitDecimalCaseEdits(source,[error])
+  assert.equal(edits.length,1)
+  assert.equal(edits[0].caseCount,2)
+  assert.match(edits[0].after,/TestCaseSource\(nameof\(HarnessCases_Value\)\)/)
+  assert.match(edits[0].after,/new TestCaseData\(1m, 3m, 0\.3333333333333333333333333333m\)/)
+  const changed=source.replace(edits[0].before,()=>edits[0].after)
+  assert.ok(changed.includes('public void Value(decimal a, decimal b, decimal expected) {}'))
+  assert.ok(changed.includes('[TestCase(null)]'))
+  assert.ok(changed.includes('\r\n'))
+  assert.equal(nunitDecimalCaseEdits(source,[{code:'CS0246',line:4}]).length,0)
+  assert.equal(nunitDecimalCaseEdits(source.replace('6.0m)','6.0m, TestName = "named")'),[error]).length,0)
+  assert.equal(nunitDecimalCaseEdits(source.replace('using NUnit.Framework;','using Xunit;'),[error]).length,0)
+  assert.equal(nunitDecimalCaseEdits(source.replace('    [TestCase(2.5m','    [Category("unit")]\r\n    [TestCase(2.5m'),[{...error,line:5}]).length,0)
 })
