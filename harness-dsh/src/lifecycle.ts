@@ -823,14 +823,18 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[]
-        let compileRepairs=0
+        let compileRepairs=0,pendingCompileRepair
         const compileHistory=createCompileRepairHistory()
         const registerCompile=errors=>{
           if(compileRepairs>=3)throw Error('RED compilation repair limit reached: '+JSON.stringify(compactCompileDiagnostics(errors)).slice(0,3000))
           compileHistory.observe(errors,host.testSourceDigest?.(s))
           compileRepairs++
         }
-        const compileRepairPayload=(errors,routeReason)=>({errors:compactCompileDiagnostics(errors),totalDiagnostics:errors.length,attempt:compileRepairs,routeReason,previousRejectedDiagnostics:compileHistory.previous(),strategyHints:compilerRepairGuidance(errors,plannedFramework(s.task)),exactEdits:host.compileRepairSuggestions?.(s,errors)??[],instruction:'Fix all occurrences of each observed compiler error in the listed files, not just sample locations. Read affected source and confirm framework and overloads. Apply supplied exactEdits when the before excerpt matches current source; do not substitute invented APIs. They are bounded source-derived candidates, not proof of success. Previous rejected diagnostics are real compiler observations; do not reintroduce them. Treat strategy hints as applicable only to matching source. Preserve every test case, exact data, identities and assertion intentions. Use framework-supported runtime case sources when attribute argument types are invalid. Do not change production or project controls or bypass accessibility. Host compiler verification alone establishes success.'})
+        const compileRepairPayload=(errors,routeReason)=>{
+          const exactEdits=host.compileRepairSuggestions?.(s,errors)??[]
+          const exactEditsComplete=errors.length>0&&errors.every(e=>e.code==='CS0182'&&exactEdits.some(edit=>edit.path===e.path&&e.line>=edit.firstLine&&e.line<=edit.lastLine))
+          return {errors:compactCompileDiagnostics(errors),totalDiagnostics:errors.length,attempt:compileRepairs,routeReason,previousRejectedDiagnostics:compileHistory.previous(),strategyHints:compilerRepairGuidance(errors,plannedFramework(s.task)),exactEdits,exactEditsComplete,instruction:'Fix all occurrences of each observed compiler error in the listed files, not just sample locations. Read affected source and confirm framework and overloads. Apply supplied exactEdits when the before excerpt matches current source; do not substitute invented APIs. They are bounded source-derived candidates, not proof of success. When exactEditsComplete is true, apply only these edits, preserving every other byte where possible. Previous rejected diagnostics are real compiler observations; do not reintroduce them. Treat strategy hints as applicable only to matching source. Preserve every test case, exact data, identities and assertion intentions. Use framework-supported runtime case sources when attribute argument types are invalid. Do not change production or project controls or bypass accessibility. Host compiler verification alone establishes success.'}
+        }
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
@@ -853,6 +857,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           progress('tdd-baseline',s.task)
           baseline=await host.baseline(s,signal)
           check()
+          host.recordCompileRepairOutcome?.(s,repaired,baseline.comparable?{status:'pass',detail:'Baseline compiler and test execution verified'}:{status:'rework',detail:baseline.reason??'Baseline not verified'})
         }
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
         compileHistory.reset()
@@ -913,6 +918,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(!requiredExpected.every(key=>expected.some(e=>selectorKey(e)===key)))throw Error('invalid RED contract: repair omitted an originally expected failing test')
           progress('red-verification',s.task)
           const red=await host.red(s,baseline,expected,signal)
+          if(pendingCompileRepair){
+            host.recordCompileRepairOutcome?.(s,pendingCompileRepair,red.valid?{status:'pass',detail:'RED compiler and test execution verified'}:{status:'rework',detail:red.reason??'RED not verified'})
+            pendingCompileRepair=undefined
+          }
           if(red.valid){
             if(requiredInventory.length&&(!Array.isArray(red.redResults)||!preservesTestInventory(red.redResults,requiredInventory)))throw Error('RED repair removed previously executed tests')
             if(requiredCaseInventory.length&&(!Array.isArray(red.redCaseInventory)||!preservesTestInventory(red.redCaseInventory,requiredCaseInventory)))throw Error('RED repair removed previously executed test identities')
@@ -1030,6 +1039,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           const repaired=await repairTests({compileRepair,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
           if(repaired.structured.verdict!=='pass')throw Error('RED compilation repair failed: '+repaired.structured.detail+'; '+red.reason)
           if(beforeCompileRepair!==undefined&&beforeCompileRepair===host.testSourceDigest(s))throw Error('RED compilation repair made no changes; compilation not repeated; '+red.reason)
+          pendingCompileRepair=repaired
           expectedAfterScaffold=repaired.structured.expectedFailures
         }
         if(!s.red?.valid)throw Error('invalid RED: pre-RED repair limit reached')
