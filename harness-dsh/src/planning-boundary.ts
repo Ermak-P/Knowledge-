@@ -251,11 +251,16 @@ export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize,testPr
 // Only complete, small successful read results are shared across a correction.
 // Denied/error outputs are never captured. No session-log rewriting.
 export function rememberPlanningRead(entries,name,args,value){
-  if(!['read','glob','grep'].includes(name)||typeof value!=='string'||!value.trim()||value.length>1800)return
+  if(!['read','glob','grep'].includes(name))return
+  // Native DSH versions may return text blocks rather than a string.
+  // Retain only complete successful text; never truncate a source excerpt.
+  const blocks=Array.isArray(value)?value:Array.isArray(value?.content)?value.content:null
+  if(blocks&&blocks.every(b=>b?.type==='text'&&typeof b.text==='string'))value=blocks.map(b=>b.text).join('\n')
+  if(typeof value!=='string'||!value.trim()||value.length>10000||/^\s*Error:/i.test(value))return
   const key=planningReadKey(name,args)
-  if(entries.some(e=>e.key===key)||entries.length>=6)return
+  if(entries.some(e=>e.key===key)||entries.length>=20)return
   const item={key,name,args:{...args},value}
-  if(JSON.stringify([...entries,item]).length>6000)return
+  if(JSON.stringify([...entries,item]).length>28000)return
   entries.push(item)
 }
 export function cleanPlanningContext(raw){
