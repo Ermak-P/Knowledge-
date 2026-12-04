@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as xml from 'fast-xml-parser'
-import { createTrxParser, summarizeTrx } from '../src/dotnet.ts'
+import { createTrxParser, summarizeTrx, bindTrxToProject, trxNotificationText } from '../src/dotnet.ts'
 import { redRowKey } from '../src/reprolab/red-verifier.ts'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const work=mkdtempSync(join(tmpdir(),'dsh-vstest-probe-'))
@@ -35,6 +35,7 @@ const adapterOf=uri=>{
   const u=uri.toLowerCase().replace(/\/+$/,'')
   if(u==='executor://mstestadapter/v2')return 'mstest'
   if(u==='executor://nunit3testexecutor')return 'nunit'
+  if(u==='executor://xunit/vstestrunner3/netcore')return 'xunit'
   if(/^executor:\/\/xunit\/vstestrunner2(?:\/(?:netcoreapp|netfx))?$/.test(u))return 'xunit'
   return null
 }
@@ -86,13 +87,21 @@ try{
     if(!events.discovery.Completed||events.discovery.Aborted||events.discovery.Overflow||events.discovery.Errors.length||
        events.discovery.Total<=0||events.discovery.Total!==events.discovery.Rows.length||events.discovery.Rows.some(r=>adapterOf(r.Adapter)!==c.adapter||!actualSources.has(norm(r.Source))))throw Error('incomplete or unexpected discovery provenance')
     const rows=events.run.Rows.map(r=>({key:key(r.Identity.Source,r.Identity.Adapter,r.Identity.Method,r.Identity.Name),outcome:r.Outcome,id:r.Identity.Id}))
-    const parsed=summarizeTrx(readTrx(results),{requireIdentity:true})
-    const trxRows=parsed.rows??parsed.results
-    if(!Array.isArray(trxRows))throw Error('TRX parser result rows unavailable')
-    const fromTrx=trxRows.map(r=>{if(!actualSources.has(norm(r.source))||adapterOf(r.adapter)!==c.adapter||r.storage&&norm(r.storage)!==norm(r.source))throw Error('unexpected TRX provenance');return {key:key(r.source,r.adapter,r.method,r.name),outcome:r.outcome==='NotExecuted'?'Skipped':r.outcome}})
+    const documents=readTrx(results)
+    const parsed=summarizeTrx(documents,{requireIdentity:true})
+    // Strict TRX parsing above has already attributed each Error notification
+    // to one actual failed xUnit case. Callback errors must match that inventory.
+    const expectedNotifications=documents.flatMap(doc=>[doc.TestRun.ResultSummary.RunInfos?.RunInfo??[]].flat())
+      .filter(info=>info['@_outcome']==='Error').map(info=>trxNotificationText(info.Text)).sort()
+    const targets=c.sources.map(source=>({source:norm(source),framework:c.tfm}))
+    const trxRows=bindTrxToProject(parsed,{targets},norm).results
+    const fromTrx=trxRows.map(r=>{
+      if(adapterOf(r.adapter)!==c.adapter)throw Error('unexpected TRX adapter')
+      return {key:key(r.source,r.adapter,r.method,r.name),outcome:r.outcome==='NotExecuted'?'Skipped':r.outcome}
+    })
     const counts={passed:rows.filter(r=>r.outcome==='Passed').length,failed:rows.filter(r=>r.outcome==='Failed').length,skipped:rows.filter(r=>r.outcome==='Skipped').length}
     const expectedMatch=['passed','failed','skipped'].every(k=>counts[k]===c.expected[k])
-    const complete=events.run.Completed&&!events.run.Aborted&&!events.run.Canceled&&!events.run.Overflow&&events.run.Errors.length===0
+    const complete=events.run.Completed&&!events.run.Aborted&&!events.run.Canceled&&!events.run.Overflow&&events.run.HasCompletionError===false&&same([...events.run.Errors].sort(),expectedNotifications)
     const parity=complete&&expectedMatch&&same(inventory(rows),inventory(fromTrx))&&new Set(rows.map(r=>r.key)).size===rows.length
     const idCollisions=rows.length-new Set(rows.map(r=>r.id)).size
     report.cases.push({fixture:c.fixture,adapter:c.adapter,tfm:metadata[0].Tfm,actualFramework:metadata[0].Framework,executorUris:[...new Set(events.run.Rows.map(r=>r.Identity.Adapter))],scenario:c.scenario,elapsedMs,counts,expected:c.expected,parity,idCollisions,sourceCount:c.sources.length,sourceSet:digest(c.sources.map(norm)),eventInventory:digest(rows.map(r=>r.key)),eventIdInventory:digest(rows.map(r=>JSON.stringify([r.key,r.id]))),trxInventory:digest(trxRows.map(redRowKey)),events:output,trx:results})

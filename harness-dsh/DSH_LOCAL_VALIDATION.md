@@ -62,11 +62,11 @@ pnpm dsh web --patch "$Overlay"
 
 ### Thin Harness comparison
 
-Use the generated overlay with `planApproval: on-request`, `fingerprintStrategy: auto`, `fingerprintMetrics: true`, `discoveredFacts: false`, `testQualityMode: blocking`, and `concludeRootTurn: false`. Keep the overlay budgets and `standard` presets. Use the same local model, provider settings and disposable baseline for every repeat. A smoke request for the checked-in fixture is:
+Use the generated overlay with `planApproval: on-request`, `fingerprintStrategy: auto`, `fingerprintMetrics: true`, `discoveredFacts: false`, `testQualityMode: blocking`, and `concludeRootTurn: false`. Keep the overlay budgets and `standard` presets. Use the same local model, provider settings and disposable baseline for every repeat. Run this smoke request against the checked-in fixture.
 
 > PLAN APPROVAL: Use harness_run and TDD. Make `Calculator.Sum(10, 5)` return `16` in `App/Calculator.cs` and preserve ordinary addition for other inputs. Add a regression in `ArithmeticTests/SumTests.cs` using the existing xUnit project. Build `Acceptance.sln` and verify `ArithmeticTests/ArithmeticTests.csproj`.
 
-Send the exact `APPROVE` command from the result. Reset the disposable workspace and start a fresh session between runs. Change one setting per comparison:
+Send the exact `APPROVE` command from the result. Reset the disposable workspace and start a fresh session between runs. Change one setting per comparison.
 
 | Setting | Check |
 |---|---|

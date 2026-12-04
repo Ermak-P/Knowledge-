@@ -175,7 +175,7 @@ function trxSource(value){
 // arbitrary Error messages, other adapters, or infrastructure counters.
 // The XML parser leaves entities unexpanded. Compare a single decoded
 // representation without enabling arbitrary XML entity processing.
-function trxNotificationText(value){
+export function trxNotificationText(value){
   return value.replace(/&(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[0-9a-fA-F]{1,6});/g,entity=>{
     const named={'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'"}
     if(Object.hasOwn(named,entity))return named[entity]

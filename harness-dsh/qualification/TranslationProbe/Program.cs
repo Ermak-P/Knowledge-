@@ -51,9 +51,9 @@ File.WriteAllText(args[1], JsonSerializer.Serialize(new
     frameworks,
     platformVersion = typeof(TestCase).Assembly.GetName().Version?.ToString(),
     discovery = new { discovery.Completed, discovery.Aborted, discovery.Total, discovery.Overflow, discovery.Rows, discovery.Errors },
-    run = new { handler.Completed, handler.Aborted, handler.Canceled, handler.Overflow, handler.Rows, handler.Errors }
+    run = new { handler.Completed, handler.Aborted, handler.Canceled, handler.Overflow, handler.Rows, handler.Errors, handler.HasCompletionError }
 }, new JsonSerializerOptions { WriteIndented = true }));
-return handler.Completed && !handler.Aborted && !handler.Canceled && !handler.Overflow && handler.Errors.Count == 0 ? 0 : 1;
+return handler.Completed && !handler.Aborted && !handler.Canceled && !handler.Overflow && !handler.HasCompletionError ? 0 : 1;
 
 static FrameworkFact ReadFramework(string source)
 {
@@ -132,6 +132,7 @@ sealed class RunHandler : Collector, ITestRunEventsHandler
     public bool Completed { get; private set; }
     public bool Aborted { get; private set; }
     public bool Canceled { get; private set; }
+    public bool HasCompletionError { get; private set; }
     public List<ResultRow> Rows { get; } = new();
     public void HandleTestRunStatsChange(TestRunChangedEventArgs? chunk)
     {
@@ -146,7 +147,11 @@ sealed class RunHandler : Collector, ITestRunEventsHandler
     {
         HandleTestRunStatsChange(lastChunk);
         Completed = true; Aborted = args.IsAborted; Canceled = args.IsCanceled;
-        if (args.Error is not null) Errors.Add(args.Error.ToString());
+        if (args.Error is not null)
+        {
+            HasCompletionError = true;
+            Errors.Add(args.Error.ToString());
+        }
     }
     public int LaunchProcessWithDebuggerAttached(TestProcessStartInfo info) => throw new NotSupportedException("Debugger launch is outside this probe.");
 }
