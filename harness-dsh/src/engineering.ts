@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering } from './lifecycle.ts'
-import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles } from './dotnet.ts'
+import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
 import {openTddStore} from './tdd-checkpoint-store.ts'
@@ -29,7 +29,7 @@ const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
 const roles=['planning','coding','testing','verification','reviewing']
 const commandTool='harness_run_check'
 const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)
-export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||discoveryTools.has(n)||trustedReads.has(n)||(allowCheck&&n===commandTool)||(allowWrite&&['write','edit'].includes(n)))}
+export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowWrite&&['write','edit'].includes(n)))}
 // Use the actual child view, not the global catalogue. Preset contributions
 // are inherited by the child, while structured_output is registered locally.
 // DSH scope-local tools are not masked by inherited restrictions. Fail
@@ -39,9 +39,9 @@ export function restrictFrozenProposalTools(ctx,agent){
   const names=ctx.tools.definitions(agent).map(t=>t.name)
   if(names.length!==1||!proposalToolAllowed(names[0]))throw Error('frozen proposal agent exposes unexpected tools')
 }
-export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false){
+export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false){
   const before=ctx.tools.definitions(agent)
-  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite).filter(n=>!focused||['read','write','edit'].includes(n))
+  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly).filter(n=>!focused||['read','write','edit'].includes(n))
   const scope=agent.ctx.tools
   try{scope.restrict({allow})}catch(error){
     if(!String(error).includes('tools.restrict() names unknown global tool'))throw error
@@ -221,7 +221,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!run)return {available:false,tree:null,reason:'no active workspace lock'}
     return run.fingerprintRecovery.fresh(ignore,taskId)
   }
-  const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
+  const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...(run.lastWorkspaceDifference?{lastWorkspaceDifference:run.lastWorkspaceDifference}:{}),...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
   const own=(agent)=>!!agent&&ctx.agents.get(agent.id)===agent
   const cwdOf=agent=>agent?.session&&(ctx.get?.('workingDirectory')?.get(agent.session)??agent.session.header?.cwd)
   const inProject=(agent)=>{
@@ -246,6 +246,13 @@ export function mountEngineering(ctx,config,libs,xml){
   }
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
   const log=(run,p)=>console.log('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
+  const assertUnchanged=(run,before,after,boundary)=>{
+    if(s.compareFingerprints(before,after)==='same')return
+    const detail=describeFingerprintDifference(before,after,20)
+    run.lastWorkspaceDifference={boundary,detail}
+    console.log('[harness-dsh-workspace-difference] '+JSON.stringify({runId:run.id,...run.lastWorkspaceDifference}))
+    throw Error(boundary+' workspace changed: '+detail)
+  }
   const deny=reason=>'harness-dsh: '+reason
   const failProcessCleanup=(run,error)=>{
     run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000)
@@ -278,7 +285,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
     if(a.mode===frozenProposalMode){
       restrictFrozenProposalTools(ctx,agent)
-    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a),allowWrite,a.focusedRepair)
+    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a),allowWrite,a.focusedRepair,a.correcting)
     a.visibilityRestricted=true
   })
   ctx.effect(()=>ctx.tools.guard(exec=>{
@@ -294,6 +301,7 @@ export function mountEngineering(ctx,config,libs,xml){
       if(['glob','grep','read_image'].includes(exec.name)||knowledgeTool(exec.name)||trustedReads.has(exec.name))return reject('focused quality repair: use supplied diagnostics and exact assigned files; repository discovery is disabled')
       if(exec.name==='read'){let path;try{path=safePath(root,resolve(cwdOf(exec.agent),exec.arguments?.file_path))}catch{};if(!a.writablePaths?.includes(path))return reject('focused quality repair: read only the affected test source files')}
     }
+    if(a?.correcting&&(knowledgeTool(exec.name)||trustedReads.has(exec.name)||discoveryTools.has(exec.name)))return deny('planning correction uses the previous plan and verified discovery; external MCP discovery is disabled')
     if(a&&knowledgeTool(exec.name)&&a.run.knowledgeUnavailable)return deny(knowledgeUnavailable)
     if(a&&['read','glob','grep'].includes(exec.name)){
       const args=exec.arguments??{}
@@ -542,7 +550,7 @@ export function mountEngineering(ctx,config,libs,xml){
       },
       async resumePlan(){
         if(!approved)return null
-        const now=fresh();if(!now.available||s.compareFingerprints(pending.snapshot,now)!=='same')throw Error('approved plan workspace changed; revise plan before implementation')
+        const now=fresh();assertUnchanged(run,pending.snapshot,now,'approved plan')
         return pending.plan
       },
       async validate(plan){
@@ -681,7 +689,7 @@ export function mountEngineering(ctx,config,libs,xml){
             // Do not grant a fresh writable child after a trusted failed
             // test merely because the earlier child exhausted its budget.
             if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}
-            if(error.readOnlySnapshot&&s.compareFingerprints(error.readOnlySnapshot,fresh([],taskId))!=='same')throw Error(role+' workspace changed during interrupted read-only agent')
+            if(error.readOnlySnapshot)assertUnchanged(run,error.readOnlySnapshot,fresh([],taskId),role+' interrupted read-only agent')
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+error.agentStop})
             extra={...extra,agentRecovery:{reason:error.agentStop,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
@@ -694,12 +702,14 @@ export function mountEngineering(ctx,config,libs,xml){
         const before=readOnly?fresh([],taskId):null,id=randomUUID()
         if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
         const writablePaths=role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
-        const reusable=role==='planning'&&extra.correction&&run.planningSnapshot&&s.compareFingerprints(run.planningSnapshot,before)==='same'?run.planningReads:[]
+        const correcting=role==='planning'&&!!extra.correction
+        if(correcting&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
+        const reusable=correcting?run.planningReads??[]:[]
         const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
         let interrupted=null,usage=null,subject=null
         const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit})
         const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&!!extra.qualityIssues
-        const a={role,state,run,mode:extra.mode,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+        const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         const reviewBudget=config.roleOutputLimits?.verification===undefined&&extra.auditInventory?Math.min(16384,Math.max(outputLimits[role],1600+extra.auditInventory.tests.length*220+extra.auditInventory.criteria.length*110)):outputLimits[role]
         let activation
@@ -713,7 +723,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
           const evidenceInstructions=extra.auditInventory?' The supplied structured output schema supersedes the legacy output fields above. Return every supplied T id and every review criterion exactly once. For each test trace a concrete successful execution through setup, helper, call and assertion using a plausible correct implementation (include actual intermediate values); show a concrete requirement-violating implementation that fails the assertion. RED exceptions alone establish neither. Cite exact single-line excerpts (path, 1-based line, excerpt), including the actual test method name and relevant assertion/helper. For parameterized tests examine all rows. Return rework for latent helper defects or uncovered behavior; blocked for uncertainty. Map all behavioral requirements, not just those repeated in test-file criteria. Structural means genuinely non-executable API/project structure, never missing behavioral coverage. A criterion requiring every operation/read/item must be checked for every one; a first-item check is insufficient. Treat unspecified formatting and permitted alternative representations as positive witnesses. Keep witnesses concise. If reviewCorrection is supplied, correct it against the same RED evidence.':extra.diagnosticInventory?' The supplied structured output schema supersedes the legacy output fields above. Return one analysis per failure or group sharing the identical diagnostic and cause. Use every supplied F id exactly once. Copy diagnosticInventory.diagnostic verbatim into diagnostic; never replace the observed value with a predicted one. Cite exact single-line source excerpts on both sides, path and 1-based line. Distinguish observed failure, direct cause, and additional latent defects; do not present a hypothetical as a runner result. If causes differ or evidence is incomplete, return insufficient-evidence. repairPath is exactly the defective assigned test source for test-defect, otherwise empty; other inspected paths are not repair targets. If reviewCorrection is supplied, reread exact evidence and correct the invalid diagnosis.':''
-          const prompt=rolePrompt(role,extra.mode)+(focusedRepair?' Focused quality repair: ONLY affected test sources are readable/writable. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Return structured_output immediately after edits.':'')+evidenceInstructions+'\n'+(extra.mode===frozenProposalMode?JSON.stringify(extra):JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.projectPaths),sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})}))
+          const prompt=rolePrompt(role,extra.mode)+(correcting?' Planning correction: repair the supplied diagnostic using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')+(focusedRepair?' Focused quality repair: ONLY affected test sources are readable/writable. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Return structured_output immediately after edits.':'')+evidenceInstructions+'\n'+(extra.mode===frozenProposalMode?JSON.stringify(extra):JSON.stringify({...extra,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})}:{}),...(role==='planning'?{testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.projectPaths),sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})}))
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
@@ -725,7 +735,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const after=readOnly?fresh([],taskId):null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
-          if(readOnly&&s.compareFingerprints(before,after)!=='same')throw Error(role+' workspace changed')
+          if(readOnly)assertUnchanged(run,before,after,role)
           if(role==='planning'){
             run.planningSnapshot=after;run.planningReads=a.planningReads
             const prior=extra.correction&&reusable?.length?run.planningReferences??[]:[]

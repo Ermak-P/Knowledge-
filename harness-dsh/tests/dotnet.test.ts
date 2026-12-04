@@ -1537,3 +1537,10 @@ test('separate console prompts preserve invalid operand, division by zero and EO
   assert.equal(findings(source.replace('1 + abc','1\\n+\\nabc').replace('1 / 0','1\\n/\\n0').replace('1 +','1\\n+')).length,0)
   assert.equal(inspectTestSource('Tests/T.cs',source,{...task,consoleInput:'single-expression'}).filter(x=>x.kind==='wrong-console-input-protocol').length,0)
 })
+
+test('workspace seal diagnostics distinguish additions removals and metadata with bounded reporting',()=>{
+ const before={strategy:'legacy',paths:['a.cs','b.cs','gone.cs'],records:['1','2','3']}
+ const after={strategy:'legacy',paths:['a.cs','b.cs','new.cs'],records:['1','4','5']}
+ assert.equal(describeSealChanges(before,after,2),'3 path(s): metadata changed: b.cs; removed: gone.cs; more omitted')
+ assert.equal(describeSealChanges(before,after,5),'3 path(s): metadata changed: b.cs; removed: gone.cs; added: new.cs')
+})

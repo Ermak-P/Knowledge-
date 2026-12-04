@@ -728,14 +728,14 @@ export function describeSealChanges(before,after,limit=5){
   }
   return count?count+' path(s): '+changes.join('; ')+(count>changes.length?'; more omitted':''):''
 }
-export function describeFingerprintDifference(before,after){
+export function describeFingerprintDifference(before,after,limit=5){
   if(!before?.available||!before.tree||!after?.available||!after.tree)return 'fingerprint unavailable: '+String(!before?.available?before?.reason??'before snapshot':after?.reason??'after snapshot').slice(0,1200)
   if(before.tree===after.tree)return 'comparison rejected identical tree digests'
   const a=sealDetails.get(before),b=sealDetails.get(after)
   if(a&&b){
     const content=a.content!==b.content?'content digest changed':'content digest unchanged'
-    const paths=describeSealChanges(a.seal,b.seal)
-    return content+(paths?'; '+paths:a.seal.digest!==b.seal.digest?'; metadata seal changed (path detail unavailable)':'')
+    const paths=describeSealChanges(a.seal,b.seal,limit)
+    return content+(paths?'; '+paths:a.seal.digest!==b.seal.digest?'; metadata seal changed (path detail unavailable)':a.content!==b.content?'; metadata unchanged; per-path content evidence unavailable':'')
   }
   return 'tree digest changed (per-path evidence unavailable)'
 }
