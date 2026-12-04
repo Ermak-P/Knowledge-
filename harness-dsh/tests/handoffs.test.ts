@@ -98,3 +98,15 @@ test('class selector correction is distinguishable from message correction',()=>
   assert.equal(handoffStage('testing',{mode:'RED-contract',selectorCorrection:true}),'red-selector-correction')
   assert.equal(handoffStage('testing',{mode:'RED-contract'}),'red-contract')
 })
+
+
+test('compiler repair handoff receives only trusted matching host outcome',()=>{
+  const j=createHandoffJournal()
+  j.start({runId:'r',sessionId:'lead',workspace:'repo'})
+  j.enter('r',{agentId:'repair',role:'testing',stage:'baseline-compile-repair',taskId:'t'})
+  j.leave('r','repair',{status:'completed',detail:'compiler verification pending'})
+  assert.equal(j.verifyCompileRepair('r','repair','other',{status:'pass',detail:'wrong task'}),false)
+  assert.equal(j.verifyCompileRepair('r','repair','t',{status:'rework',detail:'CS0182 persists'}),true)
+  assert.equal(j.snapshot().runs[0].steps[0].status,'rework')
+  assert.equal(j.verifyCompileRepair('r','repair','t',{status:'pass',detail:'late duplicate'}),false)
+})
