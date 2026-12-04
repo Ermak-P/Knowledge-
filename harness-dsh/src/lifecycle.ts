@@ -20,6 +20,64 @@ export function compactCompileDiagnostics(errors){
   }
   return [...groups.values()]
 }
+// Do not silently combine distinct tasks or relax the frozen-plan validator.
+export function deduplicateIdenticalTasks(raw,onDuplicate=()=>{}){
+  if(!raw||!Array.isArray(raw.tasks)||raw.tasks.length>32)return raw
+  const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v
+  const seen=new Map()
+  const tasks=raw.tasks.filter((task,index)=>{
+    if(!task||typeof task.id!=='string')return true
+    const key=JSON.stringify(canonical(task))
+    if(seen.get(task.id)?.has(key)){onDuplicate({id:task.id,index});return false}
+    if(!seen.has(task.id))seen.set(task.id,new Set())
+    seen.get(task.id).add(key);return true
+  })
+  return {...raw,tasks}
+}
+
+// Host-owned pre-RED observations, independent of the model's verdict.
+// Preserve multiplicity and stable diagnostic identity across line movement.
+export function createCompileRepairHistory(){
+  const entries=[]
+  const countsOf=errors=>{
+    const counts=new Map()
+    for(const e of errors){
+      const key=JSON.stringify([e.path,e.code,String(e.message??'').replace(/\s+\[[^\]]+\.csproj\]\s*$/i,'').trim()])
+      counts.set(key,(counts.get(key)??0)+1)
+    }
+    return counts
+  }
+  const signature=counts=>JSON.stringify([...counts].sort(([a],[b])=>a<b?-1:a>b?1:0))
+  return {
+    observe(errors,digest){
+      const counts=countsOf(errors),key=signature(counts),prior=entries.at(-1)
+      const compact=compactCompileDiagnostics(errors).map(e=>({path:e.path,code:e.code,count:e.count,locations:e.locations,examples:e.examples.map(x=>String(x??'').slice(0,500))}))
+      if(entries.some(e=>digest!==undefined&&digest!==null&&e.digest===digest))throw Error('RED compilation repair repeated a previously rejected test input; no diagnostic progress')
+      if(prior){
+        const persistent=[...counts].reduce((n,[k,v])=>n+Math.min(v,prior.counts.get(k)??0),0)
+        const previous=[...prior.counts.values()].reduce((a,b)=>a+b,0)
+        if(persistent>=previous)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(compact).slice(0,3000))
+        if(entries.some(e=>e.key===key))throw Error('RED compilation repair cycle: returned to previously rejected diagnostics; '+JSON.stringify(compact).slice(0,3000))
+      }
+      entries.push({digest,counts,key,compact})
+    },
+    previous:()=>entries.slice(0,-1).map((e,i)=>({attempt:i+1,diagnostics:e.compact})),
+    reset:()=>{entries.length=0}
+  }
+}
+export function compilerRepairGuidance(errors,framework){
+  const codes=new Set(errors.map(e=>e.code)),hints=[]
+  if(codes.has('CS0182')){
+    hints.push('CS0182: C# attribute arguments must be permitted attribute types and compile-time constants; decimal is NOT a permitted attribute argument type, even with the m suffix. Changing the attribute name, removing null cases, casting to double, or changing only sample locations does not fix decimal attribute arguments.')
+    if(framework==='nunit')hints.push('Confirmed NUnit: use [TestCaseSource(nameof(Cases))] with a static TestCaseData[] or IEnumerable<TestCaseData> member. Example: private static readonly TestCaseData[] Cases = { new TestCaseData(2.5m, 3.5m, 6.0m) }; [TestCaseSource(nameof(Cases))] public void Check(decimal a, decimal b, decimal expected) { /* preserve existing body */ }. Move EVERY original row and its exact decimal expressions into the runtime data source. Preserve method names, explicit names and metadata where supported; do not alter unaffected attributes or assertions. Use a distinct source member per method. Never invent LegacyTestCase.')
+    else if(framework==='xunit')hints.push('Confirmed xUnit: use [MemberData(nameof(Cases))] and a static IEnumerable<object[]> or TheoryData member with exact original values; retain Theory and existing assertions.')
+    else if(framework==='mstest')hints.push('Confirmed MSTest: use [DynamicData(nameof(Cases))] and a static runtime data source supported by the installed MSTest version; preserve all exact values and cases.')
+    else hints.push('Verify the installed test framework from project facts before selecting its runtime data source API; do not invent attributes.')
+  }
+  if(codes.has('CS0246')||codes.has('CS0234'))hints.push('Resolve the exact missing type/namespace against observed source and installed package APIs. Do not invent an attribute or restore an earlier invalid attribute argument; check all previous compiler diagnostics before editing.')
+  if(codes.has('CS0122'))hints.push('Check both the declaring type and member accessibility. Do not use reflection, add friend grants or change production from Testing; report a proven frozen-contract or production defect.')
+  return hints
+}
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
 
 function validatePlan(raw,onRename=()=>{}){
@@ -765,22 +823,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('tdd-baseline',s.task)
         let baseline=await host.baseline(s,signal)
         let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[]
-        let compileRepairs=0,lastCompileCounts=null
+        let compileRepairs=0
+        const compileHistory=createCompileRepairHistory()
         const registerCompile=errors=>{
-          const counts=new Map()
-          for(const e of errors){
-            const key=JSON.stringify([e.path,e.code,String(e.message??'').replace(/\s+\[[^\]]+\.csproj\]\s*$/i,'').trim()])
-            counts.set(key,(counts.get(key)??0)+1)
-          }
           if(compileRepairs>=3)throw Error('RED compilation repair limit reached: '+JSON.stringify(compactCompileDiagnostics(errors)).slice(0,3000))
-          if(lastCompileCounts){
-            const prior=[...lastCompileCounts.values()].reduce((a,b)=>a+b,0)
-            const persistent=[...counts].reduce((n,[k,v])=>n+Math.min(v,lastCompileCounts.get(k)??0),0)
-            if(persistent>=prior)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(compactCompileDiagnostics(errors)).slice(0,3000))
-          }
-          compileRepairs++;lastCompileCounts=counts
+          compileHistory.observe(errors,host.testSourceDigest?.(s))
+          compileRepairs++
         }
-        const compileRepairPayload=(errors,routeReason)=>({errors:compactCompileDiagnostics(errors),totalDiagnostics:errors.length,attempt:compileRepairs,routeReason,instruction:'Fix all occurrences of each observed compiler error in the listed files, not just sample locations. Inspect relevant declarations and confirmed framework/overloads. Preserve test cases, data, identities and assertion intentions. For attribute-argument errors use framework-supported runtime case sources or ordinary test methods; do not cast away precision. Do not change production or project controls or bypass accessibility.'})
+        const compileRepairPayload=(errors,routeReason)=>({errors:compactCompileDiagnostics(errors),totalDiagnostics:errors.length,attempt:compileRepairs,routeReason,previousRejectedDiagnostics:compileHistory.previous(),strategyHints:compilerRepairGuidance(errors,plannedFramework(s.task)),instruction:'Fix all occurrences of each observed compiler error in the listed files, not just sample locations. Read affected source and confirm framework and overloads. Previous rejected diagnostics are real compiler observations; do not reintroduce them. Treat strategy hints as applicable only to matching source. Preserve every test case, exact data, identities and assertion intentions. Use framework-supported runtime case sources when attribute argument types are invalid. Do not change production or project controls or bypass accessibility. Host compiler verification alone establishes success.'})
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
@@ -805,7 +855,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           check()
         }
         if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
-        lastCompileCounts=null
+        compileHistory.reset()
         // A moved line is not a new defect. Permit one further repair only
         // if the earlier findings made measurable progress and new findings
         // remain. Bound the whole pre-RED loop independently.
@@ -1106,7 +1156,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(!host.planningDecision)throw Error('planning clarification unavailable')
             return await host.planningDecision(planned.structured,null,planned.fingerprint)
           }
-          plan=validatePlan(host.preparePlan?host.preparePlan(planned.structured):planned.structured,change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
+          plan=validatePlan(deduplicateIdenticalTasks(host.preparePlan?host.preparePlan(planned.structured):planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change))),change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
           if(!originalFrameworkPlan)originalFrameworkPlan=plan
           else validateFrameworkContinuity(originalFrameworkPlan,plan)
           validateConsoleEntryPoints(plan)
