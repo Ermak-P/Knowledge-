@@ -184,3 +184,10 @@ test('testApi member is a single name, not a signature or a declaration list',()
     assert.throws(()=>validateDirectTestApis({...base,testApi:[{...api,member}]},'tasks[0]'),/ONE bare member identifier/)
   }
 })
+
+test('central package catalogues use bounded reads even below the general byte threshold',()=>{
+ const seen=new Set()
+ assert.match(planningReadDenial('read',{file_path:'Directory.Packages.props'},12000,seen),/central package catalogue/)
+ assert.equal(planningReadDenial('read',{file_path:'Directory.Packages.props',limit:100},12000,seen),null)
+ assert.equal(planningReadDenial('read',{file_path:'App.csproj'},12000,seen),null)
+})

@@ -20,7 +20,7 @@ import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
 import { createAgentProgress, roleOutputLimits, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
-import { selectProjectFactPaths, applyKnownProjectFacts } from './project-facts.ts'
+import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -64,6 +64,21 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
 // Only tools denied to ALL managed roles are hidden at root: inherited masks
 // must not remove write/edit needed by Coding and Testing. Local-tool mask
 // failures must not interfere with the other tool or with the execution guard.
+export function registerRootRoutingSection(agent){
+  // Native DSH system-prompt section, scoped to the root's own session.
+  // Older deployments need not expose the service; the execution guard is
+  // still authoritative. Never add root instructions to delegated prompts.
+  const sid=sessionId(agent)
+  if(!sid||typeof agent.ctx?.systemPrompt?.section!=='function')return undefined
+  const undo=agent.ctx.systemPrompt.section({name:'harness-dsh:root-routing',order:10210,interpolate:false,
+    text:context=>String(context.session?.id??'')===sid?'For direct software changes in this workspace, your FIRST tool call must be harness_run with an empty object. Planning will inspect the repository. Do not read, glob, grep, run shell commands or delegate before harness_run. Report its exact Host result and stop; never attempt a fix after a terminal result. Approval and clarification require the exact Host continuation command. Read-only questions may use normal reads.':''})
+  return typeof undo==='function'?undo:()=>{}
+}
+export function concludeRootIfSupported(exec,status,enabled=true){
+  if(!enabled||!['completed','blocked'].includes(status))return 'disabled-or-nonterminal'
+  if(typeof exec.concludeTurn!=='function')return 'native-unavailable'
+  try{exec.concludeTurn();return 'native-requested'}catch{return 'native-request-failed'}
+}
 export function maskRootAgentTools(ctx,agent){
   const undos=[]
   for(const name of ['list_agents','todo_write','bash','pwsh','shell','run_code','apply_patch']){
@@ -155,7 +170,7 @@ const codingModes=Object.freeze({
   "refactor": "REFACTOR ONLY. Improve a concrete duplication, complexity or reuse problem in assigned existing production files after trusted GREEN. Preserve public API, observable behavior and all frozen inputs. No new files, dependencies, project changes or tests. If no justified improvement, report a no-op. On regression repair only that regression; Host reruns checks."
 })
 const testingModes=Object.freeze({
-  "RED": "Prepare tests for RED, not production behavior. Use actual publicApiFacts, friendAssemblyCandidates and project facts as observations; ProjectReference does not grant access to internal types. If creating a project, write the assigned csproj first, then the test sources. Use the confirmed framework and accessible APIs, qualify type names if needed. C# attribute arguments must be valid attribute types; use runtime case sources or ordinary test methods for decimal or other unsupported types. Test every behavioral criterion including public entry points, user-facing I/O and error paths; do not defer behavior to source review. Use the planned seam. If it is missing, report the exact contract gap. Use observable values, state, exceptions or effects; use exact meaningful assertions, not broad Exception, vacuous checks or arbitrary text formats. Verify helper behavior and actual interaction order when required. Preserve already-valid baseline tests. Return nonempty expectedFailures with exact runner method/display names and caseCount for parameterized/multi-framework cases; never invent exception messages or group distinct methods. Host executes RED. Report inaccessible API or unrelated failures as blocked.",
+  "RED": "Prepare tests for RED, not production behavior. Use actual publicApiFacts, friendAssemblyCandidates and project facts as observations; ProjectReference does not grant access to internal types. If creating a project, write the assigned csproj first, then the test sources. Use confirmedProjectConventions and discoveredFacts before any project discovery. Reuse central package reference conventions; inspect only missing facts with targeted reads. Use the confirmed framework and accessible APIs, qualify type names if needed. C# attribute arguments must be valid attribute types; use runtime case sources or ordinary test methods for decimal or other unsupported types. Test every behavioral criterion including public entry points, user-facing I/O and error paths; do not defer behavior to source review. Use the planned seam. If it is missing, report the exact contract gap. Use observable values, state, exceptions or effects; use exact meaningful assertions, not broad Exception, vacuous checks or arbitrary text formats. Verify helper behavior and actual interaction order when required. Preserve already-valid baseline tests. Return nonempty expectedFailures with exact runner method/display names and caseCount for parameterized/multi-framework cases; never invent exception messages or group distinct methods. Host executes RED. Report inaccessible API or unrelated failures as blocked.",
   "RED-contract": "Read-only RED contract correction. Use exact observed test identities/counts and inspect assigned test sources. If selectorCorrection is supplied, independently confirm the proposed exact methods and counts and return them unchanged only if they match the intended failing cases. Never change source, omit tests, invent observations or claim RED.",
   "RED-repair": "Scoped pre-RED test-source repair. Fix only the supplied compiler, quality, coverage or observed RED defects. Read affected files, apply one coherent edit per file, preserve every valid test, assertion and case. Bind to actual compiler/source facts; do not guess members or friend grants. If the defect is in production or the frozen contract, report it rather than changing scope. Never edit production or controls, skip tests or force failures. Return exact expectedFailures; Host reruns RED."
 })
@@ -247,12 +262,16 @@ export function mountEngineering(ctx,config,libs,xml){
   const isRoot=(agent)=>own(agent)&&inProject(agent)&&ctx.subagents.rootOf(agent)===agent
   const blockedThisTurn=agent=>{const sid=sessionId(agent);if(!blockedTurns.has(sid))return false;try{return blockedTurns.get(sid)===userBasis(agent).seq}catch{return true}}
   const assignment=(agent)=>own(agent)?assignments.get(sessionId(agent)):undefined
-  const hiddenRootAgentTools=new Map(),terminalRootMasks=new Map()
+  const hiddenRootAgentTools=new Map(),terminalRootMasks=new Map(),rootRoutingSections=new Map()
+  const releaseRootRouting=sid=>{const undo=rootRoutingSections.get(sid);rootRoutingSections.delete(sid);try{undo?.()}catch{}}
   const releaseTerminalMask=sid=>{const undo=terminalRootMasks.get(sid);terminalRootMasks.delete(sid);if(typeof undo==='function')try{undo()}catch{}}
   const maskTerminalRoot=agent=>{const sid=sessionId(agent);releaseTerminalMask(sid);try{const undo=agent.ctx?.tools?.restrict({allow:[]});if(typeof undo==='function')terminalRootMasks.set(sid,undo)}catch{}}
   ctx.on('session/event',(session,event)=>{if(event?.type==='turn/end'||event?.type==='turn/start')releaseTerminalMask(String(session.id))})
   const hideRootAgentTools=agent=>{
-    if(!isRoot(agent)||hiddenRootAgentTools.has(sessionId(agent)))return
+    if(!isRoot(agent))return
+    const sid=sessionId(agent)
+    if(!rootRoutingSections.has(sid))try{const undo=registerRootRoutingSection(agent);if(undo)rootRoutingSections.set(sid,undo)}catch{}
+    if(hiddenRootAgentTools.has(sid))return
     const undo=maskRootAgentTools(ctx,agent)
     if(undo)hiddenRootAgentTools.set(sessionId(agent),undo)
   }
@@ -341,7 +360,7 @@ export function mountEngineering(ctx,config,libs,xml){
       let current
       try{current=userBasis(exec.agent)}catch{}
       if(current&&seenTurns.get(sessionId(exec.agent))===current.seq)return deny('FINAL RESPONSE ONLY. Harness already returned a result for this user turn. Report it without calling any tool.')
-      if(current&&exec.name!=='harness_run'&&(pendingPlans.has(sessionId(exec.agent))||directChangeRequest(current.request)))return deny('Call harness_run now; Planning owns repository discovery. Do not repeat discovery in Main.')
+      if(current&&exec.name!=='harness_run'&&(pendingPlans.has(sessionId(exec.agent))||directChangeRequest(current.request))){hideRootAgentTools(exec.agent);return deny('Call harness_run now; Planning owns repository discovery. Do not repeat discovery in Main.')}
     }
     if((a&&exec.name==='structured_output')||readTools.has(exec.name)||discoveryTools.has(exec.name)||trustedReads.has(exec.name))return undefined
     if(isRoot(exec.agent)&&!runs.size&&['harness_run','ask_user_question'].includes(exec.name)){
@@ -508,6 +527,9 @@ export function mountEngineering(ctx,config,libs,xml){
         try{const target=resolve(root,safePath(root,p));if(!existsSync(target)||statSync(target).size>65536)continue;const content=readFileSync(target,'utf8'),facts=projectConventionFacts(p,content);if(facts)conventionFacts.set(p,{content,facts})}catch{}
       }
     }
+    const controlConventions=projects=>nearestProjectControls(projects,p=>{try{return safePath(root,p,'hash')===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}}).slice(0,16).flatMap(p=>{
+      try{const path=resolve(root,safePath(root,p,'hash'));if(statSync(path).size>65536)return [];const facts=projectConventionFacts(p,readFileSync(path,'utf8'));return facts?[facts]:[]}catch{return []}
+    })
     const confirmedConventions=(include=()=>true)=>[...conventionFacts].flatMap(([p,v])=>{
       if(!include(p))return []
       try{const target=resolve(root,safePath(root,p));return existsSync(target)&&statSync(target).size<=65536&&readFileSync(target,'utf8')===v.content?[v.facts]:[]}catch{return []}
@@ -763,12 +785,14 @@ export function mountEngineering(ctx,config,libs,xml){
           const scaffold=role==='coding'&&extra.mode==='scaffold'
           const accessRepair=extra.mode==='RED-repair'&&extra.compileRepair?.errors?.every(e=>e.code==='CS0122')
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
-          const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
+          const assignedProjects=state?[...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)].filter(p=>/\.csproj$/i.test(p)):[]
+          const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
           const evidenceInstructions=extra.auditInventory?' Return every supplied T id and review criterion exactly once. Cite exact source path, line and excerpt for the actual test method and relevant helper/assertion. Provide a plausible correct execution and concrete violating execution with intermediate values. Include every parameterized case. Behavioral criteria require actual test witnesses; never waive missing user-facing behavior as structural. Explicit structural criteria still require source-grounded justification.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
           const payload=extra.mode===frozenProposalMode?extra:{
             ...extra,request,workspace:root,
             ...(['coding','testing'].includes(role)?{
               referencePaths,confirmedProjectConventions:conventions,
+              ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project))}:{}),
               ...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
             }:{}),
             ...(role==='planning'?{
@@ -803,7 +827,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(readOnly)assertUnchanged(run,before,after,role)
           if(role==='planning'){
             run.planningSnapshot=after;run.planningReads=a.planningReads
-            const prior=extra.correction&&reusable?.length?run.planningReferences??[]:[]
+            const prior=extra.correction?run.planningReferences??[]:[]
             run.planningReferences=[...new Set([...prior,...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)||/(?:^|\/)NuGet\.Config$/i.test(p)))].slice(0,16)
           }
           if(extra.mode!==frozenProposalMode&&['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
@@ -834,7 +858,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
-    displayResult={...displayResult,hostSummary:formatHarnessSummary(displayResult)}
+    displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:typeof exec.concludeTurn==='function'},hostSummary:formatHarnessSummary(displayResult)}
     return JSON.stringify(displayResult)
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)
@@ -859,12 +883,12 @@ export function mountEngineering(ctx,config,libs,xml){
         }
         // The native dispatcher persists the Host tool result before concluding the turn.
         // Leave approval and clarification turns open for the Main response.
-        if(config.concludeRootTurn===true&&cleaned&&!run.signal.aborted&&['completed','blocked'].includes(displayResult?.status)&&typeof exec.concludeTurn==='function')exec.concludeTurn()
+        if(cleaned&&!run.signal.aborted){const mode=concludeRootIfSupported(exec,displayResult?.status,config.concludeRootTurn!==false);if(['completed','blocked'].includes(displayResult?.status))log(run,{phase:'root-turn-conclusion',detail:mode})}
       }
     }
   }),{when:({agent})=>isRoot(agent)&&!blockedThisTurn(agent)}))
-  ctx.on('session/disposed',session=>{const sid=String(session.id);releaseTerminalMask(sid);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);const undo=hiddenRootAgentTools.get(sid);if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.delete(sid)})
-  ctx.effect(()=>()=>{for(const sid of terminalRootMasks.keys())releaseTerminalMask(sid);for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();for(const undo of hiddenRootAgentTools.values())if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.clear()})
+  ctx.on('session/disposed',session=>{const sid=String(session.id);releaseTerminalMask(sid);releaseRootRouting(sid);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);const undo=hiddenRootAgentTools.get(sid);if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.delete(sid)})
+  ctx.effect(()=>()=>{for(const sid of terminalRootMasks.keys())releaseTerminalMask(sid);for(const sid of rootRoutingSections.keys())releaseRootRouting(sid);for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();for(const undo of hiddenRootAgentTools.values())if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.clear()})
 }
 
 export async function apply(ctx,config){

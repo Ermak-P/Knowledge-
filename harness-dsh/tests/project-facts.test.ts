@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts} from '../src/project-facts.ts'
+import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls} from '../src/project-facts.ts'
 
 test('project facts are bounded and use existing relevant projects only',()=>{
  const paths=['Src/Backend/Alpha.csproj','Src/Tools/Example/Example.csproj','Src/Tools/Example.Tests/Example.Tests.csproj']
@@ -31,4 +31,10 @@ test('known unchanged test project supplies framework without altering original 
  assert.deepEqual(applyKnownProjectFacts({tasks:[newProject]},[fact]).tasks[0],newProject)
  const explicitProjectChange={...task,testFramework:'mstest',testFiles:['Tests/A.cs','Tests/T.csproj']}
  assert.deepEqual(applyKnownProjectFacts({tasks:[explicitProjectChange]},[fact]).tasks[0],explicitProjectChange)
+})
+
+test('nearest controls for new projects reuse only relevant ancestor catalogues',()=>{
+ const known=new Set(['Directory.Build.props','Directory.Packages.props','Src/Tests/Directory.Packages.props','Elsewhere/Directory.Packages.props'])
+ const actual=nearestProjectControls(['Src/App/New.csproj','Src/Tests/New.Tests/New.Tests.csproj','../Escape.csproj','C:/Outside.csproj'],p=>known.has(p))
+ assert.deepEqual(actual,['Directory.Build.props','Directory.Packages.props','Src/Tests/Directory.Packages.props'])
 })

@@ -21,7 +21,9 @@
         # Thin Harness qualification switches. Change one setting per comparison.
         discoveredFacts: false
         testQualityMode: blocking
-        concludeRootTurn: false
+        # Conclude completed/blocked runs through the native API when available.
+        # Set false for legacy comparison; older DSH builds use the guarded report.
+        concludeRootTurn: true
         # Use an existing directory outside the workspace for retained TRX and check artifacts.
         # checkEvidenceDirectory: 'C:/Temp/DSH-Evidence'
         # See qualification/final/README.md for supported diagnostic settings.

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../src/agent-progress.ts'
@@ -513,4 +513,21 @@ test('frozen test inputs remain protected across tasks and Windows aliases',()=>
   assert.equal(frozenTestPath(states,'shared/linked.cs',true),true)
   assert.equal(frozenTestPath(states,'shared/linked.cs',false),false)
   assert.equal(frozenTestPath(states,'Tests/B.cs',true),false)
+})
+
+test('native root routing section applies to root only and conclusion is capability based',()=>{
+ let section,disposed=false,calls=0
+ const agent={session:{id:'root'},ctx:{systemPrompt:{section(value){section=value;return ()=>{disposed=true}}}}}
+ const undo=registerRootRoutingSection(agent)
+ assert.match(section.text({session:{id:'root'}}),/FIRST tool call must be harness_run/)
+ assert.equal(section.text({session:{id:'child'}}),'')
+ undo();assert.equal(disposed,true)
+ assert.equal(registerRootRoutingSection({session:{id:'root'}}),undefined)
+ const exec={concludeTurn(){calls++}}
+ assert.equal(concludeRootIfSupported(exec,'awaiting_plan_approval'),'disabled-or-nonterminal')
+ assert.equal(concludeRootIfSupported(exec,'completed',false),'disabled-or-nonterminal')
+ assert.equal(concludeRootIfSupported({},'blocked'),'native-unavailable')
+ assert.equal(concludeRootIfSupported(exec,'blocked'),'native-requested')
+ assert.equal(calls,1)
+ assert.equal(concludeRootIfSupported({concludeTurn(){throw Error('unsupported')}},'completed'),'native-request-failed')
 })

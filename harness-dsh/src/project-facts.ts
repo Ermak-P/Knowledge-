@@ -64,3 +64,22 @@ export function applyKnownProjectFacts(raw,facts){
     return task.testFramework?task:{...task,testFramework:actual}
   })}
 }
+
+
+// Source hints only. Resolve the closest standard control file independently
+// for each project, including not-yet-created projects. Do not walk the tree,
+// assume conditional/imported values, or authorize changes to these files.
+export function nearestProjectControls(projects,exists){
+  const found=new Set()
+  for(const project of [...new Set(projects)].slice(0,32)){
+    if(typeof project!=='string'||!/\.csproj$/i.test(project)||project.includes('\\')||project.split('/').some(p=>!p||p==='.'||p==='..'||p.includes(':')))continue
+    const parts=project.split('/').slice(0,-1)
+    for(const name of ['Directory.Build.props','Directory.Packages.props']){
+      for(let depth=parts.length;depth>=0;depth--){
+        const path=[...parts.slice(0,depth),name].join('/')
+        if(exists(path)){found.add(path);break}
+      }
+    }
+  }
+  return [...found]
+}
