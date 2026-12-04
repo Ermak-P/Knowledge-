@@ -336,8 +336,8 @@ export function mountEngineering(ctx,config,libs,xml){
     if(isRoot(exec.agent)&&blockedThisTurn(exec.agent))return deny('FINAL RESPONSE ONLY. The Harness result is already authoritative. Do not read files, call tools, investigate, or ask questions in this turn. Report failedStage, failureClass and exact reason. Stop.')
     if(a?.focusedRepair){
       const reject=reason=>{a.focusedDenied=(a.focusedDenied??0)+1;if(a.focusedDenied>=3)a.stopFocusedRepair('focused repair repeatedly attempted prohibited discovery');return deny(reason)}
-      if(['glob','grep','read_image'].includes(exec.name)||knowledgeTool(exec.name)||trustedReads.has(exec.name))return reject('focused quality repair: use supplied diagnostics and exact assigned files; repository discovery is disabled')
-      if(exec.name==='read'){let path;try{path=safePath(root,resolve(cwdOf(exec.agent),exec.arguments?.file_path))}catch{};if(!a.writablePaths?.includes(path))return reject('focused quality repair: read only the affected test source files')}
+      if(['glob','grep','read_image'].includes(exec.name)||knowledgeTool(exec.name)||trustedReads.has(exec.name))return reject('focused test-source repair: use supplied diagnostics and exact assigned files; repository discovery is disabled')
+      if(exec.name==='read'){let path;try{path=safePath(root,resolve(cwdOf(exec.agent),exec.arguments?.file_path))}catch{};if(!a.writablePaths?.includes(path))return reject('focused test-source repair: read only the affected test source files')}
     }
     if(a?.correcting&&(knowledgeTool(exec.name)||trustedReads.has(exec.name)||discoveryTools.has(exec.name)))return deny('planning correction uses the previous plan and verified discovery; external MCP discovery is disabled')
     if(a&&knowledgeTool(exec.name)&&a.run.knowledgeUnavailable)return deny(knowledgeUnavailable)
@@ -590,6 +590,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     const host={
       preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
+      recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
       recoveryPolicy:run.recovery,
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
@@ -772,7 +773,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
         let interrupted=null,usage=null,subject=null
         const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit})
-        const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&!!extra.qualityIssues
+        const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
         const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         const reviewBudget=config.roleOutputLimits?.verification===undefined&&extra.auditInventory?Math.min(16384,Math.max(outputLimits[role],1600+extra.auditInventory.tests.length*220+extra.auditInventory.criteria.length*110)):outputLimits[role]
@@ -811,7 +812,7 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           const prompt=rolePrompt(role,extra.mode)
             +(correcting?' Planning correction: repair the supplied diagnostic using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
-            +(focusedRepair?' Focused quality repair: ONLY affected test sources are readable/writable. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Return structured_output immediately after edits.':'')
+            +(focusedRepair?' Focused test-source repair: ONLY affected test sources are readable/writable. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Return structured_output immediately after edits.':'')
             +evidenceInstructions+'\n'+JSON.stringify(payload)
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
@@ -833,6 +834,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(extra.mode!==frozenProposalMode&&['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
           handoffOutcome={status:result.structured.verdict??(extra.mode==='green-diagnosis'?(result.structured.classification==='production-defect'||result.structured.classification==='test-defect'?'rework':'blocked'):'completed'),detail:result.structured.detail??'Structured plan received'}
+          if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
           const structured=role==='planning'?cleanPlanningContext(result.structured):result.structured
           return {structured,observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
