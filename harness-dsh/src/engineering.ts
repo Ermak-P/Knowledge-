@@ -39,9 +39,9 @@ export function restrictFrozenProposalTools(ctx,agent){
   const names=ctx.tools.definitions(agent).map(t=>t.name)
   if(names.length!==1||!proposalToolAllowed(names[0]))throw Error('frozen proposal agent exposes unexpected tools')
 }
-export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false){
+export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false){
   const before=ctx.tools.definitions(agent)
-  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite)
+  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite).filter(n=>!focused||['read','write','edit'].includes(n))
   const scope=agent.ctx.tools
   try{scope.restrict({allow})}catch(error){
     if(!String(error).includes('tools.restrict() names unknown global tool'))throw error
@@ -107,6 +107,15 @@ function userBasis(parent){
   const request=event?.data?.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n')
   if(!request?.trim())throw Error('harness_run requires an actual direct user message in the current turn')
   return {request,seq:event.seq,basis:[{kind:'user-message',eventRef:sessionId(parent)+':'+event.seq,seq:event.seq,text:request}]}
+}
+export function formatHarnessSummary(result){
+  const lines=['Harness: '+String(result.status??'unknown')]
+  if(result.failedStage)lines.push('Failed stage: '+result.failedStage)
+  if(result.failureClass)lines.push('Failure class: '+result.failureClass)
+  if(result.reason)lines.push('Reason: '+result.reason)
+  if(Number.isFinite(result.fingerprint?.attempts))lines.push('Fingerprint checks: '+result.fingerprint.attempts+' (not recovery attempts)')
+  if(Array.isArray(result.recovery))for(const row of result.recovery)lines.push('Recovery '+row.taskId+': '+row.attempts+' attempts; '+row.restarts+' agent restarts; '+row.tokens+' accounted tokens')
+  return lines.join('\n')
 }
 function tool(name,description,parameters,execute,render){
   return {name,description,parameters,output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:render?render(JSON.parse(value)):value}]},execute}
@@ -265,9 +274,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
     if(a.mode===frozenProposalMode){
       restrictFrozenProposalTools(ctx,agent)
-    }else if(a.focusedRepair){agent.ctx.tools.restrict({deny:[...ctx.tools.definitions(agent).map(d=>d.name).filter(n=>['glob','grep','read_image'].includes(n)||knowledgeTool(n))].filter(n=>n!=='structured_output')})
-      restrictReadOnlyTools(ctx,agent,new Set(),false,allowWrite)
-    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a),allowWrite)
+    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a),allowWrite,a.focusedRepair)
     a.visibilityRestricted=true
   })
   ctx.effect(()=>ctx.tools.guard(exec=>{
@@ -279,8 +286,9 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a?.run.teardownFailed&&['write','edit',commandTool].includes(exec.name))return deny('process cleanup unconfirmed; workspace remains locked')
     if(isRoot(exec.agent)&&blockedThisTurn(exec.agent))return deny('FINAL RESPONSE ONLY. The Harness result is already authoritative. Do not read files, call tools, investigate, or ask questions in this turn. Report failedStage, failureClass and exact reason. Stop.')
     if(a?.focusedRepair){
-      if(['glob','grep','read_image'].includes(exec.name)||knowledgeTool(exec.name)||trustedReads.has(exec.name))return deny('focused quality repair: use supplied diagnostics and exact assigned files; repository discovery is disabled')
-      if(exec.name==='read'){let path;try{path=safePath(root,resolve(cwdOf(exec.agent),exec.arguments?.file_path))}catch{};if(!a.writablePaths?.includes(path))return deny('focused quality repair: read only the affected test source files')}
+      const reject=reason=>{a.focusedDenied=(a.focusedDenied??0)+1;if(a.focusedDenied>=3)a.stopFocusedRepair('focused repair repeatedly attempted prohibited discovery');return deny(reason)}
+      if(['glob','grep','read_image'].includes(exec.name)||knowledgeTool(exec.name)||trustedReads.has(exec.name))return reject('focused quality repair: use supplied diagnostics and exact assigned files; repository discovery is disabled')
+      if(exec.name==='read'){let path;try{path=safePath(root,resolve(cwdOf(exec.agent),exec.arguments?.file_path))}catch{};if(!a.writablePaths?.includes(path))return reject('focused quality repair: read only the affected test source files')}
     }
     if(a&&knowledgeTool(exec.name)&&a.run.knowledgeUnavailable)return deny(knowledgeUnavailable)
     if(a&&['read','glob','grep'].includes(exec.name)){
@@ -401,7 +409,7 @@ export function mountEngineering(ctx,config,libs,xml){
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)}}))
-  ctx.effect(()=>ctx.tools.register(tool('harness_run','FIRST AND ONLY TOOL for a direct software-change request (create, implement, fix, add, refactor, update). Call harness_run immediately with {}. No working_directory, list_agents, glob, grep, read, shell, edits or repository analysis before this call. Once it returns, give the final response; never inspect a blocked result with other tools. Planning performs repository discovery. Execute the actual user request through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. For awaiting_plan_approval present the exact returned plan: objectives, TDD flags, coding/test files, all criteria, protected files and continuation commands; do not substitute your own summary or omit tests. For awaiting_clarification present the questions and answer command. End the turn and call again only after a direct user reply. For completed report the actual status and verified task evidence. For blocked immediately report only the failed stage, failureClass, exact reason and recommendedAction in 2–4 short sentences. Quote the returned reason verbatim; do not infer missing tests from truncated examples or invent failure causes. Preserve the reported counts and distinguish actual execution evidence from predictions. Do not interpret fingerprint budgets or invent timeouts, ask questions that are not in a returned clarification, repeat the plan or fingerprint telemetry, speculate, or call further tools. The full structured diagnostic remains in the tool result. retrySafe means a new user turn only. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
+  ctx.effect(()=>ctx.tools.register(tool('harness_run','FIRST AND ONLY TOOL for a direct software-change request (create, implement, fix, add, refactor, update). Call harness_run immediately with {}. No working_directory, list_agents, glob, grep, read, shell, edits or repository analysis before this call. Once it returns, give the final response; never inspect a blocked result with other tools. Planning performs repository discovery. Execute the actual user request through Planning, Coding, independent Verification, Testing where applicable, and final Reviewing. Required for modifying the managed workspace. For awaiting_plan_approval present the exact returned plan: objectives, TDD flags, coding/test files, testApi, testFramework, consoleInput, all criteria, protected files and continuation commands; do not substitute your own summary or omit tests. For awaiting_clarification present the questions and answer command. End the turn and call again only after a direct user reply. For completed report the actual status and verified task evidence. For blocked immediately report only the failed stage, failureClass, exact reason and recommendedAction in 2–4 short sentences. Copy hostSummary verbatim when present. It is computed by the Host, not an inference. Quote the returned reason verbatim; do not infer missing tests from truncated examples or invent failure causes. Preserve the reported counts and distinguish actual execution evidence from predictions. Do not interpret fingerprint budgets or invent timeouts, ask questions that are not in a returned clarification, repeat the plan or fingerprint telemetry, speculate, or call further tools. The full structured diagnostic remains in the tool result. retrySafe means a new user turn only. Read-only questions do not need this tool.',object(),async(_args,exec)=>{
     const parent=exec.agent
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
     const current=userBasis(parent)
@@ -687,7 +695,7 @@ export function mountEngineering(ctx,config,libs,xml){
         let interrupted=null,usage=null,subject=null
         const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit})
         const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&!!extra.qualityIssues
-        const a={role,state,run,mode:extra.mode,focusedRepair,monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+        const a={role,state,run,mode:extra.mode,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
         assignments.set(id,a) // reserve before the native child can issue a tool call
         const reviewBudget=config.roleOutputLimits?.verification===undefined&&extra.auditInventory?Math.min(16384,Math.max(outputLimits[role],1600+extra.auditInventory.tests.length*220+extra.auditInventory.criteria.length*110)):outputLimits[role]
         let activation
@@ -747,6 +755,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }else displayResult=result
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
+    displayResult={...displayResult,hostSummary:formatHarnessSummary(displayResult)}
     return JSON.stringify(displayResult)
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)

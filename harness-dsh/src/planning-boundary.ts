@@ -179,9 +179,9 @@ export function behavioralDirectTestReviews(task){
   return task.criteria.filter(c=>c.kind==='review'&&task.testFiles.includes(c.target)&&!/\b(?:process integration|reflection|black.box|process.only|end.to.end executable)\b/i.test(c.desc??''))
 }
 export function plannedFramework(task){
-  if(task.testFramework)return task.testFramework
   const found=[...new Set((String(task.objective??'').match(/\b(?:NUnit|MSTest|xUnit)\b/gi)??[]).map(x=>x.toLowerCase()))]
-  return found.length===1?found[0]:null
+  if(task.testFramework&&found.length===1&&found[0]!==task.testFramework)throw new PlanScopeError('test framework field conflicts with objective for '+task.id,'PLAN_FRAMEWORK_CONFLICT','tasks.'+task.id+'.testFramework')
+  return task.testFramework??(found.length===1?found[0]:null)
 }
 export function validateFrameworkContinuity(previous,next){
   if(!Array.isArray(previous))return

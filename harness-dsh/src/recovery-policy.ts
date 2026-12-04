@@ -201,9 +201,9 @@ export function recoveryActivation(role,extra,state){
   if(mode==='green-diagnosis')return {kind:extra.reviewCorrection?'diagnosis-correction':'diagnosis',signature:extra.executionContext?.commandHash??'green'}
   if(mode==='test-coverage'&&extra.reviewCorrection)return {kind:'diagnosis-correction',signature:'RED coverage evidence'}
   if(mode==='semantic-correction'||mode==='RED-contract')return {kind:'repair',signature:mode}
-  if(role==='planning'&&extra.correction)return {kind:'repair',signature:'plan validation'}
+  if(role==='planning'&&extra.correction)return {kind:'repair',signature:'plan validation:'+String(extra.correction.diagnostic?.code??'scope')}
   if(mode==='scaffold'&&extra.scaffoldRepair)return {kind:'repair',signature:'scaffold compilation or API'}
-  if(mode==='RED-repair')return {kind:'repair',signature:extra.compileRepair?'test compilation':extra.qualityIssues?'test quality':extra.coverageIssues?'coverage':'RED outcome'}
+  if(mode==='RED-repair')return {kind:'repair',signature:extra.compileRepair?'test compilation:'+JSON.stringify([...new Set(extra.compileRepair.errors.map(e=>e.code))].sort()):extra.qualityIssues?'test quality:'+JSON.stringify([...new Set(extra.qualityIssues.map(e=>e.kind))].sort()):extra.coverageIssues?'coverage':'RED outcome'}
   if(mode==='refactor'&&extra.repairEvidence)return {kind:'repair',signature:'refactor regression'}
   if(mode==='frozen-test-proposal')return {kind:'repair',signature:'frozen test proposal'}
   if(role==='coding'&&mode==='repair'&&(state?.attempts>1||state?.lastGreenFailure?.source==='GREEN'||state?.red?.recovered===true))return {kind:'repair',signature:state.lastGreenFailure?.recoverySignature??state.lastGreenFailure?.signature??'implementation or review'}

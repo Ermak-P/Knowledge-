@@ -110,6 +110,23 @@ export function compileOwner(errors,apis,requirements,readLine,friends=[]){
       if(intended&&(a.access!=='public'||methods.length===1&&methods[0].access!=='public'))return {owner:'blocked',reason:'inaccessible planned API '+a.qualifiedName+'; frozen access contract or friend assembly requires review, not namespace edits'}
       return {owner:'testing',reason:'inspect actual type/member accessibility and binding; do not assume InternalsVisibleTo'}
     }
+    if(e.code==='CS0234'){
+      const line=readLine(e.path,e.line)??''
+      const missing=/'([^']+)' does not exist in the namespace '([^']+)'/.exec(e.message??'')
+      if(missing){
+        const [,member,ns]=missing
+        const candidates=apis.filter(a=>a.qualifiedName===ns+'.'+a.type&&a.type===ns.split('.').at(-1)&&a.methods?.some(m=>m.name===member))
+        if(candidates.length===1){
+          const a=candidates[0],m=a.methods.filter(m=>m.name===member)
+          const call=new RegExp('\\b'+a.type+'\\s*\\.\\s*'+member+'\\s*\\(').test(line)
+          const declarations=requirements.filter(c=>c.target===a.path||!c.target)
+          const intended=declarations.some(c=>declaredTestMembers(c.desc,a.type).includes(member)||new RegExp('\\b'+member+'\\s*\\(').test(c.desc??''))
+          if(call&&intended&&m.length===1&&a.access!=='public'&&!friends.length&&!repairableAccess(a,m[0],declarations,friends))
+            return {owner:'blocked',reason:'namespace collision hides inaccessible frozen API '+a.qualifiedName+'.'+member+'; global:: cannot grant internal access'}
+        }
+      }
+      return {owner:'testing',reason:'inspect actual qualified API name and accessibility before changing namespace binding'}
+    }
     if(e.code!=='CS0117')return {owner:'testing',reason:'test-source compiler diagnostic'}
     const missing=/'([^']+)' does not contain a definition for '([^']+)'/.exec(e.message??'')
     if(!missing)return {owner:'testing',reason:'unproven missing production member'}

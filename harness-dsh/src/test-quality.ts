@@ -3,6 +3,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { safePath } from './dotnet.ts'
+import { plannedFramework } from './planning-boundary.ts'
 
 function nonBinaryFraction(literal){
   const match=/^(-?\d+)\.(\d{1,12})[dDfF]?$/.exec(literal)
@@ -101,6 +102,28 @@ function capturedTextBoundaryFinding(code,scenario,task){
   return null
 }
 
+// A bounded, straight-line helper that pins and restores the current culture
+// around the actual input construction and Run call. Do not credit a helper
+// name alone or a culture assignment in an unrelated scenario.
+function culturePinnedHelpers(code){
+  const names=[]
+  const methods=[...code.matchAll(/\b(?:private|internal|public)\s+static\s+void\s+(\w+)\s*\(\s*string\s+(\w+)[^()]*\)\s*\{\s*var\s+(\w+)\s*=\s*CultureInfo\.CurrentCulture\s*;\s*try\s*\{([^{}]*)\}\s*finally\s*\{\s*CultureInfo\.CurrentCulture\s*=\s*\3\s*;\s*\}\s*\}/g)]
+  for(const m of methods){
+    const body=m[4]
+    const pin=/^\s*CultureInfo\.CurrentCulture\s*=\s*CultureInfo\.(?:InvariantCulture|GetCultureInfo\s*\(\s*"[^"]+"\s*\))\s*;/.exec(body)
+    const reader=new RegExp('\\b(?:var|StringReader)\\s+(\\w+)\\s*=\\s*new\\s+(?:System\\.IO\\.)?StringReader\\s*\\(\\s*'+m[2]+'\\s*\\)\\s*;').exec(body)
+    if(!pin||!reader||reader.index<pin[0].length||[...body.matchAll(/CultureInfo\.CurrentCulture\s*=/g)].length!==1)continue
+    if(!new RegExp('\\b[\\w:.]+\\.Run\\s*\\(\\s*'+reader[1]+'\\s*,').test(body))continue
+    if(/\b(?:if|return|throw|while|for|switch|goto)\b/.test(body))continue
+    names.push(m[1])
+  }
+  return names
+}
+function consoleContract(task){
+  const text=[task?.objective??'',...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
+  return {separate:task?.consoleInput==='separate-lines'||task?.consoleInput!=='single-expression'&&/\b(?:prompt.before.read|each prompt position|separate (?:input )?lines)\b/i.test(text)&&/\b(?:two (?:decimal |numeric )?operands|two numbers)\b/i.test(text),
+    formatFlexible:/\b(?:any equivalent|equivalent (?:decimal|numeric|representations?)|formatting (?:is )?unspecified|label(?:led)? or bare)\b/i.test(text)&&!/\b(?:must|shall|required to)\s+(?:use|include|start with)\s+["']?Result:/i.test(text)}
+}
 export function inspectTestSource(path,source,task){
   // Preserve line numbers and ordinary C# string literals while discarding
   // comments. This intentionally recognizes common assertion idioms only.
@@ -124,6 +147,26 @@ export function inspectTestSource(path,source,task){
       !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)\\s*;').test(prefix)
     if(knownString)add(m,'numeric-substring','Verify an entire result line using string.Split and collection membership, or parse and compare the numeric result; substring matching can accept a larger value.')
   }
+  const framework=plannedFramework(task??{})
+  const observedFrameworks=[
+    ['nunit',/\busing\s+NUnit\.Framework\s*;/],
+    ['mstest',/\busing\s+Microsoft\.VisualStudio\.TestTools\.UnitTesting\s*;/],
+    ['xunit',/\busing\s+Xunit\s*;/i]
+  ].filter(([,re])=>re.test(code)).map(([name])=>name)
+  // Never infer a framework from Assert alone. Only explicit foreign imports
+  // or unmistakable assertion dialects are hard findings.
+  const active=framework??(observedFrameworks.length===1?observedFrameworks[0]:null)
+  if(observedFrameworks.length>1||framework&&observedFrameworks.some(n=>n!==framework))
+    add({index:0},'mixed-test-framework','Use the single planned test framework and matching attributes/assertions; remove unrelated framework imports. Do not change package references to fit invalid tests.')
+  if(active&&active!=='nunit')for(const m of code.matchAll(/\bAssert\s*\.\s*That\s*\(/g))
+    add(m,'foreign-assertion-api','Assert.That / Is / Does belong to NUnit, not '+active+'. Use the chosen framework assertion API without weakening the oracle.')
+  if(active==='nunit')for(const m of code.matchAll(/\bAssert\s*\.\s*(?:AreEqual|AreNotEqual|IsNotNull|IsTrue|IsFalse)\s*\(/g))
+    if(framework==='nunit'&&/\busing\s+Microsoft\.VisualStudio\.TestTools\.UnitTesting\s*;/.test(code))add(m,'foreign-assertion-api','Use the selected NUnit assertion API; do not mix MSTest.')
+  const contract=consoleContract(task),pinnedHelpers=culturePinnedHelpers(code)
+  if(contract.formatFlexible){
+    const prefix=/\.(?:StartsWith|Equals)\s*\(\s*"Result:"/g
+    for(const m of code.matchAll(prefix))add(m,'overconstrained-result-format','The plan explicitly permits equivalent numeric representations. A mandatory Result: label rejects a valid bare result. Select the result line and parse its numeric value; permit labelled and bare representations and preserve the precise value assertion.')
+  }
   const culture=/\b(?:CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|SetCultureAttribute\s*\()/
   const injectedCulture=/\bRun\s*\([^;\r\n]*(?:CultureInfo\s*\.\s*(?:InvariantCulture|GetCultureInfo)|new\s+CultureInfo\s*\()/
   // A fixture used in a different test is not evidence that this console
@@ -134,9 +177,21 @@ export function inspectTestSource(path,source,task){
   const sections=tests.length?tests.map((t,i)=>({start:t.index,body:code.slice(t.index,tests[i+1]?.index??code.length)})):[{start:0,body:code}]
   for(const {start,body} of sections){
     const scenarioBody=body.split(/\n\s*(?:private|internal|public)\s+(?:sealed\s+)?class\s+/)[0]
-    const pinned=setupCulture||culture.test(scenarioBody)||injectedCulture.test(scenarioBody)||fixtureDeclared&&/\b(?:new\s+CultureFixture\s*\(|CultureFixture\s+\w+\s*=\s*new\s*\()/.test(scenarioBody)
+    const helperPinned=pinnedHelpers.some(name=>new RegExp('\\b'+name+'\\s*\\(').test(scenarioBody))
+    const pinned=helperPinned||setupCulture||culture.test(scenarioBody)||injectedCulture.test(scenarioBody)||fixtureDeclared&&/\b(?:new\s+CultureFixture\s*\(|CultureFixture\s+\w+\s*=\s*new\s*\()/.test(scenarioBody)
     if(!pinned)for(const m of scenarioBody.matchAll(/\bnew\s+(?:System\.IO\.)?StringReader\s*\(\s*"[^"\r\n]*\d+[.,]\d+[^"\r\n]*"/g))
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
+    if(contract.separate){
+      const positive=/\b(?:void|Task)\s+\w*(?:Adds|Subtracts|Multiplies|Divides|PrintsResult|WritesCorrectResult|DisplaysCorrectResult|PromptBeforeRead|WritesEachPrompt|Writes_Each_Prompt|ParsesSigned|Parses_Signed|DeclaredCulture|Declared_Culture)\w*\s*\(/i.test(scenarioBody)
+      const helperCalls=pinnedHelpers.map(n=>n.replace(/[.*+?^$(){}|[\]\\]/g,'\\    if(!tests.length)continue
+    const boundary=')).join('|')
+      const readers='(?:new\\s+(?:System\\.IO\\.)?StringReader|new\\s+PromptOrderingReader'+(helperCalls?'|(?:'+helperCalls+')':'')+')'
+      const literals=new RegExp('\\b'+readers+'\\s*\\(\\s*"([^"\\r\\n]+)"','g')
+      for(const m of scenarioBody.matchAll(literals)){
+        if(!/\\[rn]/.test(m[1])&&/^\s*[+-]?\d+(?:[.,]\d+)?\s+[+*/-]\s+[+-]?\d+(?:[.,]\d+)?\s*$/.test(m[1])&&positive)
+          add({index:start+m.index},'wrong-console-input-protocol','This positive scenario supplies an entire arithmetic expression on one line, but the plan requires separate prompts/reads. Supply one newline-delimited value per read in the declared order; preserve operands, operation and expected numeric value.')
+      }
+    }
     if(!tests.length)continue
     const boundary=capturedTextBoundaryFinding(code,scenarioBody,task)
     if(boundary)add({index:start+boundary.index},'captured-text-boundary',boundary.detail)

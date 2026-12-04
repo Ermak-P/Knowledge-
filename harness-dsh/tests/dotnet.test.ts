@@ -1454,3 +1454,37 @@ public void ReportsError()
   assert.equal(findings(source,{...task,criteria:[{desc:'Exact output without a trailing newline'}]}).length,0)
   assert.equal(findings(source,{objective:'Parse a binary data stream',criteria:[]}).length,0)
 })
+
+
+test('December 4 regression: general direct API gate catches public methods of an internal type before Testing',()=>{
+  const path='App/Program.cs',testPath='Tests/T.cs'
+  const task={codingFiles:[path],testFiles:[testPath],criteria:[
+    {id:'api',kind:'review',target:path,desc:'internal static class Calculator with public static int Run(TextReader input, TextWriter output)'},
+    {id:'behavior',kind:'review',target:testPath,desc:'Tests cover all operations and prompt-before-read ordering'}]}
+  const source='namespace Calculator; internal static class Calculator { public static int Run(TextReader input, TextWriter output) { throw new NotImplementedException(); } }'
+  assert.equal(accessibilityIssues(task,publicApiFacts(path,source))[0].repairable,false)
+  const explicit={...task,testApi:[{path,type:'Calculator.Calculator',member:'Run'}]}
+  assert.equal(accessibilityIssues(explicit,publicApiFacts(path,source))[0].type,'Calculator.Calculator')
+  assert.deepEqual(accessibilityIssues(explicit,publicApiFacts(path,source.replace('internal static class','public static class'))),[])
+  const missing={...explicit,testApi:[{path,type:'Calculator.Calculator',member:'Absent'}]}
+  assert.ok(accessibilityIssues(missing,publicApiFacts(path,source)).some(i=>i.member==='Absent'))
+})
+
+test('December 4 regression: MSTest NUnit dialect, one-line expressions and required label are rejected before RED',()=>{
+  const task={objective:'Calculator with two decimal operands (MSTest); prompt-before-read ordering; result formatting may be any equivalent decimal representation',criteria:[],testFramework:'mstest',consoleInput:'separate-lines'}
+  const source=String.raw`using Microsoft.VisualStudio.TestTools.UnitTesting;
+class T {
+  private static decimal ParseResultLine(string output) { return decimal.Parse(output.Split('\n').First(line => line.StartsWith("Result:")).Substring(7)); }
+  [TestMethod]
+  public void Run_Adds_Two_Decimals() {
+    var reader = new StringReader("1.5 + 2.25");
+    var output = new StringWriter();
+    App.Run(reader, output);
+    Assert.That(ParseResultLine(output.ToString()), Is.EqualTo(3.75m));
+  }
+}`
+  const kinds=inspectTestSource('Tests/T.cs',source,task).map(x=>x.kind)
+  for(const kind of ['foreign-assertion-api','wrong-console-input-protocol','overconstrained-result-format'])assert.ok(kinds.includes(kind),kind)
+  const good=source.replace('1.5 + 2.25','1.5\\n+\\n2.25').replace('Assert.That(ParseResultLine(output.ToString()), Is.EqualTo(3.75m))','Assert.AreEqual(3.75m, ParseResultLine(output.ToString()))').replace('.First(line => line.StartsWith("Result:")).Substring(7)','.Last()')
+  assert.ok(!inspectTestSource('Tests/T.cs',good,task).some(x=>['foreign-assertion-api','wrong-console-input-protocol','overconstrained-result-format'].includes(x.kind)))
+})

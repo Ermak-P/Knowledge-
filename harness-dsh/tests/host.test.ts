@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../src/agent-progress.ts'
@@ -478,4 +478,11 @@ test('failed trusted TDD diagnostic latches the Coding check budget',()=>{
   const running={checkCalls:1,testCalls:1,greenCheckRunning:true}
   for(const kind of ['build','test','file'])assert.equal(reserveCodingCheck(running,kind),false)
   running.greenCheckRunning=false;assert.equal(reserveCodingCheck(running,'build'),true)
+})
+
+
+test('host summary does not confuse fingerprint checks with recovery attempts',()=>{
+  const summary=formatHarnessSummary({status:'blocked',failedStage:'red-compile-repair',fingerprint:{attempts:14},recovery:[{taskId:'calculator',attempts:3,restarts:1,tokens:50770}]})
+  assert.match(summary,/Fingerprint checks: 14 \(not recovery attempts\)/)
+  assert.match(summary,/Recovery calculator: 3 attempts; 1 agent restarts; 50770 accounted tokens/)
 })

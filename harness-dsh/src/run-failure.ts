@@ -8,6 +8,8 @@ export function windowsProcessFailure(reason){
 export function failureClass(reason) {
   const text=String(reason).replace(/^(?:PlanScopeError|PlanValidationError): /,'Error: ')
   // These are trusted host summaries, not guesses based on examples.
+  if(/^(?:Error: )?PLAN_[A-Z_]+ at /i.test(text))return 'invalid-plan-scope'
+  if(/^(?:Error: )?unrelated plan correction changed test framework/i.test(text))return 'invalid-plan-scope'
   if(/^(?:Error: )?invalid cross-assembly API contract/i.test(text))return 'invalid-cross-assembly-api-contract'
   if(/^(?:Error: )?(?:inaccessible scaffold test API|scaffold API repair changed friend-assembly declarations)/i.test(text))return 'inaccessible-scaffold-test-api'
   if(/^(?:Error: )?unsupported DSH output schema:|^JsonSchemaError: unsupported JSON schema:/i.test(text))return 'unsupported-dsh-output-schema'
