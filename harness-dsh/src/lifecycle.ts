@@ -1144,7 +1144,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const status=signal.aborted?'cancelled':'blocked',failedStage=stage
     if(activeState)host.recoveryPolicy?.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
     progress(status,null,String(error))
-    return {status,failedStage,reason:String(error),...(activeState?.lastGreenFailure?{lastFailure:activeState.lastGreenFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
+    return {status,failedStage,reason:String(error),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error)}:{}),...(activeState?.lastGreenFailure?{lastFailure:activeState.lastGreenFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
   }
 }
 

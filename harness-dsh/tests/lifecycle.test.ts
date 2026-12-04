@@ -261,7 +261,7 @@ async function lifecycleCases(core,check){
     }})
     check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('planning:root'),2)
     const repeat=scenario({tasks:[bad]})
-    check.equal((await repeat.execute()).status,'blocked');check.equal(repeat.counts.get('planning:root'),2)
+    const blocked=await repeat.execute();check.equal(blocked.status,'blocked');check.equal(blocked.planningDiagnostic.code,'PLAN_CRITERION_ID');check.equal(repeat.counts.get('planning:root'),2)
     check.equal(repeat.counts.get('coding:a'),undefined)
   })
   await run('distinct plan defects can use three repairs but no fourth repair',async()=>{

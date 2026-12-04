@@ -126,7 +126,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
   if(ignored.status===0)throw Error('plan path is Git-ignored: '+ignored.stdout.split('\0')[0])
   const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p))
-  if(layoutIssues.length)throw new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '))
+  if(layoutIssues.length)throw new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '),'PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles')
   for(const task of plan){
     const paths=[...task.codingFiles,...task.testFiles]
     const key=p=>process.platform==='win32'?p.toLowerCase():p

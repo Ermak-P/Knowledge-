@@ -135,7 +135,7 @@ export function validateConsoleEntryPoints(tasks){
     const texts=[task.objective,...task.criteria.filter(c=>c.kind==='review').map(c=>c.desc)]
     const all=texts.join('\n')
     if(!/\b(?:console|entry[\s-]?point|OutputType\s*[:=]?\s*Exe)\b|консоль|точк[аиу]\s+входа/iu.test(all))continue
-    const fail=detail=>{throw new PlanScopeError('invalid C# console entry-point contract for '+task.id+': '+detail+'. Keep static Main() or Main(string[] args) with void, int, Task or Task<int> return type; put injected I/O in a separate testable Run(TextReader, TextWriter) or equivalent method. Preserve the user behavior and scope.')}
+    const fail=detail=>{throw new PlanScopeError('invalid C# console entry-point contract for '+task.id+': '+detail+'. Keep static Main() or Main(string[] args) with void, int, Task or Task<int> return type; put injected I/O in a separate testable Run(TextReader, TextWriter) or equivalent method. Preserve the user behavior and scope.','PLAN_CONSOLE_ENTRY_POINT','tasks.'+task.id+'.criteria')}
     for(const text of texts){
       // Do not reject an explicitly non-entry-point overload where a valid
       // entry point is separately specified. The compiler is authoritative.
@@ -167,7 +167,7 @@ export function validateTestableApiContracts(tasks){
     const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&testNames.some(n=>c.desc.includes(n))&&!/\b(?:no|without|not|avoid)\s+InternalsVisibleTo\b/i.test(c.desc))
     const directTests=tests.filter(v=>!/\b(?:process integration|reflection|black.box)\b/i.test(v.desc))
     for(const c of production){
-      const fail=detail=>{throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': '+detail+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a matching friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.')}
+      const fail=detail=>{throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': '+detail+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a matching friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.','PLAN_CROSS_ASSEMBLY_API','tasks.'+task.id+'.criteria.'+String(c.id??c.target))}
       const types=[...c.desc.matchAll(/\b(internal|file)\s+(?:(?:static|sealed|abstract)\s+)*(?:class\s+(\w+)|(\w+)\s+class)\b/g)]
       for(const t of types){
         const type=t[2]??t[3]

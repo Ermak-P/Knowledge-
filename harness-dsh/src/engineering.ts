@@ -59,11 +59,12 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
   }
   for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
 }
-// Only already-denied inherited root tools are hidden. Local-tool mask
+// Only tools denied to ALL managed roles are hidden at root: inherited masks
+// must not remove write/edit needed by Coding and Testing. Local-tool mask
 // failures must not interfere with the other tool or with the execution guard.
 export function maskRootAgentTools(ctx,agent){
   const undos=[]
-  for(const name of ['list_agents','todo_write','bash','pwsh','shell','run_code','apply_patch','write','edit']){
+  for(const name of ['list_agents','todo_write','bash','pwsh','shell','run_code','apply_patch']){
     try{
       if(!ctx.tools.definitions(agent).some(d=>d.name===name))continue
       const undo=agent.ctx.tools.restrict({deny:[name]})
@@ -685,7 +686,7 @@ export function mountEngineering(ctx,config,libs,xml){
         let activation
         let disposal
         let handoffOutcome={status:'blocked',detail:'Agent did not return a validated result'}
-        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery,repairAttempt:extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
+        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery||!!extra.correction,repairAttempt:extra.correction?.attempt??extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.correction?.diagnostic?.code?[extra.correction.diagnostic.code]:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const scaffold=role==='coding'&&extra.mode==='scaffold'
@@ -735,7 +736,7 @@ export function mountEngineering(ctx,config,libs,xml){
     lock.assertOwned()
     if(result.status==='blocked'){
       blockedTurns.set(sid,seq)
-      displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{})}
+      displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
     }else displayResult=result
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
