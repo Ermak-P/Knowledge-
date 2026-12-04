@@ -115,7 +115,7 @@ export function normalizeTentativePlan(raw,testProjects=[]){
   const tests=[...testProjects,...plannedTestProjects(raw.tasks)]
   return {...raw,tasks:raw.tasks.map(t=>{
     const testFiles=new Set(t.testFiles)
-    return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
+    return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
   })}
 }
 export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = []) {
