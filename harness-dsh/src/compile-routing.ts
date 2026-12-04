@@ -22,7 +22,7 @@ export function publicApiFacts(path,source,includeModifiers=false){
     // Limit declarations to immediate members. Unknown overloads, nested
     // types, preprocessor branches and partial declarations remain advisory.
     if(/^\s*#/m.test(source))return []
-    for(const m of body.matchAll(/\b(public|internal|private|protected)(?:\s+(internal|protected|private))?\s+(?:(?:static|virtual|override|async|sealed|new)\s+)*(?:[\w.]+(?:<[^;{}()]+>)?(?:\[\])?\??)\s+(\w+)\s*\(/g)){
+    for(const m of body.matchAll(/\b(public|internal|private|protected)(?:\s+(internal|protected|private))?\s+(?:(?:static|virtual|override|async|sealed|new)\s+)*(?:(?:[\w.]+(?:<[^;{}()]+>)?(?:\[\])?|\([^;{}()]+\))\??)\s+(\w+)\s*\(/g)){
       let level=0
       for(const ch of body.slice(0,m.index)){if(ch==='{')level++;if(ch==='}')level--}
       if(level===0)methods.push({name:m[3],access:[m[1],m[2]].filter(Boolean).join(' '),...(includeModifiers?{isStatic:/\bstatic\b/.test(m[0])}:{})})

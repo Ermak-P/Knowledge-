@@ -198,7 +198,7 @@ export function nunitDecimalCaseEdits(source,diagnostics){
   return edits
 }
 
-export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{testQualityMode='blocking'}={}){
+export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{testQualityMode='blocking',redCausePolicy=undefined}={}){
   if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project,snapshot)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])],snapshot)
@@ -347,6 +347,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
       const failureEvidence=redFailureEvidence(failures)
       if(!failureEvidence)return {valid:false,reason:'RED actual failure cause evidence unavailable or exceeds review budget'}
+      const causeIssues=redCausePolicy?.(failures,s.task)??[]
+      if(causeIssues.length){
+        const evidence={results:(run.results??[]).map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)})),failures:causeIssues}
+        return {valid:false,reason:'RED contains non-contract failures: '+causeIssues.map(i=>i.name+': '+i.cause).join('; ').slice(0,3000),testPatchHash,commandHash,testProject,...(evidence.results.length<=1024&&JSON.stringify(evidence).length<=64000?{repairKind:'test',evidence}:{})}
+      }
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
       return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,workspaceFingerprint:run.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run),failureEvidence,...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}: {})}
     },

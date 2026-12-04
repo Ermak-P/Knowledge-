@@ -110,6 +110,14 @@ export function newTestLayoutIssues(plan,isNew){
   }
   return issues
 }
+export function normalizeTentativePlan(raw,testProjects=[]){
+  if(!Array.isArray(raw?.tasks)||raw.tasks.some(t=>!Array.isArray(t?.codingFiles)||!Array.isArray(t?.testFiles)||[...t.codingFiles,...t.testFiles].some(p=>typeof p!=='string')))return raw
+  const tests=[...testProjects,...plannedTestProjects(raw.tasks)]
+  return {...raw,tasks:raw.tasks.map(t=>{
+    const testFiles=new Set(t.testFiles)
+    return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
+  })}
+}
 export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = []) {
   const authorized=new Set(approvedControls)
   const discovered=new Set(testProjects)
@@ -127,7 +135,13 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
   if(ignored.status===0)throw Error('plan path is Git-ignored: '+ignored.stdout.split('\0')[0])
   const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p))
-  if(layoutIssues.length)throw new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '),'PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles')
+  const independentIssues=layoutIssues.length?[new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '),'PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles')]:[]
+  for(const task of plan){
+    const owned=[...task.codingFiles,...task.testFiles]
+    for(const c of task.criteria)if(c.kind==='review'&&isControlFile(c.target)&&!owned.includes(c.target))independentIssues.push(new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval'))
+  }
+  if(independentIssues.length===1)throw independentIssues[0]
+  if(independentIssues.length>1)throw new PlanScopeError(independentIssues.map(e=>e.code+': '+e.message).join('\n'),'PLAN_MULTIPLE','tasks')
   for(const task of plan){
     const paths=[...task.codingFiles,...task.testFiles]
     const key=p=>process.platform==='win32'?p.toLowerCase():p

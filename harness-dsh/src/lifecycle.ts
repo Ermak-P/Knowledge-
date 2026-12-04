@@ -793,7 +793,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const scaffoldPaths=host.scaffoldPaths?.(s)??[]
         const apiRequirements=s.task.criteria.filter(c=>['review','file'].includes(c.kind)&&scaffoldPaths.includes(c.target))
         if(scaffoldPaths.length){
-          let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior, create tests, run checks, or satisfy final review criteria now.'
+          let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior or create tests. Run the controlled production build and fix compilation errors before returning; do not satisfy final behavior criteria now.'
           let writable=scaffoldPaths,accessRepair=false
           for(let attempt=0;attempt<2;attempt++){
             const beforeRepair=attempt>0?(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)):undefined
@@ -1099,7 +1099,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]
-          const trigger=s.task.refactor?'planned improvement':paths.length>=2?'multiple production sources':s.attempts>=3?'multiple repair attempts':null
+          const trigger=s.task.refactor?'planned improvement':null
           if(trigger&&!paths.length)progress('refactor-skipped',s.task,'No eligible existing production C# sources.')
           if(trigger&&paths.length){
             if(!host.runRefactor)throw Error('trusted refactor guard unavailable')
@@ -1155,9 +1155,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     let plan=resumed
     if(!plan){
       // Never mutate a frozen/approved plan. Repair only tentative read-only output.
-      // Stop on a repeated defect or after three corrections (four activations).
+      // One bounded correction after the architect's own draft validation.
       let correction,originalFrameworkPlan
-      const defects=new Set(),maxPlanCorrections=3
+      const defects=new Set(),maxPlanCorrections=1
       for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
         const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
         plan=undefined
@@ -1181,7 +1181,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           defects.add(defect)
           // Preserve the exact tentative output if structural validation failed.
           // It is advisory data, never an approval or grant of write authority.
-          correction={reason:error.message,diagnostic,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,originalFrameworkPlan:originalFrameworkPlan?.map(t=>({id:t.id,objective:t.objective,testFramework:t.testFramework})), instruction:'Correct only the diagnostic, preserving the original request, valid criteria, project conventions and write scope. Reuse verified facts; return a complete corrected plan or genuine unresolved questions via structured_output.'}
+          correction={reason:error.message,diagnostic,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,originalFrameworkPlan:originalFrameworkPlan?.map(t=>({id:t.id,objective:t.objective,testFramework:t.testFramework})), instruction:'Correct all diagnostics and dependent fields; revalidate the entire plan, preserving the original request, valid criteria, project conventions and write scope. Reuse verified facts; return a complete corrected plan or genuine unresolved questions via structured_output.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify(diagnostic))
           continue
         }

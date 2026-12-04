@@ -376,10 +376,11 @@ test('Testing requires actual framework APIs, behavioral assertions and scoped r
 
 test('Coding diagnostic budget is bounded per activation and counts cached requests',()=>{
   const a={checkCalls:0,testCalls:0}
-  assert.equal(reserveCodingCheck(a,'test'),true);assert.equal(reserveCodingCheck(a,'test'),true)
+  for(let i=0;i<4;i++)assert.equal(reserveCodingCheck(a,'test'),true)
   assert.equal(reserveCodingCheck(a,'test'),false)
-  assert.equal(reserveCodingCheck(a,'build'),true);assert.equal(reserveCodingCheck(a,'file'),false)
-  assert.deepEqual(a,{checkCalls:3,testCalls:2})
+  for(let i=0;i<4;i++)assert.equal(reserveCodingCheck(a,'build'),true)
+  assert.equal(reserveCodingCheck(a,'file'),false)
+  assert.deepEqual(a,{checkCalls:8,testCalls:4})
   assert.equal(reserveCodingCheck({checkCalls:0,testCalls:0},'test'),true)
   assert.match(rolePrompt('verification'),/Never return build\/test\/file verdicts or execute deterministic checks/)
 })
