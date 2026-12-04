@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError } from '../src/windows-job.ts'
+import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError, msbuildEvaluationArgs } from '../src/windows-job.ts'
 
 function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'dsh-job-protocol-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
@@ -106,4 +106,13 @@ test('Windows VSTest host override is a single argument using the already resolv
   assert.equal(testCommand.split('Get-Command dotnet').length,2)
   assert.match(buildCommand,/\$PID \$dshDotnet build "C:\/Repo name\/A.csproj" --disable-build-servers;/)
   assert.doesNotMatch(buildCommand,/DotNetHostPath|--logger|--results-directory/)
+})
+
+test('MSBuild project discovery uses fixed evaluation-only args and no build target',()=>{
+ const quote=s=>'"'+s+'"'
+ const args=msbuildEvaluationArgs(quote,'net10.0',true)
+ assert.match(args,/-getProperty:TargetFramework,TargetFrameworks/);assert.match(args,/-getItem:ProjectReference,PackageReference/);assert.doesNotMatch(args,/-t:|restore|Compile,EmbeddedResource/)
+ const command=windowsDotnetCommand(quote,'C:/Plugin/job.exe','C:/temp/job','msbuild','C:/Repo/App.csproj','C:/temp',undefined,false,false,undefined,undefined,undefined,undefined,true)
+ assert.match(command,/-getItem:ProjectReference,PackageReference/)
+ assert.throws(()=>msbuildEvaluationArgs(quote,'net10.0;evil',true))
 })

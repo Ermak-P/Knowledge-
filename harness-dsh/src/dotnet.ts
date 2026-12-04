@@ -19,6 +19,7 @@ import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAsse
 import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
 import {compilerComparison,sealCompilerObservation} from './compiler-provenance.ts'
 import { PlanScopeError } from './planning-boundary.ts'
+import { projectFactsFromEvaluation } from './project-facts.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
@@ -486,7 +487,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       const after=fresh()
       return {kind:'file',outcome:!signal.aborted&&!recoveryExpired()&&compare(before,after)==='same'?(exists?'pass':'fail'):'unverified',exists,summary:exists?'file exists':'file missing',fingerprint:after}
     }
-    if(!['build','test'].includes(criterion.kind)||!existsSync(path))return unknown('unknown or missing check target')
+    const projectFacts=criterion.kind==='project-facts'
+    if(!['build','test','project-facts'].includes(criterion.kind)||!existsSync(path)||projectFacts&&!/\.csproj$/i.test(target))return unknown('unknown or missing check target')
     // Resolve the actual session policy, not the executor's advertised
     // sandboxMode (which can remain workspace-write in a full-access session).
     let policy=sandboxPolicy?.resolve({session:agent.session})
@@ -543,15 +545,15 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     if(criterion.semanticFacts&&(!semanticBuild||criterion.evaluatedGraph!==true))return unknown('semantic facts require trusted semantic compilation and ProjectGraph hook inspection')
     const factsProbe=criterion.semanticFacts?prepareSemanticFacts(root,target,temp,criterion.semanticFacts):undefined
     const binlog=criterion.compilerProvenance===true?join(realpathSync.native(temp),'compile.binlog'):undefined
-    if(windows)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared,factsProbe?.hook,undefined,undefined,binlog)
+    if(windows&&!projectFacts)command=windowsDotnetCommand(quote,helper,controlDir,criterion.kind,path,temp,undefined,semanticBuild,!!prepared,factsProbe?.hook,undefined,undefined,binlog)
     else if(semanticBuild)command+=' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true'+(factsProbe?semanticBuildArgument(quote,factsProbe.hook):'')+(binlog?' '+compilerBinlogArgument(quote,binlog):'')
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
-    const evaluate=async(framework,graph=undefined)=>{
+    const evaluate=async(framework,graph=undefined,discovery=false)=>{
         const evaluationTimeout=remaining()
         if(signal.aborted||evaluationTimeout<=0)throw Error('test project evaluation cancelled or timed out')
-        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework))
+        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework,discovery))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
           evalControl=realpathSync.native(evalControl)
@@ -561,13 +563,30 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
             policy=refreshed
           }
-          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?.binlog)
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?.binlog,discovery)
         }
         const spec={...request,command:evalCommand,timeoutMs:evaluationTimeout,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
         if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
         if(graph)return graph.output
         return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
+    }
+    if(projectFacts){
+      const outer=await evaluate(undefined,undefined,true),frameworks=evaluatedFrameworks(outer)
+      const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
+      const docs=direct?[outer]:[]
+      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,true))
+      const facts=projectFactsFromEvaluation(target,frameworks,docs,value=>{
+        if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
+        const real=realpathSync.native(value),relativePath=safePath(root,real,'hash')
+        if(!gitContainsPath(root,relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside tracked workspace scope')
+        return relativePath
+      })
+      const after=fresh()
+      if(signal.aborted||recoveryExpired())return unknown('project facts cancelled or timed out')
+      if(compare(before,after)!=='same')return {...unknown('workspace changed during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
+      diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+frameworks.length+' framework(s)'
+      return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts}
     }
     const evaluateProject=async()=>{
       const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
