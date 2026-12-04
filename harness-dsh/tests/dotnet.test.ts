@@ -1550,3 +1550,32 @@ test('workspace seal diagnostics distinguish additions removals and metadata wit
  assert.equal(describeSealChanges(before,after,2),'3 path(s): metadata changed: b.cs; removed: gone.cs; more omitted')
  assert.equal(describeSealChanges(before,after,5),'3 path(s): metadata changed: b.cs; removed: gone.cs; added: new.cs')
 })
+
+
+test('project facts use the supervised evaluator and refuse fallback on workspace drift',async t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-project-facts-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  writeFileSync(join(root,'App.csproj'),'<Project/>')
+  const policy={mode:'danger-full-access'},session={},agent={session}
+  let version=1,mode='success',calls=0
+  const fp=()=>({available:true,tree:'v'+version})
+  const ctx={sandboxPolicy:{resolve:()=>policy,registerWritableRoot(){throw Error('full access must not register grants')}},shell:{sandboxMode:'workspace-write',resolve:spec=>spec,async execute(spec){
+    assert.equal(spec.sandboxPolicy,policy)
+    assert.match(spec.command,/-getItem:ProjectReference,PackageReference/)
+    assert.doesNotMatch(spec.command,/dotnet build|--logger trx/)
+    if(process.platform==='win32'){
+      const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
+      writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
+    }
+    calls++
+    if(mode==='race')version++
+    const doc={Properties:{TargetFramework:'net10.0',TargetFrameworks:'',TargetFrameworkVersion:'v10.0',MSBuildProjectFullPath:join(root,'App.csproj'),OutputType:'Exe',IsTestProject:'false',ImplicitUsings:'enable',Nullable:'enable',LangVersion:'latest'},Items:{ProjectReference:[],PackageReference:[]}}
+    return {result:async()=>({exitCode:mode==='success'?0:1,timedOut:false,aborted:false,signal:null,stdout:{text:mode==='success'?JSON.stringify(doc):''},stderr:{text:mode==='success'?'':'SDK unavailable'}})}
+  }}}
+  const check=()=>runCheck(ctx,agent,root,{kind:'project-facts',target:'App.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>{throw Error('TRX not used')},new AbortController().signal)
+  const pass=await check();assert.equal(pass.outcome,'pass',pass.summary);assert.equal(pass.facts.variants[0].framework,'net10.0')
+  mode='unsupported';const unavailable=await check();assert.equal(unavailable.advisoryFallbackSafe,true,unavailable.summary)
+  mode='race';const race=await check();assert.equal(race.workspaceChanged,true,race.summary);assert.equal(race.advisoryFallbackSafe,undefined)
+  assert.equal(calls,3)
+})
