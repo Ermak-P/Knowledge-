@@ -379,7 +379,8 @@ export function compilerDiagnostics(text,normalize){
     if(!path)return []
     const item={path,line:Number(match[2]),column:Number(match[3]??1),code:match[4].toUpperCase(),message:match[5].trim().slice(0,400)}
     found.set(JSON.stringify(item),item)
-    if(found.size+entryErrors.size>30)return []
+    // The bounded SDK output has already been checked for truncation. Keep all
+    // unique locations, including errors beyond the old 30-row limit.
   }
   // Do not guess the location of an unlocated error. Only the unique
   // located warning from the same project can authorize an exact source repair.
@@ -390,7 +391,7 @@ export function compilerDiagnostics(text,normalize){
     const item={path:w.path,line:w.line,column:w.column,code:'CS5001',message:e.message,relatedCode:'CS0028',relatedMessage:w.message,...(w.project?{project:w.project}:{})}
     found.set(JSON.stringify(item),item)
   }
-  return found.size<=30?[...found.values()]:[]
+  return [...found.values()]
 }
 export function scopedCompileRepair(errors,paths){
   return Array.isArray(errors)&&errors.length>0&&errors.every(e=>typeof e.path==='string'&&paths.includes(e.path))?errors:[]

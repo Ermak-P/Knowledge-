@@ -6,6 +6,20 @@ import { consumePublishedRepair } from './controlled-test-repair.ts'
 import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
 
 
+// Only compact the model-facing repair payload AFTER the host has checked
+// the complete diagnostic inventory against the assigned write scope.
+export function compactCompileDiagnostics(errors){
+  const groups=new Map()
+  for(const e of errors){
+    const key=JSON.stringify([e.path,e.code])
+    let group=groups.get(key)
+    if(!group){group={...e,count:0,locations:[],examples:[]};groups.set(key,group)}
+    group.count++
+    if(group.locations.length<8)group.locations.push({line:e.line,column:e.column})
+    if(group.examples.length<3&&!group.examples.includes(e.message))group.examples.push(e.message)
+  }
+  return [...groups.values()]
+}
 function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
 
 function validatePlan(raw,onRename=()=>{}){
@@ -755,15 +769,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             const key=JSON.stringify([e.path,e.code,String(e.message??'').replace(/\s+\[[^\]]+\.csproj\]\s*$/i,'').trim()])
             counts.set(key,(counts.get(key)??0)+1)
           }
-          if(compileRepairs>=3)throw Error('RED compilation repair limit reached: '+JSON.stringify(errors))
+          if(compileRepairs>=3)throw Error('RED compilation repair limit reached: '+JSON.stringify(compactCompileDiagnostics(errors)).slice(0,3000))
           if(lastCompileCounts){
             const prior=[...lastCompileCounts.values()].reduce((a,b)=>a+b,0)
             const persistent=[...counts].reduce((n,[k,v])=>n+Math.min(v,lastCompileCounts.get(k)??0),0)
-            if(persistent>=prior&&!host.recoveryPolicy)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(errors))
+            if(persistent>=prior)throw Error('RED compilation repair made no diagnostic progress: '+JSON.stringify(compactCompileDiagnostics(errors)).slice(0,3000))
           }
           compileRepairs++;lastCompileCounts=counts
         }
-        const compileRepairPayload=(errors,routeReason)=>({errors,attempt:compileRepairs,routeReason,instruction:'Fix the actual reported compiler errors only in assigned test sources. Inspect the relevant declarations and confirmed framework/overloads. Preserve test identities, data and assertion intentions. Do not guess APIs, change production or project controls, or bypass accessibility.'})
+        const compileRepairPayload=(errors,routeReason)=>({errors:compactCompileDiagnostics(errors),totalDiagnostics:errors.length,attempt:compileRepairs,routeReason,instruction:'Fix all occurrences of each observed compiler error in the listed files, not just sample locations. Inspect relevant declarations and confirmed framework/overloads. Preserve test cases, data, identities and assertion intentions. For attribute-argument errors use framework-supported runtime case sources or ordinary test methods; do not cast away precision. Do not change production or project controls or bypass accessibility.'})
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}

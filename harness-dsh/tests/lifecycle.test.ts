@@ -918,3 +918,13 @@ test('test repair invalidates all task receipts before publication, including pr
   for(const s of [a,b])assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
   await f.capture(a);assert.equal((await f.book.evaluate(a)).status,'pass');assert.equal((await f.book.evaluate(b)).status,'blocked')
 })
+
+test('compiler repair payload groups repetitions without losing any affected file',async()=>{
+  const {compactCompileDiagnostics}=await import('../src/lifecycle.ts')
+  const rows=Array.from({length:1000},(_,i)=>({path:i===999?'Tests/Other.cs':'Tests/Parameterized.cs',line:i+1,column:15,code:'CS0182',message:'invalid attribute'}))
+  const grouped=compactCompileDiagnostics(rows)
+  check.equal(grouped.length,2)
+  check.equal(grouped[0].count,999);check.equal(grouped[0].locations.length,8)
+  check.equal(grouped[1].path,'Tests/Other.cs');check.equal(grouped[1].count,1)
+  check.equal(rows.length,1000)
+})

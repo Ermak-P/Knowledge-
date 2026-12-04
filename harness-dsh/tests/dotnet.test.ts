@@ -1611,3 +1611,17 @@ test('project facts use the supervised evaluator and refuse fallback on workspac
   }
   assert.equal(calls,7)
 })
+
+
+test('large located compiler diagnostic inventories are complete before scope authorization',()=>{
+  const source='Tests/Parameterized.cs'
+  const rows=Array.from({length:1000},(_,i)=>source+'('+(i+1)+',15): error CS0182: An attribute argument must be a constant expression [Tests/T.csproj]')
+  for(const n of [30,31,63,1000]){
+    const text=rows.slice(0,n).join('\r\n')
+    const parsed=compilerDiagnostics(text+'\r\n'+text,p=>p)
+    assert.equal(parsed.length,n)
+    assert.equal(scopedCompileRepair(parsed,[source]).length,n)
+    assert.equal(scopedCompileRepair(compilerDiagnostics(text+'\nApp/Outside.cs(2,3): error CS0103: unknown name',p=>p),[source]).length,0)
+    assert.deepEqual(compilerDiagnostics(text+'\nerror NU1301: source unavailable',p=>p),[])
+  }
+})
