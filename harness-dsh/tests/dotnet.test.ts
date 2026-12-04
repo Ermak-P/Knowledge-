@@ -1514,3 +1514,26 @@ test('culture-pinning helper is recognized without rediscovery or inlining',()=>
   assert.ok(findings.some(x=>x.kind==='wrong-console-input-protocol'))
   assert.ok(!findings.some(x=>x.kind==='uncontrolled-culture'))
 })
+
+
+test('separate console prompts preserve invalid operand, division by zero and EOF positions',()=>{
+  const task={objective:'two decimal operands; prompt-before-read ordering',criteria:[],consoleInput:'separate-lines'}
+  const source=String.raw`class T {
+  [TestMethod]
+  public void Run_Reports_Error_When_Second_Operand_Is_Invalid() {
+    var reader = new StringReader("1 + abc");
+  }
+  [TestMethod]
+  public void Run_Reports_Error_When_Dividing_By_Zero() {
+    var reader = new StringReader("1 / 0");
+  }
+  [TestMethod]
+  public void Run_Handles_End_Of_Input_At_Second_Operand_Prompt() {
+    var reader = new StringReader("1 +");
+  }
+}`
+  const findings=s=>inspectTestSource('Tests/T.cs',s,task).filter(x=>x.kind==='wrong-console-input-protocol')
+  assert.equal(findings(source).length,3)
+  assert.equal(findings(source.replace('1 + abc','1\\n+\\nabc').replace('1 / 0','1\\n/\\n0').replace('1 +','1\\n+')).length,0)
+  assert.equal(inspectTestSource('Tests/T.cs',source,{...task,consoleInput:'single-expression'}).filter(x=>x.kind==='wrong-console-input-protocol').length,0)
+})

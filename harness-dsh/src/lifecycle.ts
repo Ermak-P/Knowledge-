@@ -767,10 +767,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const preserveInventory=rows=>{const counts=new Map();for(const name of requiredInventory)counts.set(name,(counts.get(name)??0)+1);const next=new Map();for(const r of rows)next.set(r.name,(next.get(r.name)??0)+1);for(const [name,n] of next)counts.set(name,Math.max(n,counts.get(name)??0));requiredInventory=[...counts].flatMap(([name,n])=>Array(n).fill(name))}
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
-        const repairTests=extra=>{
+        const repairTests=async extra=>{
           const paths=(extra.compileRepair?.errors??extra.qualityIssues)?.map(e=>e.path)
           const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema)
-          return host.repairTests?host.repairTests(s,repair,signal,paths?[...new Set(paths)]:undefined):repair()
+          const before=extra.qualityIssues?host.testSourceDigest?.(s):undefined
+          const result=await (host.repairTests?host.repairTests(s,repair,signal,paths?[...new Set(paths)]:undefined):repair())
+          if(extra.qualityIssues&&result.structured.verdict==='pass'&&before!==undefined&&before===host.testSourceDigest?.(s))throw Error('RED test quality failed: repair made no source changes; tests not repeated')
+          return result
         }
         // Do not confuse a broken existing test project with a new project.
         // Restore compilation in assigned test sources, then get real baseline evidence.
@@ -796,7 +799,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(lastQuality){
             const persistent=[...next].reduce((n,[k,v])=>n+Math.min(v,lastQuality.get(k)??0),0)
             const previous=[...lastQuality.values()].reduce((a,b)=>a+b,0)
-            if(persistent>=previous&&!host.recoveryPolicy)throw Error('RED test quality failed: previous findings persist; '+JSON.stringify(issues.slice(0,8)))
+            if(persistent>=previous)throw Error('RED test quality failed: previous findings persist; '+JSON.stringify(issues.slice(0,8)))
           }
           qualityRepairCount++;lastQuality=next
         }

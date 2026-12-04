@@ -113,6 +113,7 @@ export function formatHarnessSummary(result){
   if(result.failedStage)lines.push('Failed stage: '+result.failedStage)
   if(result.failureClass)lines.push('Failure class: '+result.failureClass)
   if(result.reason)lines.push('Reason: '+result.reason)
+  if(result.planningDiagnostic?.code)lines.push('Planning diagnostic: '+result.planningDiagnostic.code+(result.planningDiagnostic.path?' at '+result.planningDiagnostic.path:''))
   if(Number.isFinite(result.fingerprint?.attempts))lines.push('Fingerprint checks: '+result.fingerprint.attempts+' (not recovery attempts)')
   if(Array.isArray(result.recovery))for(const row of result.recovery)lines.push('Recovery '+row.taskId+': '+row.attempts+' attempts; '+row.restarts+' agent restarts; '+row.tokens+' accounted tokens')
   return lines.join('\n')

@@ -122,3 +122,12 @@ test('verified recovery stops the elapsed clock and starts a new cycle window wi
   assert.equal(p.observeGreen('task',make('4',[b])).stop,false)
   assert.throws(()=>reserve(p),/attempt budget/)
 })
+
+
+test('planning and RED repairs are charged to distinct observed defect categories',()=>{
+  const p=code=>recoveryActivation('planning',{correction:{diagnostic:{code}}},{}).signature
+  assert.notEqual(p('PLAN_CROSS_ASSEMBLY_API'),p('PLAN_TEST_PROJECT_LAYOUT'))
+  const q=kind=>recoveryActivation('testing',{mode:'RED-repair',qualityIssues:[{kind}]},{}).signature
+  assert.notEqual(q('wrong-console-input-protocol'),q('uncontrolled-culture'))
+  assert.equal(q('uncontrolled-culture'),q('uncontrolled-culture'))
+})

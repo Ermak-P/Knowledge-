@@ -164,7 +164,7 @@ export function inspectTestSource(path,source,task){
     if(framework==='nunit'&&/\busing\s+Microsoft\.VisualStudio\.TestTools\.UnitTesting\s*;/.test(code))add(m,'foreign-assertion-api','Use the selected NUnit assertion API; do not mix MSTest.')
   const contract=consoleContract(task),pinnedHelpers=culturePinnedHelpers(code)
   if(contract.formatFlexible){
-    const prefix=/\.(?:StartsWith|Equals)\s*\(\s*"Result:"/g
+    const prefix=/=>\s*\w+\s*\.\s*(?:StartsWith|Equals)\s*\(\s*"Result:"(?:\s*,\s*StringComparison\.\w+)?\s*\)\s*(?=\))/g
     for(const m of code.matchAll(prefix))add(m,'overconstrained-result-format','The plan explicitly permits equivalent numeric representations. A mandatory Result: label rejects a valid bare result. Select the result line and parse its numeric value; permit labelled and bare representations and preserve the precise value assertion.')
   }
   const culture=/\b(?:CurrentCulture\s*=|DefaultThreadCurrentCulture\s*=|SetCulture\s*\(|SetCultureAttribute\s*\()/
@@ -183,12 +183,15 @@ export function inspectTestSource(path,source,task){
       add({index:start+m.index},'uncontrolled-culture','Pin or inject the intended culture in this console scenario (and restore it); a culture fixture in another test is insufficient.')
     if(contract.separate){
       const positive=/\b(?:void|Task)\s+\w*(?:Adds|Subtracts|Multiplies|Divides|PrintsResult|WritesCorrectResult|DisplaysCorrectResult|PromptBeforeRead|WritesEachPrompt|Writes_Each_Prompt|ParsesSigned|Parses_Signed|DeclaredCulture|Declared_Culture)\w*\s*\(/i.test(scenarioBody)
+      const boundaryError=/\b(?:void|Task)\s+\w*(?:Second_?Operand|First_?Operand|Unsupported_?Operation|Divid\w*_?By_?Zero|Division_?By_?Zero|Arithmetic_?Overflows?|End_?Of_?Input)\w*\s*\(/i.test(scenarioBody)
       const helperCalls=pinnedHelpers.join('|')
       const readers='(?:new\\s+(?:System\\.IO\\.)?StringReader|new\\s+PromptOrderingReader'+(helperCalls?'|(?:'+helperCalls+')':'')+')'
       const literals=new RegExp('\\b'+readers+'\\s*\\(\\s*"([^"\\r\\n]+)"','g')
       for(const m of scenarioBody.matchAll(literals)){
-        if(!/\\[rn]/.test(m[1])&&/^\s*[+-]?\d+(?:[.,]\d+)?\s+[+*/-]\s+[+-]?\d+(?:[.,]\d+)?\s*$/.test(m[1])&&positive)
-          add({index:start+m.index},'wrong-console-input-protocol','This positive scenario supplies an entire arithmetic expression on one line, but the plan requires separate prompts/reads. Supply one newline-delimited value per read in the declared order; preserve operands, operation and expected numeric value.')
+        const expression=/^\s*[+-]?\d+(?:[.,]\d+)?\s+[+*/-]\s+[+-]?\d+(?:[.,]\d+)?\s*$/.test(m[1])
+        const boundaryExpression=/^\s*\S+\s+[+*/%^-]\s+\S+\s*$/.test(m[1])||/^\s*[+-]?\d+(?:[.,]\d+)?\s+[+*/%^-]\s*$/.test(m[1])
+        if(!/\\[rn]/.test(m[1])&&(positive&&expression||boundaryError&&boundaryExpression))
+          add({index:start+m.index},'wrong-console-input-protocol','This scenario supplies multiple logical values on one line, but the plan requires separate prompts/reads. Supply one newline-delimited value per read in the declared order; preserve operands, operation, expected result or exact error/EOF position.')
       }
     }
     if(!tests.length)continue
