@@ -1,6 +1,6 @@
 // Deliberate, isolated one-line mutants of the engineering safety rules.
-// No modification of the checkout, no external packages and no LLM calls.
-import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+// No modification of the checkout, package downloads or LLM calls.
+import {copyFileSync,cpSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -8,6 +8,7 @@ import {runQualificationProcess} from './qualification-process.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const files=['src/reprolab/red-verifier.ts','src/reprolab/green-verifier.ts','src/reprolab/regression-verifier.ts','src/reprolab/types.ts','src/agent-progress.ts','src/fingerprint-recovery.ts','src/test-inventory.ts','tests/fixtures/inventory-oracles.mjs']
+const recoveryDependencies=['src/recovery-policy.ts','src/recovery-coordinator.ts']
 const tests=['tests/agent-cycle.test.ts','tests/fingerprint-recovery.test.ts','tests/safety-progress.test.ts','tests/safety-verifiers.test.ts','tests/safety-inventory.test.ts']
 const red=files[0],green=files[1],regression=files[2],progress=files[4],fingerprint=files[5]
 const mutants=[
@@ -20,7 +21,7 @@ const mutants=[
   ['RED accepts overlapping selectors',red,'if(indexes.some(i=>used.has(i)))','if(false)'],
   ['RED tolerates too many parameterized rows',red,'indexes.length!==e.caseCount','indexes.length<e.caseCount'],
   ['RED accepts method suffix as singleton',red,'r.name===e.name||r.method===e.name','r.name===e.name||r.method?.endsWith(e.name)'],
-  ['fingerprint accepts snapshot after ownership loss',fingerprint,'const result=compute(ignore,budget)\n      assertReady()','const result=compute(ignore,budget)'],
+  ['fingerprint accepts snapshot after ownership loss',fingerprint,'const result=compute(ignore,budget,taskId)\n      assertReady()','const result=compute(ignore,budget,taskId)'],
   ['watchdog ignores reasoning in continuous budget',progress,'continuous+=c.text.length;','continuous+=c.type==="text-delta"?c.text.length:0;'],
   ['watchdog delays repeated settled failures',progress,'success?4:3','success?4:4'],
   ['agent telemetry counts tool events as LLM usage',progress,"if(!['assistant/message','assistant/attempt'].includes(e?.type))continue","if(!e)continue"]
@@ -53,9 +54,11 @@ function run(label){
 }
 try{
   writeFileSync(join(dir,'package.json'),'{"type":"module","private":true}')
-  for(const file of [...files,...tests]){
+  for(const file of [...files,...recoveryDependencies,...tests]){
     const target=join(dir,file);mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,file),target)
   }
+  const installedXState=dirname(fileURLToPath(import.meta.resolve('xstate/package.json')))
+  cpSync(installedXState,join(dir,'node_modules','xstate'),{recursive:true})
   const baseline=run('unmodified baseline')
   if(baseline.status!==0||baseline.counts.fail||baseline.counts.tests===0)throw Error('The unmodified test suite did not pass')
   for(const [name,file,before,after] of mutants){

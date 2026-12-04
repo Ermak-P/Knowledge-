@@ -14,6 +14,7 @@ import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts,
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
+import * as stalegreen from 'stalegreen'
 
 function mockTestBinary(root){
   const source=join(root,'Fixture.Tests.dll')
@@ -1551,6 +1552,27 @@ test('workspace seal diagnostics distinguish additions removals and metadata wit
  assert.equal(describeSealChanges(before,after,5),'3 path(s): metadata changed: b.cs; removed: gone.cs; added: new.cs')
 })
 
+test('real Git fingerprints distinguish membership, file content and metadata changes',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-fingerprint-evidence-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:root})
+  const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
+  git('init','-q')
+  const empty=fresh(),source=join(root,'Calculator.cs')
+  writeFileSync(source,'class Calculator {}')
+  const untracked=fresh()
+  assert.match(describeFingerprintDifference(empty,untracked),/added untracked: Calculator\.cs/)
+  git('add','Calculator.cs')
+  const tracked=fresh()
+  assert.equal(stalegreen.compareFingerprints(untracked,tracked),'different')
+  assert.match(describeFingerprintDifference(untracked,tracked),/content digest unchanged; .*Git membership changed \(untracked to tracked\): Calculator\.cs/)
+  utimesSync(source,new Date('2026-01-01'),new Date('2026-01-01'))
+  const touched=fresh()
+  assert.match(describeFingerprintDifference(tracked,touched),/content digest unchanged; .*metadata changed.*Calculator\.cs/)
+  writeFileSync(source,'class DifferentCalculator {}')
+  assert.match(describeFingerprintDifference(touched,fresh()),/content digest changed; .*metadata changed.*Calculator\.cs/)
+})
+
 
 test('project facts use the supervised evaluator and refuse fallback on workspace drift',async t=>{
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-project-facts-')))
@@ -1559,23 +1581,33 @@ test('project facts use the supervised evaluator and refuse fallback on workspac
   writeFileSync(join(root,'App.csproj'),'<Project/>')
   const policy={mode:'danger-full-access'},session={},agent={session}
   let version=1,mode='success',calls=0
+  const controller=new AbortController()
   const fp=()=>({available:true,tree:'v'+version})
   const ctx={sandboxPolicy:{resolve:()=>policy,registerWritableRoot(){throw Error('full access must not register grants')}},shell:{sandboxMode:'workspace-write',resolve:spec=>spec,async execute(spec){
     assert.equal(spec.sandboxPolicy,policy)
     assert.match(spec.command,/-getItem:ProjectReference,PackageReference/)
     assert.doesNotMatch(spec.command,/dotnet build|--logger trx/)
+    calls++
+    if(mode==='reject')throw Error('raw-secret shell rejection')
+    if(mode==='abort')controller.abort()
     if(process.platform==='win32'){
       const control=spec.command.match(/& "[^"]+" "([^"]+)" \$PID/)[1]
-      writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),'D')
+      writeFileSync(join(control,'armed'),'A');writeFileSync(join(control,'done'),mode==='job-failed'?'E':'D')
     }
-    calls++
     if(mode==='race')version++
     const doc={Properties:{TargetFramework:'net10.0',TargetFrameworks:'',TargetFrameworkVersion:'v10.0',MSBuildProjectFullPath:join(root,'App.csproj'),OutputType:'Exe',IsTestProject:'false',ImplicitUsings:'enable',Nullable:'enable',LangVersion:'latest'},Items:{ProjectReference:[],PackageReference:[]}}
-    return {result:async()=>({exitCode:mode==='success'?0:1,timedOut:false,aborted:false,signal:null,stdout:{text:mode==='success'?JSON.stringify(doc):''},stderr:{text:mode==='success'?'':'SDK unavailable'}})}
+    return {result:async()=>({exitCode:mode==='success'?0:1,timedOut:mode==='timeout',aborted:false,signal:null,jobFailure:mode==='job-failed',stdout:{text:mode==='success'?JSON.stringify(doc):''},stderr:{text:mode==='success'?'':'SDK unavailable: raw-secret'}})}
   }}}
-  const check=()=>runCheck(ctx,agent,root,{kind:'project-facts',target:'App.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>{throw Error('TRX not used')},new AbortController().signal)
+  const check=()=>runCheck(ctx,agent,root,{kind:'project-facts',target:'App.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>{throw Error('TRX not used')},controller.signal)
   const pass=await check();assert.equal(pass.outcome,'pass',pass.summary);assert.equal(pass.facts.variants[0].framework,'net10.0')
   mode='unsupported';const unavailable=await check();assert.equal(unavailable.advisoryFallbackSafe,true,unavailable.summary)
+  assert.doesNotMatch(JSON.stringify(unavailable),/raw-secret/)
   mode='race';const race=await check();assert.equal(race.workspaceChanged,true,race.summary);assert.equal(race.advisoryFallbackSafe,undefined)
-  assert.equal(calls,3)
+  for(mode of ['timeout','job-failed','reject','abort']){
+    const blocked=await check()
+    assert.equal(blocked.outcome,'unverified',mode)
+    assert.equal(blocked.advisoryFallbackSafe,undefined,mode)
+    assert.doesNotMatch(JSON.stringify(blocked),/raw-secret/)
+  }
+  assert.equal(calls,7)
 })

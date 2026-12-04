@@ -8,7 +8,7 @@ test('project facts are bounded and use existing relevant projects only',()=>{
  assert.deepEqual(selectProjectFactPaths('Fix Alpha',paths,[paths[2]]),[paths[0]])
  assert.deepEqual(selectProjectFactPaths('Unrelated request',paths,[paths[2]]),[])
 })
-const doc=(framework)=>({Properties:{MSBuildProjectFullPath:'/repo/Tests/T.csproj',TargetFramework:framework,OutputType:'Library',IsTestProject:'true',ImplicitUsings:'enable',Nullable:'enable',RestoreSources:'secret-url'},Items:{ProjectReference:[{FullPath:'/repo/App/App.csproj'},{FullPath:'/external/X.csproj'}],PackageReference:[{Identity:'NUnit',Version:'4.2.0',PrivateAssets:'secret'},{Identity:'Microsoft.NET.Test.Sdk'},{Identity:'X',Version:'https://secret.invalid'}]}})
+const doc=(framework)=>({Properties:{MSBuildProjectFullPath:'/repo/Tests/T.csproj',TargetFramework:framework,OutputType:'Library',IsTestProject:'true',ImplicitUsings:'enable',Nullable:'enable',LangVersion:'secret-token',RestoreSources:'secret-url'},Items:{ProjectReference:[{FullPath:'/repo/App/App.csproj'},{FullPath:'/external/X.csproj'}],PackageReference:[{Identity:'NUnit',Version:'4.2.0',PrivateAssets:'secret'},{Identity:'Microsoft.NET.Test.Sdk'},{Identity:'X',Version:'https://secret.invalid'}]}})
 const normalize=p=>{if(!p.startsWith('/repo/'))throw Error('external');return p.slice(6)}
 test('facts retain inner framework identity and only selected safe properties/items',()=>{
  const r=projectFactsFromEvaluation('Tests/T.csproj',['net8.0','net10.0'],[doc('net8.0'),doc('net10.0')],normalize)

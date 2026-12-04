@@ -15,6 +15,74 @@ import * as xml from 'fast-xml-parser'
 import * as stalegreen from 'stalegreen'
 import { createTrxParser, createWorkspaceFingerprint, discoverTests, runCheck } from '../src/dotnet.ts'
 
+const mountShell=async ctx=>{
+  await ctx.plugin(LocalSubprocess)
+  if(process.platform==='win32')await ctx.plugin(LocalPowerShell,process.env.DSH_ACCEPTANCE_PWSH_PATH?{pwshPath:process.env.DSH_ACCEPTANCE_PWSH_PATH}:undefined)
+  else await ctx.plugin(LocalBash)
+}
+
+test('real DSH project discovery evaluates bounded single and multiple frameworks without restore', {timeout:120000}, async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'DSH discovery vérification ')))
+  const ctx=new Context()
+  t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(root,{recursive:true,force:true})}})
+  copyOfflineDotnetFixture(root)
+  execFileSync('git',['init','-q'],{cwd:root})
+  await mountShell(ctx)
+  const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
+  const check=(target,signal=new AbortController().signal)=>runCheck(ctx,{session:{}},root,{kind:'project-facts',target},fresh,stalegreen.compareFingerprints,undefined,signal,30000)
+  for(const target of ['ArithmeticTests/ArithmeticTests.csproj','BehaviorTests/BehaviorTests.csproj']){
+    const result=await check(target)
+    assert.equal(result.outcome,'pass',result.summary)
+    assert.equal(result.facts.project,target)
+    assert.deepEqual(result.facts.variants.map(v=>[v.framework,v.isTestProject,v.testFrameworks,v.references]),[['net10.0',true,['xunit'],['App/App.csproj']]])
+  }
+  const multi='App/Discovery.csproj'
+  writeFileSync(join(root,multi),`<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup><TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks><PrivateProbe>fixture-secret-value</PrivateProbe></PropertyGroup>
+    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'"><PackageReference Include="NUnit" Version="5.0.0" PrivateAssets="$(PrivateProbe)" /></ItemGroup>
+    <Target Name="PreventDiscoveryBuild" BeforeTargets="Build;Restore"><Error Text="Discovery must only evaluate the project" /></Target>
+  </Project>`)
+  const result=await check(multi)
+  assert.equal(result.outcome,'pass',result.summary)
+  assert.deepEqual(result.facts.variants.map(v=>[v.framework,v.packages,v.testFrameworks]),[['net10.0',[{name:'NUnit',version:'5.0.0'}],['nunit']],['netstandard2.1',[],[]]])
+  assert.doesNotMatch(JSON.stringify(result.facts),/fixture-secret-value|PrivateAssets/)
+  for(const directory of ['obj','App/obj','ArithmeticTests/obj','BehaviorTests/obj']){
+    assert.equal(existsSync(join(root,directory,'project.assets.json')),false,'unexpected restore: '+directory)
+  }
+  const execute=ctx.shell.execute
+  try{
+    ctx.shell.execute=async function(spec){
+      const running=await execute.call(this,spec)
+      writeFileSync(join(root,'App','Extra.cs'),'class Extra {}')
+      return running
+    }
+    const changed=await check(multi)
+    assert.equal(changed.workspaceChanged,true,changed.summary)
+    assert.equal(changed.advisoryFallbackSafe,undefined)
+    assert.match(changed.summary,/added untracked: App\/Extra\.cs/)
+
+    const controller=new AbortController()
+    ctx.shell.execute=async function(spec){
+      const running=await execute.call(this,spec)
+      controller.abort()
+      return running
+    }
+    const cancelled=await check(multi,controller.signal)
+    assert.equal(cancelled.outcome,'unverified')
+    assert.equal(cancelled.advisoryFallbackSafe,undefined)
+    assert.equal(cancelled.cleanupIncomplete,undefined,cancelled.summary)
+  }finally{ctx.shell.execute=execute}
+  writeFileSync(join(root,'App','Unavailable.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><Import Project="fixture-secret-value.targets" /></Project>')
+  const unavailable=await check('App/Unavailable.csproj')
+  assert.equal(unavailable.outcome,'unverified')
+  assert.equal(unavailable.advisoryFallbackSafe,true,unavailable.summary)
+  assert.doesNotMatch(JSON.stringify(unavailable),/fixture-secret-value/)
+  writeFileSync(join(root,'global.json'),JSON.stringify({sdk:{version:'99.0.100',rollForward:'disable'}}))
+  const sdk=await check(multi)
+  assert.equal(sdk.outcome,'unverified')
+  assert.equal(sdk.advisoryFallbackSafe,true,sdk.summary)
+})
+
 test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace', {timeout:300000}, async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'DSH vérification ')))
   const ctx=new Context()
@@ -23,8 +91,7 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   execFileSync('git',['init','-q'],{cwd:root})
   const projects=discoverTests(root)
   assert.deepEqual(projects,['ArithmeticTests/ArithmeticTests.csproj','BehaviorTests/BehaviorTests.csproj'])
-  await ctx.plugin(LocalSubprocess)
-  await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
+  await mountShell(ctx)
   const parser=createTrxParser(xml)
   const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
   const retained=createCheckEvidence(evidenceBase(root,process.env.DSH_QUALIFICATION_EVIDENCE))

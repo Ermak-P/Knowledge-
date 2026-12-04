@@ -1,7 +1,7 @@
 import { copyOfflineDotnetFixture } from './fixtures/offline-dotnet.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -47,6 +47,7 @@ class Script extends LlmAdapter {
   async resolveModel(provider,id){return {provider,id,name:id,...(this.supportsReasoning?{reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}:{})}}
   async *stream(options){
     this.requests++
+    this.inspectRequest?.(options)
     if(!this.supportsReasoning)assert.equal(options.reasoningEffort,undefined,'undeclared effort must not be sent to local routes')
     const step=this.steps.shift()
     if(!step)throw Error('Unexpected generation after scripted turn')
@@ -70,7 +71,8 @@ async function mountRuntime(ctx,tmp){
   await mountAgentLoopTestDependencies(ctx,{workingDirectory:true})
   const harness=await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(LocalSubprocess)
-  await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
+  if(process.platform==='win32')await ctx.plugin(LocalPowerShell,process.env.DSH_ACCEPTANCE_PWSH_PATH?{pwshPath:process.env.DSH_ACCEPTANCE_PWSH_PATH}:undefined)
+  else await ctx.plugin(LocalBash)
   await ctx.plugin(persistence,{root:join(tmp,'sessions')})
   await ctx.plugin(Subagents)
   await ctx.plugin(spawn,{providerName:'spawn'})
@@ -78,10 +80,11 @@ async function mountRuntime(ctx,tmp){
   return harness
 }
 
-for(const scenario of ['first-attempt acceptance','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','build repair','test repair','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','TDD RED GREEN and refactor','existing RED recovery','repeated tool errors','out-of-scope write'])test(
+const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery','existing RED recovery with project discovery','advisory RED GREEN and refactor','advisory rejects a wrong oracle']
+for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
-    ['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery'].includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
+    sdkScenarios.includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
   async t=>{
   const repair=scenario==='review repair'
   const knowledge=scenario==='read-only Knowledge MCP'
@@ -89,12 +92,17 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   const disconnect=scenario==='Knowledge MCP disconnect'
   const faultTools=(disconnect?['disconnect']:['malformed','denied','timeout','timeout','disconnect']).map(name=>'mcp__knowledge__'+name)
   const dotnet=['build repair','test repair'].includes(scenario)
-  const recovery=scenario==='existing RED recovery'
+  const discoveredFacts=scenario==='existing RED recovery with project discovery'
+  const recovery=scenario==='existing RED recovery'||discoveredFacts
   const repeatedErrors=scenario==='repeated tool errors',scopeViolation=scenario==='out-of-scope write'
-  const tdd=scenario==='TDD RED GREEN and refactor'||recovery
+  const advisory=scenario.startsWith('advisory '),wrongOracle=scenario==='advisory rejects a wrong oracle'
+  const tdd=scenario==='TDD RED GREEN and refactor'||recovery||advisory
   const testFile='ArithmeticTests/SumTests.cs'
   const limit=scenario==='repair limit'
-  const refusal=scenario==='review refusal'
+  const concludeRootTurn=scenario.startsWith('native conclusion')||scenario==='native terminal conclusion'
+  const awaitingApproval=scenario==='native conclusion with pending approval'
+  const refusal=scenario==='review refusal'||scenario==='native conclusion preserves a blocked result'
+  const planningDrift=scenario==='planning metadata drift'
   const replaced=scenario==='replaced check result'
   const two=scenario==='two tasks'
   const cancel=scenario==='verification cancellation'
@@ -141,16 +149,20 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   ]
   const semanticTask={...task,criteria:[{...criterion,kind:'review'}]}
   const tddTask={...buildTask,tdd:true,refactor:!recovery,testFiles:[testFile]}
+  const assertion=wrongOracle?'Assert.ThrowsAny<System.Exception>(() => Calculator.Sum(10, 5))':'Assert.Equal(16, Calculator.Sum(10, 5))'
   const updatedTest=tdd?readFileSync(join(root,testFile),'utf8').replace(
-    '\n}', '\n    [Fact] public void AppliesSpecialCase() => Assert.Equal(16, Calculator.Sum(10, 5));\n}'
+    '\n}', '\n    [Fact] public void AppliesSpecialCase() => '+assertion+';\n}'
   ):''
   const updatedCode=good.replace('left + right','left == 10 && right == 5 ? 16 : left + right')
   const refactored=updatedCode.replace('left == 10 && right == 5','(left, right) == (10, 5)')
-  const workflow=recovery?[
+  const workflow=awaitingApproval||planningDrift?[]:recovery?[
     readFile(testFile),output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
     readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,readFileSync(join(root,testFile),'utf8'),'AddsTwoNumbers','T1','Correct sum satisfies equality','Wrong sum fails equality')],criteria:[]}),
     readFile(source),codeFile(source,good),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
+  ]:wrongOracle?[
+    readFile(testFile),codeFile(testFile,updatedTest),output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
+    readFile(source),readFile(testFile),output({verdict:'blocked',detail:'The special case must return 16. An exception assertion rejects the correct result and accepts any thrown error.',tests:[{...auditWitness(testFile,updatedTest,'AppliesSpecialCase','T1','Correct Sum returns 16 and this ThrowsAny assertion fails','Throwing any exception incorrectly passes this test'),verdict:'blocked'}],criteria:[]}),
   ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
     output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
@@ -182,9 +194,28 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     ...repeatedErrors?Array.from({length:3},()=>readFile('missing.txt')):[],
     ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
+    ...planningDrift?[readFile('.gitignore')]:[],
     output({tasks:tdd?[tddTask]:dotnet||unavailable?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
-    ...workflow,...cancel?[]:[[]],
+    ...workflow,...cancel||concludeRootTurn&&!awaitingApproval?[]:[[]],
   ],scenario!=='local route without reasoning capability')
+  const rootLifecycle=[]
+  let terminalTools
+  let checkedAdvisory=false,checkedDiscovery=false
+  script.inspectRequest=options=>{
+    const messages=JSON.stringify(options.messages)
+    if(wrongOracle&&messages.includes('TEST COVERAGE REVIEW BEFORE FREEZING RED')){
+      assert.match(messages,/broad-exception/)
+      checkedAdvisory=true
+    }
+    if(recovery&&messages.includes('Plan only; no mutations.')){
+      assert.equal(messages.includes('msbuild-evaluation'),discoveredFacts)
+      checkedDiscovery=true
+    }
+    if((scenario==='first-attempt acceptance'||awaitingApproval)&&script.steps.length===1){
+      rootLifecycle.push('final-model-request')
+      terminalTools=options.tools?.map(tool=>tool.name)??[]
+    }
+  }
   ctx.llm.registerAdapter(['script'],script)
 
   if(replaced){
@@ -202,20 +233,23 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   ctx.on('tools/execute',async(exec,next)=>{if(exec.name.startsWith('mcp__knowledge__'))knowledgeDispatches.push(exec.name);return next()})
   const verifiedChildren=[],childTools=[]
   ctx.on('subagent/start',info=>{verifiedChildren.push(info.id);childTools.push(ctx.tools.definitions(ctx.agents.get(info.id)).map(t=>t.name))})
+  ctx.on('agent/turn-stopping',({agent})=>{if(agent?.session.id==='acceptance-root')rootLifecycle.push('turn-stopping')})
   const children=new Set()
   ctx.on('tools/result',(exec,final)=>{
     if(exec.agent?.session.id!=='acceptance-root')children.add(exec.agent?.session.id)
-    if(exec.name==='harness_run')result.push(final)
+    if(exec.name==='harness_run'){result.push(final);rootLifecycle.push('host-result')}
+    if(planningDrift&&exec.name==='read'&&exec.arguments?.file_path==='.gitignore'&&!final.isError)utimesSync(join(root,'.gitignore'),new Date('2026-01-01'),new Date('2026-01-01'))
     if(exec.name==='write'&&exec.arguments?.file_path==='outside.txt')deniedWrites.push(final)
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,testQualityMode:advisory?'advisory':'blocking',concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
   const parent=await harness.create('acceptance-root',{provider:'script',model:'script'},{cwd:root})
-  parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'Write the value'}]}))
+  const request=recovery?'Fix App/App.csproj with the existing ArithmeticTests/ArithmeticTests.csproj suite':tdd?'Implement the special case where Calculator.Sum(10, 5) returns 16, preserving other sums':'Write the value'
+  parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:request}]}))
   if(cancel){
     await inVerification.promise
     parent.cancel({kind:'user'})
@@ -259,7 +293,21 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   assert.equal(result.length,1)
   assert.equal(result[0].isError,false,JSON.stringify(result[0]))
   const outcome=JSON.parse(result[0].value)
-  if(limit||refusal||unavailable||replaced){
+  if(awaitingApproval){
+    assert.equal(outcome.status,'awaiting_plan_approval')
+    assert.match(outcome.approvalCommand,/^APPROVE /)
+    assert.equal(existsSync(join(root,'value.txt')),false)
+  }else if(planningDrift){
+    assert.equal(outcome.status,'blocked')
+    assert.equal(outcome.failedStage,'planning')
+    assert.match(outcome.fingerprint.lastWorkspaceDifference.detail,/content digest unchanged; .*metadata changed.*\.gitignore/)
+    assert.equal(existsSync(join(root,'value.txt')),false)
+  }else if(wrongOracle){
+    assert.equal(checkedAdvisory,true,'review must receive lexical findings as evidence leads')
+    assert.equal(outcome.status,'blocked',outcome.reason)
+    assert.match(outcome.reason,/independent coverage review: The special case must return 16/)
+    assert.equal(readFileSync(join(root,source),'utf8'),good,'defective RED must not authorize Coding')
+  }else if(limit||refusal||unavailable||replaced){
     assert.equal(outcome.status,'blocked')
     assert.match(outcome.reason,limit?/repair limit reached/:replaced?/failed to capture/:unavailable?/unverified/:/review blocked/)
   }else{
@@ -269,6 +317,19 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map(task=>task.id))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
+  }
+  if(recovery){assert.equal(checkedDiscovery,true);assert.equal(outcome.plan[0].testFramework,discoveredFacts?'xunit':undefined)}
+  if(scenario==='first-attempt acceptance'||awaitingApproval){
+    assert.deepEqual(rootLifecycle,['host-result','final-model-request','turn-stopping'])
+    assert.deepEqual(terminalTools,[],'Main can report the result with its tools hidden')
+    assert.equal(result[0].concludesTurn,undefined)
+  }else if(concludeRootTurn){
+    assert.deepEqual(rootLifecycle,['host-result','turn-stopping'])
+    assert.equal(result[0].concludesTurn,true)
+    assert.match(outcome.hostSummary,new RegExp('Harness: '+outcome.status))
+    const events=parent.session.snapshotEvents()
+    assert.ok(events.some(e=>e.type==='tool/result'&&JSON.stringify(e.data).includes(outcome.runId)))
+    assert.equal(events.findLast(e=>e.type==='turn/end').data.reason.kind,'completed')
   }
   assert.equal(script.steps.length,0)
   for(const names of childTools)for(const name of ['bash','pwsh','shell','apply_patch'])assert.ok(!names.includes(name),'managed role must not advertise '+name)
@@ -298,7 +359,7 @@ for(const scenario of ['first-attempt acceptance','local route without reasoning
   }
   if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
   // Independent Test Review is a separate read-only Verification activation.
-  assert.equal(children.size,replaced?2:unavailable?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
+  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable||wrongOracle?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
@@ -329,7 +390,11 @@ test('read-only mask retains inherited preset reads and scoped structured output
   writerScope.ctx.tools.register(tool('structured_output'))
   restrictReadOnlyTools(ctx,writer,new Set(),false,true)
   assert.deepEqual(ctx.tools.definitions(writer).map(t=>t.name).sort(),['edit','glob','grep','read','structured_output','write'])
-  await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
+  const correction={},correctionScope=createScope(scopedCtx,correction,{parent:preset});correction.ctx=correctionScope.ctx
+  correctionScope.ctx.tools.register(tool('structured_output'))
+  restrictReadOnlyTools(ctx,correction,new Set(['mcp__knowledge__knowledge_context']),false,false,false,true)
+  assert.deepEqual(ctx.tools.definitions(correction).map(t=>t.name).sort(),['glob','grep','read','structured_output'])
+  await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
 })
 
 

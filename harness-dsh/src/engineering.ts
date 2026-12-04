@@ -59,6 +59,7 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
     if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
   }
   for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
+  if(localOnly&&[...after].some(name=>name.startsWith('mcp__')||trustedReads.has(name)||discoveryTools.has(name)))throw Error('planning correction exposes a scope-local external discovery tool')
 }
 // Only tools denied to ALL managed roles are hidden at root: inherited masks
 // must not remove write/edit needed by Coding and Testing. Local-tool mask
@@ -160,7 +161,7 @@ const testingModes=Object.freeze({
 })
 const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include parameterized cases, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
 const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite exact sources and criterion IDs. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
-const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return the complete replacement via structured_output, echo scope.path, scope.criterionIds and scope.testIdentities, describe predicted expectedRed and expectedGreen. Otherwise return blocked and empty replacement. No tools other than structured_output."
+const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return the complete replacement via structured_output, echo scope.path, scope.criterionIds and scope.testIdentities, describe predicted expectedRed and expectedGreen. Otherwise return blocked and empty replacement. Only structured_output is allowed."
 export function rolePrompt(role,mode){
   if(role==='testing'&&mode===frozenProposalMode)return frozenPrompt
   const instructions=role==='verification'&&mode==='green-diagnosis'?diagnosisPrompt:
@@ -189,6 +190,7 @@ export function mountEngineering(ctx,config,libs,xml){
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean'||config.experimentalFrozenTestProposal===true&&!checkpointBase)throw Error('experimentalFrozenTestProposal requires experimentalCheckpointDirectory')
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
+  if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
   const testQualityMode=config.testQualityMode??'blocking'
   if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
@@ -285,7 +287,13 @@ export function mountEngineering(ctx,config,libs,xml){
     if(frozenTestPath(a.run.book.tasks.values(),path))return false
     const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles)
     if(isControlFile(path)&&!a.run.approvedControls.has(path))return false
-    return paths.includes(path)&&(a.role==='testing'?isTestPath(path,a.run.testProjects):!isTestPath(path,a.run.testProjects))
+    if(!paths.includes(path)||(a.role==='testing')!==isTestPath(path,a.run.testProjects))return false
+    // An assigned spelling can still alias an existing frozen or external file.
+    const file=resolve(root,path)
+    try{
+      const stat=lstatSync(file)
+      return stat.isFile()&&stat.nlink===1&&realpathSync.native(file)===file
+    }catch(error){if(error.code==='ENOENT')return true;throw error}
   }
   // DSH serial agent/created runs after scoped setup/structured output and
   // before first prompt assembly. Restrict only our reserved local children.
@@ -514,10 +522,16 @@ export function mountEngineering(ctx,config,libs,xml){
     run.discoveredFacts=[]
     if(config.discoveredFacts===true&&!approved){
       run.phase='project-facts'
+      const discoverySnapshot=()=>{
+        const snapshot=fresh()
+        if(run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,snapshot,'project facts')
+        else if(snapshot.available&&snapshot.tree)run.discoverySnapshot=snapshot
+        return snapshot
+      }
       for(const target of selectProjectFactPaths(request,run.projectPaths,run.testProjects)){
         if(signal.aborted||run.teardownFailed)throw Error('project facts cancelled or cleanup unconfirmed')
         const started=performance.now()
-        const result=await runCheck(ctx,parent,root,{kind:'project-facts',target},()=>fresh(),s.compareFingerprints,xml,signal,Math.min(timeoutMs,30000),error=>failProcessCleanup(run,error))
+        const result=await runCheck(ctx,parent,root,{kind:'project-facts',target},discoverySnapshot,s.compareFingerprints,xml,signal,Math.min(timeoutMs,30000),error=>failProcessCleanup(run,error))
         log(run,{phase:'project-facts',detail:JSON.stringify({target,outcome:result.outcome,elapsedMs:Math.round(performance.now()-started),reason:result.outcome==='pass'?undefined:result.summary})})
         if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted||result.outcome!=='pass'&&result.advisoryFallbackSafe!==true)throw Error(result.summary)
         if(result.outcome==='pass'){run.discoveredFacts.push(result.facts);if(result.facts.variants.some(v=>v.isTestProject)&&!run.testProjects.includes(target))run.testProjects.push(target)}
@@ -728,6 +742,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const taskId=state?.task.id??'@root'
         const before=readOnly?fresh([],taskId):null,id=randomUUID()
         if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
+        if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
         const writablePaths=role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
         const correcting=role==='planning'&&!!extra.correction
         if(correcting&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
@@ -750,7 +765,30 @@ export function mountEngineering(ctx,config,libs,xml){
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)).map(f=>scaffold?{...f,packages:[]}:f):[]
           const evidenceInstructions=extra.auditInventory?' Return every supplied T id and review criterion exactly once. Cite exact source path, line and excerpt for the actual test method and relevant helper/assertion. Provide a plausible correct execution and concrete violating execution with intermediate values. Include every parameterized case; structural is not missing behavioral coverage.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
-          const prompt=rolePrompt(role,extra.mode)+(correcting?' Planning correction: repair the supplied diagnostic using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')+(focusedRepair?' Focused quality repair: ONLY affected test sources are readable/writable. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Return structured_output immediately after edits.':'')+evidenceInstructions+'\n'+(extra.mode===frozenProposalMode?JSON.stringify(extra):JSON.stringify({...extra,request,workspace:root,...(['coding','testing'].includes(role)?{referencePaths,discoveredFacts:run.discoveredFacts,confirmedProjectConventions:conventions,...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})}:{}),...(role==='planning'?{discoveredFacts:run.discoveredFacts,testProjects:planningTestHints(extra.request,run.testProjects),placementHints:planningPlacementHints(extra.request,run.projectPaths),sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),testProjectCount:run.testProjects.length,...(extra.correction&&reusable?.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})}:{} ),...(writablePaths?{writablePaths}:{}),...(state?{fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))}:{})}))
+          const payload=extra.mode===frozenProposalMode?extra:{
+            ...extra,request,workspace:root,
+            ...(['coding','testing'].includes(role)?{
+              referencePaths,confirmedProjectConventions:conventions,
+              ...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
+            }:{}),
+            ...(role==='planning'?{
+              ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
+              testProjects:planningTestHints(extra.request,run.testProjects),
+              placementHints:planningPlacementHints(extra.request,run.projectPaths),
+              sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),
+              testProjectCount:run.testProjects.length,
+              ...(correcting&&reusable.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})
+            }:{}),
+            ...(writablePaths?{writablePaths}:{}),
+            ...(state?{
+              fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),
+              approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))
+            }:{})
+          }
+          const prompt=rolePrompt(role,extra.mode)
+            +(correcting?' Planning correction: repair the supplied diagnostic using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
+            +(focusedRepair?' Focused quality repair: ONLY affected test sources are readable/writable. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Return structured_output immediately after edits.':'')
+            +evidenceInstructions+'\n'+JSON.stringify(payload)
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
@@ -793,7 +831,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(result.status==='blocked'){
       blockedTurns.set(sid,seq)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
-    }else displayResult={...result,fingerprint:fingerprintDiagnostic(run)}
+    }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
     displayResult={...displayResult,hostSummary:formatHarnessSummary(displayResult)}
@@ -819,6 +857,9 @@ export function mountEngineering(ctx,config,libs,xml){
           runs.delete(run.id);maskTerminalRoot(parent)
           console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',...fingerprintDiagnostic(run)}))
         }
+        // The native dispatcher persists the Host tool result before concluding the turn.
+        // Leave approval and clarification turns open for the Main response.
+        if(config.concludeRootTurn===true&&cleaned&&!run.signal.aborted&&['completed','blocked'].includes(displayResult?.status)&&typeof exec.concludeTurn==='function')exec.concludeTurn()
       }
     }
   }),{when:({agent})=>isRoot(agent)&&!blockedThisTurn(agent)}))

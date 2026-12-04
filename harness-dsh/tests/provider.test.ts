@@ -68,7 +68,7 @@ test('DSH OpenAI-compatible HTTP transport handles tool calls with reasoning off
     api:'openai-completions',baseURL:'http://127.0.0.1:'+server.address().port+'/v1',
     apiKeyEnv:'DSH_FIXTURE_API_KEY',timeoutMs:2000,streamIdleTimeoutMs:700,
     retryPolicy:{mode:'normal',maxRetries:1,backoff:{initialDelayMs:20,maxDelayMs:20,jitterRatio:0}},
-    models:[{id:'fixture',contextWindow:8192,maxTokens:512,reasoningEfforts:{off:'off',low:'low'},compat:{chatTemplateKwargs:{enable_thinking:false}}}],
+    models:[{id:'fixture',contextWindow:8192,maxTokens:512,reasoningEfforts:{off:'off',low:'low'},compat:{thinkingFormat:'qwen-chat-template',chatTemplateKwargs:{enable_thinking:false}}}],
   }}})
   let calls=0
   ctx.tools.register(defineTool({

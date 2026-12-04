@@ -1,7 +1,7 @@
 // Real Git/filesystem in Node; native DSH services and external libraries are doubles.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync, linkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -46,6 +46,15 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         structured={tasks:[{id:'one',objective:'write value',codingFiles:['Src/value.txt'],testFiles:['Tests/probe.txt'],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'},{id:'semantic',desc:'value implements request',kind:'review',target:'Src/value.txt'}]}]}
       }else if(role==='coding'){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),false)
+        if(config.fixtureHardlink){
+          const alias=join(root,'Src','value.txt'),test=join(root,'Tests','probe.txt')
+          writeFileSync(test,'unchanged test input')
+          linkSync(test,alias)
+          assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
+          assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
+          assert.equal(readFileSync(test,'utf8'),'unchanged test input')
+          rmSync(alias)
+        }
         for(const p of ['Tests/probe.txt','../escape.txt','Src/other.txt'])assert.equal(deny(child,'edit',{file_path:p}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt',sandbox_permissions:'require_escalated'}),true)
         files.write('Src/value.txt','implemented');version++
@@ -136,7 +145,7 @@ test('native service doubles: guard, reserved identity, evidence capture, dispos
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-host-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
-  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal)
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureHardlink:true})
 })
 
 test('repository root accepts equivalent Windows spelling and rejects nested directories', t=>{

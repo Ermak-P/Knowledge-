@@ -2,24 +2,29 @@
 
 ## Required for Windows deployment
 
-Run with a supported Windows DSH distribution, Node.js 24.22.3 or another supported release, Git, and the .NET 10 SDK. Start in a clean Harness source checkout or the extracted source ZIP.
+Use Windows x64 on local NTFS, Windows PowerShell 5.1, Git, Node.js 24.22.3, and the .NET SDK 10.0.404. Start in the clean `harness-dsh` checkout at the revision being qualified. The vendored DSH integration tests use `0.2.3-alpha.2`. Record the exact build and commit of the installed DSH distribution separately.
 
 ```powershell
-# Set the path to the extracted or installed Harness source.
 Set-Location C:\LLM\Plugins\Harness-DSH
+git rev-parse HEAD
+$PSVersionTable.PSVersion
 node --version
 dotnet --version
-npm ci --include=dev --offline
-if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
-npm run test:acceptance
-if ($LASTEXITCODE -ne 0) { throw 'Windows .NET acceptance failed' }
+$Temp = Join-Path ([IO.Path]::GetTempPath()) ('DSH acceptance ' + [guid]::NewGuid())
+$Evidence = Join-Path $Temp 'evidence'
+New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
+$env:DSH_QUALIFICATION_EVIDENCE = $Evidence
+$env:DSH_ACCEPTANCE_PWSH_PATH = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $env:DSH_DOTNET_ACCEPTANCE = '1'
-npm run test:native
-if ($LASTEXITCODE -ne 0) { throw 'Windows native lifecycle acceptance failed' }
-Remove-Item Env:\DSH_DOTNET_ACCEPTANCE
+npm ci --include=dev --offline --cache (Join-Path $Temp 'npm-cache')
+if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+foreach ($Suite in @('test','test:library','test:native','test:acceptance','test:provider','test:systematic-tdd','test:systematic-native','test:compiler-provenance','test:mutation:safety','test:coverage:critical')) {
+    npm run $Suite
+    if ($LASTEXITCODE -ne 0) { throw "$Suite failed" }
+}
 ```
 
-The acceptance test selects the real PowerShell executor on Windows. Confirm the PowerShell executable required by the deployed DSH build is on PATH. Save the test output with the Windows edition, DSH version and commit, Node version, and SDK version. Verify that native output confirms a Unicode workspace, a running test host terminating on cancellation, and both failed-build and failed-test repair cases.
+`DSH_ACCEPTANCE_PWSH_PATH` selects the actual executable for SDK acceptance and the native engineering testkit. In the installed DSH profile also set `pwshPath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'` in the active PowerShell executor configuration for the 5.1 qualification pass. Keep the deployed `workspace-write` policy. Save test output and verify cancellation of a live test host, Unicode project paths, and actual build and test repair. The SDK fixtures use the checked-in local NuGet feed. For the other Windows isolation and process tests follow [the Systematic TDD qualification](qualification/final/README.md#run-windows-qualification-offline).
 
 ## Required for production qualification
 
@@ -29,7 +34,6 @@ Run these commands from the Harness source directory to prepare a disposable wor
 
 ```powershell
 $Harness = (Resolve-Path .).Path
-$Temp = Join-Path ([System.IO.Path]::GetTempPath()) ("DSH acceptance " + [guid]::NewGuid().ToString())
 $Workspace = Join-Path $Temp 'Projet vérification'
 New-Item -ItemType Directory -Path $Workspace -Force | Out-Null
 node --input-type=module -e "import {copyOfflineDotnetFixture} from './tests/fixtures/offline-dotnet.ts'; copyOfflineDotnetFixture(process.argv[1])" "$Workspace"
@@ -38,9 +42,11 @@ git -C $Workspace init
 git -C $Workspace add .
 git -C $Workspace -c user.name='DSH acceptance' -c user.email='acceptance@example.invalid' commit -m 'Disposable baseline'
 $Overlay = Join-Path $Temp 'harness-overlay.yml'
-$PluginPath = (Join-Path $Harness 'src\engineering.ts').Replace('\', '/')
+$HarnessPath = $Harness.Replace('\', '/')
 $WorkspacePath = $Workspace.Replace('\', '/')
-(Get-Content "$Harness\overlay.example.yml" -Raw).Replace('C:/LLM/Plugins/Harness-DSH/src/engineering.ts', $PluginPath).Replace('C:/Temp/DSH-Smoke', $WorkspacePath) | Set-Content $Overlay -Encoding utf8
+$EvidencePath = $Evidence.Replace('\', '/')
+$Text = (Get-Content "$Harness\overlay.example.yml" -Raw).Replace('C:/LLM/Plugins/Harness-DSH/', "$HarnessPath/").Replace('C:/Temp/DSH-Smoke', $WorkspacePath).Replace('fingerprintMetrics: false', 'fingerprintMetrics: true').Replace("# checkEvidenceDirectory: 'C:/Temp/DSH-Evidence'", "checkEvidenceDirectory: '$EvidencePath'")
+[IO.File]::WriteAllText($Overlay, $Text, [Text.UTF8Encoding]::new($false))
 ```
 
 From the upstream DSH source checkout, launch the native web profile with the overlay.
@@ -53,6 +59,22 @@ pnpm dsh web --patch "$Overlay"
 2. Test the deployed sandbox with build/test artifacts and the temporary TRX root. Confirm read and write scope, denied build-control or out-of-scope mutations, and correct treatment of the native sandbox policy. Unload the plugin during an active test, then check that the run terminates, the test host exits, and the tool and handlers are removed.
 3. Run a live TDD scenario with an expected RED failure, GREEN, and a refactor followed by GREEN. Change an input frozen by RED and confirm acceptance blocks.
 4. Validate each additional DSH version selected for deployment. Record its exact tag/commit and repeat the native loader, shell, and lifecycle checks.
+
+### Thin Harness comparison
+
+Use the generated overlay with `planApproval: on-request`, `fingerprintStrategy: auto`, `fingerprintMetrics: true`, `discoveredFacts: false`, `testQualityMode: blocking`, and `concludeRootTurn: false`. Keep the overlay budgets and `standard` presets. Use the same local model, provider settings and disposable baseline for every repeat. A smoke request for the checked-in fixture is:
+
+> PLAN APPROVAL: Use harness_run and TDD. Make `Calculator.Sum(10, 5)` return `16` in `App/Calculator.cs` and preserve ordinary addition for other inputs. Add a regression in `ArithmeticTests/SumTests.cs` using the existing xUnit project. Build `Acceptance.sln` and verify `ArithmeticTests/ArithmeticTests.csproj`.
+
+Send the exact `APPROVE` command from the result. Reset the disposable workspace and start a fresh session between runs. Change one setting per comparison:
+
+| Setting | Check |
+|---|---|
+| `discoveredFacts: true` | Evaluate only the selected existing projects, including single and multi-target fixtures. Confirm framework selection, unavailable SDK handling, cancellation, concurrent changes and settled process cleanup. Use the actual IPM layout on a disposable copy. |
+| `testQualityMode: advisory` | Confirm real runnable RED and independent source review before Freeze. Exercise wrong oracles, broad exception assertions, parameterized cases, no tests, skipped tests, compiler errors, baseline failures, identity loss, changed sources, and stale receipts. |
+| `concludeRootTurn: true` | On DSH builds exposing `ToolExecution.concludeTurn()`, confirm a completed or blocked Host result remains visible in the UI and session log without a final model request. Approval and clarification should still produce a normal response. Repeat with steering and your deployed preset. |
+
+Run the original Calculator qualification request five consecutive times with no manual intervention after approval. Record engineering status, elapsed time, tokens by role, fingerprint calls and time, discovery reads and recovery activations. Compare compact prompts to `be2819071e36c1f6b41403066c7b0dee5cc77fcb` on the same task and configuration. Compare successful runs separately from blocked runs before moving to representative IPM tasks.
 
 ### Production Knowledge and local model
 

@@ -14,6 +14,7 @@ export function selectProjectFactPaths(request, projects, testProjects, limit=2)
   return [...new Set([...explicit,production,test].filter(Boolean))].slice(0,limit)
 }
 const text=(value,max=300)=>typeof value==='string'&&value.length<=max&&!/[\0\r\n]/.test(value)?value:undefined
+const knownValue=(value,allowed)=>typeof value==='string'&&allowed.includes(value.toLowerCase())?value:''
 export function projectFactsFromEvaluation(project,frameworks,docs,normalize){
   if(!Array.isArray(frameworks)||!frameworks.length||frameworks.length!==docs.length)throw Error('incomplete evaluated project facts')
   const variants=[]
@@ -37,7 +38,8 @@ export function projectFactsFromEvaluation(project,frameworks,docs,normalize){
     }
     const packageNames=packages.map(x=>x.name.toLowerCase())
     const frameworksDetected=[...(packageNames.some(x=>x==='nunit')?['nunit']:[]),...(packageNames.some(x=>x==='mstest'||x==='mstest.testframework')?['mstest']:[]),...(packageNames.some(x=>x==='xunit'||x==='xunit.v3'||x==='xunit.core')?['xunit']:[])]
-    variants.push({framework,outputType:text(p.OutputType,40)??'',isTestProject:String(p.IsTestProject).toLowerCase()==='true',implicitUsings:text(p.ImplicitUsings,20)??'',nullable:text(p.Nullable,20)??'',languageVersion:text(p.LangVersion,40)??'',references:[...new Set(references)].sort(),externalReferences,packages,testFrameworks:frameworksDetected})
+    const languageVersion=text(p.LangVersion,40)??''
+    variants.push({framework,outputType:knownValue(p.OutputType,['library','exe','winexe','module','appcontainerexe','winmdobj']),isTestProject:String(p.IsTestProject).toLowerCase()==='true',implicitUsings:knownValue(p.ImplicitUsings,['enable','disable','true','false']),nullable:knownValue(p.Nullable,['enable','disable','annotations','warnings']),languageVersion:/^(?:default|latest|latestMajor|preview|\d+(?:\.\d+)?)$/i.test(languageVersion)?languageVersion:'',references:[...new Set(references)].sort(),externalReferences,packages,testFrameworks:frameworksDetected})
   }
   return {project,source:'msbuild-evaluation',variants,qualification:'Evaluated properties/items only; package resolution, imported targets and build/test success are not certified.'}
 }

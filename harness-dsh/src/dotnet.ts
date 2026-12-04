@@ -550,9 +550,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
+    let discoverySettled=false,discoveryFailure
     const evaluate=async(framework,graph=undefined,discovery=false)=>{
+        if(discovery)discoverySettled=false
         const evaluationTimeout=remaining()
-        if(signal.aborted||evaluationTimeout<=0)throw Error('test project evaluation cancelled or timed out')
+        if(signal.aborted||evaluationTimeout<=0)throw Error('MSBuild evaluation cancelled or timed out')
         let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework,discovery))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
@@ -567,37 +569,50 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         }
         const spec={...request,command:evalCommand,timeoutMs:evaluationTimeout,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
-        if(signal.aborted||result.jobFailure||infrastructureFailure(result)||result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
+        const interrupted=signal.aborted||result.jobFailure||infrastructureFailure(result)
+        const incomplete=result.exitCode!==0||result.stdout?.truncated||result.stderr?.truncated
+        if(discovery){
+          discoverySettled=!interrupted
+          if(interrupted||incomplete){
+            discoveryFailure=interrupted?'MSBuild discovery did not confirm normal process completion':result.exitCode!==0?'MSBuild discovery exited with code '+result.exitCode:'MSBuild discovery output exceeded its limit'
+            throw Error(discoveryFailure)
+          }
+        }else if(interrupted||incomplete)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
         if(graph)return graph.output
         return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
     }
-    if(projectFacts){
-      let facts,discoveryError
-      try{
-      const outer=await evaluate(undefined,undefined,true),frameworks=evaluatedFrameworks(outer)
+    const evaluateVariants=async(discovery=false)=>{
+      const outer=await evaluate(undefined,undefined,discovery),frameworks=evaluatedFrameworks(outer)
       const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
       const docs=direct?[outer]:[]
-      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,true))
-      const known=new Set(gitFiles(root))
-      facts=projectFactsFromEvaluation(target,frameworks,docs,value=>{
-        if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
-        const real=realpathSync.native(value),relativePath=safePath(root,real,'hash')
-        if(!known.has(relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside tracked workspace scope')
-        return relativePath
-      })
-      }catch(error){if(error instanceof WindowsJobCleanupError)throw error;discoveryError=String(error)}
+      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,discovery))
+      return {frameworks,docs}
+    }
+    if(projectFacts){
+      let facts
+      try{
+        const {frameworks,docs}=await evaluateVariants(true)
+        const known=new Set(gitFiles(root))
+        facts=projectFactsFromEvaluation(target,frameworks,docs,value=>{
+          if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
+          const relativePath=safePath(root,value,'hash'),real=realpathSync.native(value)
+          if(!known.has(relativePath)||safePath(root,real,'hash')!==relativePath||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
+          return relativePath
+        })
+      }catch(error){
+        if(error instanceof WindowsJobCleanupError)throw error
+        // MSBuild errors and invalid JSON can contain evaluated paths or secrets.
+        discoveryFailure??=discoverySettled?'MSBuild discovery returned invalid or incomplete facts':'MSBuild discovery did not confirm normal process completion'
+      }
       const after=fresh()
-      if(signal.aborted||recoveryExpired())return unknown('project facts cancelled or timed out')
+      if(signal.aborted||remaining()<=0)return unknown('project facts cancelled or timed out')
       if(!after?.available||!after.tree||compare(before,after)!=='same')return {...unknown('workspace changed or fingerprint unavailable during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
-      if(discoveryError)return {...unknown(discoveryError),advisoryFallbackSafe:true}
+      if(discoveryFailure)return {...unknown(discoveryFailure),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
       diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+facts.variants.length+' framework(s)'
       return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts}
     }
     const evaluateProject=async()=>{
-      const outer=await evaluate(),frameworks=evaluatedFrameworks(outer)
-      const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
-      const docs=direct?[outer]:[]
-      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework))
+      const {frameworks,docs}=await evaluateVariants()
       return evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
     }
     const readGraph=async(dir,compilerLog)=>{
@@ -734,18 +749,24 @@ export function describeSealChanges(before,after,limit=5){
   const changes=[]
   let i=0,j=0,count=0
   const fields=['presence','volume','file identity','attributes','size','creation time','write time','change time']
+  const membership=code=>code==='H'?'tracked':code==='?'?'untracked':''
+  const pathChange=(action,code,path)=>[action,membership(code)].filter(Boolean).join(' ')+': '+path
   while(i<before.paths.length||j<after.paths.length){
     const a=before.paths[i],b=after.paths[j]
     let change
-    if(a===undefined||b!==undefined&&b<a){change='added: '+b;j++}
-    else if(b===undefined||a<b){change='removed: '+a;i++}
+    if(a===undefined||b!==undefined&&b<a){change=pathChange('added',after.membership?.[j],b);j++}
+    else if(b===undefined||a<b){change=pathChange('removed',before.membership?.[i],a);i++}
     else{
+      let metadata
       if(before.records instanceof Uint8Array&&after.records instanceof Uint8Array){
         const x=before.records.subarray(i*64,i*64+64),y=after.records.subarray(j*64,j*64+64)
         const changed=[]
         for(let k=0;k<8;k++)if(!x.subarray(k*8,k*8+8).every((v,n)=>v===y[k*8+n]))changed.push(fields[k])
-        if(changed.length)change='metadata changed ('+changed.join(', ')+'): '+a
-      }else if(before.records[i]!==after.records[j])change='metadata changed: '+a
+        if(changed.length)metadata='metadata changed ('+changed.join(', ')+')'
+      }else if(before.records[i]!==after.records[j])metadata='metadata changed'
+      const previous=membership(before.membership?.[i]),current=membership(after.membership?.[j])
+      const gitChange=previous&&current&&previous!==current?'Git membership changed ('+previous+' to '+current+')':null
+      if(gitChange||metadata)change=[gitChange,metadata].filter(Boolean).join(', ')+': '+a
       i++;j++
     }
     if(change){count++;if(changes.length<limit)changes.push(change)}
@@ -818,19 +839,19 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     }
   }
   try{
-  const paths=new Set()
+  const paths=new Map()
   const excluded=pathIgnorer(ignore)
   for(const entry of git(['ls-files','-v','-z','--cached','--others','--exclude-standard'])){
     const path=entry.slice(2)
     if(excluded(path))continue
     if(!['H','?'].includes(entry[0])||entry[1]!==' ')throw Error('unsupported Git index state: '+path)
-    paths.add(path)
+    paths.set(path,entry[0])
   }
   if(!parallel){
     const hidden=git(hiddenArgs)
     if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
   }
-  const sorted=[...paths].sort()
+  const sorted=[...paths.keys()].sort(),membership=sorted.map(path=>paths.get(path)).join('')
   const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64-v2.exe',import.meta.url))
   const useNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&
     (['native','combined','parallel','directory'].includes(strategy)||sorted.length>=1000)&&existsSync(helper)
@@ -853,7 +874,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
       metrics.sealStrategy=strategy==='auto'?'native':strategy
       finishHidden()
       checkBudget()
-      return {digest:createHash('sha256').update('dsh-native-seal-v1\0').update(input).update(result.stdout).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout}
+      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership}
     }
     if(result.status!==3||['native','combined','parallel','directory'].includes(strategy))throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
@@ -874,7 +895,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   }
   finishHidden()
   checkBudget()
-  return {digest:hash.digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records}
+  return {digest:hash.update('\0').update(membership).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership}
   }finally{
     if(hiddenWorker){
       // An early failure in the native seal can race the worker's Git
