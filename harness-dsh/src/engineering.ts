@@ -109,6 +109,11 @@ function userBasis(parent){
   if(!request?.trim())throw Error('harness_run requires an actual direct user message in the current turn')
   return {request,seq:event.seq,basis:[{kind:'user-message',eventRef:sessionId(parent)+':'+event.seq,seq:event.seq,text:request}]}
 }
+// A later task must not edit an earlier task's frozen assigned or evaluated test inputs.
+export function frozenTestPath(states,path,caseInsensitive=process.platform==='win32'){
+  const key=p=>caseInsensitive?p.toLowerCase():p
+  return [...states].some(state=>state.red?.valid&&[...state.task.testFiles,...(state.red.testProject?.inputs??[])].some(p=>key(p)===key(path)))
+}
 export function formatHarnessSummary(result){
   const lines=['Harness: '+String(result.status??'unknown')]
   if(result.failedStage)lines.push('Failed stage: '+result.failedStage)
@@ -153,7 +158,7 @@ const testingModes=Object.freeze({
   "RED-contract": "Read-only RED contract correction. Use exact observed test identities/counts and inspect assigned test sources. If selectorCorrection is supplied, independently confirm the proposed exact methods and counts and return them unchanged only if they match the intended failing cases. Never change source, omit tests, invent observations or claim RED.",
   "RED-repair": "Scoped pre-RED test-source repair. Fix only the supplied compiler, quality, coverage or observed RED defects. Read affected files, apply one coherent edit per file, preserve every valid test, assertion and case. Bind to actual compiler/source facts; do not guess members or friend grants. If the defect is in production or the frozen contract, report it rather than changing scope. Never edit production or controls, skip tests or force failures. Return exact expectedFailures; Host reruns RED."
 })
-const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include parameterized cases, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. Compiler facts show binding, not correctness. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
+const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include parameterized cases, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
 const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite exact sources and criterion IDs. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
 const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return the complete replacement via structured_output, echo scope.path, scope.criterionIds and scope.testIdentities, describe predicted expectedRed and expectedGreen. Otherwise return blocked and empty replacement. No tools other than structured_output."
 export function rolePrompt(role,mode){
@@ -184,6 +189,8 @@ export function mountEngineering(ctx,config,libs,xml){
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean'||config.experimentalFrozenTestProposal===true&&!checkpointBase)throw Error('experimentalFrozenTestProposal requires experimentalCheckpointDirectory')
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
+  const testQualityMode=config.testQualityMode??'blocking'
+  if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
@@ -275,6 +282,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a.role==='testing'&&a.state.red?.valid||a.role==='coding'&&(a.greenCheckFailed||a.greenCheckRunning))return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
+    if(frozenTestPath(a.run.book.tasks.values(),path))return false
     const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles)
     if(isControlFile(path)&&!a.run.approvedControls.has(path))return false
     return paths.includes(path)&&(a.role==='testing'?isTestPath(path,a.run.testProjects):!isTestPath(path,a.run.testProjects))
@@ -530,7 +538,7 @@ export function mountEngineering(ctx,config,libs,xml){
       host.progress({phase:phase+'-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
-    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck)
+    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode})
     run.repairHints=tdd.repairHints
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
       const g=await tdd.green(state,red,checkSignal,runner)
@@ -657,7 +665,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(retainedEvidence)try{retainedEvidence.contract({firstCheck,lastCheck:retainedEvidence.stats().checks,taskId:state.task.id,expected,baselineFailures:base.failures,baselineRows:base.baselineFailureRows??[],result})}catch(error){console.warn('[harness-dsh] RED replay contract retention failed: '+String(error).slice(0,500))}
         return result
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,
-      testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
+      testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
       invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},
@@ -785,7 +793,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(result.status==='blocked'){
       blockedTurns.set(sid,seq)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
-    }else displayResult=result
+    }else displayResult={...result,fingerprint:fingerprintDiagnostic(run)}
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
     displayResult={...displayResult,hostSummary:formatHarnessSummary(displayResult)}
@@ -793,6 +801,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)
       displayResult={...blockedResult(runId,run?.phase??'setup',error),...(run?{fingerprint:fingerprintDiagnostic(run)}:{})}
+      displayResult={...displayResult,hostSummary:formatHarnessSummary(displayResult)}
       return JSON.stringify(displayResult)
     }finally{
       if(!run){lock.release();maskTerminalRoot(parent)}

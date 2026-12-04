@@ -549,6 +549,12 @@ test('actual RED mismatch is repairable only on trusted executed test rows and a
   const bad=[{name:row.name,message:'Method not implemented.'}]
   const quality=await controller.red(state,baseline,bad,signal)
   assert.equal(quality.valid,false);assert.equal(quality.qualityIssues[0].kind,'floating-equality');assert.equal(checks,0)
+  const advisory=tddController(root,[project],async()=>run,fp,compare,undefined,{testQualityMode:'advisory'})
+  assert.deepEqual(advisory.quality(state),[])
+  assert.equal(advisory.qualityAdvisories(state)[0].kind,'floating-equality')
+  const observed=await advisory.red(state,baseline,bad,signal)
+  assert.equal(observed.valid,true,observed.reason);assert.ok(observed.failureEvidence.groups.length)
+  assert.throws(()=>tddController(root,[project],async()=>run,fp,compare,undefined,{testQualityMode:'disabled'}),/invalid testQualityMode/)
   await controller.repairTests(state,()=>writeFileSync(join(root,source),'engine.Calculate(0.1, 0.2, \'+\').Should().BeApproximately(0.3, 1e-12);'),signal)
   const red=await controller.red(state,baseline,[{name:row.name}],signal);assert.equal(red.valid,true,red.reason);assert.equal(checks,1)
   assert.equal(red.failureEvidence.groups[0].message,row.message)

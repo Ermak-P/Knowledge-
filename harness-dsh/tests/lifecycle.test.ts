@@ -114,6 +114,7 @@ async function lifecycleCases(core,check){
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
       ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
       coverageReview:()=>!!opts.coverage,
+      ...(opts.advisoryQuality?{qualityAdvisories:()=>opts.advisoryQuality}:{}),
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
       refactorPaths:s=>opts.autoRefactor||s.task.refactor?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
       async runRefactor(s,red,paths,snapshot,action,signal,recovery){
@@ -161,6 +162,7 @@ async function lifecycleCases(core,check){
         }
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
+          if(opts.advisoryQuality)check.deepEqual(extra.testQualityAdvisories,opts.advisoryQuality)
           if(opts.checkActualRed){check.equal(extra.actualRedFailures.groups[0].message,'actual exception');check.equal(Object.hasOwn(extra.expectedFailures[0],'message'),false)}
           if(opts.strictReview){
             const fault=opts.strictCoverageFault?.(counts.get(key),extra),verdict=fault==='gap'?'rework':'pass'
@@ -722,6 +724,15 @@ async function lifecycleCases(core,check){
     check.equal(repaired.codingCalls.length,2)
     const shadow=make('test-defect',{proposal:async()=>({status:'unverified-proposal',proposalId:'p',directory:'private-journal',path:'Tests/aTests.cs'})});const result=await shadow.execute();check.equal(result.status,'blocked');check.equal(result.lastFailure.testRepairProposal.proposalId,'p');check.equal(shadow.codingCalls.length,1);check.equal(shadow.calls.filter(c=>c==='frozen-proposal:a').length,1)
     const noProposal=make('production-defect',{proposal:async()=>{throw Error('unexpected proposal')}});check.equal((await noProposal.execute()).status,'completed');check.equal(noProposal.calls.some(c=>c.startsWith('frozen-proposal:')),false)
+  })
+  await run('quality advisories reach independent review and cannot bypass it',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)],advisoryQuality=[{path:'Tests/aTests.cs',line:1,kind:'lexical-hint',detail:'check the actual assertion'}]
+    const good=scenario({tasks,advisoryQuality,strictReview:true,coverage:()=> 'pass'})
+    check.equal((await good.execute()).status,'completed');check.equal(good.calls.filter(c=>c==='test-coverage:a').length,1)
+    for(const opts of [{coverage:()=> 'pass'},{strictReview:true}]){
+      const bad=scenario({tasks,advisoryQuality,...opts}),r=await bad.execute()
+      check.equal(r.status,'blocked');check.match(r.reason,/requires independent source-grounded RED review/);check.equal(bad.codingCalls.length,0)
+    }
   })
   await run('structured RED review corrects malformed witnesses once without rerunning tests or granting write authority',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]

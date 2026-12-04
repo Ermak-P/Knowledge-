@@ -851,13 +851,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(requiredCaseInventory.length&&(!Array.isArray(red.redCaseInventory)||!preservesTestInventory(red.redCaseInventory,requiredCaseInventory)))throw Error('RED repair removed previously executed test identities')
             // Review only a runnable RED suite. Coding is still blocked until
             // coverage has been independently accepted and the suite frozen.
+            if(host.qualityAdvisories&&s.task.testFiles.some(p=>/\.cs$/i.test(p))&&(!host.coverageReview?.(s)||typeof host.readReviewSource!=='function'||typeof host.checkTdd!=='function'))throw Error('advisory test quality requires independent source-grounded RED review')
             if(host.coverageReview?.(s)){
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
               const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
                 if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
-                const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{})}
+                const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{})}
                 let reviewed,invalid
                 for(let audit=0;audit<(strict?2:1);audit++){
                   reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},strict?coverageAuditSchema:resultSchema)

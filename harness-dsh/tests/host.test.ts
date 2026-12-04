@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames } from '../src/engineering.ts'
+import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../src/agent-progress.ts'
@@ -495,4 +495,13 @@ test('host summary does not confuse fingerprint checks with recovery attempts',(
 test('planning correction excludes external discovery',()=>{
  const definitions=['read','glob','grep','mcp__knowledge__knowledge_capabilities','mcp__example__search','write','harness_run_check'].map(name=>({name}))
  assert.deepEqual(readOnlyToolNames(definitions,new Set(['mcp__example__search']),false,false,true),['read','glob','grep'])
+})
+
+
+test('frozen test inputs remain protected across tasks and Windows aliases',()=>{
+  const states=[{task:{testFiles:['Tests/A.cs']},red:{valid:true,testProject:{inputs:['Shared/Linked.cs']}}},{task:{testFiles:['Tests/B.cs']},red:{valid:false}}]
+  assert.equal(frozenTestPath(states,'Tests/A.cs',false),true)
+  assert.equal(frozenTestPath(states,'shared/linked.cs',true),true)
+  assert.equal(frozenTestPath(states,'shared/linked.cs',false),false)
+  assert.equal(frozenTestPath(states,'Tests/B.cs',true),false)
 })

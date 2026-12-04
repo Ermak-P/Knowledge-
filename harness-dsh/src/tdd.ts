@@ -157,14 +157,17 @@ export function collectionOutputHints(failure){
   }
   return hints
 }
-export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined){
+export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{testQualityMode='blocking'}={}){
+  if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project,snapshot)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])],snapshot)
   const sameProject=(a,b)=>hash(a??null)===hash(b??null)
   const pathKey=p=>process.platform==='win32'?p.toLowerCase():p
   const conflict=(s,project)=>{const writable=new Set(s.task.codingFiles.map(pathKey));return project?.inputs?.find(p=>writable.has(pathKey(p)))}
   const production=s=>fingerprint(s.task.testFiles.map(p=>'./'+p))
-  const quality=s=>inspectAssignedTests(root,s.task.testFiles,s.task)
+  const inspect=s=>inspectAssignedTests(root,s.task.testFiles,s.task)
+  const quality=s=>testQualityMode==='blocking'?inspect(s):[]
+  const qualityAdvisories=s=>testQualityMode==='advisory'?inspect(s).slice(0,20).map(({path,line,kind,detail})=>({path,line,kind,detail:String(detail??'').slice(0,500)})):[]
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
   const repairHints=(s,failure)=>{
     if(failure?.classifier!=='test_failure'||!failure.failures?.length)return []
@@ -192,7 +195,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
   const apiIssues=s=>[...accessibilityIssues(s.task,apiFacts(s),friendFacts(s)),...modifierIssues(s)]
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
-    quality,
+    quality,qualityAdvisories,
     repairHints,
     apiFacts,
     friendFacts,
