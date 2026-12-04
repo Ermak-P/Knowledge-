@@ -1,6 +1,6 @@
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds } from './planning-boundary.ts'
+import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds, validateDirectTestApis, validateFrameworkContinuity } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 import { consumePublishedRepair } from './controlled-test-repair.ts'
 import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
@@ -54,7 +54,10 @@ function validatePlan(raw,onRename=()=>{}){
       const suffix=context.slice(-(2000-1400-marker.length)).replace(/^[\uDC00-\uDFFF]/,'').trimStart()
       context=prefix+marker+suffix
     }
-    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(context?{context}:{})}
+    const testApi=validateDirectTestApis({...t,codingFiles},path)
+    if(t.testFramework!==undefined&&!['nunit','mstest','xunit'].includes(t.testFramework))fail('PLAN_TEST_FRAMEWORK',path+'.testFramework','invalid test framework')
+    if(t.consoleInput!==undefined&&!['separate-lines','single-expression'].includes(t.consoleInput))fail('PLAN_CONSOLE_INPUT',path+'.consoleInput','invalid console input protocol')
+    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(context?{context}:{}),...(testApi!==undefined?{testApi}:{}),...(t.testFramework?{testFramework:t.testFramework}:{}),...(t.consoleInput?{consoleInput:t.consoleInput}:{})}
   }))
 }
 
@@ -89,6 +92,9 @@ const planSchema = {
             "type": "boolean"
           },
             "refactor": {"type":"boolean"},
+          "testApi":{"type":"array","description":"Direct cross-assembly test calls; empty for process-only. Assigned production source, fully qualified type and member.","items":{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"string"},"member":{"type":"string"}},"required":["path","type","member"],"additionalProperties":false}},
+          "testFramework":{"type":"string","enum":["nunit","mstest","xunit"]},
+          "consoleInput":{"type":"string","enum":["separate-lines","single-expression"]},
           "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters. The host bounds advisory context without rejecting an otherwise valid plan."},
           "criteria": {
             "type": "array",
@@ -761,7 +767,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
         const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
         const repairTests=extra=>{
-          const paths=extra.compileRepair?.errors?.map(e=>e.path)
+          const paths=(extra.compileRepair?.errors??extra.qualityIssues)?.map(e=>e.path)
           const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema)
           return host.repairTests?host.repairTests(s,repair,signal,paths?[...new Set(paths)]:undefined):repair()
         }
@@ -1068,7 +1074,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(!plan){
       // Never mutate a frozen/approved plan. Repair only tentative read-only output.
       // Stop on a repeated defect or after three corrections (four activations).
-      let correction
+      let correction,originalFrameworkPlan
       const defects=new Set(),maxPlanCorrections=3
       for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
         const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
@@ -1079,6 +1085,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             return await host.planningDecision(planned.structured,null,planned.fingerprint)
           }
           plan=validatePlan(planned.structured,change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
+          if(!originalFrameworkPlan)originalFrameworkPlan=plan
+          else validateFrameworkContinuity(originalFrameworkPlan,plan)
           validateConsoleEntryPoints(plan)
           validateTestableApiContracts(plan)
           await host.validate(plan)
@@ -1091,7 +1099,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           defects.add(defect)
           // Preserve the exact tentative output if structural validation failed.
           // It is advisory data, never an approval or grant of write authority.
-          correction={reason:error.message,diagnostic,attempt:attempt+1,previousPlan:plan??planned.structured.tasks, instruction:'Correct only the reported defect; preserve all requirements and unaffected criteria. Use unique criterion IDs within each task. If a direct test calls a method in another assembly, expose an accessible containing type and member or explicitly plan a matching authorized friend assembly. Use separate non-nested project directories and update every affected target/reference together. Keep a legal Main and separate injected I/O method. Return either a complete plan or questions, never both. Do not add unrequested work or silently widen scope. Do not repeat discovery; reuse prior verified facts and return structured_output directly.'}
+          correction={reason:error.message,diagnostic,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,originalFrameworkPlan:originalFrameworkPlan?.map(t=>({id:t.id,objective:t.objective,testFramework:t.testFramework})), instruction:'Correct only the reported defect; preserve all requirements and unaffected criteria. Use unique criterion IDs within each task. Preserve the original test framework, target framework and unaffected requirements. Do not replace the framework while correcting paths or accessibility. If a direct test calls a method in another assembly, expose an accessible containing type and member or explicitly plan a matching authorized friend assembly. Use separate non-nested project directories and update every affected target/reference together. Keep a legal Main and separate injected I/O method. Return either a complete plan or questions, never both. Do not add unrequested work or silently widen scope. Do not repeat discovery; reuse prior verified facts and return structured_output directly.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify(diagnostic))
           continue
         }

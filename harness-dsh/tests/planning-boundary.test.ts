@@ -159,3 +159,12 @@ test('December 4: public Run inside internal static Program is not accessible to
   assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
   assert.doesNotThrow(()=>validateTestableApiContracts([{...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace('internal static class Program','public static class Program')}))}]))
 })
+
+
+test('December 4 archive: arbitrary internal Calculator with exposed public methods and behavioral test prose is rejected',()=>{
+  const task={id:'calc',tdd:true,codingFiles:['App/Program.cs'],testFiles:['Tests/Tests.csproj','Tests/T.cs'],criteria:[
+    {id:'api',kind:'review',target:'App/Program.cs',desc:'Program.cs declares internal static class Calculator with public static string Calculate(decimal left, decimal right, char operation) plus a valid static int Main(string[] args) that delegates to a public static int Run(TextReader input, TextWriter output) in the same class'},
+    {id:'behavior',kind:'review',target:'Tests/T.cs',desc:'Tests cover all four operations, invalid input, prompt-before-read ordering and end-of-input'}]}
+  assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
+  assert.doesNotThrow(()=>validateTestableApiContracts([{...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace('internal static class','public static class')}))}]))
+})

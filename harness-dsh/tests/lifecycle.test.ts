@@ -271,6 +271,13 @@ async function lifecycleCases(core,check){
     check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('planning:root'),4)
     check.equal(x.counts.get('coding:a'),undefined)
   })
+  await run('structured test API is frozen and scoped to assigned production source',async()=>{
+    const f=fixture(core),task=f.task('a')
+    const api={path:task.codingFiles[0],type:'N.App',member:'Run'}
+    const [plan]=core.validatePlan({tasks:[{...task,testApi:[api],testFramework:'nunit',consoleInput:'separate-lines'}]})
+    check.deepEqual(plan.testApi,[api]);check.ok(Object.isFrozen(plan.testApi[0]))
+    check.throws(()=>core.validatePlan({tasks:[{...task,testApi:[{...api,path:'Outside.cs'}]}]}),/PLAN_TEST_API/)
+  })
   await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
     const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
     const bad=scenario({mixedPlan:true,persistentMixed:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),2);check.equal(bad.counts.get('coding:a'),undefined)

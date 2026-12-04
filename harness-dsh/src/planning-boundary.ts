@@ -156,6 +156,40 @@ export function validateConsoleEntryPoints(tasks){
     }
   }
 }
+// Direct cross-assembly calls are an explicit frozen contract; older plans
+// still receive conservative checks of their actual API declarations.
+export function validateDirectTestApis(task,path){
+  if(task.testApi===undefined)return undefined
+  const fail=(field,detail)=>{throw new PlanValidationError('PLAN_TEST_API',path+'.testApi'+field,detail)}
+  if(!Array.isArray(task.testApi)||task.testApi.length>64)fail('','expected bounded array')
+  const keys=new Set()
+  return task.testApi.map((api,i)=>{
+    const field='['+i+']'
+    if(!api||typeof api.path!=='string'||!task.codingFiles.includes(api.path)||!/\.cs$/i.test(api.path))fail(field+'.path','must identify an assigned production C# source')
+    if(typeof api.type!=='string'||!/^\w+(?:\.\w+)*$/.test(api.type)||api.type.length>300||typeof api.member!=='string'||!/^\w+$/.test(api.member)||api.member.length>100)fail(field,'invalid qualified type/member')
+    const key=JSON.stringify([api.path,api.type,api.member])
+    if(keys.has(key))fail(field,'duplicate API')
+    keys.add(key);return {path:api.path,type:api.type,member:api.member}
+  })
+}
+export function declaredTestMembers(desc,type){
+  return [...String(desc??'').matchAll(/\bpublic\s+(?:(?:static|async|virtual|override|sealed|new)\s+)*[\w.]+(?:\s*<[^;()]+>)?(?:\[\])?\??\s+([\w.]+)\s*\(/g)].map(m=>m[1]).filter(n=>n.split('.').at(-1)!=='Main'&&(!n.includes('.')||n.split('.').at(-2)===type)).map(n=>n.split('.').at(-1))
+}
+export function behavioralDirectTestReviews(task){
+  return task.criteria.filter(c=>c.kind==='review'&&task.testFiles.includes(c.target)&&!/\b(?:process integration|reflection|black.box|process.only|end.to.end executable)\b/i.test(c.desc??''))
+}
+export function plannedFramework(task){
+  if(task.testFramework)return task.testFramework
+  const found=[...new Set((String(task.objective??'').match(/\b(?:NUnit|MSTest|xUnit)\b/gi)??[]).map(x=>x.toLowerCase()))]
+  return found.length===1?found[0]:null
+}
+export function validateFrameworkContinuity(previous,next){
+  if(!Array.isArray(previous))return
+  for(const task of next){
+    const old=previous.find(t=>t?.id===task.id),before=old&&plannedFramework(old),after=plannedFramework(task)
+    if(before&&before!==after)throw new PlanScopeError('unrelated plan correction changed test framework for '+task.id+' from '+before+' to '+(after??'unspecified')+'; preserve the framework unless the user explicitly revises the requirement','PLAN_FRAMEWORK_DRIFT','tasks.'+task.id+'.testFramework')
+  }
+}
 // Detect explicit cross-assembly contradictions, not every internal type.
 export function validateTestableApiContracts(tasks){
   for(const task of tasks){
@@ -165,18 +199,20 @@ export function validateTestableApiContracts(tasks){
     const tests=reviews.filter(c=>task.testFiles.includes(c.target))
     const testNames=task.testFiles.filter(p=>/\.csproj$/i.test(p)).map(p=>p.split('/').at(-1).replace(/\.csproj$/i,''))
     const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&testNames.some(n=>c.desc.includes(n))&&!/\b(?:no|without|not|avoid)\s+InternalsVisibleTo\b/i.test(c.desc))
-    const directTests=tests.filter(v=>!/\b(?:process integration|reflection|black.box)\b/i.test(v.desc))
+    const directTests=behavioralDirectTestReviews(task)
     for(const c of production){
       const fail=detail=>{throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': '+detail+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a matching friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.','PLAN_CROSS_ASSEMBLY_API','tasks.'+task.id+'.criteria.'+String(c.id??c.target))}
-      const types=[...c.desc.matchAll(/\b(internal|file)\s+(?:(?:static|sealed|abstract)\s+)*(?:class\s+(\w+)|(\w+)\s+class)\b/g)]
+      const types=[...c.desc.matchAll(/\b(internal|file)\s+(?:(?:static|sealed|abstract)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?)\s+(\w+)|(\w+)\s+class)\b/g)]
       for(const t of types){
         const type=t[2]??t[3]
         // A distinct explicitly qualified facade is not the internal Program.
         const qualified=directTests.some(v=>new RegExp('\\b'+type+'\\.\\w+\\s*\\(').test(v.desc))
         const distinctRun=/\b(?!Program\b)\w+\.Run\s*\(/.test(c.desc)&&type==='Program'&&!/\bProgram\.Run\s*\(/.test(c.desc)
         const declaredRun=/\b(?:testable\s+(?:Program\.)?Run|(?:public|internal|private|protected)\s+(?:static\s+)?(?:void|int|Task(?:\s*<\s*int\s*>)?)\s+(?:Program\.)?Run)\s*\(/i.test(c.desc)
-        const directRun=type==='Program'&&!distinctRun&&declaredRun&&directTests.some(v=>/\bRun\s*\(\s*(?:System\.IO\.)?TextReader\b/.test(v.desc))
-        if((qualified||directRun)&&(t[1]==='file'||!friend))fail(t[1]+' '+type)
+        const directRun=!distinctRun&&declaredRun&&directTests.some(v=>/\bRun\s*\(\s*(?:System\.IO\.)?TextReader\b/.test(v.desc))
+        const structured=task.testApi?.some(a=>a.path===c.target&&a.type.split('.').at(-1)===type)
+        const exposed=directTests.length>0&&declaredTestMembers(c.desc,type).length>0
+        if((qualified||directRun||structured||exposed)&&(t[1]==='file'||!friend))fail(t[1]+' '+type)
       }
       for(const m of c.desc.matchAll(/\b(private|internal|protected)\s+(?:static\s+)?(?:void|int|decimal|bool|string|Task(?:<int>)?)\s+(\w+)\s*\(/g)){
         if(m[2]==='Main')continue

@@ -6,7 +6,7 @@ export function windowsProcessFailure(reason){
   return null
 }
 export function failureClass(reason) {
-  const text=String(reason)
+  const text=String(reason).replace(/^(?:PlanScopeError|PlanValidationError): /,'Error: ')
   // These are trusted host summaries, not guesses based on examples.
   if(/^(?:Error: )?invalid cross-assembly API contract/i.test(text))return 'invalid-cross-assembly-api-contract'
   if(/^(?:Error: )?(?:inaccessible scaffold test API|scaffold API repair changed friend-assembly declarations)/i.test(text))return 'inaccessible-scaffold-test-api'

@@ -1,3 +1,4 @@
+import {behavioralDirectTestReviews,declaredTestMembers} from './planning-boundary.ts'
 // Deliberately conservative source inspection. Not a C# binder.
 export function publicApiFacts(path,source,includeModifiers=false){
   if(typeof source!=='string'||source.length>131072||source.includes('"""'))return []
@@ -61,7 +62,7 @@ function repairableAccess(a,m,requirements,friends){
   return a.access==='public'&&m.access!=='public'&&requirements.some(c=>new RegExp('\\bpublic\\s+(?:(?:static|async|virtual)\\s+)*(?:[\\w.]+(?:<[^>]+>)?)\\s+(?:'+a.qualifiedName.replace(/\./g,'\\.')+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
 }
 export function accessibilityIssues(task,apis,friends=[]){
-  const reviews=task.criteria.filter(c=>c.kind==='review'),testReviews=reviews.filter(c=>task.testFiles.includes(c.target))
+  const reviews=task.criteria.filter(c=>c.kind==='review'),testReviews=behavioralDirectTestReviews(task)
   const issues=[]
   for(const a of apis){
     if(!task.codingFiles.includes(a.path))continue
@@ -72,13 +73,21 @@ export function accessibilityIssues(task,apis,friends=[]){
       const qualified=a.qualifiedName.replace(/\./g,'\\.')
       const explicit=declarations.some(c=>new RegExp('\\b'+qualified+'\\.'+m.name+'\\s*\\(').test(c.desc??''))
       const direct=declarations.some(c=>new RegExp('\\b'+m.name+'\\s*\\(').test(c.desc??''))&&testReviews.some(c=>!/\b(?:process integration|reflection|black.box)\b/i.test(c.desc??'')&&new RegExp('(?:^|[^\\w.])(?:'+qualified+'\\.|'+a.type+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
-      if(!explicit&&!direct)continue
+      const structured=task.testApi?.some(api=>api.path===a.path&&api.type===a.qualifiedName&&api.member===m.name)
+      const exposed=testReviews.length>0&&declarations.some(c=>declaredTestMembers(c.desc,a.type).includes(m.name))
+      if(!explicit&&!direct&&!structured&&!exposed)continue
       const publicType=a.access==='public',publicMember=m.access==='public'
       if(publicType&&publicMember)continue
       const sameAssemblyPossible=['public','internal','protected internal'].includes(m.access)&&['public','internal'].includes(a.access)
       if(sameAssemblyPossible&&friends.length)continue // candidate, actual RED compiler decides
       issues.push({path:a.path,type:a.qualifiedName,member:m.name,typeAccess:a.access,memberAccess:m.access,reason:'direct cross-assembly test API is not accessible; no matching friend declaration established',repairable:repairableAccess(a,m,declarations,friends)})
     }
+  }
+  for(const api of task.testApi??[]){
+    const candidates=apis.filter(a=>a.path===api.path&&a.qualifiedName===api.type)
+    const methods=candidates.flatMap(a=>a.methods??[]).filter(m=>m.name===api.member)
+    if(candidates.length!==1||!methods.length)issues.push({path:api.path,type:api.type,member:api.member,reason:'planned direct test API absent or not established by bounded source inspection; verify exact declaration',repairable:candidates.length===1})
+    else if(methods.every(m=>m.access!=='public')&&methods.length>1)issues.push({path:api.path,type:api.type,member:api.member,reason:'no public overload established; resolve exact test binding before Testing',repairable:false})
   }
   return issues.slice(0,20)
 }
