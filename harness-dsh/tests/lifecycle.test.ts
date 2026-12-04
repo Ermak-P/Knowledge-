@@ -928,3 +928,31 @@ test('compiler repair payload groups repetitions without losing any affected fil
   assert.equal(grouped[1].path,'Tests/Other.cs');assert.equal(grouped[1].count,1)
   assert.equal(rows.length,1000)
 })
+
+
+test('pre-RED compiler recovery retains prior failures and rejects A-B-A cycles and repeated source inputs',()=>{
+  const error=(code,message='diagnostic',line=1)=>({path:'Tests/ValueTests.cs',code,message,line,column:3})
+  const history=core.createCompileRepairHistory()
+  history.observe([error('CS0182')],'first')
+  history.observe([error('CS0246')],'second')
+  assert.equal(history.previous()[0].diagnostics[0].code,'CS0182')
+  assert.throws(()=>history.observe([error('CS0182','diagnostic',99)],'third'),/cycle/)
+  const unchanged=core.createCompileRepairHistory()
+  unchanged.observe([error('CS0182')],'same')
+  assert.throws(()=>unchanged.observe([error('CS0246')],'same'),/previously rejected test input/)
+  const stalled=core.createCompileRepairHistory()
+  stalled.observe([error('CS0182')],'one')
+  assert.throws(()=>stalled.observe([error('CS0182','diagnostic',20)],'two'),/no diagnostic progress/)
+  assert.match(core.compilerRepairGuidance([error('CS0182')],'nunit').join(' '),/TestCaseSource/)
+  assert.match(core.compilerRepairGuidance([error('CS0182')],'xunit').join(' '),/MemberData/)
+})
+test('normalize exact duplicate planning tasks without accepting conflicting duplicate IDs',()=>{
+  const task={id:'value',objective:'preserve behavior',codingFiles:['Value.cs'],testFiles:[],tdd:false,criteria:[{id:'a',kind:'build',target:'Value.csproj',desc:'build'}]}
+  const seen=[]
+  const raw=core.deduplicateIdenticalTasks({tasks:[task,structuredClone(task)]},x=>seen.push(x))
+  assert.equal(raw.tasks.length,1)
+  assert.deepEqual(seen,[{id:'value',index:1}])
+  assert.equal(core.validatePlan(raw).length,1)
+  const conflict=core.deduplicateIdenticalTasks({tasks:[task,{...task,objective:'different'}]})
+  assert.throws(()=>core.validatePlan(conflict),/duplicate task id/)
+})
