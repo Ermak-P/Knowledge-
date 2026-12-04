@@ -55,7 +55,9 @@ function validatePlan(raw,onRename=()=>{}){
       const target=pathValue(c.target,field+'.target')
       // Existence cannot certify source content or behavioral/API semantics.
       const kind=c.kind==='file'&&/\.cs(?:proj)?$/i.test(target)&&/\b(?:declares?|implements?|supports?|prompts?|reads?|writes?|calls?|returns?|contains?|covers?|validates?|handles?|references?|targets?)\b/i.test(c.desc)?'review':c.kind
-      return {id:c.id,desc:c.desc,kind,target}
+      if(c.coverage!==undefined&&(kind!=='review'||!['behavior','structural'].includes(c.coverage)))fail('PLAN_COVERAGE',field+'.coverage','coverage is only valid on review criteria: behavior or structural')
+      if(c.coverage==='structural'&&testFiles.includes(target)&&/\.cs$/i.test(target))fail('PLAN_COVERAGE',field+'.coverage','test source coverage cannot be structural')
+      return {id:c.id,desc:c.desc,kind,target,...(c.coverage?{coverage:c.coverage}:{})}
     })
     const criteria=uniqueCriterionIds(validated,change=>onRename({...change,taskId:t.id,path:path+'.criteria['+change.index+'].id'}))
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))fail('PLAN_TDD_CRITERION',path+'.criteria','TDD requires test files and exactly one frozen test criterion')
@@ -107,7 +109,7 @@ const planSchema = {
             "type": "boolean"
           },
             "refactor": {"type":"boolean"},
-          "testApi":{"type":"array","description":"Direct cross-assembly test calls; empty for process-only. Assigned production source, fully qualified type and member.","items":{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"string"},"member":{"type":"string"}},"required":["path","type","member"],"additionalProperties":false}},
+          "testApi":{"type":"array","description":"Direct cross-assembly test calls; empty for process-only. Assigned production source, fully qualified type and member.","items":{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"string"},"member":{"type":"string","description":"One unqualified member identifier only, e.g. Execute. No modifiers, return type, parentheses, arguments, multiple members or exception prose."}},"required":["path","type","member"],"additionalProperties":false}},
           "testFramework":{"type":"string","enum":["nunit","mstest","xunit"]},
           "consoleInput":{"type":"string","enum":["separate-lines","single-expression"]},
           "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters. The host bounds advisory context without rejecting an otherwise valid plan."},
@@ -133,7 +135,8 @@ const planSchema = {
                 },
                 "target": {
                   "type": "string"
-                }
+                },
+                "coverage":{"type":"string","enum":["behavior","structural"],"description":"Review criteria: behavior must be witnessed by executed RED tests; structural is only for non-behavioral properties. C# source review defaults to behavior."}
               },
               "required": [
                 "id",

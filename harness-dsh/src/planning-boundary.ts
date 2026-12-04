@@ -166,7 +166,7 @@ export function validateDirectTestApis(task,path){
   return task.testApi.map((api,i)=>{
     const field='['+i+']'
     if(!api||typeof api.path!=='string'||!task.codingFiles.includes(api.path)||!/\.cs$/i.test(api.path))fail(field+'.path','must identify an assigned production C# source')
-    if(typeof api.type!=='string'||!/^\w+(?:\.\w+)*$/.test(api.type)||api.type.length>300||typeof api.member!=='string'||!/^\w+$/.test(api.member)||api.member.length>100)fail(field,'invalid qualified type/member')
+    if(typeof api.type!=='string'||!/^\w+(?:\.\w+)*$/.test(api.type)||api.type.length>300||typeof api.member!=='string'||!/^\w+$/.test(api.member)||api.member.length>100)fail(field,'expected qualified type and exactly ONE bare member identifier (e.g. Execute); no signature, parameters, modifiers, combined declarations or prose. Put behavior and signatures in review criteria, one testApi row per member')
     const key=JSON.stringify([api.path,api.type,api.member])
     if(keys.has(key))fail(field,'duplicate API')
     keys.add(key);return {path:api.path,type:api.type,member:api.member}

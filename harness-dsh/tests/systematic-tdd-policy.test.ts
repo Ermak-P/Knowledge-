@@ -185,6 +185,10 @@ test('pre-freeze coverage audit accounts for all methods, parameterized rows and
   assert.match(validate({...d,tests:tests.slice(0,1)}),/omitted/)
   assert.match(validate({...d,criteria:criteria.slice(0,1)}),/omitted/)
   assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'structural',testIds:[]}]}),/cannot be waived/)
+  assert.match(validate({...d,criteria:[{...criteria[0],status:'structural',testIds:[]},criteria[1]]}),/cannot be waived/)
+  const structure={...t,criteria:t.criteria.map(c=>c.id==='api'?{...c,coverage:'structural'}:c)}
+  const structureInput=coverageAuditInput(structure,red)
+  assert.equal(validateCoverageAudit(structure,structureInput,{structured:{...d,criteria:[{...criteria[0],status:'structural',testIds:[]},criteria[1]]},observedPaths:t.testFiles},()=>text),null)
   assert.match(validate({...d,tests:[tests[0],{...tests[1],anchors:tests[0].anchors}]}),/does not cite/)
   assert.match(validate({...d,tests:[tests[0],{...tests[1],anchors:[{...tests[1].anchors[0],excerpt:'invented assertion'}]}]}),/does not match/)
   assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'gap'}]}),/overall verdict/)
