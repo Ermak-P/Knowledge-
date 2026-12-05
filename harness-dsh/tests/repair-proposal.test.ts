@@ -101,7 +101,7 @@ test('default observed-only compact proposal saves a candidate without checkpoin
   const options={...x.options,store:null,state,allowObserved:true,compact:true,propose:async(extra,schema)=>{
     assert.equal(schema,compactFrozenProposalSchema)
     assert.equal(extra.frozenSource,x.wrong)
-    return {structured:{verdict:'pass',detail:'Correct the test oracle',replacement:x.good,expectedRed:'Stub throws',expectedGreen:'The expected sum is produced'},producer:{agentId:'t',sessionId:'t'},fingerprint:x.options.fresh()}
+    return {structured:{verdict:'pass',detail:'Correct the test oracle',replacement:x.good},producer:{agentId:'t',sessionId:'t'},fingerprint:x.options.fresh()}
   }}
   const result=await prepareFrozenTestProposal(options)
   t.after(()=>rmSync(result.directory,{recursive:true,force:true}))

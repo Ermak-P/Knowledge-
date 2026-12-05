@@ -135,7 +135,20 @@ export function missingSolutionProjects(task,role,read){
 
 // Derive only additive registrations from verified sibling project conventions.
 // Never guess a solution folder, project type or configuration mapping.
-export function proposeSolutionRegistration(solution,text,project,projectText,newGuid,preferredPeers=[]){
+function sdkShape(xml){
+  if(typeof xml!=='string'||xml.length>65536)return null
+  const clean=xml.replace(/<!--[\s\S]*?-->/g,'')
+  if(/\bCondition\s*=|<\s*(?:Choose|Import|Target)\b|<\s*(?:Platforms|Configurations|ProjectGuid)\b/i.test(clean))return null
+  const sdk=/<Project\s+[^>]*\bSdk\s*=\s*["']([^"']+)["']/i.exec(clean)?.[1]
+  if(!sdk||/[$@%]/.test(sdk))return null
+  const value=tag=>{
+    const rows=[...clean.matchAll(new RegExp('<'+tag+'\\b[^>]*>\\s*([^<]+?)\\s*</'+tag+'>','gi'))]
+    return rows.length===1&&!/[$@%]/.test(rows[0][1])?rows[0][1].trim().toLowerCase():null
+  }
+  const output=value('OutputType'),framework=value('TargetFramework')
+  return output&&framework?JSON.stringify([sdk.toLowerCase(),output,framework]):null
+}
+export function proposeSolutionRegistration(solution,text,project,projectText,newGuid,preferredPeers=[],readPeer){
   try{
     if(typeof projectText!=='string'||!/<Project\s+[^>]*\bSdk\s*=/i.test(projectText)||/<(?:Platforms|Configurations|ProjectGuid)\b/i.test(projectText))return null
     if(!/\.csproj$/i.test(project)||/["\r\n\0]/.test(project))return null
@@ -145,7 +158,16 @@ export function proposeSolutionRegistration(solution,text,project,projectText,ne
     const siblings=projects.filter(p=>p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)&&parent(p.path)===parent(project))
     const sameRole=siblings.filter(p=>isTest(p.path)===isTest(project))
     const referenced=siblings.filter(p=>preferredPeers.includes(p.path))
-    const peers=sameRole.length?sameRole:referenced.length===1?referenced:siblings
+    let peers=sameRole.length?sameRole:referenced.length===1?referenced:siblings
+    if(!isTest(project)&&typeof readPeer==='function'){
+      const shape=sdkShape(projectText)
+      // Inspect only a bounded set of actual sibling project sources. Do not
+      // infer inherited/conditional MSBuild values or prefer a random peer.
+      if(shape&&peers.length<=64){
+        const matching=peers.filter(p=>{try{return sdkShape(readPeer(p.path))===shape}catch{return false}})
+        if(matching.length)peers=matching
+      }
+    }
     if(!peers.length||!old.configurations.size)return null
     const config=old.sections.get('ProjectConfigurationPlatforms'),nested=old.sections.get('NestedProjects')
     if(!config)return null

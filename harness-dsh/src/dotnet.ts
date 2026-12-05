@@ -10,6 +10,7 @@ import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { budgetError, contentTimeout, fingerprintTimeout } from './fingerprint-recovery.ts'
+import {sealInventory} from './seal-inventory.ts'
 import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from './windows-job.ts'
 import { createWorkspaceCheckTemp } from './workspace-check-temp.ts'
 import { windowsProcessFailure } from './run-failure.ts'
@@ -934,7 +935,7 @@ export function describeInputChanges(before,after,limit=5){
   }
   return differences.length?differences.length+' path(s): '+differences.slice(0,limit).join('; ')+(differences.length>limit?'; more omitted':''):'digest changed (path detail unavailable)'
 }
-function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy){
+function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy,previous=undefined){
   const checkBudget=()=>{
     const remaining=budgetMs-(performance.now()-started)
     if(remaining<1)throw budgetError()
@@ -991,7 +992,8 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     const hidden=git(hiddenArgs)
     if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
   }
-  const sorted=[...paths.keys()].sort(),membership=sorted.map(path=>paths.get(path)).join('')
+  const inventory=sealInventory(paths,previous),sorted=inventory.paths,membership=inventory.membership
+  if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
   const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64-v2.exe',import.meta.url))
   const useNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&
     (['native','combined','parallel','directory'].includes(strategy)||sorted.length>=1000)&&existsSync(helper)
@@ -1069,7 +1071,7 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
         return {...fp,available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
       }
       metrics.stage='seal-after'
-      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy))
+      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,seal))
       metrics.stage='compare';metrics.operation='compare-seals'
       if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
       if(performance.now()-started>=budgetMs)throw budgetError()

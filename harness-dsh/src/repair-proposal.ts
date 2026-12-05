@@ -7,6 +7,7 @@ import {resolve,join,relative,isAbsolute,sep} from 'node:path'
 import {safePath,isControlFile,isTestPath} from './dotnet.ts'
 import {canonical} from './systematic-tdd-policy.ts'
 import {validateGreenDiagnosis} from './test-review-policy.ts'
+import {inspectTestSource} from './test-quality.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const text=v=>typeof v==='string'&&v.trim().length>0
@@ -18,7 +19,7 @@ const proposalProperties={
   replacement:{type:'string'}
 }
 export const frozenProposalSchema={type:'object',properties:proposalProperties,required:Object.keys(proposalProperties),additionalProperties:false}
-export const compactFrozenProposalSchema={type:'object',properties:{verdict:proposalProperties.verdict,detail:proposalProperties.detail,replacement:proposalProperties.replacement,expectedRed:proposalProperties.expectedRed,expectedGreen:proposalProperties.expectedGreen},required:['verdict','detail','replacement','expectedRed','expectedGreen'],additionalProperties:false}
+export const compactFrozenProposalSchema={type:'object',properties:{verdict:proposalProperties.verdict,detail:proposalProperties.detail,replacement:proposalProperties.replacement},required:['verdict','detail','replacement'],additionalProperties:false}
 export function proposalToolAllowed(name){return name==='structured_output'}
 const maxSourceBytes=48*1024,maxCandidateBytes=48*1024
 const sameList=(actual,expected)=>Array.isArray(actual)&&actual.length===expected.length&&new Set(actual).size===actual.length&&actual.every(v=>expected.includes(v))
@@ -70,7 +71,7 @@ export async function prepareFrozenTestProposal({store,workspace,runId,state,gre
   guard()
   const scope={path,criterionIds:[...d.criterionIds],testIdentities:[...d.testIdentities]}
   const result=await propose({
-    mode:frozenProposalMode,scope:structuredClone(scope),requirements:task.criteria.filter(c=>scope.criterionIds.includes(c.id)),...(compact?{userRequirements:task.requirements??[]}:{}),
+    mode:frozenProposalMode,scope:structuredClone(scope),requirements:task.criteria.filter(c=>scope.criterionIds.includes(c.id)),...(compact?{userRequirements:task.requirements??[],qualityIssues:inspectTestSource(path,decode(original),task)}:{}),
     frozenSource:decode(original),testContract:{expectedFailures:red.redExpected??[],scenarios:red.redCaseInventory??[],commandHash:red.commandHash},
     diagnosis:d,actualGreenFailures:evidence,actualRedFailures:red.failureEvidence
   },compact?compactFrozenProposalSchema:frozenProposalSchema)
@@ -78,13 +79,14 @@ export async function prepareFrozenTestProposal({store,workspace,runId,state,gre
   if(!result?.producer?.agentId||!result.producer.sessionId||result.producer.agentId===review.producer.agentId||result.producer.sessionId===review.producer.sessionId||compare(live,result.fingerprint)!=='same')throw Error('proposal producer or freshness unverified')
   const raw=result.structured
   if(compact&&(!raw||Object.keys(raw).length!==compactFrozenProposalSchema.required.length||!compactFrozenProposalSchema.required.every(k=>Object.hasOwn(raw,k))))throw Error('invalid compact test proposal')
-  const value=compact?{...raw,...scope}:raw
+  const value=compact?{...raw,...scope,expectedRed:'Candidate must reproduce the exact required RED failures on the original production stubs; not executed.',expectedGreen:'Candidate must pass the complete preserved inventory on actual GREEN and reject required negative controls; not executed.'}:raw
   if(!value||Object.keys(value).length!==frozenProposalSchema.required.length||!frozenProposalSchema.required.every(k=>Object.hasOwn(value,k))||
     !['pass','blocked'].includes(value.verdict)||!text(value.detail)||value.detail.length>4000||typeof value.replacement!=='string'||
     value.path!==path||!sameList(value.criterionIds,scope.criterionIds)||!sameList(value.testIdentities,scope.testIdentities)||
     ![value.expectedRed,value.expectedGreen].every(v=>typeof v==='string'&&v.length<=2000&&(value.verdict==='blocked'||text(v))))throw Error('invalid frozen test proposal result')
   if(value.verdict==='blocked')throw Error('Testing could not propose a repair: '+value.detail)
   if(!text(value.replacement)||value.replacement.includes('\0')||Buffer.byteLength(value.replacement)>maxCandidateBytes)throw Error('invalid or oversized test replacement')
+  if(compact){const issues=inspectTestSource(path,value.replacement,task);if(issues.length)throw Error('Candidate test quality rejected: '+JSON.stringify(issues.slice(0,8)).slice(0,3000))}
   // Retain the source's BOM and newline convention. No decoding repair or
   // arbitrary paths supplied by the model are accepted.
   let replacement=value.replacement.replace(/^\uFEFF/,'').replace(/\r\n|\r/g,'\n')
