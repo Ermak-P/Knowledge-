@@ -36,15 +36,18 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       const timeout=writing&&!planning?writeArgumentTimeoutMs:argumentTimeoutMs
       value={name,chars:0,started:clock(),limit,timeout,tail:'',checkedAt:0,writing:writing&&!planning}
       argumentsByCall.set(key,value)
-      value.timer=schedule(()=>halt('tool argument generation timeout: '+(value.name||role)),timeout)
-      value.timer?.unref?.()
+
     }
+    // A nonempty streamed delta is progress. Restart the inactivity timer;
+    // size and repetition budgets still bound actively generated arguments.
+    if(value.timer!==undefined)unschedule(value.timer)
+    value.timer=schedule(()=>halt('tool argument generation inactivity timeout: '+(value.name||role)),value.timeout)
+    value.timer?.unref?.()
     value.chars+=delta.length
     peakArgumentChars=Math.max(peakArgumentChars,value.chars)
     const elapsed=clock()-value.started
     peakArgumentMs=Math.max(peakArgumentMs,elapsed)
     if(value.chars>value.limit){halt('tool argument generation size limit: '+(value.name||role));return}
-    if(elapsed>=value.timeout){halt('tool argument generation timeout: '+(value.name||role));return}
     if(!value.writing){
       value.tail=(value.tail+delta).slice(-2048)
       if(value.chars-value.checkedAt>=256){
