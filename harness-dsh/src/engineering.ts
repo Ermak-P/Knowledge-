@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering, validatePlan, planSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
-import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan } from './dotnet.ts'
+import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
 import { redCauseIssues, redFailureCause } from './red-cause-policy.ts'
 import { acquireWorkspaceLock } from './workspace-lock.ts'
@@ -615,7 +615,7 @@ export function mountEngineering(ctx,config,libs,xml){
       host.progress({phase:phase+'-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
-    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:redCauseIssues})
+    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:redCauseIssues,compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects)})
     run.repairHints=tdd.repairHints
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
       const g=await tdd.green(state,red,checkSignal,runner)

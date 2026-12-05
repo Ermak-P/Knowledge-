@@ -153,7 +153,7 @@ export function inspectTestSource(path,source,task){
   for(const m of code.matchAll(/\b(\w+)\s*\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*(\w+)\s*\.ToString\s*\([^;\r\n]*\)\s*[,)]/g)){
     const prefix=localPrefix(m.index),receiver=m[1],expected=m[2]
     const numeric=new RegExp('\\b(?:decimal|double|float|sbyte|byte|short|ushort|int|uint|long|ulong)\\s+'+expected+'\\b').test(prefix)
-    const text=new RegExp('\\b(?:string|String|System\\.String)\\s+'+receiver+'\\b|\\bvar\\s+'+receiver+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)').test(prefix)
+    const text=new RegExp('\\b(?:string|String|System\\.String)\\s+'+receiver+'\\b|\\bvar\\s+'+receiver+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)\\s*;').test(prefix)
     const tupleText=/^(?:message|output|resultText)$/i.test(receiver)&&new RegExp('\\bvar\\s*\\(\\s*\\w+\\s*,\\s*'+receiver+'\\s*\\)\\s*=').test(prefix)
       &&/\b(?:message|text|string|output)\b/i.test([task?.objective??'',...(task?.criteria??[]).map(c=>c.desc??'')].join(' '))
     if(numeric&&(text||tupleText))add(m,'numeric-substring','A parameterized expected numeric value must be parsed from the actual result and compared as a number; Contain(expected.ToString(...)) also accepts different values such as 55 for 5.')

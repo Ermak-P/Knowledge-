@@ -95,6 +95,15 @@ export function plannedTestProjects(plan): string[] {
 // SDK projects normally recursively include *.cs under their own directory.
 // Do not infer safe custom Compile exclusions or change the write guard to
 // accommodate overlapping new production/test trees.
+export function productionProjectsForTask(task,knownProjects=[],testProjects=[]){
+  const key=p=>p.replaceAll('\\','/').toLowerCase()
+  const dir=p=>key(p).split('/').slice(0,-1).join('/')
+  const contains=(a,b)=>a===''||a===b||b.startsWith(a+'/')
+  const tests=new Set([...testProjects,...task.criteria.filter(c=>c.kind==='test').map(c=>c.target),...task.testFiles.filter(p=>/\.csproj$/i.test(p))].map(key))
+  return [...new Set([...task.codingFiles,...task.criteria.filter(c=>c.kind==='build').map(c=>c.target),
+    ...knownProjects.filter(p=>task.codingFiles.some(file=>/\.cs$/i.test(file)&&contains(dir(p),dir(file))))
+  ].filter(p=>/\.csproj$/i.test(p)&&!tests.has(key(p))&&!/Tests\.csproj$/i.test(p)))].sort()
+}
 export function newTestLayoutIssues(plan,isNew,knownProjects=[]){
   const key=p=>p.replaceAll('\\','/').toLowerCase()
   const dir=p=>key(p).split('/').slice(0,-1).join('/')
@@ -156,7 +165,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p),knownProjects)
   const independentIssues=layoutIssues.length?[new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '),'PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles')]:[]
   const ownershipIssues=testOwnershipIssues(plan)
-  if(ownershipIssues.length)independentIssues.push(new PlanScopeError(ownershipIssues.slice(0,8).join('; '),'PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles'))
+  if(ownershipIssues.length)independentIssues.push(new PlanScopeError('PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+ownershipIssues.slice(0,8).join('; '),'PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles'))
   for(const task of plan){
     const owned=[...task.codingFiles,...task.testFiles]
     for(const c of task.criteria)if(c.kind==='review'&&isControlFile(c.target)&&!owned.includes(c.target))independentIssues.push(new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval'))
@@ -309,6 +318,22 @@ export function evaluatedFrameworks(doc){
   const values=p.TargetFrameworks.trim()?p.TargetFrameworks.split(';').map(x=>x.trim()):[p.TargetFramework.trim()||('legacy:'+String(p.TargetFrameworkVersion??'').trim())]
   if(!values.length||values.length>16||new Set(values).size!==values.length||values.some(x=>!(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)||/^legacy:v\d+(?:\.\d+){1,3}$/.test(x))))throw Error('unsupported or ambiguous MSBuild framework inventory')
   return values
+}
+// Compare evaluated Compile items, not directory names or guessed SDK globs.
+export function evaluatedCompileInputs(frameworks,docs,project,canonical){
+  if(frameworks.length!==docs.length||!docs.length)throw Error('incomplete Compile item evaluation')
+  const inputs=new Set()
+  for(const [i,doc] of docs.entries()){
+    const p=doc?.Properties,framework=frameworks[i]
+    if(!p||(framework.startsWith('legacy:')?'legacy:'+p.TargetFrameworkVersion!==framework:p.TargetFramework!==framework)||canonical(p.MSBuildProjectFullPath)!==canonical(project))throw Error('Compile item project/framework identity unavailable')
+    if(!Array.isArray(doc.Items?.Compile))throw Error('missing evaluated Compile items')
+    for(const item of doc.Items.Compile)inputs.add(canonical(item.FullPath))
+  }
+  return [...inputs].sort()
+}
+export function compileInputOverlap(testInputs,productionInputs){
+  const production=new Set(productionInputs)
+  return [...new Set(testInputs.filter(p=>production.has(p)))].sort()
 }
 export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root),requestedProject=undefined){
   root=realpathSync.native(root)
@@ -587,11 +612,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
     let discoverySettled=false,discoveryFailure
-    const evaluate=async(framework,graph=undefined,discovery=false)=>{
+    const evaluate=async(framework,graph=undefined,discovery=false,evaluationTarget=path)=>{
         if(discovery)discoverySettled=false
         const evaluationTimeout=remaining()
         if(signal.aborted||evaluationTimeout<=0)throw Error('MSBuild evaluation cancelled or timed out')
-        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??path)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework,discovery))
+        let evalControl,evalCommand='dotnet msbuild '+quote(graph?.probe??evaluationTarget)+' '+(graph?msbuildGraphArgs(quote,path,graph.output,graph.assembly,graph.binlog):msbuildEvaluationArgs(quote,framework,discovery))
         if(windows){
           evalControl=join(temp,'evaluation-'+(++evaluationIndex));mkdirSync(evalControl)
           evalControl=realpathSync.native(evalControl)
@@ -601,7 +626,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             if(!refreshed||refreshed.mode!==policy.mode)throw Error('native sandbox policy changed during evaluation')
             policy=refreshed
           }
-          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??path,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?.binlog,discovery)
+          evalCommand=windowsDotnetCommand(quote,helper,evalControl,'msbuild',graph?.probe??evaluationTarget,graph?.output??temp,framework,false,false,undefined,graph?path:undefined,graph?.assembly,graph?.binlog,discovery)
         }
         const spec={...request,command:evalCommand,timeoutMs:evaluationTimeout,stdoutMaxBytes:4*1024*1024,...(policy?{sandboxPolicy:policy}:{})}
         const result=windows?await executeWindowsJob(ctx.shell,spec,evalControl):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
@@ -617,11 +642,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         if(graph)return graph.output
         return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
     }
-    const evaluateVariants=async(discovery=false)=>{
-      const outer=await evaluate(undefined,undefined,discovery),frameworks=evaluatedFrameworks(outer)
+    const evaluateVariants=async(discovery=false,evaluationTarget=path)=>{
+      const outer=await evaluate(undefined,undefined,discovery,evaluationTarget),frameworks=evaluatedFrameworks(outer)
       const direct=frameworks.length===1&&(outer.Properties.TargetFramework===frameworks[0]||frameworks[0].startsWith('legacy:'))
       const docs=direct?[outer]:[]
-      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,discovery))
+      if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,discovery,evaluationTarget))
       return {frameworks,docs}
     }
     if(projectFacts){
@@ -649,7 +674,24 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     const evaluateProject=async()=>{
       const {frameworks,docs}=await evaluateVariants()
-      return evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
+      const testProject=evaluatedTestProject(root,frameworks,docs,gitFiles(root),target)
+      if(criterion.compileIsolation?.length){
+        const canonical=value=>{
+          if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild Compile path is not absolute')
+          let full
+          try{full=realpathSync.native(value)}catch(error){if(error.code!=='ENOENT')throw error;full=resolve(value)}
+          return process.platform==='win32'?full.toLowerCase():full
+        }
+        const testInputs=evaluatedCompileInputs(frameworks,docs,path,canonical)
+        for(const productionTarget of criterion.compileIsolation){
+          const rel=safePath(root,productionTarget),productionPath=resolve(root,rel)
+          if(!existsSync(productionPath)||!gitContainsPath(root,rel))throw Error('production project is missing or outside sealed scope: '+rel)
+          const production=await evaluateVariants(false,productionPath)
+          const overlap=compileInputOverlap(testInputs,evaluatedCompileInputs(production.frameworks,production.docs,productionPath,canonical))
+          if(overlap.length)throw new PlanScopeError('PLAN_COMPILE_INPUT_OVERLAP at '+rel+': '+overlap.slice(0,8).map(p=>relative(root,p)).join(', ')+'; production and test Compile items must be disjoint','PLAN_COMPILE_INPUT_OVERLAP',rel)
+        }
+      }
+      return testProject
     }
     const readGraph=async(dir,compilerLog)=>{
       const probe=join(dir,'GraphProbe.proj'),output=join(dir,'evaluated-graph.tsv')
@@ -735,6 +777,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         diagnosticProject={project:trx.testProject,aliases:trx.testAliases}
       }catch(error){
         if(error instanceof WindowsJobCleanupError)throw error
+        if(error instanceof PlanScopeError){diagnosticSummary=error.message;return {...unknown(error.message),classifier:'plan_layout_failure'}}
         parseError='test project provenance unverified: '+String(error);trx=undefined
       }
     }

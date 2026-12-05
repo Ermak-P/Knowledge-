@@ -7,6 +7,7 @@ import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts,
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath, describeFingerprintDifference, describeInputChanges } from './dotnet.ts'
+import {PlanScopeError} from './planning-boundary.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import {compilerDependencyDrift} from './compiler-provenance.ts'
 
@@ -198,7 +199,7 @@ export function nunitDecimalCaseEdits(source,diagnostics){
   return edits
 }
 
-export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{testQualityMode='blocking',redCausePolicy=undefined}={}){
+export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{testQualityMode='blocking',redCausePolicy=undefined,compileIsolation=undefined}={}){
   if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const testDigest=(s,project,snapshot)=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(project?.inputs??[])],snapshot)
@@ -311,7 +312,10 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         if(testDigest(s,initialProject)!==testPatchHash||compare(beforeProduction,production(s))!=='same')return {valid:false,reason:'inputs changed during semantic compilation'}
         semanticReceipt=compiled
       }
-      const run=await check(s,semanticReceipt?{...testCriterion(s),preparedCompilation:semanticReceipt}:testCriterion(s),signal)
+      const targets=compileIsolation?.(s)??[]
+      const criterion=targets.length||semanticReceipt?{...testCriterion(s),...(targets.length?{compileIsolation:targets}:{}),...(semanticReceipt?{preparedCompilation:semanticReceipt}:{})}:testCriterion(s)
+      const run=await check(s,criterion,signal)
+      if(run.classifier==='plan_layout_failure')throw new PlanScopeError(run.summary,'PLAN_COMPILE_INPUT_OVERLAP','tasks.testFiles')
       if(signal.aborted)return {valid:false,reason:'RED cancelled during execution'}
       if(semanticReceipt&&compare(semanticReceipt.fingerprint,run.fingerprint)!=='same')return {valid:false,reason:'semantic compilation evidence stale before RED acceptance'}
       const afterInputs=new Map(),afterTestHash=testDigest(s,initialProject,afterInputs)

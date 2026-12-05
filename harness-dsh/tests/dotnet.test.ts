@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../src/dotnet.ts'
+import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, evaluatedCompileInputs, compileInputOverlap, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../src/dotnet.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence, collectionOutputHints, nunitDecimalCaseEdits } from '../src/tdd.ts'
 import { compilerComparison } from '../src/compiler-provenance.ts'
 import { inspectTestSource } from '../src/test-quality.ts'
@@ -352,9 +352,20 @@ test('archive regression: reject shared SDK project directories and missing test
   assert.doesNotThrow(()=>validateTaskPaths(root,[good],[]))
   assert.throws(()=>validateTaskPaths(root,[{...good,testFiles:[tests]}],[]),/no planned test source file/)
   assert.deepEqual(newTestLayoutIssues([good],()=>true),[])
-  assert.equal(newTestLayoutIssues([{...task,testFiles:['IPM/Tools/Calculator/Tests/Calculator.Tests.csproj','IPM/Tools/Calculator/Tests/T.cs']}],()=>true).length,1)
-  assert.equal(newTestLayoutIssues([{...task,testFiles:['IPM/Tools/Calculator.Tests.csproj','IPM/Tools/T.cs']}],()=>true).length,1)
-  assert.equal(newTestLayoutIssues([task],()=>false).length,0)
+  for(const [project,testSource] of [['IPM/Tools/Calculator/Tests/Calculator.Tests.csproj','IPM/Tools/Calculator/Tests/T.cs'],['IPM/Tools/Calculator.Tests.csproj','IPM/Tools/T.cs']]){
+    const nested={...task,testFiles:[project,testSource],criteria:[task.criteria[0],{id:'test',kind:'test',target:project}]}
+    assert.equal(newTestLayoutIssues([nested],()=>true).length,1)
+    assert.equal(newTestLayoutIssues([nested],()=>false).length,1)
+  }
+  assert.equal(newTestLayoutIssues([task],()=>false).length,1)
+  // December 5 archive: production csproj exists but is only a build target.
+  mkdirSync(join(root,'IPM/Tools/Calculator'),{recursive:true})
+  writeFileSync(join(root,app),'<Project Sdk="Microsoft.NET.Sdk"/>')
+  const nested={...task,codingFiles:[source],testFiles:[shared,'IPM/Tools/Calculator/T.cs']}
+  assert.throws(()=>validateTaskPaths(root,[nested],[],[],[app]),/overlaps production project directory/)
+  assert.deepEqual(productionProjectsForTask(nested,[app],[shared]),[app])
+  assert.equal(testOwnershipIssues([good,{...good,id:'other'}]).length,2)
+  assert.equal(testOwnershipIssues([good,{...good,id:'other',testFiles:[]}]).length,0)
 })
 
 test('RED contract rejects empty, malformed, duplicate and pre-existing expectations',()=>{
@@ -1651,4 +1662,37 @@ test('compiler-located NUnit decimal attribute recovery preserves exact rows and
   assert.equal(nunitDecimalCaseEdits(source.replace('6.0m)','6.0m, TestName = "named")'),[error]).length,0)
   assert.equal(nunitDecimalCaseEdits(source.replace('using NUnit.Framework;','using Xunit;'),[error]).length,0)
   assert.equal(nunitDecimalCaseEdits(source.replace('    [TestCase(2.5m','    [Category("unit")]\r\n    [TestCase(2.5m'),[{...error,line:5}]).length,0)
+})
+
+test('evaluated Compile inventory rejects shared source and validates project identity',()=>{
+  const canonical=p=>p.toLowerCase()
+  const doc=(project,paths)=>({Properties:{MSBuildProjectFullPath:project,TargetFramework:'net10.0'},Items:{Compile:paths.map(FullPath=>({FullPath}))}})
+  const app=evaluatedCompileInputs(['net10.0'],[doc('App.csproj',['App.cs','Tests.cs'])],'App.csproj',canonical)
+  const tests=evaluatedCompileInputs(['net10.0'],[doc('Tests.csproj',['tests.cs'])],'Tests.csproj',canonical)
+  assert.deepEqual(compileInputOverlap(tests,app),['tests.cs'])
+  assert.deepEqual(compileInputOverlap(['other.cs'],app),[])
+  assert.throws(()=>evaluatedCompileInputs(['net10.0'],[doc('wrong.csproj',[])],'App.csproj',canonical),/identity/)
+  assert.throws(()=>evaluatedCompileInputs(['net10.0'],[{Properties:{MSBuildProjectFullPath:'App.csproj',TargetFramework:'net10.0'},Items:{}}],'App.csproj',canonical),/missing evaluated Compile/)
+})
+test('December archive: numeric parameter and parse predicate cannot weaken oracle',()=>{
+  const task={objective:'Compare the numeric result in the returned message',criteria:[]}
+  const bad=`[TestCase(5)]
+public void Numeric(decimal expected) {
+  var (success, message) = Calculator.Operate(2, 3);
+  message.Should().Contain(expected.ToString(CultureInfo.InvariantCulture));
+  var resultLine = output.ToString().Split('x').Last(line => line.Trim().Length > 0);
+  resultLine.Should().Contain("5");
+  resultLine.Split(' ').Should().Contain(token => decimal.TryParse(token, out _));
+}`
+  const issues=inspectTestSource('Tests/CalculatorTests.cs',bad,task)
+  assert.equal(issues.filter(x=>x.kind==='numeric-substring').length,2)
+  assert.equal(issues.filter(x=>x.kind==='numeric-parse-predicate').length,1)
+  const good=`[TestCase(5)]
+public void Numeric(decimal expected) {
+  var (success, message) = Calculator.Operate(2, 3);
+  decimal.Parse(message, CultureInfo.InvariantCulture).Should().Be(expected);
+  var lines = output.ToString().Split('x');
+  lines.Should().Contain(expected.ToString(CultureInfo.InvariantCulture));
+}`
+  assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',good,task).filter(x=>x.kind==='numeric-substring'||x.kind==='numeric-parse-predicate'),[])
 })

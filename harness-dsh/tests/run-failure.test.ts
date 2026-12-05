@@ -133,3 +133,10 @@ test('structured GREEN rejection and test defects preserve trusted failure routi
     assert.match(r.recommendedAction,/Do not modify frozen tests/)
   }
 })
+
+test('testing repair preserves trusted check classification',()=>{
+  assert.equal(failureClass('Error: Testing check infra_failure: no fresh TRX results; error CS0579:'),'test-execution-unverified')
+  assert.equal(failureClass('Error: Testing check compile_failure: error CS0122:'),'csharp-compilation-failed')
+  assert.equal(failureClass('Error: PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: duplicate'),'invalid-plan-scope')
+  assert.equal(failureClass('Error: PLAN_COMPILE_INPUT_OVERLAP at App.csproj: Tests.cs'),'invalid-plan-scope')
+})

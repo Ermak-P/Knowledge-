@@ -578,9 +578,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // Trust the actual controlled check, not a child summary. In particular,
     // a blocked quality repair must not relabel absent TRX or a production
     // compilation failure as an assertion-quality failure.
-    if(role==='testing'&&state&&result.structured.verdict!=='pass'){
+    if(role==='testing'&&state){
       const receipt=state.lastTestingCheck
-      if(receipt?.outcome==='unverified'||receipt?.classifier==='compile_failure'){
+      if(receipt?.outcome==='unverified'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass'){
         state.lastTestingFailure={...receipt,source:'Testing'}
         throw Error('Testing check '+(receipt.classifier??'infra_failure')+': '+String(receipt.summary??'controlled check unavailable').slice(0,3000))
       }

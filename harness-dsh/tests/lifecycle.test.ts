@@ -143,7 +143,7 @@ async function lifecycleCases(core,check){
         calls.push(role+':'+(s?.task.id??'root'))
         if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);const original=opts.scaffoldPaths??['a.cs'];const expected=opts.scaffoldCompile&&scaffoldChecks===1?[...new Set((opts.scaffoldErrors??[{path:'a.cs'}]).map(e=>e.path))]:opts.accessIssues&&scaffoldChecks===1?[...new Set(opts.accessIssues(1).map(i=>i.path))]:original;check.deepEqual(extra.writablePaths,expected);check.deepEqual(extra.task.codingFiles,expected);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>['file','review'].includes(c.kind)&&original.includes(c.target)))}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
-        if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(extra.coverageIssues){testVersion++;calls.push('coverage-repair:'+s.task.id);return {structured:{verdict:'pass',detail:'coverage repaired',expectedFailures:[{name:'T',message:'expected'}]}}}if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.baselineCompileRepair||extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
+        if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(opts.testingCheckFailure){s.lastTestingCheck=opts.testingCheckFailure;return {structured:{verdict:'blocked',detail:'quality repair blocked'}}}if(extra.coverageIssues){testVersion++;calls.push('coverage-repair:'+s.task.id);return {structured:{verdict:'pass',detail:'coverage repaired',expectedFailures:[{name:'T',message:'expected'}]}}}if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.baselineCompileRepair||extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T',message:'actual exception'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.selectorCorrection){
           calls.push('selector-correction:'+s.task.id)
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
@@ -439,6 +439,15 @@ async function lifecycleCases(core,check){
     check.equal(x.calls.indexOf('red-repair:a')<x.calls.indexOf('actual-red'),true)
     const bad=scenario({tasks,quality:true,persistentQuality:true})
     check.equal((await bad.execute()).status,'blocked');check.equal(bad.calls.includes('actual-red'),false);check.equal(bad.counts.get('coding:a'),undefined)
+  })
+  await run('quality repair preserves trusted infrastructure failure and never enters Coding',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const x=scenario({tasks,quality:true,testingCheckFailure:{kind:'test',classifier:'infra_failure',outcome:'unverified',summary:'no fresh TRX results; error CS0579'}})
+    const result=await x.execute()
+    check.equal(result.status,'blocked')
+    check.equal(result.lastFailure.classifier,'infra_failure')
+    check.match(result.reason,/Testing check infra_failure/)
+    check.equal(x.counts.get('coding:a'),undefined)
   })
   await run('unfinished existing tests with quality defects go directly to scoped repair',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
