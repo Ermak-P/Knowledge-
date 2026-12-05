@@ -14,7 +14,7 @@ Mutation-style reasoning uses correct/incorrect execution witnesses without extr
 
 FluentAssertions is test-method-only. Helpers, setup, teardown and infrastructure must return observations or throw System.Exception with a diagnostic. Source-qualified runner checks reject assertions outside recognizable test methods and ordinary infrastructure exceptions. The lexical source inspection is conservative, not a full Roslyn analysis. Suspicious assertion diagnostics remain visible to Testing.
 
-New console application plans declare public callable interaction testApi entries; Scaffold validates the source contract before Testing. Independent plan/coverage review still establishes semantic behavior.
+Architecture has no testApi field. All newly authored C# classes are public (including Program and test fixtures); existing visibility is preserved. Scaffold and final production checks flag recognizable new non-public classes using assigned source and the pre-edit baseline. Complex C# declarations remain subject to compiler and review. Independent plan/coverage review establishes semantic behavior.
 
 Testing may run up to 12 test checks and at least 24 total checks per activation, within the existing recovery/timeout budget. Exact repeated assigned source states and three repeated identical defects are bounded; source hashes are progress hints, never acceptance evidence. The final Testing handoff still requires a fresh complete workspace fingerprint; the structured-output guard only compares controlled receipts.
 

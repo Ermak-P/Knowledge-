@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {assertionOwner,helperAssertionFindings,productionAssertionFindings} from '../src/test-assertion-boundary.ts'
-import {declaredPublicApiIssues,publicApiFacts} from '../src/compile-routing.ts'
+import {declaredPublicApiIssues,publicApiFacts,newPublicClassIssues} from '../src/compile-routing.ts'
 import {createTestingCheckProgress} from '../src/testing-author-policy.ts'
 import {proposeSolutionRegistration,solutionRegistrationIssue,missingSolutionProjects} from '../src/shared-solution.ts'
 import {redFailureCause} from '../src/red-cause-policy.ts'
@@ -64,4 +64,14 @@ test('production explicitly importing FluentAssertions or referencing its packag
   assert.equal(productionAssertionFindings('App.cs','using FluentAssertions;\npublic class App {}').length,1)
   assert.equal(productionAssertionFindings('App.csproj','<PackageReference Include="FluentAssertions" />').length,1)
   assert.deepEqual(productionAssertionFindings('App.cs','// using FluentAssertions;\npublic class App {}'),[])
+})
+
+test('new classes are public without an explicit API inventory; existing classes stay untouched',()=>{
+  const inspect=(source,prior=null)=>newPublicClassIssues('App.cs',source,prior)
+  assert.equal(inspect('namespace App; internal class Program { public static void Main() {} }').length,1)
+  assert.equal(inspect('namespace App; class Service {}').length,1)
+  assert.deepEqual(inspect('namespace App; public static class Program { public static void Main() {} }'),[])
+  assert.deepEqual(inspect('namespace App; internal class Old {}','namespace App; internal class Old {}'),[])
+  assert.equal(inspect('namespace App; internal class Old {} internal class New {}','namespace App; internal class Old {}')[0].type,'App.New')
+  assert.deepEqual(inspect('namespace App; internal struct Value {}'),[])
 })

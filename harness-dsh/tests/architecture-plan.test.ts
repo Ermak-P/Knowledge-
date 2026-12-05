@@ -84,13 +84,12 @@ test('Scaffold has production-only checks before Testing selects its own inputs'
  assert.throws(()=>provisionalProductionTask(architecture,[]),/No affected production project/)
 })
 
-test('new console architecture declares callable public behavior, not a test procedure',()=>{
+test('new console architecture needs no testApi field',()=>{
   const req='Create a new C# console application. Read two numbers.'
-  const raw={...architecture,objective:'Create a console application',requirements:[{quote:'Create a new C# console application.',expected:'Console project',kind:'structural'},{quote:'Read two numbers.',expected:'Read both inputs',kind:'behavior'}]}
-  assert.equal(validateArchitecture({tasks:[raw]},{request:req}).valid,false)
-  assert.equal(validateArchitecture({tasks:[{...raw,testApi:[{path:'App/Program.cs',type:'App.Program',member:'Main'}]}]},{request:req}).valid,false)
-  const result=validateArchitecture({tasks:[{...raw,testApi:[{path:'App/Program.cs',type:'App.Interaction',member:'Run'}]}]},{request:req})
+  const raw={...architecture,objective:'Create a console application',context:'Public Program and public Run method.',requirements:[{quote:'Create a new C# console application.',expected:'Console project',kind:'structural'},{quote:'Read two numbers.',expected:'Read both inputs',kind:'behavior'}]}
+  const result=validateArchitecture({tasks:[raw]},{request:req})
   assert.equal(result.valid,true,JSON.stringify(result))
-  assert.equal(result.plan[0].testApi[0].member,'Run')
-  assert.equal(materializeExecutionTask(result.plan[0],prepare).task.testApi[0].member,'Run')
+  assert.equal('testApi' in result.plan[0],false)
+  assert.equal('testApi' in materializeExecutionTask(result.plan[0],prepare).task,false)
+  assert.equal('testApi' in architecturePlanSchema.properties.tasks.items.properties,false)
 })

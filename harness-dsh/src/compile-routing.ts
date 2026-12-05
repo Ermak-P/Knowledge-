@@ -1,6 +1,6 @@
 import {behavioralDirectTestReviews,declaredTestMembers} from './planning-boundary.ts'
 // Deliberately conservative source inspection. Not a C# binder.
-export function publicApiFacts(path,source,includeModifiers=false){
+export function publicApiFacts(path,source,includeModifiers=false,includeClassKind=false){
   if(typeof source!=='string'||source.length>131072||source.includes('"""'))return []
   // Keep braces in actual code only; this is a bounded lexical hint.
   const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,' ')
@@ -28,7 +28,7 @@ export function publicApiFacts(path,source,includeModifiers=false){
       if(level===0)methods.push({name:m[3],access:[m[1],m[2]].filter(Boolean).join(' '),...(includeModifiers?{isStatic:/\bstatic\b/.test(m[0])}:{})})
     }
     const members=[...new Set(methods.filter(m=>m.access==='public').map(m=>m.name))]
-    facts.push({path,type,qualifiedName,access:t[1]??'internal',members,methods})
+    facts.push({path,type,qualifiedName,access:t[1]??'internal',members,methods,...(includeClassKind?{isClass:/^(?:(?:public|internal|file|static|sealed|abstract|readonly)\s+)*(?:class|record\s+class)\s+/.test(t[0])}:{})})
   }
   return facts
 }
@@ -60,6 +60,16 @@ function repairableAccess(a,m,requirements,friends){
   if(a.access==='internal'&&m.access==='public')return true
   // Widen a member only if its public accessibility is explicitly required.
   return a.access==='public'&&m.access!=='public'&&requirements.some(c=>new RegExp('\\bpublic\\s+(?:(?:static|async|virtual)\\s+)*(?:[\\w.]+(?:<[^>]+>)?)\\s+(?:'+a.qualifiedName.replace(/\./g,'\\.')+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
+}
+// New class visibility is a project convention, not a model-authored API list.
+export function newPublicClassIssues(path,source,previousSource){
+  if(typeof source!=='string'||previousSource===undefined)return []
+  const current=publicApiFacts(path,source,false,true)
+  const prior=previousSource===null?[]:publicApiFacts(path,previousSource,false,true)
+  // An unrecognized existing source shape is not authorization to widen it.
+  if(typeof previousSource==='string'&&previousSource.trim()&&!prior.length)return []
+  const existing=new Set(prior.map(t=>t.qualifiedName))
+  return current.filter(t=>t.isClass&&t.access!=='public'&&!existing.has(t.qualifiedName)).map(t=>({path,type:t.qualifiedName,typeAccess:t.access,reason:'New C# class must be public; preserve pre-existing visibility',repairable:t.access!=='file'}))
 }
 // Explicit public architecture contract, independent of prose heuristics.
 export function declaredPublicApiIssues(task,apis){
