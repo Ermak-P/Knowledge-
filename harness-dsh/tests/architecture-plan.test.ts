@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {architecturePlanSchema,validateArchitecture,materializeExecutionTask,needsTestPreparation,selectTdd} from '../src/architecture-plan.ts'
+import {architecturePlanSchema,validateArchitecture,materializeExecutionTask,needsTestPreparation,selectTdd,provisionalProductionTask} from '../src/architecture-plan.ts'
 const request='Create a calculator. Accept invalid input safely. Read two numbers.'
 const architecture={objective:'Implement calculator',codingFiles:['App/App.csproj','App/Program.cs'],testRoots:['Tests'],sharedFiles:['Ipm.sln'],requirements:[{quote:'Create a calculator.',expected:'Create console application',kind:'structural'},{quote:'Accept invalid input safely.',expected:'Show useful error',kind:'behavior'},{quote:'Read two numbers.',expected:'Read and use both inputs',kind:'behavior'}]}
 const prepare={verdict:'pass',detail:'Use existing convention',testFiles:['Tests/Unit/Unit.csproj','Tests/Unit/CalculatorTests.cs'],testTarget:'Tests/Unit/Unit.csproj',buildTargets:['App/App.csproj'],testFramework:'mstest'}
@@ -69,4 +69,17 @@ test('host selects TDD independently of Planning, with explicit opt-out and no f
  assert.equal(materializeExecutionTask(auto.plan[0],prepare).task.tdd,true)
  assert.equal(validateArchitecture({tasks:[{...auto.plan[0],tdd:false}]},{request,internal:true}).valid,false)
  assert.equal(validateArchitecture({tasks:auto.plan},{request,internal:true,tddMode:'off'}).valid,false)
+})
+
+test('Scaffold has production-only checks before Testing selects its own inputs',()=>{
+ const architecture=validate().plan[0]
+ const provisional=provisionalProductionTask(architecture,['App/App.csproj'])
+ assert.equal(Object.isFrozen(provisional),true)
+ assert.deepEqual(provisional.testFiles,[])
+ assert.equal(provisional.testFramework,undefined)
+ assert.deepEqual(provisional.criteria.map(c=>[c.kind,c.target]),[['build','App/App.csproj']])
+ assert.deepEqual(provisional.requirements,architecture.requirements)
+ const qualified=materializeExecutionTask(architecture,prepare).task
+ assert.equal(qualified.criteria.find(c=>c.kind==='test').target,'Tests/Unit/Unit.csproj')
+ assert.throws(()=>provisionalProductionTask(architecture,[]),/No affected production project/)
 })

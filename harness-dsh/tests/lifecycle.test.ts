@@ -990,3 +990,17 @@ test('normalize exact duplicate planning tasks without accepting conflicting dup
   const conflict=core.deduplicateIdenticalTasks({tasks:[task,{...task,objective:'different'}]})
   assert.throws(()=>core.validatePlan(conflict),/duplicate task id/)
 })
+
+test('qualifying Testing scope keeps activation state but discards provisional evidence',async()=>{
+ const f=fixture(core),s=f.add(f.task('a'))
+ s.architecturePending={id:'a'};s.registrationRequired=true;s.attempts=1
+ await f.capture(s)
+ const oldIdentity=s.identity
+ const qualified={...s.task,testFiles:['Tests/aTests.cs'],criteria:[...s.task.criteria,{id:'test',desc:'Run tests',kind:'test',target:'Tests/UnitTests.csproj'}]}
+ const result=await f.book.qualify(s,qualified,'run','root',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}])
+ assert.equal(result,s);assert.equal(f.book.tasks.get('a'),s);assert.equal(s.attempts,1)
+ assert.equal(s.architecturePending,null);assert.equal(s.registrationRequired,true)
+ assert.notDeepEqual(s.identity,oldIdentity);assert.deepEqual(s.refs,[]);assert.deepEqual(s.failures,[])
+ assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
+ await assert.rejects(()=>f.book.qualify(s,qualified,'run','root',[]),/invalid execution contract transition/)
+})

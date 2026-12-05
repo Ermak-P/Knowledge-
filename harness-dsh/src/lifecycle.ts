@@ -842,6 +842,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(repaired.structured.verdict!=='pass'||before!==undefined&&before===host.testSourceDigest?.(s))throw Error('TDD baseline compilation repair failed or made no changes: '+baseline.reason)
           progress('tdd-baseline',s.task)
           baseline=await host.baseline(s,signal)
+          if(s.registrationRequired)s.registrationBaseline=baseline
           check()
           host.recordCompileRepairOutcome?.(s,repaired,baseline.comparable?{status:'pass',detail:'Baseline compiler and test execution verified'}:{status:'rework',detail:baseline.reason??'Baseline not verified'})
         }
@@ -1204,7 +1205,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
       states=provisional.map((t,i)=>{
         const state=book.add(t,runId,sessionId,basis)
-        if(needsTestPreparation(architecture[i]))state.architecturePending=architecture[i]
+        if(needsTestPreparation(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
         return state
       })
     }else{

@@ -39,7 +39,8 @@ const roles=['planning','coding','testing','verification','reviewing']
 const commandTool='harness_run_check'
 const planTool='harness_validate_plan'
 export const testingScopeTool='harness_register_testing_scope'
-const canRegisterTesting=a=>a?.role==='testing'&&!!a.state?.architecturePending&&['RED','test and assess coverage'].includes(a.mode)
+export const canRegisterTesting=a=>a?.role==='testing'&&!!a.state?.architecturePending&&['RED','test and assess coverage'].includes(a.mode)
+export const testingScopeReady=a=>!a?.state?.registrationRequired||!!a.state.registrationBaseline&&(a.state.registrationBaseline.comparable||a.baselineCompileRepair===true)
 const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)
 export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n)))}
 // Use the actual child view, not the global catalogue. Preset contributions
@@ -107,7 +108,7 @@ export function knowledgeTimeout(result){return result?.isError===true&&/timeout
 const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob. Do not retry Knowledge or guess repository facts.'
 function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP read timed out. ':'')+knowledgeUnavailable;return {isError:true,error:{message,info:{name:'HarnessKnowledgeUnavailable',code:'HARNESS_KNOWLEDGE_UNAVAILABLE'}},content:[{type:'text',text:'Error: '+message}]}}
 // Testing author checks are mandatory; only independent Host verification settles RED/GREEN and freezes inputs.
-export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecturePending||a.state.registrationBaseline&&!a.state.registrationBaseline.comparable&&!a.baselineCompileRepair))&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED-contract',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&a.mode==='refactor')
+export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecturePending||a.registeringTesting||!testingScopeReady(a)))&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED-contract',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&a.mode==='refactor')
 // Count requests, including cache hits; mandatory host checks are independent.
 export function reserveCodingCheck(assignment,kind){
   const checks=assignment.role==='testing'&&assignment.state?assignment.state.task.criteria.filter(c=>['build','test'].includes(c.kind)):[]
@@ -320,7 +321,7 @@ export function mountEngineering(ctx,config,libs,xml){
   }
   const allowedWrite=(a,agent,args)=>{
     if(!a.state||readOnlyRole(a.role,a.mode)||a.run.teardownFailed||a.run.signal.aborted||!['coding','testing'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
-    if(a.role==='testing'&&(a.state.red?.valid||a.state.architecturePending||a.registeringTesting||a.state.registrationBaseline&&!a.state.registrationBaseline.comparable&&!a.baselineCompileRepair)||a.greenCheckRunning||a.greenCheckFailed)return false
+    if(a.role==='testing'&&(a.state.red?.valid||a.state.architecturePending||a.registeringTesting||!testingScopeReady(a))||a.greenCheckRunning||a.greenCheckFailed)return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
     if(frozenTestPath(a.run.book.tasks.values(),path)||isControlFile(path)&&[...a.run.book.tasks.values()].some(s=>s.red?.valid))return false
@@ -647,7 +648,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const rendered=JSON.stringify({...diagnostic(value,sourceHints),...(authorCoverage?{authorCoverageInventory:authorCoverage}: {}),...(value.sdkDiagnostics?.length?{sdkDiagnostics:value.sdkDiagnostics}:{}),...(value.buildDiagnosis?{buildDiagnosis:value.buildDiagnosis}:{}),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:{})})
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c,authorRevision})
     return rendered
-  }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)}}))
+  }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)||canRegisterTesting(a)}}))
   ctx.effect(()=>ctx.tools.register(tool('harness_run',"FIRST AND ONLY TOOL for direct software changes. Call with {} immediately; Planning owns discovery. After it returns, report the authoritative Host result and stop; no further tools or speculation. For approval or clarification present the returned plan/questions and exact continuation commands. For completed or blocked report hostSummary, exact status and reason. A DSH turn ending does not prove engineering success. Read-only questions need not call this tool.",object(),async(_args,exec)=>{
     const parent=exec.agent
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
@@ -1155,7 +1156,7 @@ export function mountEngineering(ctx,config,libs,xml){
             }:{}),
             ...(extra.mode==='plan-coverage'?{discoveredFacts:run.discoveredFacts,planningEvidence:(run.planningReads??[]).filter(row=>row.name==='read').slice(0,8).map(({args,value})=>({path:args.file_path,excerpt:String(value).slice(0,1800)}))}:{}),
             ...(canRegisterTesting(a)?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64)}:{}),
-            ...(role==='testing'&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
+            ...(role==='testing'&&extra.registerTesting&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
             ...(role==='planning'?{
               ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
               testProjects:planningTestHints(extra.request,run.testProjects),
@@ -1193,7 +1194,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(a.auditPlan){const issue=planReviewProtocolIssue(a.auditPlan,result.structured);if(issue){run.planReviewProtocolRejected=(run.planReviewProtocolRejected??0)+1;throw Error('Plan review protocol failed: '+issue)}}
           if(a.sharedPending)throw Error('shared solution mutation not settled at handoff')
           if(a.state?.task.sharedFiles?.length&&['coding','testing'].includes(role)&&result.structured.verdict==='pass'){run.assertShared();checkMembership(state.task,role)}
-          if(role==='testing'&&result.structured.verdict==='pass'&&(state?.architecturePending||state?.registrationBaseline&&!state.registrationBaseline.comparable&&!a.baselineCompileRepair))throw Error('Testing passed without qualified scope and baseline')
+          if(role==='testing'&&result.structured.verdict==='pass'&&(state?.architecturePending||!testingScopeReady(a)))throw Error('Testing passed without qualified scope and baseline')
           if(a.authorChecks){const issue=authorTestingIssue(a,result.structured);if(issue)throw Error('Testing self-check failed: '+issue)}
           const after=readOnly?fresh([],taskId):null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
