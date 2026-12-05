@@ -1,0 +1,67 @@
+// Author-owned receipts; independent Host gates remain mandatory.
+import {createHash} from 'node:crypto'
+import {redExpectationError} from './reprolab/red-verifier.ts'
+import {redMismatch} from './tdd.ts'
+import {redCauseIssues} from './red-cause-policy.ts'
+
+export const maxPlanCorrections=10
+export const maxPlanChecks=maxPlanCorrections+1
+const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value
+export const authorDigest=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
+export function createPlanSelfCheck(){
+  let checks=0,rejected=0,denied=0,receipt=null,lastDiagnostics=[]
+  return {
+    async validate(raw,validate){
+      if(checks>=maxPlanChecks)return {valid:false,exhausted:true,diagnostics:[{code:'PLAN_SELF_CHECK_LIMIT',reason:'Initial validation plus 10 correction attempts exhausted. '+JSON.stringify(lastDiagnostics).slice(0,5000)}]}
+      receipt=null;checks++
+      const result=await validate(raw)
+      lastDiagnostics=result.diagnostics??[]
+      if(result.valid)receipt=authorDigest(raw)
+      else rejected++
+      return {...result,exhausted:!result.valid&&checks===maxPlanChecks,remainingChecks:maxPlanChecks-checks}
+    },
+    issue(raw){
+      if(!receipt)return 'Planning must first obtain valid:true from harness_validate_plan for this complete plan.'
+      if(authorDigest(raw)!==receipt)return 'Plan differs from the successfully self-validated version. Validate the changed complete plan again.'
+      return null
+    },
+    rejectOutput(){denied++;return denied>maxPlanCorrections},
+    stats(){return {checks,rejected,denied,verified:!!receipt,remainingChecks:maxPlanChecks-checks,lastDiagnostics}}
+  }
+}
+
+export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[]}){
+  if(output?.verdict!=='pass'||['RED-contract','frozen-test-proposal'].includes(mode))return null
+  const required=task.criteria.filter(c=>['build','test'].includes(c.kind))
+  for(const criterion of required){
+    const run=receipts.get(criterion.id)
+    if(!run)return 'Run harness_run_check for '+criterion.id+' ('+criterion.kind+') after the last edit.'
+    if(!run.fingerprint?.available||!run.fingerprint.tree||run.cleanupIncomplete)return 'Unverified or unsettled check: '+criterion.id
+    if(criterion.kind==='build'&&run.outcome!=='pass')return 'Build must pass: '+criterion.id+'; '+String(run.summary??run.classifier).slice(0,1000)
+    if(criterion.kind!=='test')continue
+    if(!task.tdd){
+      if(run.classifier!=='test_pass'||run.outcome!=='pass'||!Array.isArray(run.results)||!run.results.length)return 'Non-TDD test suite must execute and pass: '+criterion.id
+      continue
+    }
+    if(baselineCompileRepair){
+      if(!['test_pass','test_failure'].includes(run.classifier)||!Array.isArray(run.results)||!run.results.length)return 'Baseline compilation repair requires actual executed tests: '+criterion.id
+      continue
+    }
+    if(run.classifier!=='test_failure'||run.outcome!=='fail'||!Array.isArray(run.results)||!run.results.length||!Array.isArray(run.failures)||!run.failures.length)return 'RED requires actual executed failing tests after successful compilation: '+criterion.id+'; '+String(run.summary??run.classifier).slice(0,1000)
+    const invalid=redExpectationError(output.expectedFailures,baselineFailures,recoveryFailures)
+    if(invalid)return invalid
+    const causes=redCauseIssues(run.failures,task)
+    if(causes.length)return 'Invalid RED causes: '+JSON.stringify(causes.map(({name,cause})=>({name,cause}))).slice(0,2500)
+    const mismatch=redMismatch(output.expectedFailures,baselineFailures,run,baselineRows)
+    if(mismatch)return mismatch.reason
+  }
+  if(task.tdd&&!baselineCompileRepair&&!required.some(c=>c.kind==='test'))return 'TDD requires a controlled test receipt'
+  const issues=quality()
+  if(issues.length)return 'Fix test quality findings before claiming pass: '+JSON.stringify(issues.slice(0,8)).slice(0,3000)
+  if(required.length){
+    const snapshot=fresh()
+    if(!snapshot?.available||!snapshot.tree)return 'Current test inputs could not be verified'
+    for(const criterion of required)if(compare(receipts.get(criterion.id).fingerprint,snapshot)!=='same')return 'Stale check for '+criterion.id+'; repeat the required checks on current files'
+  }
+  return null
+}

@@ -849,7 +849,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           let expected=expectedAfterScaffold
           expectedAfterScaffold=undefined
           if(!expected){
-            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},},testingSchema)
+            const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
             if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
             expected=tested.structured.expectedFailures
           }
@@ -1148,7 +1148,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           for(const row of diagnostics)planningMetrics.diagnosticCodes[row.code]=(planningMetrics.diagnosticCodes[row.code]??0)+1
           const defect=JSON.stringify(diagnostics)
           progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
-          if(attempt===maxPlanCorrections||defects.has(defect))throw error
+          if(origin==='formal'&&host.requirementAudit&&host.validateDraft||attempt===maxPlanCorrections||defects.has(defect))throw error
           defects.add(defect);planningMetrics.corrections++
           correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,instruction:'Repair only identified defects and dependent fields. Preserve every valid requirement, criterion, file scope and verified project fact. Return the complete compact corrected plan; no prose or repeated discovery. If a requirement is genuinely ambiguous, ask a concrete question.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))

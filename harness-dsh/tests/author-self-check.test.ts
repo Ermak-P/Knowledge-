@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {createPlanSelfCheck,testingSelfCheckIssue,maxPlanChecks} from '../src/author-self-check.ts'
+const plan={tasks:[{id:'a',objective:'one'}]}
+const valid=async()=>({valid:true,diagnostics:[]})
+test('Planning receipt binds exact candidate, not object key order',async()=>{
+ const gate=createPlanSelfCheck()
+ assert.match(gate.issue(plan),/first obtain/)
+ await gate.validate(plan,valid)
+ assert.equal(gate.issue({tasks:[{objective:'one',id:'a'}]}),null)
+ assert.match(gate.issue({tasks:[{id:'a',objective:'two'}]}),/differs/)
+ await gate.validate(plan,async()=>({valid:false,diagnostics:[{code:'PLAN_TEST'}]}))
+ assert.match(gate.issue(plan),/first obtain/)
+})
+test('initial plus ten corrections; no invalid acceptance',async()=>{
+ const gate=createPlanSelfCheck()
+ for(let i=0;i<10;i++)assert.equal((await gate.validate({tasks:[{id:String(i)}]},async()=>({valid:false,diagnostics:[{code:'PLAN_TEST'}]}))).exhausted,false)
+ assert.equal((await gate.validate(plan,valid)).valid,true)
+ assert.equal(gate.stats().checks,maxPlanChecks)
+ assert.equal(gate.issue(plan),null)
+ const failed=createPlanSelfCheck()
+ for(let i=0;i<11;i++){
+   const result=await failed.validate(plan,async()=>({valid:false,diagnostics:[{code:'PLAN_TEST'}]}))
+   assert.equal(result.exhausted,i===10)
+ }
+ assert.match(failed.issue(plan),/first obtain/)
+ assert.equal((await failed.validate(plan,valid)).exhausted,true)
+})
+const task={id:'a',tdd:true,codingFiles:['App/Store.cs'],testFiles:['Tests/StoreTests.cs'],criteria:[{id:'build',kind:'build'},{id:'test',kind:'test'}]}
+const fingerprint={available:true,tree:'current'}
+const build={outcome:'pass',fingerprint}
+const failed={name:'Checks.StoreTests.Saves',method:'Checks.StoreTests.Saves',outcome:'Failed',message:'System.NotImplementedException: not ready',stackTrace:'   at App.Store.Save() in C:/repo/App/Store.cs:line 5\n   at Checks.StoreTests.Saves() in C:/repo/Tests/StoreTests.cs:line 8'}
+const red={outcome:'fail',classifier:'test_failure',fingerprint,results:[failed],failures:[failed]}
+const output={verdict:'pass',expectedFailures:[{name:failed.name}]}
+const options=(receipts=new Map([['build',build],['test',red]]))=>({task,mode:'RED',output,receipts,compare:(a,b)=>a.tree===b.tree?'same':'changed',fresh:()=>fingerprint})
+test('Testing requires both assigned checks on current inputs',()=>{
+ const receipts=new Map(),o=options(receipts)
+ assert.match(testingSelfCheckIssue(o),/Run harness_run_check for build/)
+ receipts.set('build',build)
+ assert.match(testingSelfCheckIssue(o),/Run harness_run_check for test/)
+ receipts.set('test',red)
+ assert.equal(testingSelfCheckIssue(o),null)
+ receipts.clear()
+ assert.match(testingSelfCheckIssue(o),/Run harness_run_check/)
+})
+test('Testing rejects bad compile, green instead of RED, wrong exception or identity and stale evidence',()=>{
+ const o=options()
+ assert.match(testingSelfCheckIssue({...o,receipts:new Map([['build',{...build,outcome:'fail'}],['test',red]])}),/Build must pass/)
+ for(const classifier of ['compile_failure','test_pass','infra_failure'])assert.match(testingSelfCheckIssue({...o,receipts:new Map([['build',build],['test',{...red,classifier}]])}),/RED requires/)
+ assert.match(testingSelfCheckIssue({...o,receipts:new Map([['build',build],['test',{...red,failures:[{...failed,message:'System.ArgumentException: invalid'}]}]])}),/Invalid RED causes/)
+ assert.match(testingSelfCheckIssue({...o,output:{...output,expectedFailures:[{name:'different'}]}}),/mismatch/)
+ assert.match(testingSelfCheckIssue({...o,fresh:()=>({available:true,tree:'different'})}),/Stale check/)
+ assert.match(testingSelfCheckIssue({...o,quality:()=>[{kind:'bad oracle'}]}),/quality findings/)
+ assert.equal(testingSelfCheckIssue({...o,output:{verdict:'blocked'}}),null)
+})
+test('baseline compile repair does not claim RED; non-TDD tests require GREEN',()=>{
+ const o=options(),green={classifier:'test_pass',outcome:'pass',fingerprint,results:[{...failed,outcome:'Passed'}],failures:[]}
+ const receipts=new Map([['build',build],['test',green]])
+ assert.equal(testingSelfCheckIssue({...o,baselineCompileRepair:true,receipts,output:{verdict:'pass',expectedFailures:[]}}),null)
+ assert.equal(testingSelfCheckIssue({...o,task:{...task,tdd:false},receipts,output:{verdict:'pass',expectedFailures:[]}}),null)
+ assert.match(testingSelfCheckIssue({...o,task:{...task,tdd:false}}),/must execute and pass/)
+})

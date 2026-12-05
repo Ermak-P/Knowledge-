@@ -8,6 +8,8 @@ export function windowsProcessFailure(reason){
 export function failureClass(reason) {
   const text=String(reason).replace(/^(?:PlanScopeError|PlanValidationError): /,'Error: ')
   // These are trusted host summaries, not guesses based on examples.
+  if(/^(?:Error: )?Planning self-check failed:/i.test(text))return 'planning-self-check-failed'
+  if(/^(?:Error: )?Testing self-check failed:/i.test(text))return 'testing-self-check-failed'
   if(/^(?:Error: )?Scaffold check compile_failure:/i.test(text))return 'csharp-compilation-failed'
   if(/^(?:Error: )?PLAN_[A-Z_]+ at /i.test(text))return 'invalid-plan-scope'
   if(/^(?:Error: )?unrelated plan correction changed test framework/i.test(text))return 'invalid-plan-scope'
