@@ -95,18 +95,37 @@ export function plannedTestProjects(plan): string[] {
 // SDK projects normally recursively include *.cs under their own directory.
 // Do not infer safe custom Compile exclusions or change the write guard to
 // accommodate overlapping new production/test trees.
-export function newTestLayoutIssues(plan,isNew){
-  const production=plan.flatMap(t=>t.codingFiles.filter(p=>/\.csproj$/i.test(p)))
-  const dir=p=>p.split('/').slice(0,-1).join('/').toLowerCase()
+export function newTestLayoutIssues(plan,isNew,knownProjects=[]){
+  const key=p=>p.replaceAll('\\','/').toLowerCase()
+  const dir=p=>key(p).split('/').slice(0,-1).join('/')
   const contains=(a,b)=>a===''||a===b||b.startsWith(a+'/')
+  const tests=new Set([...plannedTestProjects(plan),...plan.flatMap(t=>t.criteria.filter(c=>c.kind==='test').map(c=>c.target))].map(key))
+  const production=[...new Set([
+    ...plan.flatMap(t=>[...t.codingFiles,...t.criteria.filter(c=>c.kind==='build').map(c=>c.target)]),
+    ...knownProjects.filter(p=>plan.some(t=>t.codingFiles.some(file=>/\.cs$/i.test(file)&&contains(dir(p),dir(file)))))
+  ].filter(p=>/\.csproj$/i.test(p)&&!tests.has(key(p))&&!/Tests\.csproj$/i.test(p)))]
   const issues=[]
   for(const task of plan){
-    for(const test of task.testFiles.filter(p=>/Tests\.csproj$/i.test(p)&&isNew(p))){
+    const assigned=task.testFiles.filter(p=>/Tests\.csproj$/i.test(p))
+    const targets=[...new Set([...assigned,...(task.tdd?task.criteria.filter(c=>c.kind==='test').map(c=>c.target):[])])]
+    for(const test of targets){
       const testDir=dir(test)
       const collisions=production.filter(app=>contains(dir(app),testDir)||contains(testDir,dir(app)))
-      if(collisions.length)issues.push('task '+task.id+': new test project '+test+' overlaps production project directory '+collisions.join(', ')+'; use separate non-nested sibling project directories')
-      if(!task.testFiles.some(p=>/\.cs$/i.test(p)&&contains(testDir,dir(p))))issues.push('task '+task.id+': new test project '+test+' has no planned test source file; list exact .cs test files in testFiles')
+      // Existing projects can also be unsafe (e.g. after an interrupted run).
+      // Do not assume custom Compile exclusions; never permit a workaround
+      // by hiding tests behind conditional compilation.
+      if(collisions.length)issues.push('task '+task.id+': test project '+test+' overlaps production project directory '+collisions.join(', ')+'; use separate non-nested sibling project directories')
+      if(assigned.includes(test)&&isNew(test)&&!task.testFiles.some(p=>/\.cs$/i.test(p)&&contains(testDir,dir(p))))issues.push('task '+task.id+': new test project '+test+' has no planned test source file; list exact .cs test files in testFiles')
     }
+  }
+  return issues
+}
+export function testOwnershipIssues(plan){
+  const owners=new Map(),issues=[]
+  for(const task of plan)for(const path of task.testFiles){
+    const k=path.replaceAll('\\','/').toLowerCase(),previous=owners.get(k)
+    if(previous&&(previous.tdd||task.tdd))issues.push('test file '+path+' is writable in both '+previous.id+' and '+task.id+'; consolidate shared tests in one task or assign disjoint files; frozen RED inputs cannot be rewritten by another task')
+    if(!previous)owners.set(k,task)
   }
   return issues
 }
@@ -118,7 +137,7 @@ export function normalizeTentativePlan(raw,testProjects=[]){
     return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
   })}
 }
-export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = []) {
+export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = []) {
   const authorized=new Set(approvedControls)
   const discovered=new Set(testProjects)
   const availableBuilds=new Set<string>(),availableTests=new Set<string>(),availableFiles=new Set<string>()
@@ -134,8 +153,10 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   })
   if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
   if(ignored.status===0)throw Error('plan path is Git-ignored: '+ignored.stdout.split('\0')[0])
-  const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p))
+  const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p),knownProjects)
   const independentIssues=layoutIssues.length?[new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '),'PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles')]:[]
+  const ownershipIssues=testOwnershipIssues(plan)
+  if(ownershipIssues.length)independentIssues.push(new PlanScopeError(ownershipIssues.slice(0,8).join('; '),'PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles'))
   for(const task of plan){
     const owned=[...task.codingFiles,...task.testFiles]
     for(const c of task.criteria)if(c.kind==='review'&&isControlFile(c.target)&&!owned.includes(c.target))independentIssues.push(new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval'))
