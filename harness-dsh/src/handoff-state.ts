@@ -8,13 +8,13 @@ export function handoffStage(role,extra={}){
     if(mode==='RED-repair')return extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.coverageIssues?'coverage-repair':extra.qualityIssues?'quality-repair':extra.observedRed?'red-outcome-repair':'red-repair'
     return mode==='RED-contract'?(extra.selectorCorrection?'red-selector-correction':'red-contract'):mode==='RED'?'test-authoring':'test-assessment'
   }
-  if(role==='verification')return mode==='plan-coverage'?'plan-coverage-review':mode==='green-diagnosis'?'green-diagnosis':mode==='test-coverage'?'coverage-review':mode==='semantic-correction'?'verification-correction':'verification'
+  if(role==='verification')return mode==='plan-coverage'?'plan-coverage-review':mode==='green-diagnosis'?(extra.reviewCorrection?'green-diagnosis-correction':'green-diagnosis'):mode==='test-coverage'?(extra.reviewCorrection?'coverage-review-correction':'coverage-review'):mode==='semantic-correction'?'verification-correction':'verification'
   return role
 }
 
 // Passive, bounded host facts. No model calls, workspace writes or task authority.
 export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={}){
-  const runs=new Map()
+  const runs=new Map(),stageCounts=new WeakMap()
   let revision=0
   const text=(v,n=800)=>typeof v==='string'?v.slice(0,n):''
   const changed=r=>{r.updatedAt=clock();r.revision++;revision++}
@@ -31,14 +31,22 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
     enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false,repairAttempt=null,diagnosticCodes=[]}){
       const r=runs.get(id);if(!r)return
       const previous=r.steps.at(-1)
-      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,stage:text(stage,80),retry:retry===true,repairAttempt:Number.isInteger(repairAttempt)&&repairAttempt>0?repairAttempt:null,diagnosticCodes:[...new Set((Array.isArray(diagnosticCodes)?diagnosticCodes:[]).filter(c=>typeof c==='string'&&/^[A-Z]+\d+$/.test(c)))].slice(0,8),taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
+      const group=stage==='coverage-review-correction'?'coverage-review':stage==='green-diagnosis-correction'?'green-diagnosis':stage==='verification-correction'?'verification':stage
+      let counts=stageCounts.get(r);if(!counts){counts=new Map();stageCounts.set(r,counts)}
+      const key=JSON.stringify([taskId,attempt,group]),stageAttempt=(counts.get(key)??0)+1;counts.set(key,stageAttempt)
+      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,stage:text(stage,80),stageAttempt,retry:retry===true||stageAttempt>1,repairAttempt:Number.isInteger(repairAttempt)&&repairAttempt>0?repairAttempt:null,diagnosticCodes:[...new Set((Array.isArray(diagnosticCodes)?diagnosticCodes:[]).filter(c=>typeof c==='string'&&/^[A-Z]+\d+$/.test(c)))].slice(0,8),taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
       if(r.steps.length>maxSteps){r.steps.shift();r.truncated=true}
       changed(r)
     },
     leave(id,agentId,{status='completed',detail=''}={}){
       const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
       if(!s||s.endedAt!==null)return
-      s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
+      s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled','validating','rejected'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
+    },
+    settleReview(id,agentId,{status,detail}){
+      const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
+      if(!s||s.endedAt===null||s.status!=='validating'||!['pass','completed','rework','blocked','rejected','cancelled'].includes(status))return false
+      s.status=status;s.detail=text(detail);changed(r);return true
     },
     verifyCompileRepair(id,agentId,taskId,{status,detail}){
       const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
@@ -49,6 +57,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
       const r=runs.get(id);if(!r)return
       r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail)
       for(const s of r.steps)if(s.endedAt===null){s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
+      for(const s of r.steps)if(s.status==='validating'){s.status=r.status==='cancelled'?'cancelled':'rejected';s.detail=text(detail||'Host did not accept the result')}
       r.endedAt=clock();changed(r)
     },
     snapshot(){return structuredClone({runs:[...runs.values()].reverse()})}

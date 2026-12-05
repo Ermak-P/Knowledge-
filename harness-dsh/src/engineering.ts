@@ -10,7 +10,7 @@ import {validateFormalPlan} from './plan-validator.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHandoff,createAuthorOutputGuard} from './author-self-check.ts'
 import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from './architecture-plan.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,proposeSolutionRegistration} from './shared-solution.ts'
-import {planReviewProtocolIssue} from './requirement-trace.ts'
+import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from './compact-review.ts'
 import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit,createTestingCheckProgress} from './testing-author-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
@@ -191,8 +191,8 @@ const roleInstructions=Object.freeze({
   "planning": "Plan only; no mutations. Architect the smallest complete solution using observed repository facts. All new C# classes are public, including Program; this rule overrides existing code conventions. Preserve existing class visibility. For executables specify a legal entry point and accessible API for direct cross-assembly tests. Use exact repo-relative codingFiles and authorized testRoots directories (separate sibling directories, not nested). Testing chooses projects, files, framework, cases and execution. Put existing .sln registration in sharedFiles only; other controls have one owner. One delivery task includes all roles. Record each material requirement with exact user quote, observable expected result and kind. Keep context concise: architecture and signatures only, target 1200 characters, maximum 2000. No duplicate requirements, repository transcripts or test procedures. No criteria, checks, covers, framework selection, test commands or TDD field; Harness selects TDD. Optional refactor only for requested post-GREEN refactoring. Validate using harness_validate_plan; correct identified defects only. On valid:true return only planId. No build, edits or repeated discovery.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
   "testing": "Independently assess coverage. Own assigned NUnit tests. New test classes are public. Design positive, negative and boundary cases from the contract. Write only assigned tests before Freeze. Run all build/test criteria after final edits; non-TDD must pass. Fix your own defects; report exact out-of-scope blockers. Return only verdict and brief detail via structured_output.",
-  "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Cite observed paths, return every expected criterion ID once, and give a consistent aggregate verdict. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
-  "reviewing": "Read every changed planned file and the actual diff. Review the original request, requirements, implementation, tests and trusted results for omissions, incorrect behavior, regressions, API/architecture defects and scope violations. Do not add unstated requirements or change frozen tests. Return pass with no issues, or concrete issues assigned to task IDs. Do not edit."
+  "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Independently assess every supplied semantic criterion and read its actual target. Return only verdict and brief detail; describe concrete defects, not a per-criterion report. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
+  "reviewing": "Read every changed planned file and the actual diff. Review the original request, requirements, implementation, tests and trusted results for omissions, incorrect behavior, regressions, API/architecture defects and scope violations. Do not add unstated requirements or change frozen tests. Return only verdict and brief detail for pass/blocked. For rework describe concrete defects; use issues with task IDs only if multiple tasks need routing. Do not edit."
 })
 export const testAssertionGuidance="Use the selected framework and actual assertion overloads; make assertions non-vacuous and preserve test identities. "+nunitAuthorGuidance
 const codingModes=Object.freeze({
@@ -211,7 +211,7 @@ const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen test
 const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return the complete replacement via structured_output, echo scope.path, scope.criterionIds and scope.testIdentities, describe predicted expectedRed and expectedGreen. Otherwise return blocked and empty replacement. Only structured_output is allowed."
 export function rolePrompt(role,mode){
   if(role==='testing'&&mode===frozenProposalMode)return frozenPrompt
-  const instructions=role==='verification'&&mode==='plan-coverage'?'INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT. Compare the entire original request, saved plan and observed repository evidence. Check every requested behavior, structural constraint, scope, API and test strategy. Check the actual architectural contract covers user input, parsing, computation, errors and observable output where required. All new C# classes must be public, overriding existing conventions; reject contradictory internal declarations for new classes. Use supplied read/grep/glob excerpts first; read or search only missing evidence. Truncated excerpts are not full files. Check that required interaction can be exercised through the actual accessible architecture, not just an internal computation. Do not demand test commands, framework choice, concrete test cases or test target from Planning; those belong to Testing. Reject only missing behavior, contradictory contracts, inaccessible architecture or scope/convention defects. Missing or untestable required behavior is a blocking plan defect even if small; never downgrade it to a non-blocking note or assume an unstated test. Return only verdict and findings. Pass requires an empty findings array and no omitted or unverified material requirement. Rework/blocked requires concrete findings, optionally existing taskId and requirementId; a missing requirement may be a global finding. Do not reconstruct the plan, copy requirements, invent links or edit files.':role==='verification'&&mode==='green-diagnosis'?diagnosisPrompt:
+  const instructions=role==='verification'&&mode==='plan-coverage'?'INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT. Compare the entire original request, saved plan and observed repository evidence. Check every requested behavior, structural constraint, scope, API and test strategy. Check the actual architectural contract covers user input, parsing, computation, errors and observable output where required. All new C# classes must be public, overriding existing conventions; reject contradictory internal declarations for new classes. Use supplied read/grep/glob excerpts first; read or search only missing evidence. Truncated excerpts are not full files. Check that required interaction can be exercised through the actual accessible architecture, not just an internal computation. Do not demand test commands, framework choice, concrete test cases or test target from Planning; those belong to Testing. Reject only missing behavior, contradictory contracts, inaccessible architecture or scope/convention defects. Missing or untestable required behavior is a blocking plan defect even if small; never downgrade it to a non-blocking note or assume an unstated test. Return only verdict and brief detail. Pass means every material requirement is independently accepted; rework/blocked describes concrete missing behavior or evidence. Do not copy IDs. Do not reconstruct the plan, copy requirements, invent links or edit files.':role==='verification'&&mode==='green-diagnosis'?diagnosisPrompt:
     role==='verification'&&mode==='test-coverage'?coveragePrompt:
     role==='coding'?codingModes[mode??'implementation']:
     role==='testing'?(mode===undefined||mode==='test and assess coverage'?roleInstructions.testing:testingModes[mode]):
@@ -424,6 +424,15 @@ export function mountEngineering(ctx,config,libs,xml){
     const rejection=a.authorOutputGuard.reject(issue,a.authorRevision)
     if(rejection.exhausted)stopAuthor(a,'Testing self-check failed without progress ('+rejection.total+' rejected outputs): '+issue)
   }
+  const rejectReviewOutput=(a,exec,issue)=>{
+    const key=exec.token??exec.callId
+    if(key!=null&&a.lastReviewRejectionKey===key)return
+    a.lastReviewRejectionKey=key
+    a.auditProtocolRejects=(a.auditProtocolRejects??0)+1
+    if(a.mode==='plan-coverage')a.run.planReviewProtocolRejected=(a.run.planReviewProtocolRejected??0)+1
+    const rejection=a.reviewOutputGuard.reject(issue,a.observed.size)
+    if(rejection.exhausted)stopAuthor(a,'Review output failed without progress ('+rejection.total+' rejected outputs): '+issue)
+  }
   const authorCodingIssue=(a,output)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id)})
   const authorTestingResult=(a,output,deferCurrentWorkspaceCheck=false)=>{
     const options={task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks}
@@ -504,9 +513,9 @@ export function mountEngineering(ctx,config,libs,xml){
       }
       return undefined
     }
-    if(a?.role==='verification'&&a.mode==='plan-coverage'&&exec.name==='structured_output'){
-      const issue=planReviewProtocolIssue(a.auditPlan,exec.arguments)
-      if(issue){a.auditProtocolRejects=(a.auditProtocolRejects??0)+1;a.run.planReviewProtocolRejected=(a.run.planReviewProtocolRejected??0)+1;if(a.auditProtocolRejects>=4)stopAuthor(a,'Plan review protocol failed: '+issue);return deny(issue+' Correct your review output only; the saved plan is unchanged.')}
+    if(a?.reviewKind&&exec.name==='structured_output'){
+      const issue=compactReviewIssue(a.reviewKind,a.reviewExtra,exec.arguments,[...a.observed])
+      if(issue){rejectReviewOutput(a,exec,issue);return deny(issue+' Correct this result within the same activation; do not reproduce runner inventories or the whole plan.')}
     }
     if(a?.role==='testing'&&a.state?.architecturePending&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass')return deny('Register the Testing execution scope before returning pass.')
     if(a?.registeringTesting&&['write','edit',commandTool,'structured_output',testingScopeTool].includes(exec.name))return deny('Wait for the Testing scope and baseline result.')
@@ -575,6 +584,10 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!a)return
     a.toolResults++
     // Native schema rejection can occur before the Harness self-check guard.
+    if(a.reviewOutputGuard&&exec.name==='structured_output'&&result.isError&&!a.authorFailure){
+      const issue=String(result.error?.info?.code??result.error?.message??result.content?.find(x=>x.type==='text')?.text??'invalid structured output').slice(0,1000)
+      rejectReviewOutput(a,exec,issue)
+    }
     if(a.authorOutputGuard&&exec.name==='structured_output'&&result.isError&&!a.authorFailure){
       const issue=String(result.error?.info?.code??result.error?.message??result.content?.find(x=>x.type==='text')?.text??'invalid structured output').slice(0,1000)
       rejectTestingOutput(a,exec,issue)
@@ -963,6 +976,8 @@ export function mountEngineering(ctx,config,libs,xml){
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
       compactPlanning:true,
+      compactReviews:true,
+      settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       requirementAudit:config.requirementAudit!==false,
       recoveryPolicy:run.recovery,
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
@@ -1264,7 +1279,12 @@ export function mountEngineering(ctx,config,libs,xml){
           a.authorSnapshot=before
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
         }
-        if(role==='verification'&&extra.mode==='plan-coverage'){a.auditPlan=extra.plan;a.stopAuthor=reason=>localAbort.abort(Error(reason))}
+        a.reviewKind=compactReviewKind(role,extra.mode)
+        if(a.reviewKind){
+          a.reviewExtra=extra
+          a.reviewOutputGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:5})
+          a.stopAuthor=reason=>localAbort.abort(Error(reason))
+        }
         if(role==='testing'&&!['RED-contract',frozenProposalMode].includes(extra.mode)){
           a.authorChecks=new Map()
           a.authorRevision=0
@@ -1283,7 +1303,7 @@ export function mountEngineering(ctx,config,libs,xml){
           a.authorRevision=0
         }
         assignments.set(id,a) // reserve before the native child can issue a tool call
-        const reviewBudget=config.roleOutputLimits?.verification===undefined&&extra.auditInventory?Math.min(16384,Math.max(outputLimits[role],1600+extra.auditInventory.tests.length*220+extra.auditInventory.criteria.length*110)):outputLimits[role]
+        const reviewBudget=outputLimits[role]
         let activation
         const retainPlanningEvidence=()=>{
           if(role!=='planning')return
@@ -1294,7 +1314,7 @@ export function mountEngineering(ctx,config,libs,xml){
         }
         let disposal
         let handoffOutcome={status:'blocked',detail:'Agent did not return a validated result'}
-        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??extra.task?.id??null,objective:state?.task.objective??extra.task?.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery||!!extra.correction,repairAttempt:extra.correction?.attempt??extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.correction?.diagnostic?.code?[extra.correction.diagnostic.code]:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
+        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??extra.task?.id??null,objective:state?.task.objective??extra.task?.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery||!!extra.correction||!!extra.reviewCorrection,repairAttempt:extra.correction?.attempt??extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.correction?.diagnostic?.code?[extra.correction.diagnostic.code]:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.reviewCorrection??extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const scaffold=role==='coding'&&extra.mode==='scaffold'
@@ -1302,7 +1322,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
-          const evidenceInstructions=extra.auditInventory?' Return every supplied T id and requirement/review criterion exactly once. Cite exact source path, line and excerpt for the actual test method and relevant helper/assertion. Provide a plausible correct execution and concrete violating execution with intermediate values. Include every parameterized case. Behavioral criteria require actual test witnesses; never waive missing user-facing behavior as structural. Explicit structural criteria still require source-grounded justification.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
+          const evidenceInstructions=extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
           const payload=extra.mode===frozenProposalMode?extra:{
             ...extra,request,workspace:root,
             ...(['coding','testing'].includes(role)?{
@@ -1336,7 +1356,7 @@ export function mountEngineering(ctx,config,libs,xml){
             +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
             +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
             +evidenceInstructions+'\n'+JSON.stringify(payload)
-          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
+          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:a.reviewKind==='final'?compactFinalReviewSchema:a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
           if(attemptSignal.aborted)cancel()
@@ -1348,7 +1368,12 @@ export function mountEngineering(ctx,config,libs,xml){
           if(interrupted||recoverableAgentStop(result.stopReason)){const error=Error(role+' failed: '+(interrupted?'agent-no-progress: '+interrupted:result.stopReason));error.agentStop=interrupted?'agent-no-progress':result.stopReason;throw error}
           if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
-          if(a.auditPlan){const issue=planReviewProtocolIssue(a.auditPlan,result.structured);if(issue){run.planReviewProtocolRejected=(run.planReviewProtocolRejected??0)+1;throw Error('Plan review protocol failed: '+issue)}}
+          let compactReviewed
+          if(a.reviewKind){
+            const adapted=compactReviewHandoff(a.reviewKind,extra,result.structured,[...a.observed])
+            if(adapted.issue)throw Error('Review output rejected: '+adapted.issue)
+            compactReviewed=adapted.structured
+          }
           if(a.sharedPending)throw Error('shared solution mutation not settled at handoff')
           if(a.state?.task.sharedFiles?.length&&['coding','testing'].includes(role)&&result.structured.verdict==='pass'){run.assertShared();checkMembership(state.task,role)}
           if(role==='testing'&&result.structured.verdict==='pass'&&(state?.architecturePending||!testingScopeReady(a)))throw Error('Testing passed without qualified scope and baseline')
@@ -1373,9 +1398,10 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           if(extra.mode!==frozenProposalMode&&['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
-          handoffOutcome={status:result.structured.verdict??(extra.mode==='green-diagnosis'?(result.structured.classification==='production-defect'||result.structured.classification==='test-defect'?'rework':'blocked'):'completed'),detail:result.structured.detail??(a.auditPlan?(result.structured.verdict==='pass'?'Independent plan review passed':result.structured.findings.map(f=>f.detail).join('; ').slice(0,1200)):'Structured plan received')}
+          handoffOutcome={status:['verification','reviewing'].includes(role)?'validating':result.structured.verdict??'completed',detail:result.structured.detail??'Structured plan received'}
+          if(handoffOutcome.status==='validating')handoffOutcome.detail='Agent response received; host acceptance pending. '+handoffOutcome.detail
           if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
-          const structured=confirmed?confirmed.structured:trustedTesting??result.structured
+          const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
           return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
           retainPlanningEvidence()

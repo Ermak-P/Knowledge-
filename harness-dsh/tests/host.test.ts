@@ -105,7 +105,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
         assert.equal(deny(child,'harness_validate_plan',{}),true)
-        structured={verdict:'pass',findings:[]}
+        structured={verdict:'pass',detail:'Plan independently accepted'}
         assert.equal(deny(child,'structured_output',{verdict:'pass',findings:[],requirements:[]}),true,'old response format must be corrected by Verification')
         assert.equal(deny(child,'structured_output',{verdict:'pass',findings:[{detail:'uncovered behavior'}]}),true,'pass cannot contain a finding')
         assert.equal(deny(child,'structured_output',structured),false)
@@ -113,7 +113,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
         emit(exec(child,'read',{file_path:'Src/value.txt'}),files.read('Src/value.txt'))
-        structured={verdict:'pass',detail:'verified',criteria:[{id:'review',verdict:'pass',detail:'actual matches expected',paths:['Src/value.txt']}]}
+        structured={verdict:'pass',detail:'verified'}
       }else if(role==='reviewing'){
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         for(const p of ['Src/value.txt','Tests/probe.txt'])emit(exec(child,'read',{file_path:p}),files.read(p))

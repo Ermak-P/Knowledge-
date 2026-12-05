@@ -1,4 +1,5 @@
 import {planCoverageSchema,requirementTrace,compactPlanReviewSchema,acceptCompactPlanReview} from './requirement-trace.ts'
+import {compactReviewSchema,compactFinalReviewSchema,compactReviewIssue} from './compact-review.ts'
 import {planConfirmationSchema} from './compact-plan.ts'
 import {architecturePlanSchema,testingPreparationSchema,needsTestPreparation} from './architecture-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from './plan-validator.ts'
@@ -375,7 +376,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
+  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -562,6 +563,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     }
     return result
   }
+  const settleReview=(result,status,detail)=>host.settleReview?.(result,status,detail)
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
   const rememberGreen=(s,g)=>{
@@ -608,8 +610,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         invalid=validated.error
         if(!invalid)reviewed={...reviewed,structured:validated.structured}
       }else invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
+      if(invalid)settleReview(reviewed,'rejected',invalid)
       if(!invalid){
         if(strict&&attempt===0&&reviewed.structured.classification==='insufficient-evidence'){
+          settleReview(reviewed,'rework','Independent diagnosis was inconclusive; retry with missing evidence.')
           diagnosticCorrection='The first independent diagnosis was inconclusive. Identify missing evidence, reread the actual assigned sources and stack traces, distinguish mixed causes, and return insufficient-evidence again if no safe owner can be established. Do not invent facts or modify files.'
           continue
         }
@@ -619,6 +623,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(invalid)throw Error('GREEN diagnosis evidence rejected: '+invalid+'; '+g.reason)
     if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint,id))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
     const d=reviewed.structured
+    settleReview(reviewed,['production-defect','test-defect'].includes(d.classification)?'rework':'completed','Independent diagnosis accepted: '+d.classification+'; '+d.detail)
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
     // The real adapter is deliberately absent until native qualification.
     // A qualified Host must return the original completed protocol result
@@ -749,8 +754,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     let correction
     for(let attempt=0;attempt<2;attempt++){
       const result=await child('verification',s,{...prompt,...(correction?{mode:'semantic-correction',correction}: {mode:'semantic'})},verificationSchema)
+      if(host.compactReviews&&result.structured.verdict==='blocked'){
+        settleReview(result,'blocked',result.structured.detail)
+        throw Error('Independent semantic review blocked: '+result.structured.detail)
+      }
       const invalid=semanticVerdictError(semanticTask,result.structured,result.observedPaths)
       if(invalid){
+        settleReview(result,'rejected',invalid)
         if(attempt)throw Error(invalid)
         correction={reason:invalid,instruction:'Return exactly the expected semantic IDs once each. Independently read every cited file again; do not return build/test/file verdicts or invent observations.'}
         progress('semantic-correction',s.task,invalid)
@@ -760,6 +770,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // Rework/blocked are also independently grounded, never trust an
       // inconsistent aggregate or an unverified semantic snapshot.
       const validated=await evaluate()
+      settleReview(result,result.structured.verdict,result.structured.detail)
       if(result.structured.verdict==='blocked')return {...validated,status:'blocked'}
       if(result.structured.verdict==='rework'&&!validated.uncertain&&validated.status==='fail')return {...validated,status:'fail'}
       return validated
@@ -933,15 +944,16 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
                 if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
-                const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{})}
+                const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{}) ,...(host.compactReviews?{executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}: {})}
                 let reviewed,invalid,auditAttempts=0
                 for(let audit=0;audit<(strict?2:1);audit++){
                   auditAttempts++
                   reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},strict?coverageAuditSchema:resultSchema)
                   if(strict){
                     if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
-                    invalid=validateCoverageAudit(s.task,auditInventory,reviewed,host.readReviewSource)
+                    invalid=host.compactReviews?compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths):validateCoverageAudit(s.task,auditInventory,reviewed,host.readReviewSource)
                   }
+                  if(invalid)settleReview(reviewed,'rejected',invalid)
                   if(!invalid)break
                 }
                 if(invalid){host.recordTestingAudit?.(s,{accepted:false,attempts:auditAttempts,verdict:'invalid'});throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)}
@@ -954,13 +966,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same')throw Error('independent test review evidence stale since RED')
                 }
                 if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
+                settleReview(reviewed,reviewed.structured.verdict,reviewed.structured.detail)
                 host.recordTestingAudit?.(s,{accepted:reviewed.structured.verdict==='pass',attempts:auditAttempts,verdict:reviewed.structured.verdict})
                 if(reviewed.structured.verdict!=='pass'){
                   if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
                   coverageRepairUsed=true;preserveExpected(expected)
                   if(Array.isArray(red.redResults))preserveInventory(red.redResults.map(name=>({name})))
                   if(Array.isArray(red.redCaseInventory))requiredCaseInventory=[...red.redCaseInventory]
-                  const coverageDetail=strict?JSON.stringify({summary:reviewed.structured.detail,tests:reviewed.structured.tests.filter(t=>t.verdict!=='pass'),criteria:reviewed.structured.criteria.filter(c=>['gap','blocked'].includes(c.status))}):reviewed.structured.detail
+                  const coverageDetail=strict&&!host.compactReviews?JSON.stringify({summary:reviewed.structured.detail,tests:reviewed.structured.tests.filter(t=>t.verdict!=='pass'),criteria:reviewed.structured.criteria.filter(c=>['gap','blocked'].includes(c.status))}):reviewed.structured.detail
                   progress('red-test-coverage-repair',s.task,coverageDetail)
                   const repaired=await repairTests({coverageIssues:coverageDetail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
                   if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
@@ -1181,7 +1194,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             origin='semantic'
             planningMetrics.auditAttempts++
             const audit=await child('verification',null,{mode:'plan-coverage',request,plan},host.compactPlanning?compactPlanReviewSchema:planCoverageSchema)
-            plan=freeze(host.compactPlanning?acceptCompactPlanReview(plan,audit.structured):requirementTrace(request,plan,audit.structured))
+            try{
+              plan=freeze(host.compactPlanning?acceptCompactPlanReview(plan,audit.structured):requirementTrace(request,plan,audit.structured))
+              settleReview(audit,'pass','Independent plan review accepted')
+            }catch(error){settleReview(audit,audit.structured.verdict==='rework'?'rework':audit.structured.verdict==='blocked'?'blocked':'rejected',String(error));throw error}
             progress('planning',null,'Requirement trace verified')
           }
         }catch(error){
@@ -1257,11 +1273,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const gates=await book.evaluateMany(states,reviewed.fingerprint)
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
+        settleReview(reviewed,'pass',r.detail)
         progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,verification:'pass',review:'pass'}))}
       }
-      if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length)throw Error('review blocked: '+r.detail)
+      if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}
       const affected=new Map()
       for(const issue of r.issues){const s=book.tasks.get(issue.taskId);if(!s||typeof issue.detail!=='string'||!issue.detail.trim())throw Error('invalid review finding');affected.set(s,(affected.get(s)??'')+'\n'+issue.detail)}
+      settleReview(reviewed,'rework',r.detail)
       for(const [s,why] of affected)await execute(s,why)
     }
     throw Error('final review repair limit reached')
