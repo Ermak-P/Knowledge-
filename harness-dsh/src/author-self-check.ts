@@ -81,7 +81,7 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
     if(causes.length)return 'Invalid RED causes: '+JSON.stringify(causes.map(({name,cause})=>({name,cause}))).slice(0,2500)
     const mismatch=redMismatch(output.expectedFailures,baselineFailures,run,baselineRows)
     if(mismatch)return mismatch.reason
-    const coverageIssue=authorCoverageIssue(task,run,output.coverage,readSource)
+    const coverageIssue=authorCoverageIssue(task,run,output.coverage,readSource,output.compactCoverage)
     if(coverageIssue)return coverageIssue
   }
   if(task.tdd&&!baselineCompileRepair&&!required.some(c=>c.kind==='test'))return 'TDD requires a controlled test receipt'
@@ -93,4 +93,10 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
     for(const criterion of required)if(compare(receipts.get(criterion.id).fingerprint,snapshot)!=='same')return 'Stale check for '+criterion.id+'; repeat the required checks on current files'
   }
   return null
+}
+
+/** Coding must obtain its own successful receipts on the final implementation.
+ * This is not a substitute for the host's independent frozen-input GREEN gate. */
+export function codingSelfCheckIssue({task,output,receipts,compare,fresh}){
+  return testingSelfCheckIssue({task:{...task,tdd:false},mode:'implementation',output,receipts,compare,fresh})
 }
