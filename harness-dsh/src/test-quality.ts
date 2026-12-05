@@ -194,7 +194,7 @@ export function inspectTestSource(path,source,task){
   // calls Single/First, assumes a result-only line and throws on valid
   // prompt-prefixed output. Do not apply to explicit line-format contracts.
   const lineContract=[task?.objective??'',...(task?.requirements??[]).map(r=>r.description??r.expected??''),task?.context??''].join('\n')
-  if(!/\b(?:result|numeric (?:value|output))\b[^.\n]{0,60}\b(?:on (?:its )?own line|on a separate line|standalone line|line by itself)\b/i.test(lineContract)){
+  if(/\bConsole\s*\.\s*SetOut\s*\(/.test(code)&&!/\b(?:result|numeric (?:value|output))\b[^.\n]{0,60}\b(?:on (?:its )?own line|on a separate line|standalone line|line by itself)\b/i.test(lineContract)){
     for(const m of code.matchAll(/\b\w+\s*\.\s*ToString\s*\(\s*\)\s*\.\s*Split\s*\([^;]{1,1800}?\b(?:decimal|double|float|int|long|Decimal|Double|Int32|Int64)\s*\.\s*TryParse\s*\([^;]{1,1200}?\.\s*(?:Single|First)\s*\(/g))
       add(m,'overconstrained-console-parser','A whole-line numeric parser followed by unchecked Single/First can reject correct output when prompts and the result share a line. Redirected input is not echoed. Respect all contract-permitted output formats, identify the intended result (not any numeric token), assert extraction and compare exact value.')
   }

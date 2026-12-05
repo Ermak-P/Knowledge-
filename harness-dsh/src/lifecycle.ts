@@ -3,7 +3,7 @@ import {compactReviewSchema,compactFinalReviewSchema,compactReviewIssue} from '.
 import {planConfirmationSchema} from './compact-plan.ts'
 import {architecturePlanSchema,testingPreparationSchema,needsTestPreparation} from './architecture-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from './plan-validator.ts'
-import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
+import {frozenProposalSchema,compactFrozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
@@ -376,7 +376,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)

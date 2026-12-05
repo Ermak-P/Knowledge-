@@ -6,7 +6,7 @@ export const nunitAuthorGuidance=[
   'Wrong: act.Should().Throw<Exception>(); right: act.Should().ThrowExactly<FormatException>() only if the contract requires that type. Otherwise assert the contract-defined error. A scaffold NotImplementedException must not satisfy a test. No invented types or exact messages.',
   'Wrong: output.Should().Contain("5"); parse the result, e.g. actual.Should().Be(5m). Wrong: output.Should().NotBeEmpty() for an error; assert required diagnostic or error signal, not prompts. Exact decimal/integer equality; justified floating tolerance.',
   'Exercise the required user-facing boundary. Pin/restore culture and Console streams; isolate shared state. For process tests use verified dotnet host/apphost, not Assembly.Location directly; drain both streams concurrently, enforce timeout, dispose/terminate safely.',
-  'Trace correct and wrong implementations. Redirected input is not echoed; Write prompts may share the result line. Parse contract-permitted output, assert extraction before value; avoid unchecked Single/First. Check each case; no extra report.'
+  'Trace correct/wrong implementations. Redirected input is not echoed; Write prompts may share the result line. Assert contract-defined extraction and value; avoid unchecked Single/First.'
 ].join('\n')
 export function testingQualityPreflight({role,baselineCompileRepair=false,inspect}){
   if(role!=='testing'||baselineCompileRepair)return null
