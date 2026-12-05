@@ -211,3 +211,20 @@ test('live continuation consumes only the original completed protocol and exact 
   assert.deepEqual(consumePublishedRepair(published,args),{candidateHash:other,workspaceFingerprint:'published-tree',journal:'private-publication'})
   assert.throws(()=>consumePublishedRepair(published,args),/already consumed/)
 })
+
+test('NUnit parameterized method metadata is grouped for semantic review without losing case identities',()=>{
+  const task={codingFiles:['App.cs'],testFiles:['Tests.cs'],criteria:[{id:'review',kind:'review',target:'Tests.cs'}]}
+  const rows=Array.from({length:24},(_,i)=>{
+    const method='Check'+Math.floor(i/4),name=method+'('+i+', 1.5d)'
+    return {name,method:'Tests.ExampleTests.'+name,source:'Example.Tests.dll'}
+  })
+  const red={failureEvidence:{failed:rows.length,groups:[{message:'stub',tests:rows}]}}
+  const input=coverageAuditInput(task,red)
+  assert.equal(input.caseCount,24)
+  assert.equal(input.tests.length,6)
+  assert.ok(input.tests.every(t=>t.cases===4&&t.caseNames.length===4))
+  assert.deepEqual(input.tests.flatMap(t=>t.caseNames).sort(),rows.map(r=>r.name).sort())
+  const separate=coverageAuditInput(task,{failureEvidence:{failed:2,groups:[{message:'stub',tests:[rows[0],{...rows[0],source:'Other.dll'}]}]}})
+  assert.equal(separate.tests.length,2)
+  assert.equal(coverageAuditInput(task,{failureEvidence:{failed:2,groups:[{message:'stub',tests:[rows[0],rows[0]]}]}}),null)
+})

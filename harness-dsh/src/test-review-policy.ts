@@ -128,6 +128,18 @@ export const coverageAuditSchema=record({
   criteria:{type:'array',items:record({id:stringSchema,status:enumeration(['covered','structural','gap','blocked']),testIds:strings,detail:stringSchema})}
 })
 const ordered=(a,b)=>a<b?-1:a>b?1:0
+// NUnit can put the entire parameterized display name in TestMethod.name.
+// Normalize only a qualified method plus matching, verbatim display suffix.
+// Raw runner identities remain untouched for RED, GREEN and regression checks.
+export function coverageMethod(row){
+  const method=nonblank(row?.method)?row.method:row?.name
+  if(typeof method!=='string')return {method}
+  const match=/^((?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*)(\([\s\S]*\))$/.exec(method)
+  if(!match)return {method}
+  const short=match[1].split('.').at(-1)+match[2]
+  if(row.name!==short&&row.name!==method)return {method}
+  return {method:match[1],parameterized:true}
+}
 export function coverageAuditInput(task,red){
   const evidence=red?.failureEvidence
   if(!Array.isArray(evidence?.groups)||!evidence.groups.length||!Number.isSafeInteger(evidence.failed)||evidence.failed<1)return null
@@ -139,12 +151,15 @@ export function coverageAuditInput(task,red){
       const identity=JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.framework??null,row.method??null,row.name])
       if(identities.has(identity))return null
       identities.add(identity)
-      const method=nonblank(row.method)?row.method:row.name
-      methods.set(method,(methods.get(method)??0)+1)
+      const {method,parameterized}=coverageMethod(row)
+      const key=JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.framework??null,method])
+      const entry=methods.get(key)??{method,cases:0,caseNames:[],parameterized:false}
+      entry.cases++;entry.caseNames.push(row.name);entry.parameterized||=parameterized===true
+      methods.set(key,entry)
     }
   }
   if(identities.size!==evidence.failed||methods.size>256)return null
-  const tests=[...methods].sort(([a],[b])=>ordered(a,b)).map(([method,cases],i)=>({id:'T'+(i+1),method,cases}))
+  const tests=[...methods].sort(([a,x],[b,y])=>ordered(x.method,y.method)||ordered(a,b)).map(([,entry],i)=>({id:'T'+(i+1),method:entry.method,cases:entry.cases,...(entry.parameterized?{caseNames:entry.caseNames.sort(ordered)}:{})}))
   const explicit=Array.isArray(task.requirements)&&task.requirements.length>0
   const requirementCriteria=explicit?task.requirements.filter(r=>r.kind==='behavior').map(r=>({id:'req:'+r.id,requirementId:r.id,description:r.description,quote:r.quote,coverage:'behavior',checkIds:task.criteria.filter(c=>c.kind==='test'&&c.covers?.includes(r.id)).map(c=>c.id)})):[]
   const reviewCriteria=task.criteria.filter(c=>c.kind==='review'&&(!explicit||c.coverage==='behavior')).map(c=>({id:c.id,target:c.target,coverage:c.coverage??(/\.cs$/i.test(c.target)?'behavior':'structural')}))
@@ -208,7 +223,7 @@ export function authorCoverageIssue(task,run,coverage,readSource,compactCoverage
   const input=authorCoverageInventory(task,run)
   if(!input)return 'Complete executed RED coverage inventory unavailable'
   if(compactCoverage!==undefined)return compactAuthorCoverageIssue(input,compactCoverage)
-  if(!coverage)return 'Return coverage self-review using authorCoverageInventory from harness_run_check: every T id and requirement/review ID, concrete correct and violating behavior, and exact test source anchors.'
+  if(!coverage)return 'Return coverage self-review as compactCoverage using authorCoverageInventory: all T ids, each requirement/review id, actual testIds and brief correct/violating behavior. Do not copy TRX names or source anchors.'
   if(coverage.verdict!=='pass')return 'Fix the uncovered requirements or test oracle defects before claiming pass.'
   if(typeof readSource!=='function')return 'Author coverage source verification unavailable'
   return validateCoverageAudit(task,input,{structured:coverage,observedPaths:[...task.testFiles,...task.codingFiles]},readSource)
