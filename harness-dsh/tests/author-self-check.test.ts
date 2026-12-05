@@ -178,3 +178,12 @@ test('author output rejection budget bounds identical and changing reports',()=>
   for(let i=0;i<4;i++)assert.equal(changing.reject('issue '+i,i).exhausted,false)
   assert.equal(changing.reject('issue 5',5).exhausted,true)
 })
+
+test('Testing guard compares receipts without fingerprint but final handoff verifies actual current workspace',()=>{
+  let scans=0
+  const args={...options(),fresh:()=>{scans++;return {available:true,tree:'different'}}}
+  assert.equal(testingSelfCheckIssue({...args,deferCurrentWorkspaceCheck:true}),null)
+  assert.equal(scans,0)
+  assert.match(testingSelfCheckIssue(args),/Stale check/)
+  assert.equal(scans,1)
+})

@@ -9,3 +9,13 @@ Targets (not measured guarantees): first test compilation >=90%; first independe
 The harness-dsh-agent log emits testingMetrics: firstTestCompilation (true/false/null if no conclusive actual compilation), testCompilationAttempts, qualityBlocks, reusedChecks and outputRejections, plus elapsedMs, tool counts, usage and stop reason. Compare RED authors separately from repair activations. The host reports testingAuditMetrics per task and emits harness-dsh-testing-audit after qualified audits. firstAuditAccepted counts only a first-attempt validated pass; corrected protocols and quality repairs are not first-pass success. No conclusive audit is not a measured pass. Evaluate actual coverage findings, not test counts. Do not count a static block as a compilation failure or blocked runs as completed.
 
 Mutation-style reasoning uses correct/incorrect execution witnesses without extra calls. Full Stryker.NET is deferred until end-to-end stability.
+
+## Infrastructure and repair policy
+
+FluentAssertions is test-method-only. Helpers, setup, teardown and infrastructure must return observations or throw System.Exception with a diagnostic. Source-qualified runner checks reject assertions outside recognizable test methods and ordinary infrastructure exceptions. The lexical source inspection is conservative, not a full Roslyn analysis. Suspicious assertion diagnostics remain visible to Testing.
+
+New console application plans declare public callable interaction testApi entries; Scaffold validates the source contract before Testing. Independent plan/coverage review still establishes semantic behavior.
+
+Testing may run up to 12 test checks and at least 24 total checks per activation, within the existing recovery/timeout budget. Exact repeated assigned source states and three repeated identical defects are bounded; source hashes are progress hints, never acceptance evidence. The final Testing handoff still requires a fresh complete workspace fingerprint; the structured-output guard only compares controlled receipts.
+
+Classic .sln registrations are generated only for existing, approved SDK projects with unambiguous sibling conventions. The existing additive solution validator, role/path permissions, workspace ownership, file identity and exact before/after bytes protect host-owned writes. Unsupported or ambiguous mappings use the previous exact-edit path. No registrations after RED freeze.

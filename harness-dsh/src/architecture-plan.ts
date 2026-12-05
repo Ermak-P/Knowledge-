@@ -111,7 +111,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     try{testApi=validateDirectTestApis({...t,codingFiles},field)}catch(error){add('PLAN_TEST_API',field+'.testApi',String(error.message??error))}
     // Require a callable boundary for explicitly requested new console
     // applications, not arbitrary edits to legacy executables.
-    const newConsole=tdd&&/\b(?:new|create|add|implement|build)\b[^.\n]{0,100}\bconsole\s+(?:application|app|program)\b|(?:созда\w*|нов\w*|реализ\w*)[^.\n]{0,100}консольн\w*\s+приложен/iu.test([request,t.objective,...requirements.map(r=>r.quote)].join('\n'))
+    const newConsole=tdd&&/\b(?:new|create|add|implement|build)\b[^.\n]{0,100}\bconsole\s+(?:application|app|program)\b|(?:созда\p{L}*|нов\p{L}*|реализ\p{L}*)[^.\n]{0,100}консольн\p{L}*\s+приложен/iu.test([request,t.objective,...requirements.map(r=>r.quote)].join('\n'))
       &&codingFiles.some(p=>/\.csproj$/i.test(p))&&requirements.some(r=>r.kind==='behavior')
     if(newConsole&&(!testApi?.length||testApi.every(api=>api.member==='Main')))add('PLAN_INTERACTION_API',field+'.testApi','Declare a public callable interaction boundary other than Main (e.g. Run with input/output). Cover input, dispatch, result and errors; Main is a thin adapter. Testing owns test design.')
     const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,...(t.refactor!==undefined?{refactor:t.refactor}:{}),requirements,testFiles:[],criteria:[],...(testApi!==undefined?{testApi}:{}),...(t.context?{context:t.context}: {})}

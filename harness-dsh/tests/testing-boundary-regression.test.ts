@@ -16,6 +16,7 @@ test('helper/setup assertions and ordinary infrastructure exceptions never quali
   assert.equal(redFailureCause(row,task,()=>source),'assertion-outside-test-method')
   assert.equal(redFailureCause({...row,stackTrace:'at FluentAssertions.Numeric.NumericAssertions.Be()\nat Tests.Executes() in C:/repo/Tests.cs:line 2'},task,()=>source),'fluent-assertion')
   assert.equal(redFailureCause({...row,message:'System.Exception: missing host'},task,()=>source),'unexpected-exception:System.Exception')
+  assert.equal(redFailureCause(row,task,()=>''),'assertion-source-unqualified')
   assert.deepEqual(helperAssertionFindings(source.replace('File.Exists(path).Should().BeTrue();','if (!File.Exists(path)) throw new Exception("missing host");').replace('host.Should().NotBeNull();','if(host==null) throw new Exception("missing host");')),[])
 })
 test('process read before explicit start is a test helper defect',()=>{

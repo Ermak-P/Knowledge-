@@ -68,7 +68,7 @@ export function declaredPublicApiIssues(task,apis){
     const types=apis.filter(a=>a.path===api.path&&a.qualifiedName===api.type)
     const members=types.length===1?(types[0].methods??[]).filter(m=>m.name===api.member):[]
     if(types.length===1&&types[0].access==='public'&&members.some(m=>m.access==='public'))continue
-    issues.push({...api,reason:'Declared public API member missing or inaccessible',repairable:types.length===1&&members.length===1&&types[0].access!=='file'})
+    issues.push({...api,reason:'Declared public API member missing or inaccessible',repairable:types.length===1&&members.length<=1&&types[0].access!=='file'})
   }
   return issues
 }

@@ -46,7 +46,8 @@ export function redFailureCause(row,task,readSource){
       if(typeof readSource==='function'&&path&&line){
         let source;try{source=readSource(path)}catch{return 'assertion-source-unavailable'}
         if(typeof source!=='string')return 'assertion-source-unavailable'
-        if(assertionOwner(source,line)==='helper')return 'assertion-outside-test-method'
+        const owner=assertionOwner(source,line)
+        if(owner!=='test')return owner==='helper'?'assertion-outside-test-method':'assertion-source-unqualified'
       }
       return 'fluent-assertion'
     }

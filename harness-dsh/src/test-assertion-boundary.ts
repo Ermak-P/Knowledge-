@@ -3,7 +3,7 @@ export function assertionMethodRanges(source){
   if(typeof source!=='string'||source.length>2*1024*1024)return []
   const code=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,m=>m.replace(/[^\r\n]/g,' '))
   const result=[]
-  const decl=/\b(?:public|internal|private|protected)\s+(?:(?:static|async|virtual|override|sealed|new|unsafe|partial)\s+)*(?:[\w.:]+(?:<[^;{}()]+>)?(?:\[\])?\??|\([^;{}()]+\))\s+(\w+)(?:<[^;{}()]+>)?\s*\([^;{}]*?\)\s*(?:\{|=>)/g
+  const decl=/\b(?:public|internal|private|protected|static)\s+(?:(?:static|async|virtual|override|sealed|new|unsafe|partial)\s+)*(?:[\w.:]+(?:<[^;{}()]+>)?(?:\[\])?\??|\([^;{}()]+\))\s+(\w+)(?:<[^;{}()]+>)?\s*\([^;{}]*?\)\s*(?:\{|=>)/g
   for(const m of code.matchAll(decl)){
     const attrs=/(?:\[[^\]]*\]\s*)+$/.exec(code.slice(0,m.index))?.[0]??''
     const test=/\[\s*(?:(?:global::)?NUnit\.Framework\.)?(?:Test|TestCase|TestCaseSource|Theory|Fact|TestMethod|DataTestMethod)(?:Attribute)?(?:\s*[(\],])/.test(attrs)
