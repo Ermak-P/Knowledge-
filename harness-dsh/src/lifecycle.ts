@@ -397,6 +397,19 @@ class EvidenceBook {
     const state={task,contract,identity:freeze(e.contractIdentityOf(contract)),refs:[],failures:[],semantic:new Map(),attempts:0,red:null}
     this.tasks.set(task.id,state);return state
   }
+  async qualify(state,task,runId,sessionId,basis){
+    if(!state.architecturePending||state.red||state.task.id!==task.id||this.tasks.get(task.id)!==state)throw Error('invalid execution contract transition')
+    await this.drain()
+    const attempts=state.attempts
+    this.tasks.delete(task.id)
+    let replacement
+    try{replacement=this.add(task,runId,sessionId,basis)}catch(error){this.tasks.set(task.id,state);throw error}
+    // Keep the state object referenced by the running activation. No receipt,
+    // verdict or provisional acceptance evidence survives this transition.
+    Object.assign(state,replacement,{attempts,architecturePending:null,attemptStart:this.seq})
+    this.tasks.set(task.id,state)
+    return state
+  }
   beginAttempt(state){
     state.attemptStart=this.seq
     state.semantic.clear()
@@ -521,7 +534,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='testing'&&extra.mode==='prepare-tests'?'testing-preparation':role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
+    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -781,9 +794,21 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             scaffoldRepair='Fix only the reported C# compilation defects in these exact assigned source files; keep requested behavior unimplemented. CS5001 with related CS0028 means restore a legal static Main and keep injected I/O in a separate testable method. Do not change project files or invent API requirements. '+JSON.stringify(built.compileErrors)
           }
         }
-        progress('tdd-baseline',s.task)
-        let baseline=await host.baseline(s,signal)
+        let initialTesting=null,baseline
+        if(s.architecturePending){
+          // Testing registers its execution scope and obtains a host baseline
+          // inside the same activation, before any test mutation.
+          initialTesting=await child('testing',s,{...taskPrompt(s),mode:'RED',registerTesting:true},testingSchema)
+          baseline=s.registrationBaseline
+          if(s.architecturePending||!baseline)throw Error('Testing did not register a qualified execution contract: '+initialTesting.structured.detail)
+          if(baseline.comparable&&initialTesting.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
+          if(!baseline.comparable)initialTesting=null // existing baseline repair route below
+        }else{
+          progress('tdd-baseline',s.task)
+          baseline=await host.baseline(s,signal)
+        }
         let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[]
+        if(initialTesting)expectedAfterScaffold=initialTesting.structured.expectedFailures
         let compileRepairs=0,pendingCompileRepair
         const compileHistory=createCompileRepairHistory()
         const registerCompile=errors=>{
@@ -839,7 +864,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const initialQuality=host.testQuality?.(s)??[]
         // Existing unfinished tests can be repaired directly, without an extra
         // authoring agent or blindly reusing the old failing contract.
-        if(initialQuality.length&&baseline.recoveryFailures?.length){
+        if(!initialTesting&&initialQuality.length&&baseline.recoveryFailures?.length){
           registerQuality(initialQuality)
           progress('red-test-quality-repair',s.task,JSON.stringify(initialQuality.slice(0,8)))
           const repaired=await repairTests({qualityIssues:initialQuality,expectedFailures:baseline.recoveryFailures,baselineFailures:baseline.failures,recoveryFailures:baseline.recoveryFailures})
@@ -1037,8 +1062,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(!recoveredGreen&&coded.structured.verdict!=='pass'){
         throw Error('Coding did not complete: '+coded.structured.detail)
       }
-      if(!s.task.tdd&&(s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
-        const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage'},testingSchema)
+      if(!s.task.tdd&&(s.architecturePending||s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
+        const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage',...(s.architecturePending?{registerTesting:true}:{})},testingSchema)
+        if(s.architecturePending)throw Error('Testing did not register a qualified execution contract: '+tested.structured.detail)
         if(tested.structured.verdict==='rework'){reason='Testing self-check: '+tested.structured.detail;continue}
         if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
       }
@@ -1171,30 +1197,23 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       else await host.validate(plan)
       await host.acceptPlan?.(plan);acceptedPlan=plan
     }
-    if(host.prepareExecutionPlan&&plan.every(t=>t.architectureOnly===true)){
-      // The user approved architecture, not arbitrary test writes. Select the
-      // executable contract read-only and validate the whole set before writes.
+    let states
+    if(host.beginArchitectureExecution&&plan.every(t=>t.architectureOnly===true)){
       const architecture=plan
-      const prepared=[]
-      for(const task of architecture){
-        let selected=null,correction=null
-        for(let attempt=0;attempt<3;attempt++){
-          const proposal=needsTestPreparation(task)?await child('testing',null,{mode:'prepare-tests',task,...(correction?{correction}:{})},testingPreparationSchema):null
-          if(proposal&&proposal.structured.verdict==='blocked')throw Error('Testing preparation blocked: '+proposal.structured.detail)
-          const result=await host.prepareExecutionTask(task,proposal?.structured??null,prepared,architecture)
-          if(result.valid){selected=result.task;break}
-          correction={diagnostics:result.diagnostics,instruction:'Correct only your verification proposal; preserve approved architecture. Do not write files.'}
-          progress('testing-preparation',task,JSON.stringify(result.diagnostics).slice(0,8000))
-        }
-        if(!selected)throw Error('Testing preparation failed: '+JSON.stringify(correction?.diagnostics??[]).slice(0,8000))
-        prepared.push(selected)
-      }
-      plan=await host.prepareExecutionPlan(prepared,architecture)
-      acceptedPlan=plan
+      const provisional=await host.beginArchitectureExecution(architecture)
+      if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
+      states=provisional.map((t,i)=>{
+        const state=book.add(t,runId,sessionId,basis)
+        if(needsTestPreparation(architecture[i]))state.architecturePending=architecture[i]
+        return state
+      })
+    }else{
+      if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
+      states=plan.map(t=>book.add(t,runId,sessionId,basis))
     }
-    if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
-    const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
+    if(states.some(s=>s.architecturePending))throw Error('unqualified Testing contract cannot enter final verification')
+    plan=freeze(states.map(s=>s.task));acceptedPlan=plan
     for(let round=0;round<=maxAttempts*states.length;round++){
       check();progress('final-verification',null)
       for(const s of states)if(s.red&&host.checkTdd&&!host.checkTdd(s,s.red))throw Error('frozen TDD inputs changed: '+s.task.id)

@@ -158,3 +158,15 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   const {architectureOnly,testRoots,requirements:declared,...rest}=task
   return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:proposal.testFramework}:{}),refactor:task.refactor??false}}
 }
+
+
+// Before Testing registers, Scaffold and non-TDD Coding need only their own
+// deterministic production builds. This is NOT an acceptance contract.
+export function provisionalProductionTask(architecture,productionTargets){
+  const criteria=[...new Set(productionTargets)].map((target,i)=>({id:i?'build-'+(i+1):'build',kind:'build',target,desc:'Compile '+target}))
+  const primary=architecture.codingFiles[0]
+  if(requiresExecutableTests(architecture)&&!criteria.length)throw Error('No affected production project for '+architecture.id)
+  if(!criteria.length)criteria.push({id:'file',kind:'file',target:primary,desc:'Required production file exists'})
+  const {architectureOnly,...rest}=architecture
+  return freeze({...rest,criteria,testFiles:[]})
+}
