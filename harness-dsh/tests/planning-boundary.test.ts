@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext,plannedFramework,validateDirectTestApis} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,rememberPlanningSessionReads,cleanPlanningContext,plannedFramework,validateDirectTestApis} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -147,4 +147,17 @@ test('Planning retains nested successful native text results, not errors, and pr
   assert.equal(entries.at(-1).value,'<Project>net10.0</Project>')
   assert.equal(rememberPlanningRead(entries,'read',{file_path:'Denied.cs'},{isError:true,content:[{type:'text',text:'secret error'}]}),false)
   assert.equal(entries.some(x=>x.args.file_path==='Denied.cs'),false)
+})
+
+test('native successful tool results restore planning evidence by call identity',()=>{
+ const entries=[]
+ const events=[
+  {type:'tool/call',data:{name:'read',callId:'a',arguments:JSON.stringify({file_path:'App/App.csproj'})}},
+  {type:'tool/result',data:{message:{toolCallId:'a',isError:false,content:[{type:'text',text:'<Project>observed</Project>'}]}}},
+  {type:'tool/call',data:{name:'read',callId:'b',arguments:{file_path:'missing'}}},
+  {type:'tool/result',data:{message:{source:{callId:'b'},isError:true,content:[{type:'text',text:'not found'}]}}}
+ ]
+ assert.deepEqual(rememberPlanningSessionReads(entries,events),['App/App.csproj'])
+ assert.match(JSON.stringify(entries),/observed/)
+ assert.doesNotMatch(JSON.stringify(entries),/not found/)
 })

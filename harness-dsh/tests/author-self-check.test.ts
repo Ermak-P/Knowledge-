@@ -20,7 +20,7 @@ test('initial plus ten corrections; no invalid acceptance',async()=>{
  assert.equal(gate.issue(plan),null)
  const failed=createPlanSelfCheck()
  for(let i=0;i<11;i++){
-   const result=await failed.validate(plan,async()=>({valid:false,diagnostics:[{code:'PLAN_TEST'}]}))
+   const result=await failed.validate({tasks:[{id:'a',objective:'invalid-'+i}]},async()=>({valid:false,diagnostics:[{code:'PLAN_TEST'}]}))
    assert.equal(result.exhausted,i===10)
  }
  assert.match(failed.issue(plan),/first obtain/)
@@ -132,4 +132,17 @@ test('clarification is saved and confirmed without repeating questions',async()=
   const draft={tasks:[],questions:['Which interface?']}
   const result=await gate.validate(draft,async()=>({valid:true,diagnostics:[],clarification:true}))
   assert.deepEqual(gate.confirmed({planId:result.planId}).structured,draft)
+})
+
+test('identical rejected architectures do not consume distinct correction attempts or retain a valid receipt',async()=>{
+ const gate=createPlanSelfCheck(),reject=async()=>({valid:false,diagnostics:[{code:'PLAN_PATH'}]})
+ await gate.validate(plan,reject)
+ const good=await gate.validate({tasks:[{id:'a',objective:'changed'}]},valid)
+ assert.equal(good.valid,true)
+ for(let i=0;i<3;i++){
+   const result=await gate.validate(plan,()=>{throw Error('duplicate must not be revalidated')})
+   assert.equal(result.duplicate,true);assert.equal(result.exhausted,i===2)
+   assert.equal(gate.stats().checks,2)
+   assert.match(gate.confirmationIssue({planId:good.planId}),/First submit/)
+ }
 })

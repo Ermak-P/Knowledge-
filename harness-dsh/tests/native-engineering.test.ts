@@ -24,7 +24,7 @@ import { createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { restrictReadOnlyTools } from '../src/engineering.ts'
-import {compactFixture} from './compact-plan-fixture.ts'
+import {compactFixture,testingFixture} from './compact-plan-fixture.ts'
 
 const criterion={id:'file',desc:'The task creates value.txt',kind:'file',target:'value.txt'}
 const task={id:'value',objective:'Write value.txt',codingFiles:['value.txt'],testFiles:[],tdd:false,criteria:[criterion]}
@@ -44,13 +44,15 @@ function auditWitness(path,text,name,id,positive,negative){
 
 class Script extends LlmAdapter {
   requests=0
-  constructor(steps,supportsReasoning=true){super();this.steps=steps.flatMap(step=>step[0]==='structured_output'&&Array.isArray(step[1]?.tasks)?[['harness_validate_plan',compactFixture(step[1])],['structured_output',{planId:'p1'}]]:[step]);this.supportsReasoning=supportsReasoning}
+  constructor(steps,supportsReasoning=true){super();this.steps=steps.flatMap(step=>step[0]==='structured_output'&&Array.isArray(step[1]?.tasks)?[['harness_validate_plan',compactFixture(step[1]),step[1]],['structured_output',{planId:'p1'}]]:[step]);this.supportsReasoning=supportsReasoning}
   async resolveModel(provider,id){return {provider,id,name:id,...(this.supportsReasoning?{reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}:{})}}
   async *stream(options){
     this.requests++
     this.inspectRequest?.(options)
     if(!this.supportsReasoning)assert.equal(options.reasoningEffort,undefined,'undeclared effort must not be sent to local routes')
-    const step=this.steps.shift()
+    const preparing=JSON.stringify(options.messages).includes('READ-ONLY TEST PREPARATION.')
+    const step=preparing?output(testingFixture(this.preparationQueue.shift())):this.steps.shift()
+    if(step?.[0]==='harness_validate_plan'&&step[2])this.preparationQueue=step[2].tasks.filter(t=>t.tdd||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))||t.testFiles?.length)
     if(!step)throw Error('Unexpected generation after scripted turn')
     const [name,args]=step
     if(typeof name==='function'){await name(options);return}
@@ -149,7 +151,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const original=[
     codeFile('value.txt','first'),['harness_run_check',{criterion_id:'file'}],output(pass),
   ]
-  const semanticTask={...task,criteria:[{...criterion,kind:'review'}]}
+  const semanticTask={...task,requirements:[{id:'R1',quote:'Write the value',description:'Write the requested value',kind:'structural'}],criteria:[{...criterion,kind:'review'}]}
   const tddTask={...buildTask,tdd:true,refactor:!recovery,testFiles:[testFile]}
   const assertion=wrongOracle?'Assert.ThrowsAny<System.Exception>(() => Calculator.Sum(10, 5))':'Assert.Equal(16, Calculator.Sum(10, 5))'
   const updatedTest=tdd?readFileSync(join(root,testFile),'utf8').replace(
@@ -319,7 +321,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
-  if(recovery){assert.equal(checkedDiscovery,true);assert.equal(outcome.plan[0].testFramework,discoveredFacts?'xunit':undefined)}
+  if(recovery){assert.equal(checkedDiscovery,true);assert.equal(outcome.plan[0].testFramework,'xunit')}
   if(scenario==='first-attempt acceptance'||awaitingApproval){
     assert.deepEqual(rootLifecycle,['host-result','final-model-request','turn-stopping'])
     assert.deepEqual(terminalTools,[],'Main can report the result with its tools hidden')
@@ -332,7 +334,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.ok(events.some(e=>e.type==='tool/result'&&JSON.stringify(e.data).includes(outcome.runId)))
     assert.equal(events.findLast(e=>e.type==='turn/end').data.reason.kind,'completed')
   }
-  assert.equal(script.steps.length,0)
+  if(!unavailable)assert.equal(script.steps.length,0)
   for(const names of childTools)for(const name of ['bash','pwsh','shell','apply_patch'])assert.ok(!names.includes(name),'managed role must not advertise '+name)
   for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced&&!wrongOracle?[childTools.at(-1)]:[])]){
     assert.ok(names.includes('structured_output'),'read-only child retains structured output')
@@ -360,7 +362,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }
   if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
   // Independent Test Review is a separate read-only Verification activation.
-  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable||wrongOracle?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
+  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable?2:wrongOracle?4:recovery?6:tdd?7:dotnet?7:repair?5:two||repeatedErrors?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
@@ -452,7 +454,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
-    read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map((c,i)=>({id:i?'review-'+(i+1):'review',verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
+    read(app),read(source),read(engine),read(testSource),output({...pass,criteria:[{id:'review',verdict:'pass',detail:'Inspected assigned fixture sources and project conventions',paths:[app,source,engine,testSource]}]}),
     // Final Reviewing must inspect all changed planned files, including both new projects.
     read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
   ])

@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {validateArchitecture,materializeExecutionTask,needsTestPreparation} from '../src/architecture-plan.ts'
+const request='Create a calculator. Accept invalid input safely. Read two numbers.'
+const architecture={objective:'Implement calculator',codingFiles:['App/App.csproj','App/Program.cs'],testRoots:['Tests'],sharedFiles:['Ipm.sln'],tdd:true,requirements:[{quote:'Create a calculator.',expected:'Create console application',kind:'structural'},{quote:'Accept invalid input safely.',expected:'Show useful error',kind:'behavior'},{quote:'Read two numbers.',expected:'Read and use both inputs',kind:'behavior'}]}
+const prepare={verdict:'pass',detail:'Use existing convention',testFiles:['Tests/Unit/Unit.csproj','Tests/Unit/CalculatorTests.cs'],testTarget:'Tests/Unit/Unit.csproj',buildTargets:['App/App.csproj'],testFramework:'mstest'}
+const validate=(task=architecture)=>validateArchitecture({tasks:[task]},{request})
+test('Planning owns only architecture; persisted plan is immutable and idempotently validated',()=>{
+ const result=validate();assert.equal(result.valid,true,JSON.stringify(result))
+ const [task]=result.plan
+ assert.equal(task.architectureOnly,true);assert.deepEqual(task.criteria,[]);assert.deepEqual(task.testFiles,[])
+ assert.equal(task.testFramework,undefined);assert.equal(Object.isFrozen(task),true)
+ assert.deepEqual(validateArchitecture({tasks:result.plan},{request,internal:true}).plan,result.plan)
+ for(const extra of [{checks:[]},{criteria:[]},{testFramework:'mstest'},{testTarget:'Tests.csproj'},{testFiles:[]}])assert.equal(validate({...architecture,...extra}).valid,false)
+})
+test('Testing selects actual project and framework; host binds behavior to executable tests and structural result to review',()=>{
+ const task=validate().plan[0];assert.equal(needsTestPreparation(task),true)
+ const result=materializeExecutionTask(task,prepare)
+ assert.equal(result.valid,true,JSON.stringify(result))
+ assert.equal(result.task.architectureOnly,undefined)
+ assert.deepEqual(result.task.criteria.map(c=>[c.id,c.kind,c.target,c.covers??[]]),[
+ ['build','build','App/App.csproj',[]],['test','test','Tests/Unit/Unit.csproj',['R2','R3']],['review','review','App/App.csproj',['R1']]])
+ assert.equal(result.task.testFramework,'mstest')
+ assert.deepEqual(result.task.sharedFiles,['Ipm.sln'])
+ assert.deepEqual(result.task.requirements,task.requirements)
+})
+test('Testing cannot select C# file as test target, unrelated build, outside-root or production writes',()=>{
+ const task=validate().plan[0]
+ for(const override of [{testTarget:'Tests/Unit/CalculatorTests.cs'},{testFiles:['App/Program.cs']},{testFiles:['Tests/Other/Other.cs']},{testTarget:'Other/Other.csproj'},{buildTargets:['Ipm.sln']},{buildTargets:['App/App.csproj','Other/Other.csproj']},{testFramework:'invented'},{testFiles:['Tests/Unit/Directory.Build.props']}])
+ assert.equal(materializeExecutionTask(task,{...prepare,...override}).valid,false,JSON.stringify(override))
+})
+test('repeated compatible quotes combine observable requirements without duplicated criterion links',()=>{
+ const repeated={...architecture,requirements:[...architecture.requirements,{...architecture.requirements[1],expected:'Return safely'}]}
+ const result=validate(repeated)
+ assert.equal(result.valid,true);assert.equal(result.plan[0].requirements.length,3)
+ assert.match(result.plan[0].requirements[1].description,/Return safely/)
+ const selected=materializeExecutionTask(result.plan[0],prepare)
+ assert.deepEqual(selected.task.criteria.find(c=>c.kind==='test').covers,['R2','R3'])
+})
+test('shared solution is not exclusive ownership and cannot be changed after previous TDD freeze',()=>{
+ assert.equal(validate({...architecture,codingFiles:[...architecture.codingFiles,'Ipm.sln']}).valid,false)
+ assert.equal(validate({...architecture,testRoots:['App/Tests']}).valid,false)
+ const second={...architecture,codingFiles:['Other/Other.csproj'],testRoots:['OtherTests']}
+ const result=validateArchitecture({tasks:[architecture,second]},{request})
+ assert.equal(result.valid,false);assert.ok(result.diagnostics.some(d=>d.code==='PLAN_SHARED_AFTER_FREEZE'))
+})
+test('non-executable test preparation chooses probe files without fabricated test command',()=>{
+ const raw={objective:'Write text',codingFiles:['Src/value.txt'],testRoots:['Tests'],sharedFiles:[],tdd:false,requirements:[{quote:'Write text',expected:'The requested text exists',kind:'behavior'}]}
+ const task=validateArchitecture({tasks:[raw]},{request:'Write text'}).plan[0]
+ const result=materializeExecutionTask(task,{verdict:'pass',detail:'Choose probe',testFiles:['Tests/probe.txt'],testTarget:'',buildTargets:[]})
+ assert.equal(result.valid,true);assert.equal(result.task.criteria.some(c=>c.kind==='test'),false)
+ assert.equal(result.task.criteria[0].kind,'review')
+})

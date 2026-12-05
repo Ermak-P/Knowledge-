@@ -18,7 +18,7 @@ export function createPlanSelfCheck(){
       if(checks>=maxPlanChecks)return {valid:false,exhausted:true,diagnostics:[{code:'PLAN_SELF_CHECK_LIMIT',reason:'Initial validation plus 10 correction attempts exhausted. '+JSON.stringify(lastDiagnostics).slice(0,5000)}]}
       const digest=authorDigest(raw)
       if(invalidDrafts.has(digest)){
-        repeatedInvalid++
+        receipt=null;stored=null;lastDiagnostics=invalidDrafts.get(digest);repeatedInvalid++
         return {valid:false,duplicate:true,exhausted:repeatedInvalid>=3,diagnostics:[{code:'PLAN_NO_PROGRESS',reason:'This is the identical rejected architecture. Change the diagnosed field instead of resubmitting.'},...invalidDrafts.get(digest)],remainingChecks:maxPlanChecks-checks}
       }
       receipt=null;stored=null;checks++;checking=true

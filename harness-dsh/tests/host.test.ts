@@ -64,9 +64,11 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
         emit(exec(child,'edit',{file_path:'Src/value.txt'}),'edited')
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),false)
-        const call=exec(child,'harness_run_check',{criterion_id:'file'})
-        emit(call,await tools.get(call.name).execute(call.arguments,call));checks++
         structured={verdict:'pass',detail:'coded'}
+      }else if(role==='testing'&&spec.prompt[0].text.includes('READ-ONLY TEST PREPARATION.')){
+        assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
+        assert.equal(deny(child,'harness_run_check',{criterion_id:'test'}),true)
+        structured={verdict:'pass',detail:'Selected probe',testFiles:['Tests/probe.txt'],testTarget:'',buildTargets:[]}
       }else if(role==='testing'){
         testingActivations++
         if(config.fixtureAgentStop&&testingActivations===1){
@@ -79,7 +81,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
           }
           return {childId:child.id,result:Promise.resolve({stopReason:config.fixtureAgentStop==='max-tokens'?'max-tokens':'cancelled'}),async dispose(){disposed++;agents.delete(child.id)}}
         }
-        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,4);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
+        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,5);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),false)
         files.write('Tests/probe.txt','test fixture');version++
@@ -114,8 +116,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
-  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,coding,testing,testing,verification,reviewing':'planning,verification,coding,testing,verification,reviewing')
-  assert.equal(disposed,config.fixtureAgentStop?7:6);assert.equal(checks,1)
+  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,testing,coding,testing,testing,verification,reviewing':'planning,verification,testing,coding,testing,verification,reviewing')
+  assert.equal(disposed,config.fixtureAgentStop?8:7);assert.equal(checks,0)
   assert.equal(result.plan[0].requirements[0].quote,'Implement value')
   const shown=handoffJournal.snapshot().runs[0]
   assert.equal(shown.status,'completed')
@@ -235,7 +237,7 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert.equal(handoffJournal.snapshot().runs[0].status,'awaiting_plan_approval')
   assert.deepEqual(roles,['planning','verification'])
   assert.deepEqual(proposed.plan[0].codingFiles,['Src/value.txt',...(protectedFile?['App.sln']:[])])
-  assert.equal(proposed.plan[0].criteria[0].target,'Src/value.txt')
+  assert.equal(proposed.plan[0].architectureOnly,true);assert.deepEqual(proposed.plan[0].criteria,[])
   const waiting=await invoke('Unrelated user request')
   assert.equal(waiting.status,'awaiting_plan_approval')
   assert.deepEqual(waiting.plan,proposed.plan)
@@ -312,16 +314,17 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
-      assert.match(prompt,/observable input\/output\/error contract/)
-      assert.match(prompt,/original request/)
-      assert.match(prompt,/File criteria prove existence only/)
+      assert.match(prompt,/public contracts/)
+      assert.match(prompt,/material user requirement/)
+      assert.match(prompt,/No criteria, checks, covers/)
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}}
       agents.set(child.id,child)
-      const check=async plan=>{const args=compactFixture({tasks:[plan]});return JSON.parse(await tools.get('harness_validate_plan').execute(args,{agent:child,name:'harness_validate_plan',arguments:args,signal:spec.signal,callId:'plan-check'}))}
-      const proposed={...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln')),criteria:rootPlan.criteria.map(c=>c.id==='registration'?{...c,target:'IPM/Src/Missing.sln'}:c)}
+      const check=async args=>{return JSON.parse(await tools.get('harness_validate_plan').execute(args,{agent:child,name:'harness_validate_plan',arguments:args,signal:spec.signal,callId:'plan-check'}))}
+      const draft=compactFixture({tasks:[rootPlan]})
+      const proposed={tasks:[{...draft.tasks[0],testRoots:['IPM/Src/Tools/Calculator/Tests']}]}
       const rejected=await check(proposed)
-      assert.equal(rejected.valid,false);assert.match(JSON.stringify(rejected.diagnostics),/criterion target does not exist/)
-      const accepted=await check(rootPlan);assert.equal(accepted.valid,true,JSON.stringify(accepted))
+      assert.equal(rejected.valid,false);assert.match(JSON.stringify(rejected.diagnostics),/PLAN_TEST_ROOT/)
+      const accepted=await check(draft);assert.equal(accepted.valid,true,JSON.stringify(accepted))
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{planId:accepted.planId}}),async dispose(){agents.delete(child.id)}}
 
     }}}
@@ -336,8 +339,10 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
   assert.equal(outcome.planningMetrics.rejectedSelfChecks,1)
   assert.deepEqual(outcome.protectedFiles,['IPM/Src/Ipm.sln'])
   assert.equal(outcome.plan[0].tdd,true)
-  assert.equal(outcome.plan[0].testFiles.length,2)
-  assert.equal(outcome.plan[0].criteria.length,4)
+  assert.deepEqual(outcome.plan[0].testFiles,[])
+  assert.deepEqual(outcome.plan[0].criteria,[])
+  assert.deepEqual(outcome.plan[0].testRoots,['IPM/Src/Tools/Calculator.UnitTests'])
+  assert.deepEqual(outcome.plan[0].sharedFiles,['IPM/Src/Ipm.sln'])
   assert(outcome.plan[0].codingFiles.every(p=>!p.includes('\\')))
   assert(outcome.plan[0].testFiles.every(p=>!p.includes('\\')))
   assert(outcome.plan[0].criteria.every(c=>!c.target.includes('\\')))
@@ -370,7 +375,7 @@ test('engineering declares Cordis LLM service used for route capability resoluti
 
 test('every role has a real instruction string, including the wildcard guidance',()=>{
   for(const role of ['planning','coding','testing','verification','reviewing'])assert.doesNotMatch(rolePrompt(role),/^NaN|^undefined/)
-  assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/For C# include build and test checks/);assert.match(rolePrompt('planning'),/bare wildcard glob/)
+  assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/No criteria, checks, covers/);assert.match(rolePrompt('planning'),/authorized testRoots directories/)
   assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
 })
 
