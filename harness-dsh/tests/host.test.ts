@@ -646,3 +646,13 @@ test('plan audit retains all kinds of successful discovery with arguments and bo
   assert.match(rolePrompt('verification','plan-coverage'),/overriding existing conventions/)
   assert.ok(rolePrompt('planning').length<1600)
 })
+
+
+test('Coding allows distinct ordinary checks but retains a finite budget and handoff stop',()=>{
+  const a={role:'coding',mode:'implementation',state:{task:{criteria:[{kind:'test'},{kind:'build'}]}},checkCalls:0,testCalls:0}
+  for(let i=0;i<12;i++)assert.equal(reserveCodingCheck(a,'test'),true)
+  assert.equal(reserveCodingCheck(a,'test'),false)
+  assert.equal(reserveCodingCheck(a,'build'),true)
+  a.codingProgressStopped=true
+  assert.equal(reserveCodingCheck(a,'build'),false)
+})

@@ -5,7 +5,7 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,realpathSync,rea
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {openTddStore} from '../src/tdd-checkpoint-store.ts'
-import {prepareFrozenTestProposal,proposalToolAllowed,frozenProposalMode,frozenProposalSchema} from '../src/repair-proposal.ts'
+import {prepareFrozenTestProposal,proposalToolAllowed,frozenProposalMode,frozenProposalSchema,compactFrozenProposalSchema} from '../src/repair-proposal.ts'
 import {assertDshSchema} from '../src/lifecycle.ts'
 import {rolePrompt} from '../src/engineering.ts'
 import {greenDiagnosticInput} from '../src/test-review-policy.ts'
@@ -92,4 +92,30 @@ test('independent diagnosis may cite several test sources but nominate only the 
   assert.equal(readFileSync(join(x.workspace,x.testPath),'utf8'),x.wrong)
   assert.equal(readFileSync(join(x.workspace,other),'utf8'),'// independent reference test')
   await assert.rejects(()=>prepareFrozenTestProposal({...x.options,review:{...review,structured:{...review.structured,repairPaths:[x.testPath,other]}}}),/exactly one/)
+})
+
+
+test('default observed-only compact proposal saves a candidate without checkpoint or live edits',async t=>{
+  const x=setup(t)
+  const state={...x.options.state,red:{...x.options.state.red,checkpoint:undefined,testPatchHash:sha(x.wrong)}}
+  const options={...x.options,store:null,state,allowObserved:true,compact:true,propose:async(extra,schema)=>{
+    assert.equal(schema,compactFrozenProposalSchema)
+    assert.equal(extra.frozenSource,x.wrong)
+    return {structured:{verdict:'pass',detail:'Correct the test oracle',replacement:x.good,expectedRed:'Stub throws',expectedGreen:'The expected sum is produced'},producer:{agentId:'t',sessionId:'t'},fingerprint:x.options.fresh()}
+  }}
+  const result=await prepareFrozenTestProposal(options)
+  t.after(()=>rmSync(result.directory,{recursive:true,force:true}))
+  assert.equal(result.status,'unverified-proposal')
+  const manifest=JSON.parse(readFileSync(join(result.directory,'manifest.json'),'utf8'))
+  assert.equal(manifest.checkpointHash,null)
+  assert.equal(manifest.observedOnly,true)
+  assert.equal(manifest.frozenTestHash,state.red.testPatchHash)
+  assert.equal(manifest.path,x.testPath)
+  assert.equal(readFileSync(join(x.workspace,x.testPath),'utf8'),x.wrong)
+  assert.equal(readFileSync(join(result.directory,'candidate.cs'),'utf8'),'\uFEFF'+x.good.replaceAll('\n','\r\n'))
+  await assert.rejects(()=>prepareFrozenTestProposal({...options,checkTdd:()=>false}),/stale/)
+  await assert.rejects(()=>prepareFrozenTestProposal({...options,propose:async(extra,schema)=>{
+    const result=await options.propose(extra,schema)
+    return {...result,structured:{...result.structured,path:x.app}}
+  }}),/invalid compact/)
 })

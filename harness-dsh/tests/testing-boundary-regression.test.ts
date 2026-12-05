@@ -75,3 +75,15 @@ test('new classes are public without an explicit API inventory; existing classes
   assert.equal(inspect('namespace App; internal class Old {} internal class New {}','namespace App; internal class Old {}')[0].type,'App.New')
   assert.deepEqual(inspect('namespace App; internal struct Value {}'),[])
 })
+
+
+test('new test project can copy a unique referenced sibling rather than guessing across conflicting peers',()=>{
+  const a='{11111111-1111-1111-1111-111111111111}',b='{22222222-2222-2222-2222-222222222222}',type='{9A19103F-16F7-4668-BE54-9A1E7A4F7556}'
+  const sln=['Microsoft Visual Studio Solution File, Format Version 12.00','Project("'+type+'") = "App", "Tools\\App\\App.csproj", "'+a+'"','EndProject','Project("'+type+'") = "Other", "Tools\\Other\\Other.csproj", "'+b+'"','EndProject','Global','\tGlobalSection(SolutionConfigurationPlatforms) = preSolution','\t\tDebug|Any CPU = Debug|Any CPU','\tEndGlobalSection','\tGlobalSection(ProjectConfigurationPlatforms) = postSolution','\t\t'+a+'.Debug|Any CPU.ActiveCfg = Debug|Any CPU','\t\t'+a+'.Debug|Any CPU.Build.0 = Debug|Any CPU','\t\t'+b+'.Debug|Any CPU.ActiveCfg = Debug|x64','\t\t'+b+'.Debug|Any CPU.Build.0 = Debug|x64','\tEndGlobalSection','EndGlobal',''].join('\r\n')
+  const target='Src/Tools/App.Tests/App.Tests.csproj',xml='<Project Sdk="Microsoft.NET.Sdk"></Project>',guid=()=> '33333333-3333-3333-3333-333333333333'
+  assert.equal(proposeSolutionRegistration('Src/App.sln',sln,target,xml,guid),null)
+  const result=proposeSolutionRegistration('Src/App.sln',sln,target,xml,guid,['Src/Tools/App/App.csproj'])
+  assert.ok(result)
+  assert.equal(solutionRegistrationIssue('Src/App.sln',sln,result,[target]),null)
+  assert.deepEqual(missingSolutionProjects({sharedFiles:['Src/App.sln'],criteria:[{kind:'test',target}]},'testing',()=>result),[])
+})
