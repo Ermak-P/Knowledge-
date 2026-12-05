@@ -187,10 +187,27 @@ export function authorCoverageInventory(task,run){
   const groups=run.failures.map(row=>({message:row.message,tests:[row]}))
   return coverageAuditInput(task,{failureEvidence:{failed:run.failures.length,groups}})
 }
-export function authorCoverageIssue(task,run,coverage,readSource){
+// The author reports semantic coverage only. Runner identities and source
+// evidence are retained by Harness; independent coverageAuditSchema review
+// still verifies the detailed source witnesses before the suite is frozen.
+export const compactAuthorCoverageSchema=record({
+  checkedTestIds:strings,
+  criteria:{type:'array',items:record({id:stringSchema,testIds:strings,positive:stringSchema,negative:stringSchema})}
+})
+export function compactAuthorCoverageIssue(input,coverage){
+  if(!exactKeys(coverage,compactAuthorCoverageSchema.required)||!Array.isArray(coverage.criteria))return 'Invalid compact coverage self-review'
+  const ids=input.tests.map(t=>t.id)
+  if(!exactInventory(coverage.checkedTestIds,ids)||!exactInventory(coverage.criteria.map(c=>c?.id),input.criteria.map(c=>c.id)))return 'Compact coverage self-review omitted, duplicated or invented a test or criterion'
+  for(const c of coverage.criteria){
+    if(!exactKeys(c,['id','testIds','positive','negative'])||!unique(c.testIds)||!c.testIds.length||c.testIds.some(id=>!ids.includes(id))||!bounded(c.positive,600)||!bounded(c.negative,600))return 'Missing or invalid behavioral witness for '+c.id
+  }
+  return null
+}
+export function authorCoverageIssue(task,run,coverage,readSource,compactCoverage){
   if(!task.tdd||!task.requirements?.some(r=>r.kind==='behavior'))return null
   const input=authorCoverageInventory(task,run)
   if(!input)return 'Complete executed RED coverage inventory unavailable'
+  if(compactCoverage!==undefined)return compactAuthorCoverageIssue(input,compactCoverage)
   if(!coverage)return 'Return coverage self-review using authorCoverageInventory from harness_run_check: every T id and requirement/review ID, concrete correct and violating behavior, and exact test source anchors.'
   if(coverage.verdict!=='pass')return 'Fix the uncovered requirements or test oracle defects before claiming pass.'
   if(typeof readSource!=='function')return 'Author coverage source verification unavailable'
