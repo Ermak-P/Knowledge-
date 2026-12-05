@@ -1,5 +1,5 @@
 // Production composition. No mock fallback is imported by this module.
-import { createScaffoldTransaction } from './scaffold-transaction.ts'
+import { createScaffoldTransaction, scaffoldRepairDecision } from './scaffold-transaction.ts'
 import { evidenceBase, createCheckEvidence } from './check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -387,7 +387,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(exec.name===commandTool&&canCheck(a))return undefined
     if(a&&['write','edit'].includes(exec.name)){
       try{if(allowedWrite(a,exec.agent,exec.arguments)){
-        if(a.mode==='scaffold')a.run.scaffoldTransactions.get(a.state)?.begin(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)),exec.token??exec.callId)
+        if(a.mode==='scaffold')a.run.scaffoldTransactions.get(a.state)?.begin(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)),exec.token??exec.callId,{name:exec.name,args:exec.arguments})
         return undefined
       }}catch(error){return deny(String(error).slice(0,500))}
     }
@@ -484,7 +484,7 @@ export function mountEngineering(ctx,config,libs,xml){
       a.run.checks.add(pending)
       value=await pending
       if(a.role==='testing'){
-        a.state.lastTestingCheck={kind:c.kind,classifier:value.classifier??(c.kind==='build'&&value.outcome==='fail'?'compile_failure':undefined),outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[]}
+        a.state.lastTestingCheck={kind:c.kind,classifier:value.classifier??(c.kind==='build'&&value.outcome==='fail'?'compile_failure':undefined),outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis}
       }
       if(guardedTddTest){
         if(value.outcome==='pass')a.run.failedCodingChecks.delete(a.state)
@@ -495,11 +495,9 @@ export function mountEngineering(ctx,config,libs,xml){
         if(a.role==='coding')a.run.failedCodingChecks.add(a.state)
       }
       if(scaffold){
-        if(value.outcome!=='pass'){
-          const repairPaths=(value.compileErrors??[]).map(row=>row.path)
-          a.scaffoldRepairPaths=new Set(repairPaths.filter(p=>/\.cs$/i.test(p)&&a.writablePaths?.includes(p)))
-          if(!repairPaths.length||repairPaths.some(p=>!a.scaffoldRepairPaths.has(p))||value.outcome!=='fail'||a.checkCalls>=2)a.greenCheckFailed=true
-        }else a.scaffoldRepairPaths=new Set()
+        const decision=scaffoldRepairDecision(value,a.writablePaths??[])
+        a.scaffoldRepairPaths=new Set(decision.writablePaths)
+        if(decision.handoff||value.outcome!=='pass'&&a.checkCalls>=2)a.greenCheckFailed=true
         return JSON.stringify({kind:'build',outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis,...(a.greenCheckFailed?{handoffRequired:true,nextAction:'No authorized source repair; stop edits and return blocked.'}:{})})
       }
     }finally{if(pending)a.run.checks.delete(pending);a.greenCheckRunning=false}
@@ -515,7 +513,7 @@ export function mountEngineering(ctx,config,libs,xml){
       failures:failures.slice(0,32).map(f=>({name:f.name,method:f.method,cause:redFailureCause(f,a.state.task),message:String(f.message??'').slice(0,400),stackTrace:String(f.stackTrace??'').slice(0,600)})),
       truncated:rows.length>256||failures.length>32
     }:undefined
-    const rendered=JSON.stringify({...diagnostic(value,sourceHints),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:{})})
+    const rendered=JSON.stringify({...diagnostic(value,sourceHints),...(value.sdkDiagnostics?.length?{sdkDiagnostics:value.sdkDiagnostics}:{}),...(value.buildDiagnosis?{buildDiagnosis:value.buildDiagnosis}:{}),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:{})})
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)}}))

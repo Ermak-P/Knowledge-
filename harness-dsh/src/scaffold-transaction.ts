@@ -17,11 +17,32 @@ function snapshot(root,path){
   return {stamp:stamp(after),bytes}
 }
 const same=(a,b)=>a===null||b===null?a===b:a.stamp===b.stamp&&a.bytes.equals(b.bytes)
+export function expectedScaffoldBytes(current,mutation){
+  if(mutation?.name==='write'&&typeof mutation.args?.content==='string')return [Buffer.from(mutation.args.content,'utf8')]
+  if(mutation?.name!=='edit'||!current||typeof mutation.args?.old_string!=='string'||typeof mutation.args?.new_string!=='string'||!mutation.args.old_string)return []
+  const original=current.bytes.toString('utf8')
+  if(!Buffer.from(original,'utf8').equals(current.bytes))return []
+  const variants=new Set()
+  for(const [old,replacement] of [[mutation.args.old_string,mutation.args.new_string],[mutation.args.old_string.replace(/\r?\n/g,'\r\n'),mutation.args.new_string.replace(/\r?\n/g,'\r\n')],[mutation.args.old_string.replace(/\r\n/g,'\n'),mutation.args.new_string.replace(/\r\n/g,'\n')]]){
+    const at=original.indexOf(old)
+    if(at<0)continue
+    if(mutation.args.replace_all===true)variants.add(original.split(old).join(replacement))
+    else if(original.indexOf(old,at+old.length)<0)variants.add(original.slice(0,at)+replacement+original.slice(at+old.length))
+  }
+  return [...variants].map(value=>Buffer.from(value,'utf8'))
+}
+export function scaffoldRepairDecision(result,paths){
+  if(result?.outcome==='pass')return {writablePaths:[],handoff:false}
+  const errors=result?.compileErrors??[],allowed=new Set(paths)
+  const exact=[...new Set(errors.map(e=>e.path))]
+  if(result?.outcome!=='fail'||!exact.length||exact.some(p=>typeof p!=='string'||!/\.cs$/i.test(p)||!allowed.has(p)))return {writablePaths:[],handoff:true}
+  return {writablePaths:exact,handoff:false}
+}
 export function createScaffoldTransaction(root,allowed,assertOwned){
   const scope=new Set(allowed),entries=new Map()
   let pending=null,closed=false,bytesRetained=0
   return {
-    begin(path,key){
+    begin(path,key,mutation){
       assertOwned()
       if(closed||pending||!scope.has(path)||key==null)throw Error('scaffold transaction scope or pending mutation')
       const current=snapshot(root,path),old=entries.get(path)
@@ -31,16 +52,18 @@ export function createScaffoldTransaction(root,allowed,assertOwned){
         bytesRetained+=current?.bytes.length??0
         entries.set(path,{before:current,after:current,uncertain:false})
       }
-      pending={path,key,current}
+      const expected=expectedScaffoldBytes(current,mutation)
+      if(!expected.length||expected.some(bytes=>bytes.length>maxBytes))throw Error('scaffold mutation content cannot be established safely: '+path)
+      pending={path,key,current,expected}
     },
     settle(key,success){
       if(!pending||key!==pending.key)return
-      const {path,current}=pending;pending=null
+      const {path,current,expected}=pending;pending=null
       const entry=entries.get(path)
       try{
         assertOwned()
         const after=snapshot(root,path)
-        if(!success&&!same(current,after))entry.uncertain=true
+        if(!same(current,after)&&(!success||!after||!expected.some(bytes=>bytes.equals(after.bytes))))entry.uncertain=true
         entry.after=after
       }catch{entry.uncertain=true}
     },

@@ -134,6 +134,7 @@ async function lifecycleCases(core,check){
         return {result,changed}
       },
       ...(opts.trackTestRepair?{testSourceDigest:()=>String(testVersion)}:{}),
+      ...(opts.scaffoldTransaction?{beginScaffold:async()=>{calls.push('scaffold-transaction-begin')},commitScaffold:async()=>{calls.push('scaffold-transaction-commit')},rollbackScaffold:async()=>{calls.push('scaffold-transaction-rollback');return {status:'restored',restored:['App.csproj'],conflicts:[]}}}:{}),
       scaffoldApiIssues:()=>opts.accessIssues?.(scaffoldChecks)??[],
       scaffoldStubIssues:()=>opts.stubIssues?.(scaffoldChecks)??[],
       friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
@@ -151,7 +152,7 @@ async function lifecycleCases(core,check){
         }
         if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.requirementAudit(counts.get(key),extra)}
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
-        if(role==='coding'){codingCalls.push(extra);if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
+        if(role==='coding'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
           const paths=[...s.task.testFiles,...s.task.codingFiles]
@@ -242,6 +243,19 @@ async function lifecycleCases(core,check){
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,codingCalls,recoveryPolicy:host.recoveryPolicy,fingerprintCalls:()=>fingerprintCalls,execute}
   }
+  await run('scaffold compiler failure remains authoritative and invokes rollback before terminal handoff',async()=>{
+    const f=fixture(core),tasks=[f.task('a','test',true)]
+    const receipt={source:'Scaffold',classifier:'compile_failure',outcome:'fail',summary:'App/obj/App.AssemblyInfo.cs: error CS0579: Duplicate attribute'}
+    const x=scenario({tasks,scaffold:true,scaffoldTransaction:true,scaffoldBlocked:receipt})
+    const result=await x.execute()
+    check.equal(result.status,'blocked')
+    check.equal(result.lastFailure.classifier,'compile_failure')
+    check.match(result.reason,/Scaffold check compile_failure:.*CS0579/)
+    check.equal(result.rollback.status,'restored')
+    check.equal(x.calls.includes('scaffold-transaction-rollback'),true)
+    check.equal(x.calls.includes('scaffold-transaction-commit'),false)
+    check.equal(x.counts.get('testing:a'),undefined)
+  })
   await run('independent plan coverage repair runs before any writable role',async()=>{
     const f=fixture(core),task=f.task('a')
     const x=scenario({tasks:[task],requirementAudit:n=>n===1?{verdict:'rework',detail:'missing requirement',requirements:[]}:{verdict:'pass',detail:'mapped request',requirements:[{quote:'request',kind:'structural',criteria:[{taskId:'a',criterionId:'ac'}]}]}})

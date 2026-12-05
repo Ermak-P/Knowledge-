@@ -3,7 +3,7 @@ import {test} from 'node:test'
 import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync,realpathSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {createScaffoldTransaction} from '../src/scaffold-transaction.ts'
+import {createScaffoldTransaction,scaffoldRepairDecision,expectedScaffoldBytes} from '../src/scaffold-transaction.ts'
 import {requirementTrace} from '../src/requirement-trace.ts'
 import {sdkFailureDiagnostics,compileInventoryDiagnosis} from '../src/dotnet.ts'
 import {createAgentProgress} from '../src/agent-progress.ts'
@@ -27,7 +27,7 @@ test('failed scaffold restores only settled owned writes and preserves later cha
   writeFileSync(join(root,'User.cs'),'user before')
   const tx=createScaffoldTransaction(root,['App.csproj','New.cs','User.cs'],()=>{})
   for(const [path,content] of [['App.csproj','bad setting'],['New.cs','new'],['User.cs','agent edit']]){
-    tx.begin(path,path);writeFileSync(join(root,path),content);tx.settle(path,true)
+    tx.begin(path,path,{name:'write',args:{content}});writeFileSync(join(root,path),content);tx.settle(path,true)
   }
   writeFileSync(join(root,'User.cs'),'later user edit')
   const result=tx.rollback()
@@ -43,10 +43,10 @@ test('uncertain failed mutation is not rolled back; committed files remain',t=>{
   const file=join(root,'App.cs');writeFileSync(file,'before')
   const tx=createScaffoldTransaction(root,['App.cs'],()=>{})
   assert.throws(()=>tx.begin('Other.cs','x'),/scope/)
-  tx.begin('App.cs','a');writeFileSync(file,'partial');tx.settle('a',false)
+  tx.begin('App.cs','a',{name:'write',args:{content:'partial'}});writeFileSync(file,'partial');tx.settle('a',false)
   assert.equal(tx.rollback().status,'conflict');assert.equal(readFileSync(file,'utf8'),'partial')
   const committed=createScaffoldTransaction(root,['App.cs'],()=>{})
-  committed.begin('App.cs','b');writeFileSync(file,'valid');committed.settle('b',true);committed.commit()
+  committed.begin('App.cs','b',{name:'write',args:{content:'valid'}});writeFileSync(file,'valid');committed.settle('b',true);committed.commit()
   assert.equal(committed.rollback().status,'not-needed');assert.equal(readFileSync(file,'utf8'),'valid')
 })
 test('generated-source errors stay diagnostic, not authorization; duplicate inventory is explicit',()=>{
@@ -62,4 +62,28 @@ test('different unsuccessful calls do not evade phase budget',()=>{
   const stopped=[],monitor=createAgentProgress('coding',r=>stopped.push(r),{toolLimit:32,failureLimit:3})
   for(let i=0;i<3;i++)monitor.tool('read',false,String(i))
   assert.deepEqual(stopped,['failed tool budget exceeded'])
+})
+
+test('scaffold repair never grants project-property changes after a compiler failure',()=>{
+  assert.deepEqual(scaffoldRepairDecision({outcome:'fail',compileErrors:[{path:'App/obj/AssemblyInfo.cs',code:'CS0579'}]},['App/App.csproj','App/Main.cs']),{writablePaths:[],handoff:true})
+  assert.deepEqual(scaffoldRepairDecision({outcome:'fail',compileErrors:[{path:'App/Main.cs',code:'CS1002'}]},['App/App.csproj','App/Main.cs']),{writablePaths:['App/Main.cs'],handoff:false})
+  assert.deepEqual(scaffoldRepairDecision({outcome:'fail',compileErrors:[{path:'App/Main.cs'},{path:'App/App.csproj'}]},['App/App.csproj','App/Main.cs']),{writablePaths:[],handoff:true})
+  assert.deepEqual(scaffoldRepairDecision({outcome:'pass'},['App/App.csproj']),{writablePaths:[],handoff:false})
+})
+test('concurrent change during successful write is not falsely attributed to agent',t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'scaffold-rollback-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const file=join(root,'App.cs');writeFileSync(file,'before')
+  const tx=createScaffoldTransaction(root,['App.cs'],()=>{})
+  tx.begin('App.cs','a',{name:'write',args:{content:'agent'}})
+  writeFileSync(file,'concurrent user edit')
+  tx.settle('a',true)
+  assert.equal(tx.rollback().status,'conflict')
+  assert.equal(readFileSync(file,'utf8'),'concurrent user edit')
+})
+test('known edit content is matched exactly and ambiguous replacements are rejected',()=>{
+  const original={bytes:Buffer.from('before\r\nold\r\nafter')}
+  const edit={name:'edit',args:{old_string:'before\nold',new_string:'before\nnew'}}
+  assert.ok(expectedScaffoldBytes(original,edit).some(x=>x.toString()==='before\r\nnew\r\nafter'))
+  assert.deepEqual(expectedScaffoldBytes({bytes:Buffer.from('old old')},{name:'edit',args:{old_string:'old',new_string:'new'}}),[])
 })
