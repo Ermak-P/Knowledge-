@@ -1,5 +1,5 @@
 // Production composition. No mock fallback is imported by this module.
-import { createScaffoldTransaction, scaffoldRepairDecision, expectedScaffoldBytes } from './scaffold-transaction.ts'
+import { createScaffoldTransaction, scaffoldRepairDecision, expectedScaffoldBytes, writeOwnedExistingFile } from './scaffold-transaction.ts'
 import { evidenceBase, createCheckEvidence } from './check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -9,7 +9,7 @@ import { EvidenceBook, runEngineering, planSchema, authorTestingSchema, deduplic
 import {validateFormalPlan} from './plan-validator.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHandoff,createAuthorOutputGuard} from './author-self-check.ts'
 import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from './architecture-plan.ts'
-import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from './shared-solution.ts'
+import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,proposeSolutionRegistration} from './shared-solution.ts'
 import {planReviewProtocolIssue} from './requirement-trace.ts'
 import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit,createTestingCheckProgress} from './testing-author-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
@@ -372,6 +372,41 @@ export function mountEngineering(ctx,config,libs,xml){
     for(const candidate of expected){const issue=solutionRegistrationIssue(path,bytes.toString('utf8'),candidate.toString('utf8'),allowed);if(issue)throw Error(issue)}
     return {key:exec.token??exec.callId,path,before:bytes,expected}
   }
+  const autoRegisterShared=(a,agent)=>{
+    if(!a.state?.task.sharedFiles?.length||!['scaffold','RED','test and assess coverage'].includes(a.mode))return
+    a.run.assertShared()
+    for(const {solution,project,reason} of missingSolutionProjects(a.state.task,a.role,sharedText)){
+      if(reason!=='project entry missing'||!allowedWrite(a,agent,{file_path:resolve(root,solution)})||a.sharedPending)continue
+      if(!existsSync(resolve(root,project)))continue
+      let projectText;try{projectText=readShared(project).toString('utf8')}catch{continue}
+      const before=readShared(solution)
+      if(!a.run.sharedSeals.get(solution)?.equals(before))throw Error('shared solution registration preimage changed')
+      const next=proposeSolutionRegistration(solution,before.toString('utf8'),project,projectText,randomUUID)
+      if(!next)continue // ambiguous conventions: retain existing exact-edit route
+      const mutation={name:'write',args:{content:next}},after=Buffer.from(next,'utf8')
+      const sharedIssue=solutionRegistrationIssue(solution,before.toString('utf8'),next,[project])
+      if(sharedIssue)throw Error(sharedIssue)
+      const existing=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):null
+      if(a.mode==='scaffold'&&!existing)throw Error('automatic scaffold registration requires its active transaction')
+      const transaction=existing??createScaffoldTransaction(root,[solution],a.run.lock.assertOwned)
+      const key='auto-register:'+randomUUID()
+      transaction.begin(solution,key,mutation)
+      try{
+        writeOwnedExistingFile(root,solution,before,after,a.run.lock.assertOwned)
+        if(!readShared(solution).equals(after))throw Error('automatic solution registration postimage mismatch')
+        transaction.settle(key,true)
+        if(!existing)transaction.commit()
+        a.run.sharedSeals.set(solution,after)
+        if(a.authorChecks){a.authorChecks.clear();a.authorRevision++}
+        log(a.run,{taskId:a.state.task.id,phase:'solution-registration',detail:project+' -> '+solution})
+      }catch(error){
+        transaction.settle(key,false)
+        a.authorFailure='Automatic solution registration failed: '+String(error)
+        a.stopFocusedRepair(a.authorFailure)
+        throw error
+      }
+    }
+  }
   const stopAuthor=(a,reason)=>{a.authorFailure=reason;a.stopAuthor(reason)}
   const rejectTestingOutput=(a,exec,issue)=>{
     const key=exec.token??exec.callId
@@ -381,7 +416,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(rejection.exhausted)stopAuthor(a,'Testing self-check failed without progress ('+rejection.total+' rejected outputs): '+issue)
   }
   const authorCodingIssue=(a,output)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id)})
-  const authorTestingResult=(a,output)=>{
+  const authorTestingResult=(a,output,deferCurrentWorkspaceCheck=false)=>{
     const options={task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks}
     if(output?.verdict==='pass'){
       const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
@@ -389,7 +424,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     const derived=testingHandoff(options)
     if(derived.reason)return derived
-    const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>[],readSource:path=>a.run.readAuthorSource(path)})
+    const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>[],readSource:path=>a.run.readAuthorSource(path),deferCurrentWorkspaceCheck})
     return reason?{reason}:derived
   }
   // DSH serial agent/created runs after scoped setup/structured output and
@@ -468,7 +503,7 @@ export function mountEngineering(ctx,config,libs,xml){
       try{a.run.assertShared();checkMembership(a.state.task,a.role)}catch(error){return deny(String(error))}
     }
     if(a?.role==='testing'&&a.authorChecks&&exec.name==='structured_output'){
-      const {reason:issue}=authorTestingResult(a,exec.arguments)
+      const {reason:issue}=authorTestingResult(a,exec.arguments,true)
       if(issue){
         rejectTestingOutput(a,exec,issue)
         return deny('Testing self-check failed: '+issue+' Correct the diagnosed issue only; do not copy runner inventory or repeat unchanged checks. Return blocked if outside your scope.')
@@ -630,7 +665,6 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!canCheck(a))throw Error('checks are not available in this role or phase; the trusted host executes mandatory checks')
     a.run.assertShared?.()
     if(a.sharedPending)throw Error('shared solution mutation not settled')
-    if(a.state.task.sharedFiles?.length)checkMembership(a.state.task,a.role)
     const c=a.state.task.criteria.find(x=>x.id===args.criterion_id&&x.kind!=='review')
     if(!c||a.role==='testing'&&!['build','test'].includes(c.kind)){
       const valid=a.state.task.criteria.filter(x=>a.role==='testing'?['build','test'].includes(x.kind):x.kind!=='review').map(x=>x.id)
@@ -640,6 +674,8 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a.role==='testing'&&a.state.red?.valid)throw Error('frozen tests are not writable or author-checkable')
     const signal=AbortSignal.any([exec.signal,a.run.signal,a.attemptSignal])
     if(signal.aborted)throw Error('check cancelled')
+    autoRegisterShared(a,exec.agent)
+    if(a.state.task.sharedFiles?.length)checkMembership(a.state.task,a.role)
     if(a.role==='testing'){
       const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
       if(preflight){
@@ -1271,7 +1307,7 @@ export function mountEngineering(ctx,config,libs,xml){
             }:{}),
             ...(writablePaths?{writablePaths}:{}),
             ...(state?{
-              ...(state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Add only your assigned existing/just-created project registrations in these approved .sln files. Preserve all existing projects/configurations and lines; use existing solution folder and configuration mappings. You may add the project block and missing mapping lines in separate exact edits. Never change another role project. No shared edits after RED.'}}:{}),
+              ...(state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Create the assigned project first; Harness auto-registers at the first controlled check if existing sibling conventions are unambiguous. Only if it reports missing/ambiguous registration, use exact additive edits to the approved .sln; preserve all existing entries, folders and mappings. No shared edits after RED.'}}:{}),
               fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),
               approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p)||state.task.sharedFiles?.includes(p))
             }:{})

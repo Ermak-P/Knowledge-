@@ -34,3 +34,12 @@ export function helperAssertionFindings(source){
   }
   return result
 }
+
+
+export function productionAssertionFindings(path,source){
+  if(typeof source!=='string')return []
+  const clean=source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|<!--[\s\S]*?-->/g,' ')
+  const used=/\.cs$/i.test(path)?/\busing\s+(?:static\s+|\w+\s*=\s*)?(?:global::)?FluentAssertions\b|\bFluentAssertions\.(?:Execution|Primitives|FluentActions)\b/.test(clean):
+    /\.csproj$/i.test(path)&&/<PackageReference\b[^>]*\bInclude\s*=\s*["']FluentAssertions(?:\.[^"']*)?["']/i.test(clean)
+  return used?[{path,reason:'FluentAssertions belongs only to test methods, never production source or dependencies',repairable:/\.cs$/i.test(path)}]:[]
+}

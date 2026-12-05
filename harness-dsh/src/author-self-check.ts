@@ -81,7 +81,7 @@ export function createAuthorOutputGuard({sameLimit=3,totalLimit=5}={}){
   },stats(){return {total,consecutive}}}
 }
 
-export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[],readSource}){
+export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[],readSource,deferCurrentWorkspaceCheck=false}){
   if(output?.verdict!=='pass'||['RED-contract','frozen-test-proposal'].includes(mode))return null
   const required=task.criteria.filter(c=>['build','test'].includes(c.kind))
   const issues=baselineCompileRepair?[]:quality()
@@ -111,7 +111,9 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
   }
   if(task.tdd&&!baselineCompileRepair&&!required.some(c=>c.kind==='test'))return 'TDD requires a controlled test receipt'
   if(required.length){
-    const snapshot=fresh()
+    // The guard may compare current receipts only; acceptance always uses
+    // a fresh authoritative workspace snapshot after the child has settled.
+    const snapshot=deferCurrentWorkspaceCheck?receipts.get(required[0].id).fingerprint:fresh()
     if(!snapshot?.available||!snapshot.tree)return 'Current test inputs could not be verified'
     for(const criterion of required)if(compare(receipts.get(criterion.id).fingerprint,snapshot)!=='same')return 'Stale check for '+criterion.id+'; repeat the required checks on current files'
   }

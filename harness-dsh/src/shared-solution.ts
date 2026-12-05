@@ -131,3 +131,55 @@ export function missingSolutionProjects(task,role,read){
   }
   return missing
 }
+
+
+// Derive only additive registrations from verified sibling project conventions.
+// Never guess a solution folder, project type or configuration mapping.
+export function proposeSolutionRegistration(solution,text,project,projectText,newGuid){
+  try{
+    if(typeof projectText!=='string'||!/<Project\s+[^>]*\bSdk\s*=/i.test(projectText)||/<(?:Platforms|Configurations|ProjectGuid)\b/i.test(projectText))return null
+    if(!/\.csproj$/i.test(project)||/["\r\n\0]/.test(project))return null
+    const old=parseSolution(solution,text),projects=[...old.projects.values()]
+    if(projects.some(p=>p.path&&key(p.path)===key(project)))return null
+    const parent=p=>key(p.split('/').slice(0,-2).join('/')),isTest=p=>/Tests\.csproj$/i.test(p)
+    const siblings=projects.filter(p=>p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)&&parent(p.path)===parent(project))
+    const sameRole=siblings.filter(p=>isTest(p.path)===isTest(project))
+    const peers=sameRole.length?sameRole:siblings
+    if(!peers.length||!old.configurations.size)return null
+    const config=old.sections.get('ProjectConfigurationPlatforms'),nested=old.sections.get('NestedProjects')
+    if(!config)return null
+    const conventions=peers.map(p=>{
+      const configs=config.body.filter(r=>key(r.line).startsWith(p.id+'.')).map(r=>r.line.slice(p.id.length)).sort()
+      if(![...old.configurations].every(c=>configs.some(row=>row.startsWith('.'+c+'.ActiveCfg = ')))||!configs.some(r=>/\.Build\.0\s*=/.test(r)))return null
+      if(configs.some(r=>!/\.(?:ActiveCfg|Build\.0)\s*=/.test(r)))return null
+      const mappings=(nested?.body??[]).filter(r=>key(r.line).startsWith(p.id+' = ')).map(r=>key(r.line.split(' = ')[1]))
+      if(mappings.length>1||mappings.some(id=>!folderTypes.has(old.projects.get(id)?.type)))return null
+      return {type:p.type,configs,folder:mappings[0]??null}
+    })
+    if(conventions.some(c=>!c)||new Set(conventions.map(c=>JSON.stringify(c))).size!==1)return null
+    const c=conventions[0],id='{'+String(newGuid()).toUpperCase()+'}'
+    if(!new RegExp('^'+guid+'$').test(id)||key(text).includes(key(id)))return null
+    const from=solution.split('/').slice(0,-1),to=project.split('/')
+    while(from.length&&to.length&&key(from[0])===key(to[0])){from.shift();to.shift()}
+    const relative=[...from.map(()=> '..'),...to].join('\\')
+    if(relativeProject(solution,relative)!==project)return null
+    const name=project.split('/').at(-1).replace(/\.csproj$/i,'')
+    const newline=text.includes('\r\n')?'\r\n':'\n'
+    if(newline==='\r\n'&&/[\r\n]/.test(text.replaceAll('\r\n',''))||newline==='\n'&&text.includes('\r'))return null
+    const lines=text.split(newline)
+    const global=lines.findIndex(line=>line.trim()==='Global')
+    const endOfSection=section=>{
+      const start=lines.findIndex(line=>line.trim().startsWith('GlobalSection('+section+')'))
+      return start<0?-1:lines.findIndex((line,i)=>i>start&&line.trim()==='EndGlobalSection')
+    }
+    const configEnd=endOfSection('ProjectConfigurationPlatforms'),nestedEnd=endOfSection('NestedProjects')
+    if(global<0||configEnd<0||c.folder&&nestedEnd<0)return null
+    const changes=[[global,['Project("'+c.type.toUpperCase()+'") = "'+name+'", "'+relative+'", "'+id+'"','EndProject']],[configEnd,c.configs.map(row=>'\t\t'+id+row)]]
+    if(c.folder)changes.push([nestedEnd,['\t\t'+id+' = '+c.folder.toUpperCase()]])
+    for(const [index,rows] of changes.sort((a,b)=>b[0]-a[0]))lines.splice(index,0,...rows)
+    const next=lines.join(newline)
+    if(solutionRegistrationIssue(solution,text,next,[project]))return null
+    if(missingSolutionProjects({criteria:[{kind:'test',target:project}],sharedFiles:[solution]},'testing',()=>next).length)return null
+    return next
+  }catch{return null}
+}

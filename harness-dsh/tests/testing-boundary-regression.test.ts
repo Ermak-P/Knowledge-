@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {assertionOwner,helperAssertionFindings} from '../src/test-assertion-boundary.ts'
+import {assertionOwner,helperAssertionFindings,productionAssertionFindings} from '../src/test-assertion-boundary.ts'
 import {declaredPublicApiIssues,publicApiFacts} from '../src/compile-routing.ts'
 import {createTestingCheckProgress} from '../src/testing-author-policy.ts'
+import {proposeSolutionRegistration,solutionRegistrationIssue,missingSolutionProjects} from '../src/shared-solution.ts'
 import {redFailureCause} from '../src/red-cause-policy.ts'
 
 test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
@@ -44,4 +45,22 @@ test('Testing prevents repeated failed source states, not distinct repairs',()=>
   assert.equal(p.after('test','D',ok,[{name:'test1',cause:'not-implemented'}]),null)
   assert.equal(p.before('test','D',false),null)
   assert.equal(p.before('test','D',true).classifier,'unchanged_test_inputs')
+})
+
+test('automatic solution registration copies exact unambiguous sibling conventions',()=>{
+  const projectId='{11111111-1111-1111-1111-111111111111}',folderId='{22222222-2222-2222-2222-222222222222}'
+  const sln=['Microsoft Visual Studio Solution File, Format Version 12.00','Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Tools", "Tools", "'+folderId+'"','EndProject','Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Old", "Tools\\Old\\Old.csproj", "'+projectId+'"','EndProject','Global','\tGlobalSection(SolutionConfigurationPlatforms) = preSolution','\t\tDebug|Any CPU = Debug|Any CPU','\tEndGlobalSection','\tGlobalSection(ProjectConfigurationPlatforms) = postSolution','\t\t'+projectId+'.Debug|Any CPU.ActiveCfg = Debug|Any CPU','\t\t'+projectId+'.Debug|Any CPU.Build.0 = Debug|Any CPU','\tEndGlobalSection','\tGlobalSection(NestedProjects) = preSolution','\t\t'+projectId+' = '+folderId,'\tEndGlobalSection','EndGlobal',''].join('\r\n')
+  const target='Src/Tools/New/New.csproj',xml='<Project Sdk="Microsoft.NET.Sdk"></Project>'
+  const guid=()=> '33333333-3333-3333-3333-333333333333'
+  const next=proposeSolutionRegistration('Src/App.sln',sln,target,xml,guid)
+  assert.ok(next)
+  assert.equal(solutionRegistrationIssue('Src/App.sln',sln,next,[target]),null)
+  assert.deepEqual(missingSolutionProjects({sharedFiles:['Src/App.sln'],criteria:[{kind:'test',target}]},'testing',()=>next),[])
+  assert.equal(proposeSolutionRegistration('Src/App.sln',sln,'Src/Other/New/New.csproj',xml,guid),null)
+  assert.equal(proposeSolutionRegistration('Src/App.sln',sln,target,'<Project><Platforms>x64</Platforms></Project>',guid),null)
+})
+test('production explicitly importing FluentAssertions or referencing its package is invalid',()=>{
+  assert.equal(productionAssertionFindings('App.cs','using FluentAssertions;\npublic class App {}').length,1)
+  assert.equal(productionAssertionFindings('App.csproj','<PackageReference Include="FluentAssertions" />').length,1)
+  assert.deepEqual(productionAssertionFindings('App.cs','// using FluentAssertions;\npublic class App {}'),[])
 })

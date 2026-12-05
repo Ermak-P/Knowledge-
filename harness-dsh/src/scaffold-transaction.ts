@@ -100,3 +100,28 @@ export function createScaffoldTransaction(root,allowed,assertOwned){
     }
   }
 }
+
+
+// Host-owned exact additive shared registration. Caller must first authorize
+// the role/path and validate the complete proposed bytes using solution policy.
+// This never opens a new file or follows a different file identity.
+export function writeOwnedExistingFile(root,path,before,after,assertOwned){
+  assertOwned()
+  const initial=snapshot(root,path)
+  if(!initial||!initial.bytes.equals(before)||after.length>maxBytes)throw Error('shared registration preimage changed or exceeds byte budget')
+  const file=resolve(root,path),fd=openSync(file,'r+')
+  try{
+    const st=fstatSync(fd,{bigint:true})
+    if(!st.isFile()||st.nlink!==1n||stamp(st)!==initial.stamp||!readFileSync(fd).equals(before)||stamp(fstatSync(fd,{bigint:true}))!==initial.stamp||!same(snapshot(root,path),initial))throw Error('shared registration file identity changed before write')
+    assertOwned()
+    let offset=0
+    while(offset<after.length){
+      const n=writeSync(fd,after,offset,after.length-offset,offset)
+      if(n<=0)throw Error('shared registration write incomplete')
+      offset+=n
+    }
+    ftruncateSync(fd,after.length)
+    const written=fstatSync(fd,{bigint:true}),atPath=snapshot(root,path)
+    if(!atPath||atPath.stamp!==stamp(written)||!atPath.bytes.equals(after))throw Error('shared registration postimage mismatch')
+  }finally{closeSync(fd)}
+}

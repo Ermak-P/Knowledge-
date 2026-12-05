@@ -5,6 +5,7 @@ import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
 import { publicApiFacts, compileOwner, accessibilityIssues, declaredPublicApiIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
+import {productionAssertionFindings} from './test-assertion-boundary.ts'
 import { resolve } from 'node:path'
 import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath, describeFingerprintDifference, describeInputChanges } from './dotnet.ts'
 import {PlanScopeError} from './planning-boundary.ts'
@@ -249,7 +250,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     friendFacts,
     friendGrantDigest,
     apiIssues,
-    declaredApiIssues:s=>declaredPublicApiIssues(s.task,apiFacts(s)),
+    declaredApiIssues:s=>[...declaredPublicApiIssues(s.task,apiFacts(s)),...s.task.codingFiles.filter(p=>/\.(cs|csproj)$/i.test(p)).flatMap(p=>productionAssertionFindings(p,readSource(p)))],
     modifierIssues,
     scaffoldStubIssues:(s,paths)=>scaffoldDefaultStubIssues(s.task,paths.filter(p=>/\.cs$/i.test(p)).map(path=>({path,source:readSource(path)}))),
     routeCompile,
