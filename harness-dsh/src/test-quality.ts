@@ -136,7 +136,7 @@ export function inspectTestSource(path,source,task){
     if(nonBinaryFraction(m[1]))add(m,'floating-equality','For floating-point arithmetic use a justified numeric tolerance (BeApproximately / Within); use exact equality for exact decimal or integral semantics.')
   // Only block a numeric Contain when the receiver is demonstrably a string.
   // Unknown/custom return types and collections must reach the real compiler.
-  const tests=[...code.matchAll(/^\s*\[(?:TestMethod|Fact|Test)(?:Attribute)?(?:\([^\]\r\n]*\))?\]/gm)]
+  const tests=[...code.matchAll(/^\s*\[(?:TestMethod|DataTestMethod|DataRow|DynamicData|Fact|Theory|InlineData|MemberData|ClassData|Test|TestCase|TestCaseSource)(?:Attribute)?(?:\([^\]\r\n]*\))?\]/gm)]
   const testAt=index=>{const i=tests.findLastIndex(t=>t.index<=index);return i<0?'':code.slice(tests[i].index,tests[i+1]?.index??code.length).match(/\b(?:void|Task)\s+(\w+)\s*\(/)?.[1]??''}
   const localPrefix=index=>{const t=tests.filter(t=>t.index<=index).at(-1);return code.slice(t?.index??0,index)}
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*"[-+]?\d+(?:[.,]\d+)?"\s*[,)]/g)){
@@ -144,9 +144,25 @@ export function inspectTestSource(path,source,task){
     const id=/^(\w+)$/.exec(receiver)?.[1]
     const knownString=/\.ToString\s*\(\s*\)\s*$/.test(receiver)||/^"(?:\\.|[^"\\])*"$/.test(receiver)||
       !!id&&new RegExp('\\b(?:string|String|System\\.String)\\s+'+id+'\\s*(?:=|;)').test(prefix)||
-      !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)\\s*;').test(prefix)
+      !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)(?:\\s*\\.Split\\s*\\([^;]*\\)\\s*\\.(?:Last|First)(?:OrDefault)?\\s*\\([^;]*\\))?\\s*;').test(prefix)
     if(knownString)add(m,'numeric-substring','Verify an entire result line using string.Split and collection membership, or parse and compare the numeric result; substring matching can accept a larger value.')
   }
+  // Parameterized numeric oracles are not string membership checks. Recognize
+  // the typed numeric parameter and a known string or textual result tuple;
+  // do not flag arbitrary collections with legitimate exact membership.
+  for(const m of code.matchAll(/\b(\w+)\s*\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*(\w+)\s*\.ToString\s*\([^;\r\n]*\)\s*[,)]/g)){
+    const prefix=localPrefix(m.index),receiver=m[1],expected=m[2]
+    const numeric=new RegExp('\\b(?:decimal|double|float|sbyte|byte|short|ushort|int|uint|long|ulong)\\s+'+expected+'\\b').test(prefix)
+    const text=new RegExp('\\b(?:string|String|System\\.String)\\s+'+receiver+'\\b|\\bvar\\s+'+receiver+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)').test(prefix)
+    const tupleText=/^(?:message|output|resultText)$/i.test(receiver)&&new RegExp('\\bvar\\s*\\(\\s*\\w+\\s*,\\s*'+receiver+'\\s*\\)\\s*=').test(prefix)
+      &&/\b(?:message|text|string|output)\b/i.test([task?.objective??'',...(task?.criteria??[]).map(c=>c.desc??'')].join(' '))
+    if(numeric&&(text||tupleText))add(m,'numeric-substring','A parameterized expected numeric value must be parsed from the actual result and compared as a number; Contain(expected.ToString(...)) also accepts different values such as 55 for 5.')
+  }
+  // FluentAssertions collection predicates are expression trees. TryParse
+  // with out variables/discards inside them does not compile; checking that
+  // any token parses also accepts a completely incorrect numeric result.
+  for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*\w+\s*=>\s*(?:System\.)?(?:decimal|double|float|int|long|Decimal|Double|Single|Int32|Int64)\.TryParse\s*\([^;]*?\bout\s+(?:_|(?:var|decimal|double|float|int|long)\s+\w+)[^;]*;/g))
+    add(m,'numeric-parse-predicate','Parse the intended result before asserting; out declarations/discards in FluentAssertions expression-tree predicates are unsupported and accepting any parseable token is not an exact numeric oracle. Compare the parsed value with the expected value.')
   const framework=plannedFramework(task??{})
   const observedFrameworks=[
     ['nunit',/\busing\s+NUnit\.Framework\s*;/],
