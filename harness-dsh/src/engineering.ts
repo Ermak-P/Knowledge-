@@ -23,7 +23,7 @@ import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
 import { createAgentProgress, roleOutputLimits, defaultAgentTextLimit, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
-import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls } from './project-facts.ts'
+import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -139,6 +139,7 @@ export function formatHarnessSummary(result){
   if(result.failedStage)lines.push('Failed stage: '+result.failedStage)
   if(result.failureClass)lines.push('Failure class: '+result.failureClass)
   if(result.reason)lines.push('Reason: '+result.reason)
+  if(result.planningMetrics)lines.push('Planning: '+(result.planningMetrics.actualActivations??result.planningMetrics.activations??0)+' activations; '+(result.planningMetrics.formalRejected??0)+' formal / '+(result.planningMetrics.auditRejected??0)+' semantic rejections')
   if(result.planningDiagnostic?.code)lines.push('Planning diagnostic: '+result.planningDiagnostic.code+(result.planningDiagnostic.path?' at '+result.planningDiagnostic.path:''))
   if(Number.isFinite(result.fingerprint?.attempts))lines.push('Fingerprint checks: '+result.fingerprint.attempts+' (not recovery attempts)')
   if(Array.isArray(result.recovery))for(const row of result.recovery)lines.push('Recovery '+row.taskId+': '+row.attempts+' attempts; '+row.restarts+' agent restarts; '+row.tokens+' accounted tokens')
@@ -160,7 +161,7 @@ function diagnostic(value,sourceHints=[]){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 const roleInstructions=Object.freeze({
-  "planning": "Plan only; no mutations. You are the architect. Use the original request, actual repository conventions and targeted local reads (no bare wildcard glob). Choose the smallest architecture: exact repo-relative production and test paths (separate non-nested projects), testable API, existing dependencies/framework, and observable behavior/error cases. C# changes need build and test criteria; TDD needs one test criterion and executable seams for behavior. Do not plan unrequested changes to solution/control files or refactoring. Keep codingFiles/testFiles disjoint; use unique criteria IDs; testApi uses one bare member per row. Separate WHAT from HOW: declare requirements with unique IDs, exact quotes from the user request, description, and behavior/structural kind. Link each check via covers IDs. A single test criterion may cover all behavioral requirements; never invent review criteria simply to satisfy TDD. Before returning, independently check completeness, architecture, actual repository facts, testable API and each requirement/check link. Keep the plan compact. Submit the compact plan once via structured_output; the Host checks it before acceptance. If rejected, correct ALL diagnostics and dependent fields together in this session. Use harness_validate_plan at most once on an uncertain draft; structured_output invokes the same validation automatically. Keep context factual and short; do not repeat the plan in context. No build or code edits. On correction reuse supplied facts and check the entire plan. Ask only material unresolved questions.",
+  "planning": "Plan only; no mutations. You are the architect. Use the original request, actual repository conventions and targeted local reads (no bare wildcard glob). Choose the smallest architecture: exact forward-slash repo-relative paths in separate sibling directories, not nested; accessible API for direct cross-assembly tests; legal entry point where needed; existing framework and observable input/output/error contract. C# changes need build and test criteria; TDD needs one test criterion and executable seams for behavior. Do not plan unrequested changes to solution/control files or refactoring. Keep codingFiles/testFiles disjoint; use unique criteria IDs; testApi uses one bare member per row. Separate WHAT from HOW: declare requirements with unique IDs, exact quotes from the user request, description, and behavior/structural kind. Link each check via covers IDs. File criteria prove existence only. A single test criterion may cover all behavioral requirements; never invent review criteria simply to satisfy TDD. Before returning, independently check completeness, architecture, actual repository facts, testable API and each requirement/check link. Keep the plan compact. Submit the compact plan once via structured_output; the Host checks it before acceptance. If rejected, correct ALL diagnostics and dependent fields together in this session. Use harness_validate_plan at most once on an uncertain draft; structured_output invokes the same validation automatically. Keep context factual and short; do not repeat the plan in context. No build or code edits. On correction reuse supplied facts and check the entire plan. Ask only material unresolved questions.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
   "testing": "Independently assess coverage of the acceptance criteria. Read relevant production and test sources and write only assigned testFiles before Freeze. Use the existing test framework. Cover observable required behavior, including relevant boundary and error cases; do not manufacture failures or add unrequested requirements.",
   "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Cite observed paths, return every expected criterion ID once, and give a consistent aggregate verdict. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
@@ -459,8 +460,10 @@ export function mountEngineering(ctx,config,libs,xml){
   ctx.effect(()=>ctx.tools.register(tool(planTool,'Validate a tentative architecture plan without granting write permission. Correct all reported defects before structured_output.',planSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
     if(a?.role!=='planning'||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('plan validation is Planning-only')
-    if((a.planChecks=(a.planChecks??0)+1)>3)return JSON.stringify({valid:false,diagnostics:[{code:'PLAN_CHECK_LIMIT',reason:'Return the best complete corrected plan; Host will validate it.'}]})
-    return JSON.stringify(a.run.validatePlanningDraft(args))
+    if((a.planChecks=(a.planChecks??0)+1)>1)return JSON.stringify({valid:false,diagnostics:[{code:'PLAN_CHECK_LIMIT',reason:'Return the best complete corrected plan; Host will validate it.'}]})
+    const result=a.run.validatePlanningDraft(args)
+    a.run.planSelfChecks=(a.run.planSelfChecks??0)+1
+    return JSON.stringify({valid:result.valid,diagnostics:result.diagnostics,...(result.clarification?{clarification:true}:{}),...(result.valid?{note:'Structural validation only; final Host evaluation and independent semantic audit remain mandatory.'}:{})})
   }),{when:({agent})=>assignment(agent)?.role==='planning'}))
   ctx.effect(()=>ctx.tools.register(tool(commandTool,'Execute one frozen acceptance check for your assigned task. No arbitrary commands.',object({criterion_id:{type:'string'}},['criterion_id']),async(args,exec)=>{
     const a=assignment(exec.agent)
@@ -602,23 +605,29 @@ export function mountEngineering(ctx,config,libs,xml){
     const checkCurrent=(state,c,checkSignal)=>checkWithRecoveryBudget(run,parent,state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
     // Optional until Windows qualification. Evaluate at most two relevant
     // existing projects, never the whole solution or a guessed new path.
-    run.discoveredFacts=[]
-    if(config.discoveredFacts===true&&!approved){
-      run.phase='project-facts'
-      const discoverySnapshot=()=>{
+    run.discoveredFacts=approved?[...(pending.discoveredFacts??[])]:[]
+    for(const fact of run.discoveredFacts)if(verifiedTestIdentity(fact)&&!run.testProjects.includes(fact.project))run.testProjects.push(fact.project)
+    const discoverySnapshot=()=>{
         const snapshot=fresh()
         if(run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,snapshot,'project facts')
         else if(snapshot.available&&snapshot.tree)run.discoverySnapshot=snapshot
         return snapshot
       }
-      for(const target of selectProjectFactPaths(request,run.projectPaths,run.testProjects)){
+    const evaluateProjectFact=async(target,snapshot)=>{
         if(signal.aborted||run.teardownFailed)throw Error('project facts cancelled or cleanup unconfirmed')
         const started=performance.now()
-        const result=await runCheck(ctx,parent,root,{kind:'project-facts',target},discoverySnapshot,s.compareFingerprints,xml,signal,Math.min(timeoutMs,30000),error=>failProcessCleanup(run,error))
+        const result=await runCheck(ctx,parent,root,{kind:'project-facts',target},snapshot,s.compareFingerprints,xml,signal,Math.min(timeoutMs,30000),error=>failProcessCleanup(run,error))
         log(run,{phase:'project-facts',detail:JSON.stringify({target,outcome:result.outcome,elapsedMs:Math.round(performance.now()-started),reason:result.outcome==='pass'?undefined:result.summary})})
         if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted||result.outcome!=='pass'&&result.advisoryFallbackSafe!==true)throw Error(result.summary)
-        if(result.outcome==='pass'){run.discoveredFacts.push(result.facts);if(result.facts.variants.some(v=>v.isTestProject)&&!run.testProjects.includes(target))run.testProjects.push(target)}
-      }
+        if(result.outcome==='pass'){
+          run.discoveredFacts.push(result.facts)
+          if(verifiedTestIdentity(result.facts)&&!run.testProjects.includes(target))run.testProjects.push(target)
+        }
+        return result
+    }
+    if(config.discoveredFacts===true&&!approved){
+      run.phase='project-facts'
+      for(const target of selectProjectFactPaths(request,run.projectPaths,run.testProjects))await evaluateProjectFact(target,discoverySnapshot)
     }
 
     const captureTrusted=async(state,c,value)=>{
@@ -651,7 +660,33 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     const host={
       preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
-      validateDraft:raw=>run.validatePlanningDraft(raw),
+      async validateDraft(raw,plannedFingerprint){
+        const draft=run.validatePlanningDraft(raw,true)
+        if(!draft.valid||draft.clarification)return draft
+        // Normal development evaluates the exact existing test targets,
+        // even when broad advisory discovery is disabled.
+        if(host.requirementAudit){
+          const targets=existingTestFactTargets(draft.plan,run.projectPaths)
+          if(targets.length>16)throw Error('too many existing test projects for bounded plan qualification')
+          const diagnostics=[]
+          const snapshot=()=>{
+            const now=fresh()
+            if(plannedFingerprint)assertUnchanged(run,plannedFingerprint,now,'selected test project facts')
+            return now
+          }
+          for(const target of targets){
+            let fact=run.discoveredFacts.find(f=>f.project===target)
+            if(!fact){
+              const result=await evaluateProjectFact(target,snapshot)
+              if(result.outcome!=='pass')throw Error('MSBuild selected test project facts unavailable for '+target+': '+result.summary)
+              fact=result.facts
+            }
+            if(!verifiedTestIdentity(fact))diagnostics.push({code:'PLAN_TEST_PROJECT_IDENTITY',path:target,reason:'PLAN_TEST_PROJECT_IDENTITY at '+target+': evaluated MSBuild IsTestProject is not true for every target framework; select an actual test project'})
+          }
+          if(diagnostics.length)return {valid:false,diagnostics}
+        }
+        return run.validatePlanningDraft(raw,false)
+      },
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
       requirementAudit:config.requirementAudit!==false,
@@ -670,7 +705,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(requireApproval||protectedFiles.length){
           const token=randomUUID(),snapshot=plannedFingerprint
           if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
-          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
+          pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,discoveredFacts:[...run.discoveredFacts],requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
           return planApprovalResponse(pendingPlans.get(sid))
         }
         return null
@@ -722,7 +757,13 @@ export function mountEngineering(ctx,config,libs,xml){
         return result
       },
       scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
-      scaffoldApiIssues:tdd.apiIssues,scaffoldStubIssues:tdd.scaffoldStubIssues,apiContractIssues:tdd.modifierIssues,friendGrantDigest:tdd.friendGrantDigest,
+      // With explicit requirement contracts, prose-derived lexical hints
+      // cannot block a plan or authorize widening an API.
+      scaffoldApiIssues:state=>state.task.requirements?[]:tdd.apiIssues(state),
+      scaffoldStubIssues:tdd.scaffoldStubIssues,
+      apiContractIssues:state=>state.task.requirements?[]:tdd.modifierIssues(state),
+      apiAdvisories:state=>tdd.modifierIssues(state),
+      friendGrantDigest:tdd.friendGrantDigest,
       independentGreenDiagnosis:true,
       confirmReviewSnapshot(expected,taskId){lock.assertOwned();return s.compareFingerprints(expected,fresh([],taskId))==='same'},
       readReviewSource(path){
@@ -846,20 +887,21 @@ export function mountEngineering(ctx,config,libs,xml){
             return result
           }catch(error){
             if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
-            if(retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
+            if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
             await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
             if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
             // Do not grant a fresh writable child after a trusted failed
             // test merely because the earlier child exhausted its budget.
             if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}
             if(error.readOnlySnapshot)assertUnchanged(run,error.readOnlySnapshot,fresh([],taskId),role+' interrupted read-only agent')
+            if(role==='planning')run.planningRestarts=(run.planningRestarts??0)+1
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+error.agentStop})
             extra={...extra,agentRecovery:{reason:error.agentStop,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
         }
       },
       async spawnOnce(role,state,extra,schema,childSignal,onUsage){
-        if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>2)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
+        if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>3)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
         if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
         const readOnly=readOnlyRole(role,extra.mode)
         const taskId=state?.task.id??'@root'
@@ -897,6 +939,7 @@ export function mountEngineering(ctx,config,libs,xml){
               ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project))}:{}),
               ...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
             }:{}),
+            ...(extra.mode==='plan-coverage'?{discoveredFacts:run.discoveredFacts,planningEvidence:(run.planningReads??[]).filter(row=>row.name==='read').slice(0,6).map(({args,value})=>({path:args.file_path,excerpt:String(value).slice(0,1800)}))}:{}),
             ...(role==='planning'?{
               ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
               testProjects:planningTestHints(extra.request,run.testProjects),
@@ -953,10 +996,15 @@ export function mountEngineering(ctx,config,libs,xml){
         }
       }
     }
-    run.validatePlanningDraft=raw=>{
+    run.validatePlanningDraft=(raw,deferFacts=true)=>{
       lock.assertOwned()
       return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:host.requirementAudit,prepare:host.preparePlan,
-        scope:plan=>validateTaskPaths(root,plan,run.testProjects,approved?[...run.approvedControls]:controlFiles(plan),run.projectPaths)})
+        scope:plan=>{
+          // A tentative read-only plan may name an existing nonstandard
+          // test project. This provisional identity never grants writes.
+          const candidates=deferFacts&&host.requirementAudit?existingTestFactTargets(plan,run.projectPaths):[]
+          validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],approved?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
+        }})
     }
     run.scaffoldSelfCheck=(state,signal)=>host.scaffoldCheck(state,state.task.codingFiles,signal)
     const result=await runEngineering(host,run.book,request,basis,run.id,sessionId(parent),signal,maxAttempts)
@@ -967,7 +1015,7 @@ export function mountEngineering(ctx,config,libs,xml){
       blockedTurns.set(sid,seq)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.rollback?{rollback:result.rollback}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
-    displayResult={...displayResult,planningMetrics:{...result.planningMetrics,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
+    displayResult={...displayResult,planningMetrics:{...result.planningMetrics,actualActivations:run.planningActivations??0,restarts:run.planningRestarts??0,selfChecks:run.planSelfChecks??0,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
     displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),requirementAudit:config.requirementAudit!==false,testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:typeof exec.concludeTurn==='function'},hostSummary:formatHarnessSummary(displayResult)}

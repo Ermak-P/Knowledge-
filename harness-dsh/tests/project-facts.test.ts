@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls} from '../src/project-facts.ts'
+import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls,existingTestFactTargets,verifiedTestIdentity} from '../src/project-facts.ts'
 
 test('project facts are bounded and use existing relevant projects only',()=>{
  const paths=['Src/Backend/Alpha.csproj','Src/Tools/Example/Example.csproj','Src/Tools/Example.Tests/Example.Tests.csproj']
@@ -37,4 +37,13 @@ test('nearest controls for new projects reuse only relevant ancestor catalogues'
  const known=new Set(['Directory.Build.props','Directory.Packages.props','Src/Tests/Directory.Packages.props','Elsewhere/Directory.Packages.props'])
  const actual=nearestProjectControls(['Src/App/New.csproj','Src/Tests/New.Tests/New.Tests.csproj','../Escape.csproj','C:/Outside.csproj'],p=>known.has(p))
  assert.deepEqual(actual,['Directory.Build.props','Directory.Packages.props','Src/Tests/Directory.Packages.props'])
+})
+
+
+test('only exact existing planned test projects are qualified; name is not proof',()=>{
+ const plan=[{criteria:[{kind:'test',target:'Quality/Checks.csproj'},{kind:'build',target:'App/App.csproj'}],testFiles:['Quality/Checks.csproj','Quality/New.csproj']}]
+ assert.deepEqual(existingTestFactTargets(plan,['Quality/Checks.csproj','App/App.csproj','Other/Other.Tests.csproj']),['Quality/Checks.csproj'])
+ assert.equal(verifiedTestIdentity({source:'msbuild-evaluation',variants:[{isTestProject:true},{isTestProject:true}]}),true)
+ assert.equal(verifiedTestIdentity({source:'msbuild-evaluation',variants:[{isTestProject:true},{isTestProject:false}]}),false)
+ assert.equal(verifiedTestIdentity({source:'guess',variants:[{isTestProject:true}]}),false)
 })

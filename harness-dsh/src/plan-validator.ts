@@ -5,7 +5,7 @@ const nonblank=(v,max=8000)=>typeof v==='string'&&v.trim().length>0&&v.length<=m
 const validId=v=>nonblank(v,48)&&/^[a-zA-Z0-9_-]+$/.test(v)
 export function planError(diagnostics){
   const first=diagnostics[0]??{code:'PLAN_SCOPE',path:'tasks',reason:'invalid plan'}
-  const error=new PlanScopeError(diagnostics.map(d=>d.reason).join('\n'),first.code,first.path)
+  const error=new PlanScopeError(diagnostics.map(d=>d.reason.startsWith(d.code+' at ')?d.reason:d.code+' at '+(d.path??'tasks')+': '+d.reason).join('\n'),first.code,first.path)
   error.diagnostics=diagnostics
   return error
 }
@@ -36,14 +36,15 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
     if(typeof t.tdd!=='boolean')add('PLAN_TDD',path+'.tdd','invalid TDD flag')
     const codingFiles=files(t.codingFiles,path+'.codingFiles'),testFiles=files(t.testFiles,path+'.testFiles')
     if(codingFiles.some(p=>testFiles.includes(p)))add('PLAN_FILE_SCOPE',path+'.testFiles','overlapping coding/testing scope')
-    const requirementIds=new Set(),requirements=[]
+    const requirementIds=new Set(),requirementQuotes=new Set(),requirements=[]
     if(t.requirements!==undefined||requireRequirements){
       if(!Array.isArray(t.requirements)||!t.requirements.length||t.requirements.length>128)add('PLAN_REQUIREMENTS',path+'.requirements','declare 1–128 explicit user requirements separately from executable checks')
       else for(const [j,row] of t.requirements.entries()){
         const field=path+'.requirements['+j+']'
         if(!row||!validId(row.id)||requirementIds.has(row.id)){add('PLAN_REQUIREMENT_ID',field+'.id','invalid or duplicate requirement ID');continue}
         requirementIds.add(row.id)
-        if(!nonblank(row.quote,4000)||typeof request==='string'&&!request.includes(row.quote))add('PLAN_REQUIREMENT_QUOTE',field+'.quote','quote must be an exact nonempty excerpt of the original request')
+        if(!nonblank(row.quote,4000)||typeof request==='string'&&!request.includes(row.quote)||requirementQuotes.has(row.quote))add('PLAN_REQUIREMENT_QUOTE',field+'.quote','quote must be an exact, unique, nonempty excerpt of the original request within this task')
+        requirementQuotes.add(row.quote)
         if(!nonblank(row.description,4000))add('PLAN_REQUIREMENT_DESCRIPTION',field+'.description','missing requirement description')
         if(!['behavior','structural'].includes(row.kind))add('PLAN_REQUIREMENT_KIND',field+'.kind','invalid requirement kind')
         requirements.push({id:row.id,quote:row.quote,description:row.description,kind:row.kind})

@@ -389,7 +389,7 @@ class EvidenceBook {
   add(task,runId,sessionId,basis){
     if(this.tasks.has(task.id))throw Error('duplicate task')
     const {v,e}=this.lib
-    const criteria=task.criteria.map(c=>({id:c.id,desc:c.desc,oracleHint:c.kind==='test'?'test':c.kind==='file'?'file':c.kind==='review'?'review':'run',...(c.kind==='review'?{}:{selector:{schemaVersion:1,toolIdentity:'harness_run_check',normalizedArgsHash:e.normalizedArgsHash({criterion_id:c.id}),evidenceType:c.kind==='test'?'test_run':c.kind==='file'?'file_exists':'command_output'}})}))
+    const criteria=task.criteria.map(c=>({id:c.id,desc:c.desc+(c.covers?.length?'\nLinked requirements: '+(task.requirements??[]).filter(r=>c.covers.includes(r.id)).map(r=>r.id+': '+r.description).join('; '):''),oracleHint:c.kind==='test'?'test':c.kind==='file'?'file':c.kind==='review'?'review':'run',...(c.kind==='review'?{}:{selector:{schemaVersion:1,toolIdentity:'harness_run_check',normalizedArgsHash:e.normalizedArgsHash({criterion_id:c.id}),evidenceType:c.kind==='test'?'test_run':c.kind==='file'?'file_exists':'command_output'}})}))
     const contract=freeze(e.TaskContractSchema.parse(v.mintContract({sessionId,origin:'model-self-declared',goal:runId+'/'+task.id+': '+task.objective,acceptanceCriteria:criteria,constraints:[],inputs:task.codingFiles.concat(task.testFiles),outOfScope:[],basis})))
     const state={task,contract,identity:freeze(e.contractIdentityOf(contract)),refs:[],failures:[],semantic:new Map(),attempts:0,red:null}
     this.tasks.set(task.id,state);return state
@@ -717,7 +717,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(!criteria.length)return advisory?evaluate():gate
     const semanticTask={...s.task,criteria}
     const semanticIds=criteria.map(c=>c.id)
-    const prompt={task:semanticTask,expectedCriterionIds:semanticIds,missing:gate.details.filter(d=>semanticIds.includes(d.id))}
+    const prompt={task:semanticTask,expectedCriterionIds:semanticIds,missing:gate.details.filter(d=>semanticIds.includes(d.id)),...(host.apiAdvisories?{apiAdvisories:host.apiAdvisories(s)}:{})}
     let correction
     for(let attempt=0;attempt<2;attempt++){
       const result=await child('verification',s,{...prompt,...(correction?{mode:'semantic-correction',correction}: {mode:'semantic'})},verificationSchema)
@@ -1124,7 +1124,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         try{
           planningMetrics.formalAttempts++
           const normalized=deduplicateIdenticalTasks(planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change)))
-          const result=host.validateDraft?host.validateDraft(normalized):validateFormalPlan(normalized,{request,requireRequirements:!!host.requirementAudit,prepare:host.preparePlan??(x=>x)})
+          const result=host.validateDraft?await host.validateDraft(normalized,planned.fingerprint):validateFormalPlan(normalized,{request,requireRequirements:!!host.requirementAudit,prepare:host.preparePlan??(x=>x)})
           if(!result.valid)throw planError(result.diagnostics)
           if(result.clarification){
             if(!host.planningDecision)throw Error('planning clarification unavailable')
@@ -1163,7 +1163,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     }else {
       // Approved plan is immutable. Revalidate its structural scope without
       // altering already-audited requirement identities or re-running the LLM.
-      if(host.validateDraft){const validated=host.validateDraft({tasks:plan});if(!validated.valid)throw planError(validated.diagnostics)}
+      if(host.validateDraft){const validated=await host.validateDraft({tasks:plan});if(!validated.valid)throw planError(validated.diagnostics);if(JSON.stringify(validated.plan)!==JSON.stringify(plan))throw Error('approved plan validation would change the frozen contract; obtain a new approval')}
       else await host.validate(plan)
       await host.acceptPlan?.(plan);acceptedPlan=plan
     }
@@ -1190,7 +1190,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(repaired)continue
       if(initial&&refreshed&&(await book.evaluateMany(states)).some(g=>g.status!=='pass'))
         throw Error('final verification evidence changed during refresh')
-      const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes()},reviewSchema)
+      const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)
       const r=reviewed.structured
       progress('review-outcome',null,r.verdict)
       if(r.verdict==='pass'&&Array.isArray(r.issues)&&!r.issues.length){

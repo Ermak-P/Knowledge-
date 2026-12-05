@@ -83,3 +83,13 @@ export function nearestProjectControls(projects,exists){
   }
   return [...found]
 }
+
+
+// Exact targets of a validated tentative plan, not guessed project names.
+export function existingTestFactTargets(plan,knownProjects){
+  const known=new Set(knownProjects)
+  return [...new Set(plan.flatMap(task=>[...task.criteria.filter(c=>c.kind==='test').map(c=>c.target),...task.testFiles.filter(p=>/\.csproj$/i.test(p))]).filter(p=>known.has(p)))].sort()
+}
+export function verifiedTestIdentity(fact){
+  return fact?.source==='msbuild-evaluation'&&Array.isArray(fact.variants)&&fact.variants.length>0&&fact.variants.every(v=>v.isTestProject===true)
+}
