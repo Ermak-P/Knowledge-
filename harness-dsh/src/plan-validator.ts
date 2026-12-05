@@ -44,6 +44,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
         if(!row||!validId(row.id)||requirementIds.has(row.id)){add('PLAN_REQUIREMENT_ID',field+'.id','invalid or duplicate requirement ID');continue}
         requirementIds.add(row.id)
         if(!nonblank(row.quote,4000)||typeof request==='string'&&!request.includes(row.quote)||requirementQuotes.has(row.quote))add('PLAN_REQUIREMENT_QUOTE',field+'.quote','quote must be an exact, unique, nonempty excerpt of the original request within this task')
+        if(typeof row.quote==='string'&&[...requirementQuotes].some(q=>typeof q==='string'&&q!==row.quote&&(q.includes(row.quote)||row.quote.includes(q))))add('PLAN_REQUIREMENT_OVERLAP',field+'.quote','nested duplicate requirement excerpts; split into distinct non-overlapping requirements')
         requirementQuotes.add(row.quote)
         if(!nonblank(row.description,4000))add('PLAN_REQUIREMENT_DESCRIPTION',field+'.description','missing requirement description')
         if(!['behavior','structural'].includes(row.kind))add('PLAN_REQUIREMENT_KIND',field+'.kind','invalid requirement kind')
@@ -70,6 +71,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
       const checks=criteria.filter(c=>c.covers?.includes(row.id))
       if(!checks.length)add('PLAN_REQUIREMENT_LINK',path+'.requirements.'+row.id,'requirement has no check')
       if(row.kind==='behavior'&&!checks.some(c=>c.kind==='test'||!t.tdd&&c.kind==='review'))add('PLAN_REQUIREMENT_LINK',path+'.requirements.'+row.id,'behavior requires a test check (or semantic review for non-TDD work)')
+      if(row.kind==='structural'&&!checks.some(c=>['build','file','review'].includes(c.kind)))add('PLAN_REQUIREMENT_LINK',path+'.requirements.'+row.id,'structural requirement needs a relevant build, file or review check; test execution alone does not establish structure')
     }
     const normalizedCriteria=requirements.length||criteria.some(c=>!validId(c.id))?criteria:uniqueCriterionIds(criteria,change=>onRename({...change,taskId:t.id,path:path+'.criteria['+change.index+'].id'}))
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))add('PLAN_TDD_CRITERION',path+'.criteria','TDD requires test files and exactly one frozen test criterion')

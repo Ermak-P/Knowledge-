@@ -220,6 +220,9 @@ export function trxNotificationText(value){
     return String.fromCodePoint(cp)
   })
 }
+export function trxDiagnosticText(value){
+  return typeof value==='string'?trxNotificationText(value).replace(/\r\n?/g,'\n'):undefined
+}
 function validateTrxRunInfos(summary,rows,requireIdentity){
   const fatal=arr(summary.RunInfos?.RunInfo).filter(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome']))
   if(!fatal.length)return
@@ -229,7 +232,7 @@ function validateTrxRunInfos(summary,rows,requireIdentity){
     counters['@_executed']!==undefined&&integer(counters['@_executed'])===rows.length
   const byName=new Map(),matched=new Set()
   if(complete)for(const row of rows){
-    const key=trxNotificationText(row.name)
+    const key=row.name
     if(!byName.has(key))byName.set(key,[])
     byName.get(key).push(row)
   }
@@ -267,16 +270,16 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
       if(typeof id==='string'&&id.trim()&&typeof cls==='string'&&cls.trim()&&typeof name==='string'&&name.trim()){
         const storage=trxSource(d['@_storage']),source=trxSource(method?.['@_codeBase'])??storage
         const adapter=method?.['@_adapterTypeName']
-        const fact={method:cls+'.'+name,...(source?{source}:{}),...(storage&&storage!==source?{storage}:{}),...(typeof adapter==='string'&&adapter.trim()?{adapter}:{})}
+        const fact={method:trxNotificationText(cls)+'.'+trxNotificationText(name),...(source?{source}:{}),...(storage&&storage!==source?{storage}:{}),...(typeof adapter==='string'&&adapter.trim()?{adapter}:{})}
         if(definitions.has(id)&&JSON.stringify(definitions.get(id))!==JSON.stringify(fact))throw Error('conflicting TRX test definitions')
         definitions.set(id,fact)
       }
     }
     const n=integer(counters['@_total']),p=integer(counters['@_passed']),f=integer(counters['@_failed'])
     const local=rows.map(row=>{
-      const name=row['@_testName'],outcome=row['@_outcome']
+      const rawName=row['@_testName'],name=typeof rawName==='string'?trxNotificationText(rawName):rawName,outcome=row['@_outcome']
       if(typeof name!=='string'||!name||!['Passed','Failed','NotExecuted','Skipped'].includes(outcome))throw Error('unsupported or incomplete test result')
-      const msg=row.Output?.ErrorInfo?.Message,stack=row.Output?.ErrorInfo?.StackTrace
+      const msg=trxDiagnosticText(row.Output?.ErrorInfo?.Message),stack=trxDiagnosticText(row.Output?.ErrorInfo?.StackTrace)
       const fact=definitions.get(row['@_testId'])
       const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(typeof stack==='string'&&stack.trim()?{stackTrace:stack.slice(0,4000)}:{}),...(typeof msg==='string'&&msg.length>2000||typeof stack==='string'&&stack.length>4000?{diagnosticTruncated:true}:{}),...fact}
       if(requireIdentity&&['Passed','Failed'].includes(outcome)){
@@ -862,7 +865,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
 }
 
 export function createTrxParser(xml) {
-  const parser=new xml.XMLParser({ignoreAttributes:false,attributeNamePrefix:'@_',parseAttributeValue:false,processEntities:false,removeNSPrefix:true})
+  const parser=new xml.XMLParser({ignoreAttributes:false,attributeNamePrefix:'@_',parseAttributeValue:false,parseTagValue:false,processEntities:false,removeNSPrefix:true})
   return (text: string)=>{
     if(/<!DOCTYPE|<!ENTITY/i.test(text)||xml.XMLValidator.validate(text)!==true)throw Error('invalid or unsafe TRX XML')
     return parser.parse(text)

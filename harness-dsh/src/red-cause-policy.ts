@@ -16,7 +16,7 @@ function locatedIn(frame,paths){
 export function redFailureCause(row,task){
   if(row?.diagnosticTruncated||typeof row?.message!=='string'||typeof row?.stackTrace!=='string')return 'unknown-diagnostic';
   const type=exceptionHeader.exec(row.message)?.[1]
-  const frames=row.stackTrace.split(/\r?\n/).map(s=>s.trim()).filter(s=>/^at\s+/.test(s))
+  const frames=row.stackTrace.split(/\r\n|\r|\n/).map(s=>s.trim()).filter(s=>/^at\s+/.test(s))
   if(!frames.length)return 'unknown-diagnostic'
   if(type==='System.NotImplementedException'||type==='NotImplementedException'){
     return locatedIn(frames[0],task.codingFiles??[])&&!locatedIn(frames[0],task.testFiles??[])?'not-implemented':'not-implemented-outside-production'
@@ -24,7 +24,7 @@ export function redFailureCause(row,task){
   if(type&&!assertTypes.has(type))return 'unexpected-exception:'+type
   // A setup/teardown or a custom exception may include assertion text; demand
   // a real FluentAssertions assertion-execution stack frame and a test caller.
-  const assertion=frames.some(f=>/^at FluentAssertions\.(?:Execution\.|Primitives\.|Specialized\.|Collections\.|Numeric\.|Types\.|AndConstraint)/.test(f))
+  const assertion=frames.some(f=>/^at (?:global::)?FluentAssertions\.(?:Execution\.|Primitives\.|Specialized\.|Collections\.|Numeric\.|Types\.|AndConstraint)/.test(f))
   if(assertion&&frames.some(f=>locatedIn(f,task.testFiles??[])))return 'fluent-assertion'
   return type?'unexpected-exception:'+type:'unknown-diagnostic'
 }

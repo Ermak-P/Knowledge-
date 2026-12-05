@@ -41,3 +41,11 @@ test('role-local checks are enabled without giving Planning, review or frozen pr
   assert.match(rolePrompt('coding','scaffold'),/harness_run_check/)
   assert.match(rolePrompt('testing','RED'),/FluentAssertions/)
 })
+
+
+test('production exception frame with normalized CRLF and NUnit exception header is valid RED',()=>{
+ const row={message:'System.NotImplementedException : The method or operation is not implemented.',stackTrace:production+'\r\n'+caller+'\r\n'}
+ assert.equal(redFailureCause(row,task),'not-implemented')
+ assert.equal(redFailureCause({...row,stackTrace:caller+'\r\n'+production},task),'not-implemented-outside-production')
+ assert.equal(redFailureCause({...row,message:'Unexpected failure mentions NotImplementedException',stackTrace:production},task),'unknown-diagnostic')
+})

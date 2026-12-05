@@ -1696,3 +1696,18 @@ public void Numeric(decimal expected) {
 }`
   assert.deepEqual(inspectTestSource('Tests/CalculatorTests.cs',good,task).filter(x=>x.kind==='numeric-substring'||x.kind==='numeric-parse-predicate'),[])
 })
+
+
+test('TRX diagnostic entities decode once before RED classification; escaped CRLF and generic names survive',()=>{
+ const message='System.NotImplementedException : The method or operation is not implemented.'
+ const stack='   at App.Service.Execute() in C:\\repo\\App\\Service.cs:line 17&#xD;\n   at Tests.&lt;&gt;c.Run() in C:\\repo\\Tests\\ServiceTests.cs:line 8&#13;\n'
+ const doc={TestRun:{Results:{UnitTestResult:{'@_testName':'Run(&quot;x&amp;y&quot;)','@_outcome':'Failed',Output:{ErrorInfo:{Message:message,StackTrace:stack}}}},ResultSummary:{Counters:{'@_total':1,'@_passed':0,'@_failed':1}}}}
+ const row=summarizeTrx([doc]).failures[0]
+ assert.equal(row.name,'Run("x&y")')
+ assert.equal(row.message,message)
+ assert.match(row.stackTrace,/Service\.cs:line 17\n/)
+ assert.match(row.stackTrace,/Tests\.<>c\.Run/)
+ assert.doesNotMatch(row.stackTrace,/&#xD;|&#13;/)
+ doc.TestRun.Results.UnitTestResult.Output.ErrorInfo.Message='literal &amp;#xD; and &amp;lt;'
+ assert.equal(summarizeTrx([doc]).failures[0].message,'literal &#xD; and &lt;')
+})

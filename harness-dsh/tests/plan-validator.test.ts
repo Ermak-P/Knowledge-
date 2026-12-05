@@ -48,3 +48,15 @@ test('scope errors remain typed and complete',()=>{
   const result=validateFormalPlan({tasks:[task]},{request,scope:()=>{const e=new PlanScopeError('scope');e.diagnostics=[first,second];throw e}})
   assert.deepEqual(result.diagnostics,[first,second])
 })
+
+
+test('author check rejects nested duplicate requirements and structural test-only links together',()=>{
+ const request='Create a service. Read input. Write output.'
+ const candidate={...task,requirements:[{id:'R1',quote:'Create a service.',description:'Create service',kind:'structural'},{id:'R2',quote:'Read input. Write output.',description:'Interact',kind:'behavior'},{id:'R3',quote:'Write output.',description:'Output',kind:'behavior'}],criteria:[task.criteria[0],{...task.criteria[1],covers:['R1','R2','R3']}]}
+ const result=validateFormalPlan({tasks:[candidate]},{request,requireRequirements:true})
+ assert.equal(result.valid,false)
+ assert.ok(result.diagnostics.some(d=>d.code==='PLAN_REQUIREMENT_OVERLAP'))
+ assert.ok(result.diagnostics.some(d=>d.code==='PLAN_REQUIREMENT_LINK'&&d.reason.includes('structural requirement')))
+ const corrected={...candidate,requirements:candidate.requirements.slice(0,2),criteria:[{...candidate.criteria[0],covers:['R1']},{...candidate.criteria[1],covers:['R2']}]}
+ assert.equal(validateFormalPlan({tasks:[corrected]},{request,requireRequirements:true}).valid,true)
+})
