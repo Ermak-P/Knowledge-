@@ -5,10 +5,11 @@ export function handoffStage(role,extra={}){
   if(role==='coding')return mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):mode==='repair'?'coding-repair':'implementation'
   if(role==='testing'){
     if(mode==='frozen-test-proposal')return 'frozen-test-proposal'
+    if(mode==='GREEN-test-repair')return 'green-test-repair'
     if(mode==='RED-repair')return extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.coverageIssues?'coverage-repair':extra.qualityIssues?'quality-repair':extra.observedRed?'red-outcome-repair':'red-repair'
     return mode==='RED-contract'?(extra.selectorCorrection?'red-selector-correction':'red-contract'):mode==='RED'?'test-authoring':'test-assessment'
   }
-  if(role==='verification')return mode==='plan-coverage'?'plan-coverage-review':mode==='green-diagnosis'?(extra.reviewCorrection?'green-diagnosis-correction':'green-diagnosis'):mode==='test-coverage'?(extra.reviewCorrection?'coverage-review-correction':'coverage-review'):mode==='semantic-correction'?'verification-correction':'verification'
+  if(role==='verification')return mode==='test-repair-review'?'test-repair-review':mode==='plan-coverage'?'plan-coverage-review':mode==='green-diagnosis'?(extra.reviewCorrection?'green-diagnosis-correction':'green-diagnosis'):mode==='test-coverage'?(extra.reviewCorrection?'coverage-review-correction':'coverage-review'):mode==='semantic-correction'?'verification-correction':'verification'
   return role
 }
 

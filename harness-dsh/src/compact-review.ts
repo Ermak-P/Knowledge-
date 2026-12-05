@@ -8,7 +8,7 @@ export const compactFinalReviewSchema={...compactReviewSchema,properties:{...com
 export function compactReviewKind(role,mode){
   if(role==='reviewing')return 'final'
   if(role!=='verification')return null
-  return mode==='plan-coverage'?'plan':mode==='test-coverage'?'coverage':mode==='green-diagnosis'?null:'semantic'
+  return mode==='plan-coverage'?'plan':['test-coverage','test-repair-review'].includes(mode)?'coverage':mode==='green-diagnosis'?null:'semantic'
 }
 const bounded=(v,n=4000)=>typeof v==='string'&&v.trim().length>0&&v.length<=n
 export function compactReviewIssue(kind,extra,output,observedPaths){

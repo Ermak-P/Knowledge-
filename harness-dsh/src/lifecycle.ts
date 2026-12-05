@@ -668,6 +668,23 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       progress('frozen-test-recovered',s.task,'Replacement RED contract accepted after fresh live GREEN')
       return {recoveredGreen:verified}
     }
+    if(d.classification==='test-defect'&&typeof host.recoverReviewedTests==='function'){
+      // Explicitly selected pragmatic recovery. Preserve historical RED
+      // evidence; never claim isolated replay or negative-control qualification.
+      recovery?.classifyGreenRepair(id,'testing')
+      progress('frozen-test-recovery',s.task,'Scoped Testing repair followed by independent review and fresh GREEN')
+      const ticket=recovery?.reserve({taskId:id,kind:'repair',role:'testing',stage:'frozen-test-recovery',signature:s.lastGreenFailure?.recoverySignature??'reviewed test repair'})
+      let repaired
+      try{
+        repaired=await host.recoverReviewedTests(s,g,evidence,reviewed,(role,extra,schema)=>child(role,s,extra,schema),recovery?.operationSignal(id,signal)??signal)
+      }finally{if(ticket)recovery.settle(ticket,null,repaired?.green?.status??'failed')}
+      check()
+      if(repaired?.green?.status!=='pass'||!repaired.red?.reviewedTestRepair||repaired.red.reviewedTestRepair.redReplayed!==false||!host.checkTdd(s,repaired.red))throw Error('Reviewed test repair did not establish a fresh frozen GREEN contract')
+      s.red=freeze(repaired.red);s.greenPassed=true;s.lastGreenFailure=null
+      recovery?.finishGreenAttempt(id,true)
+      progress('frozen-test-recovered',s.task,'Reviewed test repair accepted; fresh GREEN; original RED retained as historical evidence')
+      return {recoveredGreen:repaired.green}
+    }
     if(d.classification==='test-defect'&&host.prepareFrozenTestProposal){
       progress('frozen-test-proposal',s.task,'Preparing one isolated source proposal; no live test writes')
       const proposed=await host.prepareFrozenTestProposal(s,g,evidence,reviewed,(extra,schema)=>child('testing',s,extra,schema),signal)

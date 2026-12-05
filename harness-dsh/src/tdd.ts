@@ -11,6 +11,7 @@ import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, 
 import {PlanScopeError} from './planning-boundary.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import {compilerDependencyDrift} from './compiler-provenance.ts'
+import {repairedInventoryIssue} from './live-test-repair.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -262,7 +263,17 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     },
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
-    checkTdd(s,red){return testDigest(s,red.testProject)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
+    checkTdd(s,red){return testDigest(s,red.testProject)===(red.reviewedTestRepair?.testPatchHash??red.testPatchHash)&&hash(testCriterion(s))===red.commandHash},
+    reviewedRepairContract(s,red,paths,failedGreen,passedRun,review){
+      const issue=repairedInventoryIssue(failedGreen.run,passedRun,redRowKey)
+      if(issue)throw Error(issue)
+      if(!red?.valid||!sameProject(red.testProject,passedRun.testProject)||hash(testCriterion(s))!==red.commandHash||!includesResults(resultNames(passedRun),red.redResults??[])||!includesResults(methodInventory(passedRun),red.redCaseInventory??[]))throw Error('Repair changed evaluated project, command or historical RED inventory')
+      const testPatchHash=testDigest(s,red.testProject)
+      if(testPatchHash===(red.reviewedTestRepair?.testPatchHash??red.testPatchHash))throw Error('Repair made no test input change')
+      const prior=red.reviewedTestRepair
+      const {checkpoint,...historical}=red
+      return {...historical,reviewedTestRepair:{testPatchHash,paths:[...new Set([...(prior?.paths??[]),...paths])],originalCheckpointHash:prior?.originalCheckpointHash??checkpoint?.checkpointHash??null,redReplayed:false,negativeControlsExecuted:false,reviewer:review.producer.agentId,reviewDetail:review.structured.detail,previousTestPatchHash:prior?.testPatchHash??red.testPatchHash}}
+    },
     async baseline(s,signal){
       const target=testCriterion(s).target
       // A genuinely new, declared test project has no historical tests. Do
@@ -489,7 +500,8 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       return {result,changed:true,verifiedGreen:verified,rolledBack:true}
     },
     async green(s,red,signal,checkGreen=check){
-      if(signal.aborted||testDigest(s,red.testProject)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
+      const effectiveHash=red.reviewedTestRepair?.testPatchHash??red.testPatchHash
+      if(signal.aborted||testDigest(s,red.testProject)!==effectiveHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED/reviewed repair'}
       const observed=red.semanticCompilation?.observedInputs
       const external=red.semanticCompilation?.compilerProvenance?observed?.entries.filter(input=>input.id.startsWith('external:')):[]
       const externalDrift=()=>{
@@ -508,7 +520,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         if(signal.aborted)return {status:'blocked',reason:'GREEN compilation cancelled'}
         if(compilation?.outcome==='pass'){
           const permittedSources=s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects))
-          const drift=compilerDependencyDrift(red.semanticCompilation,compilation.semanticCompilation,permittedSources)
+          const drift=compilerDependencyDrift(red.semanticCompilation,compilation.semanticCompilation,[...permittedSources,...(red.reviewedTestRepair?.paths??[])])
           if(drift)return {status:'blocked',reason:drift}
         }else if(compilation?.outcome!=='fail'||!compilation.semanticCompilation?.completeConsole){
           return {status:'blocked',reason:'GREEN compilation unverified: '+String(compilation?.summary??'missing evidence').slice(0,1200)}
@@ -525,17 +537,17 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const afterTestHash=testDigest(s,red.testProject),afterCommandHash=hash(testCriterion(s))
       if(run.classifier==='compile_failure'){
         const errors=scopedCompileRepair(run.compileErrors,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)))
-        const trusted=errors.length>0&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree
+        const trusted=errors.length>0&&afterTestHash===effectiveHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree
         const reason='GREEN compile_failure: '+String(run.summary??'compiler diagnostics').slice(0,1200)
         const failure=trusted?{classifier:'compile_failure',compileErrors:errors,failures:[],passed:null,failed:0,signature:hash(errors),exitCode:run.exitCode}:undefined
         return {status:trusted?'fail':'blocked',reason,run,...(failure?{failure}:{})}
       }
-      const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
+      const g=verifyGreen({red:{...red,testPatchHash:effectiveHash},green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
       // No historical tests existed for a new project. Require actual GREEN,
       // but do not manufacture a historical regression run.
       const r=red.newProject?{verdict:'not_applicable_new_project'}:verifyRegression({baseline:{ran:true,failures:red.baseline},candidate:{comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name)}})
-      if(g.verdict==='valid_green'&&(r.verdict==='pass'||(red.newProject&&run.classifier==='test_pass')))return {status:'pass',reason:red.newProject?'GREEN; no historical test project':'GREEN, no regression',run}
-      const trustedFailure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&Array.isArray(run.failures)&&run.failures.length>0&&includesResults(resultNames(run),red.redResults??[])&&includesResults(resultNames(run),red.redExpected??[])&&includesResults(methodInventory(run),red.redCaseInventory??[])
+      if(g.verdict==='valid_green'&&(r.verdict==='pass'||(red.newProject&&run.classifier==='test_pass')))return {status:'pass',reason:red.reviewedTestRepair?'GREEN after independently reviewed test repair (RED not replayed)':red.newProject?'GREEN; no historical test project':'GREEN, no regression',run}
+      const trustedFailure=run.classifier==='test_failure'&&afterTestHash===effectiveHash&&afterCommandHash===red.commandHash&&Array.isArray(run.failures)&&run.failures.length>0&&includesResults(resultNames(run),red.redResults??[])&&includesResults(resultNames(run),red.redExpected??[])&&includesResults(methodInventory(run),red.redCaseInventory??[])
       const detail=run.classifier==='test_failure'?greenFailure(run):undefined
       return {status:trustedFailure?'fail':'blocked',reason:[detail?greenFailureReason(detail):String(run.summary??'').slice(0,1200),...g.reasons,r.verdict,...(run.classifier==='test_failure'&&!trustedFailure?['GREEN evidence or frozen inputs inconsistent']:[])].filter(Boolean).join(', '),...(detail?{failure:detail}:{}),run}
     }
