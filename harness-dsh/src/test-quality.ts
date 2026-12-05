@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { safePath } from './dotnet.ts'
 import { plannedFramework } from './planning-boundary.ts'
 import {helperAssertionFindings} from './test-assertion-boundary.ts'
+import {capturedConsoleStrings} from './console-oracle.ts'
 
 function nonBinaryFraction(literal){
   const match=/^(-?\d+)\.(\d{1,12})[dDfF]?$/.exec(literal)
@@ -17,13 +18,13 @@ function nonBinaryFraction(literal){
 // floating-point rounding, helper transforms and custom operators remain the
 // responsibility of the semantic reviewer.
 function arithmeticContract(task,op){
-  const descriptions=(task?.criteria??[]).map(c=>c.desc??'')
+  const descriptions=[...(task?.criteria??[]).map(c=>c.desc??''),...(task?.requirements??[]).map(r=>[r.quote,r.description,r.expected].filter(Boolean).join(' '))]
   const all=[task?.objective??'',...descriptions].join('\n')
   // A literal whole-line value may be rounded or transformed under a domain
   // contract. Do not claim an exact contradiction for those requirements.
   if(/\b(?:round\w*|truncat\w*|precision|decimal places?|significant digits?|fixed.point|integer division|percent\w*|currency|scale\w*|convert\w*)\b/i.test(all))return false
   const word={'+':'addition','-':'subtraction','*':'multiplication','/':'division'}[op]
-  return descriptions.some(d=>/\+\s*,\s*-\s*,\s*\*\s*,\s*\//.test(d)||/\barithmetic\b/i.test(d)&&new RegExp('\\b'+word+'\\b','i').test(d))
+  return descriptions.some(d=>/\+\s*,\s*-\s*,\s*\*\s*,\s*\//.test(d)||/\barithmetic\b/i.test(d)&&new RegExp('\\b'+word+'\\b','i').test(d)||['addition','subtraction','multiplication','division'].every(w=>new RegExp('\\b'+w+'\\b','i').test(d)))
 }
 function fraction(n,d){
   if(d===0n)return null
@@ -77,6 +78,24 @@ function exactArithmeticFinding(scenario,task){
 // domain. Recognize only a straight-line chain over captured writer output:
 // no inferred data flow, no guessed methods, and no exact-format contracts.
 // The counterexample is any valid result followed by a line terminator.
+// Exact, small literal arithmetic under an explicit arithmetic contract.
+// Requires direct literal input, one Main invocation and actual output flow.
+// Unknown ordering, custom rounding, transformed values and arbitrary
+// programs are left to semantic review.
+function directConsoleArithmeticFinding(scenario,task,capture){
+  const inputs=[...scenario.matchAll(/\bConsole\s*\.\s*SetIn\s*\(\s*new\s+(?:System\.IO\.)?StringReader\s*\(\s*"([+-]?\d{1,9}(?:\.\d{1,8})?)\\(?:r\\)?n([+-]?\d{1,9}(?:\.\d{1,8})?)\\(?:r\\)?n([+*/-])(?:\\(?:r\\)?n)?"\s*\)\s*\)\s*;/g)]
+  if(inputs.length!==1||[...scenario.matchAll(/\bConsole\s*\.\s*SetIn\s*\(/g)].length!==1)return null
+  const [m]=inputs,[,left,right,op]=m
+  if(!arithmeticContract(task,op))return null
+  const calls=[...scenario.matchAll(/\b[\w:.]+\.Main\s*\([^;]*\)\s*;/g)]
+  if(calls.length!==1||calls[0].index<=Math.max(m.index,capture.redirectIndex)||calls[0].index>=capture.index)return null
+  const tail=scenario.slice(capture.readEnd)
+  const assertions=[...tail.matchAll(new RegExp('\\b'+capture.name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:Contain|Be)\\s*\\(\\s*"(?:Result: )?([+-]?\\d{1,9}(?:\\.\\d{1,8})?)"\\s*\\)\\s*;','g'))]
+  if(assertions.length!==1||new RegExp('\\b'+capture.name+'\\s*=(?!=)').test(tail.slice(0,assertions[0].index)))return null
+  const expected=decimalFraction(assertions[0][1]),actual=exactArithmetic(left,right,op)
+  if(!actual||!expected||expected.n===actual.n&&expected.d===actual.d)return null
+  return {index:capture.readEnd+assertions[0].index,detail:'Independent exact arithmetic: '+left+' '+op+' '+right+' = '+actual.n+(actual.d===1n?'':'/'+actual.d)+', not '+assertions[0][1]+'. Derive the expected value from the requirement, not the implementation.'}
+}
 function capturedTextBoundaryFinding(code,scenario,task){
   const contract=[task?.objective??'',...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
   if(!/\b(?:console|TextWriter|human.readable)\b/i.test(contract)||!/\b(?:output|result|writes?|display\w*)\b/i.test(contract)||
@@ -266,6 +285,15 @@ export function inspectTestSource(path,source,task){
     if(boundary)add({index:start+boundary.index},'captured-text-boundary',boundary.detail)
     const arithmetic=exactArithmeticFinding(scenarioBody,task)
     if(arithmetic)add({index:start+arithmetic.index},'incorrect-arithmetic-oracle',arithmetic.detail)
+    const captured=capturedConsoleStrings(scenarioBody)
+    for(const capture of captured){
+      const tail=scenarioBody.slice(capture.readEnd)
+      if(new RegExp('\\b'+capture.name+'\\s*=(?!=)').test(tail))continue
+      const arithmetic=directConsoleArithmeticFinding(scenarioBody,task,capture)
+      if(arithmetic)add({index:start+arithmetic.index},'incorrect-arithmetic-oracle',arithmetic.detail)
+      for(const m of tail.matchAll(new RegExp('\\b'+capture.name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*Contain\\s*\\(\\s*"[-+]?\\d+(?:[.,]\\d+)?"\\s*[,)]','g')))
+        add({index:start+capture.readEnd+m.index},'numeric-substring','Captured text substring is not an exact numeric result: e.g. 12 also matches 120. Extract the contract-defined result and compare the numeric value.')
+    }
     const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow|NonNumeric|EndOfInput|ReturnsNonZero)\w*\s*\(/i.test(scenarioBody)
     if(!errorIntent)continue
     // Recognize writer/alias output assertions. Mere nonemptiness, a nonzero
@@ -284,6 +312,13 @@ export function inspectTestSource(path,source,task){
         'Assert\\s*\\.\\s*AreEqual\\s*\\(\\s*'+expected+'\\s*,\\s*'+e,
         'Assert\\s*\\.\\s*That\\s*\\(\\s*'+e+'\\s*,\\s*(?:Does\\.Contain|Is\\.EqualTo)\\s*\\(\\s*'+expected
       ].some(p=>new RegExp(p,'i').test(scenarioBody))
+    }
+    const explicitError=[task?.objective??'',...(task?.requirements??[]).map(r=>[r.quote,r.description,r.expected].join(' ')),...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
+    if(/\b(?:error\s+(?:message|content|diagnostic)|diagnostic\s+(?:message|content)|(?:print|display|report|write)\w*\s+(?:a\s+)?(?:clear\s+)?error)\b/i.test(explicitError)){
+      // Inspect all captured streams together: stderr may carry the real
+      // diagnostic while stdout legitimately contains prompts.
+      const weak=captured.some(c=>new RegExp('\\b'+c.name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(').test(scenarioBody.slice(c.readEnd)))
+      if(weak&&!captured.some(c=>meaningful(c.name)))add({index:start+captured[0].index},'missing-observable-error','The required error diagnostic is not established by nonempty output, nonzero exit code or absence of an unhandled exception. Assert meaningful error content on the contract-defined output stream; no exact wording unless required.')
     }
     for(const helper of captureMethods.filter(m=>m.returnsText)){
       for(const m of scenarioBody.matchAll(new RegExp('\\b(?:var|string|String)\\s+(\\w+)\\s*=\\s*'+helper.name+'\\s*\\(','g'))){
