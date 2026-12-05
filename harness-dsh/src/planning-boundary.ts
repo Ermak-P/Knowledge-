@@ -26,6 +26,7 @@ export function validateQuestions(raw) {
 
 /** Native glob's basename-only patterns already search recursively. */
 export function planningReadKey(name,args) {
+  if(typeof args==='string')try{args=JSON.parse(args)}catch{args={}}
   const a={...args}
   for(const k of ['path','file_path'])if(typeof a[k]==='string')a[k]=a[k].replaceAll('\\','/').replace(/^\.\//,'')
   if(name==='glob'&&typeof a.pattern==='string'&&/^\*\*\/[^/]+$/.test(a.pattern))a.pattern=a.pattern.slice(3)
@@ -190,7 +191,7 @@ export function planningObservationText(value,depth=0){
     return undefined
   }
   if(typeof value!=='object'||value.isError===true||value.kind==='error'||value.error)return undefined
-  for(const k of ['content','message','value','result','output','text']){
+  for(const k of ['content','message','value','result','output','text','data','payload']){
     const candidate=planningObservationText(value[k],depth+1)
     if(typeof candidate==='string'&&candidate.trim()&&!/^\s*Error:/i.test(candidate))return candidate
   }
@@ -198,6 +199,8 @@ export function planningObservationText(value,depth=0){
 }
 export function rememberPlanningRead(entries,name,args,value){
   if(!['read','glob','grep'].includes(name))return false
+  if(typeof args==='string')try{args=JSON.parse(args)}catch{return false}
+  if(!args||typeof args!=='object'||Array.isArray(args))return false
   value=planningObservationText(value)
   if(typeof value!=='string'||!value.trim()||value.length>10000||/^\s*Error:/i.test(value))return false
   const key=planningReadKey(name,args)
@@ -222,4 +225,25 @@ export function cleanPlanningContext(raw){
     const context=task.context.split(/\r?\n/).filter(line=>!/harness-dsh:.*(?:denied|outside the assigned role|frozen task scope|already succeeded|unfiltered recursive glob)|\b(?:UNKNOWN_TOOL|PERMISSION_DENIED|sandbox_permissions|danger-full-access)\b/i.test(line)).join('\n').trim()
     return {...task,context}
   })}
+}
+
+
+// DSH v4 immutable session events carry calls and settled messages separately.
+// Reconstruct only this child's observed read-only calls; never replay tools.
+export function rememberPlanningSessionReads(entries,events){
+  const calls=new Map(),paths=[]
+  for(const event of (Array.isArray(events)?events.slice(-2048):[])){
+    const data=event?.data
+    if(event?.type==='tool/call'&&['read','glob','grep'].includes(data?.name)&&typeof data.callId==='string'){
+      let args=data.arguments
+      if(typeof args==='string')try{args=JSON.parse(args)}catch{continue}
+      if(args&&typeof args==='object'&&!Array.isArray(args))calls.set(data.callId,{name:data.name,args})
+    }else if(event?.type==='tool/result'){
+      const message=data?.message,call=calls.get(message?.toolCallId??message?.source?.callId)
+      if(!call||message?.isError!==false)continue
+      rememberPlanningRead(entries,call.name,call.args,message)
+      if(call.name==='read'&&typeof call.args.file_path==='string')paths.push(call.args.file_path)
+    }
+  }
+  return [...new Set(paths)]
 }

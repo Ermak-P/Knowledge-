@@ -1,6 +1,6 @@
 import {planCoverageSchema,requirementTrace,compactPlanReviewSchema,acceptCompactPlanReview} from './requirement-trace.ts'
 import {planConfirmationSchema} from './compact-plan.ts'
-import {architecturePlanSchema,testingPreparationSchema,requiresExecutableTests} from './architecture-plan.ts'
+import {architecturePlanSchema,testingPreparationSchema,needsTestPreparation} from './architecture-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from './plan-validator.ts'
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
@@ -1179,7 +1179,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       for(const task of architecture){
         let selected=null,correction=null
         for(let attempt=0;attempt<3;attempt++){
-          const proposal=requiresExecutableTests(task)?await child('testing',null,{mode:'prepare-tests',task,...(correction?{correction}:{})},testingPreparationSchema):null
+          const proposal=needsTestPreparation(task)?await child('testing',null,{mode:'prepare-tests',task,...(correction?{correction}:{})},testingPreparationSchema):null
           if(proposal&&proposal.structured.verdict==='blocked')throw Error('Testing preparation blocked: '+proposal.structured.detail)
           const result=await host.prepareExecutionTask(task,proposal?.structured??null,prepared,architecture)
           if(result.valid){selected=result.task;break}

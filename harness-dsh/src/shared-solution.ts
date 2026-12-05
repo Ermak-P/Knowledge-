@@ -126,7 +126,7 @@ export function missingSolutionProjects(task,role,read){
       const actual=[...solution.projects.values()].find(p=>p.path&&key(p.path)===key(project)&&csharpTypes.has(p.type))
       if(!actual){missing.push({solution:path,project,reason:'project entry missing'});continue}
       const rows=solution.sections.get('ProjectConfigurationPlatforms')?.body??[]
-      if([...solution.configurations].some(config=>!rows.some(r=>r.line.toLowerCase().startsWith((actual.id+'.'+config+'.ActiveCfg = ').toLowerCase()))))missing.push({solution:path,project,reason:'project configuration missing'})
+      if([...solution.configurations].some(config=>!rows.some(r=>r.line.toLowerCase().startsWith((actual.id+'.'+config+'.ActiveCfg = ').toLowerCase())))||solution.configurations.size&&!rows.some(r=>r.line.toLowerCase().startsWith(actual.id+'.')&&/\.Build\.0\s*=/.test(r.line)))missing.push({solution:path,project,reason:'project configuration missing'})
     }
   }
   return missing

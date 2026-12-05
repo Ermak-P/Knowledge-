@@ -9,7 +9,7 @@ export function planError(diagnostics){
   error.diagnostics=diagnostics
   return error
 }
-export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=false}={}){
+export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=false,allowOverlappingQuotes=false}={}){
   const diagnostics=[],add=(code,path,detail)=>diagnostics.push({code,path,reason:code+' at '+path+': '+detail})
   const capture=fn=>{try{return fn()}catch(e){diagnostics.push(...(e.diagnostics??[planningDiagnostic(e)]));return undefined}}
   const questions=capture(()=>validateQuestions(raw))
@@ -46,7 +46,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
         if(!row||!validId(row.id)||requirementIds.has(row.id)){add('PLAN_REQUIREMENT_ID',field+'.id','invalid or duplicate requirement ID');continue}
         requirementIds.add(row.id)
         if(!nonblank(row.quote,4000)||typeof request==='string'&&!request.includes(row.quote)||requirementQuotes.has(row.quote))add('PLAN_REQUIREMENT_QUOTE',field+'.quote','quote must be an exact, unique, nonempty excerpt of the original request within this task')
-        if(typeof row.quote==='string'&&row.quote.trim()&&[...requirementQuotes].some(q=>typeof q==='string'&&q!==row.quote&&(q.includes(row.quote)||row.quote.includes(q))))add('PLAN_REQUIREMENT_OVERLAP',field+'.quote','nested duplicate requirement excerpts; split into distinct non-overlapping requirements')
+        if(!allowOverlappingQuotes&&typeof row.quote==='string'&&row.quote.trim()&&[...requirementQuotes].some(q=>typeof q==='string'&&q!==row.quote&&(q.includes(row.quote)||row.quote.includes(q))))add('PLAN_REQUIREMENT_OVERLAP',field+'.quote','nested duplicate requirement excerpts; split into distinct non-overlapping requirements')
         requirementQuotes.add(row.quote)
         if(!nonblank(row.description,4000))add('PLAN_REQUIREMENT_DESCRIPTION',field+'.description','missing requirement description')
         if(!['behavior','structural'].includes(row.kind))add('PLAN_REQUIREMENT_KIND',field+'.kind','invalid requirement kind')
@@ -97,14 +97,14 @@ export function validatePlan(raw,onRename=()=>{}){
   if(!result.valid||!result.plan)throw planError(result.diagnostics.length?result.diagnostics:[{code:'PLAN_TASKS',path:'tasks',reason:'PLAN_TASKS at tasks: plan must contain 1–32 tasks'}])
   return result.plan
 }
-export function validateFormalPlan(raw,{prepare=x=>x,scope,request,requireRequirements=false,onRename}={}){
+export function validateFormalPlan(raw,{prepare=x=>x,scope,request,requireRequirements=false,allowOverlappingQuotes=false,onRename}={}){
   // Validate shape before transformations or filesystem use.
-  const first=collectPlan(raw,{request,requireRequirements,onRename})
+  const first=collectPlan(raw,{request,requireRequirements,allowOverlappingQuotes,onRename})
   if(!first.valid||first.clarification)return first
   let prepared
   try{prepared=prepare({tasks:first.plan})}
   catch(error){if(!(error instanceof PlanScopeError))throw error;return {valid:false,diagnostics:error.diagnostics??[planningDiagnostic(error)]}}
-  const result=collectPlan(prepared,{request,requireRequirements,onRename})
+  const result=collectPlan(prepared,{request,requireRequirements,allowOverlappingQuotes,onRename})
   if(!result.valid)return result
   try{scope?.(result.plan)}
   catch(error){if(!(error instanceof PlanScopeError))throw error;return {valid:false,diagnostics:error.diagnostics??[planningDiagnostic(error)]}}

@@ -11,7 +11,7 @@ export const architecturePlanSchema=object({
     codingFiles:strings,
     testRoots:{...strings,description:'Repository-relative directories in which Testing may select and create test files. No filenames or commands required. Empty for work not requiring executable tests.'},
     sharedFiles:{...strings,description:'Existing .sln files where the agents must register their own projects. Other build/config changes have one explicit owner and require approval.'},
-    tdd:bool,
+    tdd:bool,refactor:bool,
     context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},
@@ -24,7 +24,7 @@ export const testingPreparationSchema=object({
   verdict:list(['pass','blocked']),detail:str,
   testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots.'},
   testTarget:{type:'string',description:'Exact .csproj selected for dotnet test. Empty only for work without executable tests.'},
-  buildTargets:{...strings,description:'Exact .csproj or solution paths for controlled dotnet build. Include the production projects and selected test project, or their approved solution.'},
+  buildTargets:{...strings,description:'Exact .csproj or solution paths for controlled dotnet build. Include affected production .csproj files. A separate test project build is optional because controlled dotnet test builds it; a solution can be an additional final check.'},
   testFramework:list(['nunit','mstest','xunit'])
 },['verdict','detail','testFiles','testTarget','buildTargets'])
 const isObject=x=>!!x&&typeof x==='object'&&!Array.isArray(x)
@@ -69,11 +69,12 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
   let earlierExecutable=false
   for(const [i,t] of raw.tasks.entries()){
     const field='tasks['+i+']'
-    const keys=['objective','codingFiles','testRoots','sharedFiles','tdd','context','requirements']
+    const keys=['objective','codingFiles','testRoots','sharedFiles','tdd','refactor','context','requirements']
     if(!exact(t,internal?[...keys,'id','architectureOnly','criteria','testFiles']:keys)){add('PLAN_ARCH_TASK',field,'use architecture and requirements only; Testing selects test files, framework and commands');continue}
     if(internal&&(t.architectureOnly!==true||t.id!=='task-'+(i+1)||!Array.isArray(t.criteria)||t.criteria.length||!Array.isArray(t.testFiles)||t.testFiles.length)){add('PLAN_ARCH_TASK',field,'invalid saved architectural contract');continue}
     if(!text(t.objective,8000))add('PLAN_OBJECTIVE',field+'.objective','missing objective')
     if(typeof t.tdd!=='boolean')add('PLAN_TDD',field+'.tdd','choose whether this delivery uses TDD')
+    if(t.refactor!==undefined&&(typeof t.refactor!=='boolean'||t.refactor&&!t.tdd))add('PLAN_REFACTOR',field+'.refactor','optional requested refactor requires TDD')
     if(t.context!==undefined&&!text(t.context,2000))add('PLAN_CONTEXT',field+'.context','essential architecture and observed repository facts, at most 2000 characters')
     const codingFiles=paths(t.codingFiles,field+'.codingFiles'),testRoots=paths(t.testRoots,field+'.testRoots',16),sharedFiles=paths(t.sharedFiles,field+'.sharedFiles',8)
     if(!codingFiles.length)add('PLAN_ARCH_PRODUCTION',field+'.codingFiles','no production or owned configuration file specified')
@@ -81,7 +82,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     if(sharedFiles.some(p=>codingFiles.some(c=>key(c)===key(p))))add('PLAN_SHARED_SCOPE',field+'.sharedFiles','list a shared solution only here, not in codingFiles')
     if(testRoots.some(root=>codingFiles.some(p=>beneath(p,root)||key(p)===key(root))))add('PLAN_TEST_ROOT',field+'.testRoots','test directory overlaps authored production files')
     if(testRoots.some(root=>codingFiles.filter(cs).some(p=>!dir(p)||key(root)===key(dir(p))||beneath(root,dir(p))||beneath(dir(p),root))))add('PLAN_TEST_ROOT',field+'.testRoots','test project directories must not contain or be contained in production project directories')
-    if(sharedFiles.length&&earlierExecutable)add('PLAN_SHARED_AFTER_FREEZE',field+'.sharedFiles','solution changes must finish before the first frozen RED; keep shared registrations in the first delivery or separate the runs')
+    if((sharedFiles.length||codingFiles.some(control))&&earlierExecutable)add('PLAN_SHARED_AFTER_FREEZE',field+'.sharedFiles','solution changes must finish before the first frozen RED; keep shared registrations in the first delivery or separate the runs')
     const requirements=[],byQuote=new Map()
     if(!Array.isArray(t.requirements)||t.requirements.length>128||requireRequirements&&!t.requirements.length)add('PLAN_REQUIREMENTS',field+'.requirements','declare material user requirements once, without test mappings')
     else for(const [j,row] of t.requirements.entries()){
@@ -97,11 +98,13 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
       const req={id:'R'+(requirements.length+1),quote:row.quote,description:expected,kind:row.kind}
       byQuote.set(row.quote,req);requirements.push(req)
     }
-    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd:t.tdd,requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
+    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd:t.tdd,...(t.refactor!==undefined?{refactor:t.refactor}:{}),requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
     if(requiresExecutableTests(task)&&!testRoots.length)add('PLAN_TEST_ROOT',field+'.testRoots','authorize a suitable test directory; Testing chooses actual project and files')
     earlierExecutable ||= t.tdd===true
     tasks.push(task)
   }
+  const sharedOwners=new Set(tasks.flatMap(t=>t.sharedFiles).map(key))
+  for(const task of tasks)for(const p of task.codingFiles)if(sharedOwners.has(key(p)))add('PLAN_SHARED_SCOPE',task.id+'.codingFiles','shared solution must not also be an exclusive production file: '+p)
   if(diagnostics.length)return bad()
   try{scope?.(tasks)}catch(e){if(!(e instanceof PlanScopeError))throw e;return {valid:false,diagnostics:e.diagnostics??[planningDiagnostic(e)]}}
   return {valid:true,diagnostics,plan:freeze(tasks)}
@@ -122,6 +125,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   if(target&&!task.testRoots.some(root=>beneath(target,root)))add('TEST_SCOPE',field+'.testTarget','target outside architect-approved test directories')
   for(const p of testFiles){
     if(!task.testRoots.some(root=>beneath(p,root))||control(p)||task.codingFiles.some(c=>key(c)===key(p))||task.sharedFiles.some(c=>key(c)===key(p)))add('TEST_SCOPE',field+'.testFiles','outside exact approved test scope: '+p)
+    if(target&&!beneath(p,dir(target)))add('TEST_SCOPE',field+'.testFiles','test file must belong to the selected project directory: '+p)
     if(cs(p)&&key(p)!==key(target))add('TEST_TARGET',field+'.testFiles','only the selected test project may be created or changed: '+p)
   }
   if(required&&(!['nunit','mstest','xunit'].includes(proposal.testFramework)))add('TEST_FRAMEWORK',field+'.testFramework','choose the repository-compatible test framework')
@@ -129,7 +133,6 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   for(const p of buildTargets)if(!/\.(csproj|sln|slnx)$/i.test(p)||!allowedBuilds.has(key(p)))add('TEST_BUILD_TARGET',field+'.buildTargets','not an authorized build target: '+p)
   if(required&&!productionTargets.length&&!task.codingFiles.some(cs))add('TEST_BUILD_TARGET',field+'.buildTargets','no affected production project is established by the approved architecture')
   if(required&&(!buildTargets.length||[...new Set([...productionTargets,...task.codingFiles.filter(cs)])].some(p=>!buildTargets.some(b=>key(p)===key(b)))))add('TEST_BUILD_TARGET',field+'.buildTargets','include every affected production .csproj as its own build check; a solution is not a substitute for a production scaffold build')
-  if(required&&target&&!buildTargets.some(p=>key(p)===key(target)))add('TEST_BUILD_TARGET',field+'.buildTargets','include the selected test project build')
   if(task.tdd&&!testFiles.some(p=>/\.cs$/i.test(p)))add('TEST_SCOPE',field+'.testFiles','TDD requires exact assigned test source files')
   if(diagnostics.length)return bad()
   const requirements=task.requirements??[]
@@ -145,5 +148,5 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   // delivery tasks verifiable even with the optional semantic audit disabled.
   if(!criteria.length)criteria.push({id:'file',kind:'file',target:primary,desc:'Required file exists'})
   const {architectureOnly,testRoots,requirements:declared,...rest}=task
-  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:proposal.testFramework}:{}),refactor:false}}
+  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:proposal.testFramework}:{}),refactor:task.refactor??false}}
 }

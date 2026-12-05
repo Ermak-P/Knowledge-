@@ -22,7 +22,7 @@ import {validateAnalyzerPath} from './semantic-build.ts'
 import {validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
-import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, cleanPlanningContext } from './planning-boundary.ts'
+import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, rememberPlanningSessionReads, cleanPlanningContext } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
@@ -169,7 +169,7 @@ function diagnostic(value,sourceHints=[]){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 const roleInstructions=Object.freeze({
-  "planning": "Plan only; no mutations. You are the architect. Investigate actual repository structure, framework and project conventions. Design the smallest complete solution, including public contracts, expected behavior and file placement. Use exact forward-slash repo-relative codingFiles. Give Testing only authorized testRoots directories; it chooses the actual test projects, framework, filenames, cases and verification targets. Keep production and test directories separate. Put an existing .sln requiring project registration in sharedFiles only, never in codingFiles or testRoots. Other configuration changes have one explicit owner. One delivery task includes all development roles. List each material user requirement with its exact quote, required observable result and kind (behavior or structural). No criteria, checks, covers, testApi, framework selection, build/test commands, test case design or service IDs. Describe architecture and public contract in context. Check all requirements and feasibility of the design, not testing procedures. Submit the architecture through harness_validate_plan. Correct errors in this activation, initial plus 10 distinct corrections. On valid:true return only planId through structured_output. No build, no edits, no repeated discovery.",
+  "planning": "Plan only; no mutations. You are the architect. Investigate actual repository structure, framework and project conventions. Design the smallest complete solution, including public contracts, expected behavior and file placement. Use exact forward-slash repo-relative codingFiles. Give Testing only authorized testRoots directories; it chooses the actual test projects, framework, filenames, cases and verification targets. Keep production and test directories separate. Put an existing .sln requiring project registration in sharedFiles only, never in codingFiles or testRoots. Other configuration changes have one explicit owner. One delivery task includes all development roles. List each material user requirement with its exact quote, required observable result and kind (behavior or structural). No criteria, checks, covers, testApi, framework selection, build/test commands, test case design or service IDs. Set optional refactor only for a requested refactoring scope. Describe architecture and public contract in context. Check all requirements and feasibility of the design, not testing procedures. Submit the architecture through harness_validate_plan. Correct errors in this activation, initial plus 10 distinct corrections. On valid:true return only planId through structured_output. No build, no edits, no repeated discovery.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
   "testing": "Independently assess coverage of the acceptance criteria. Before pass, run every assigned build and test check yourself after the final edit; for non-TDD all must pass. Correct your own test defects in this activation. Only report rework for a grounded production failure outside Testing authority. Read relevant production and test sources and write only assigned testFiles before Freeze. Use the existing test framework. Cover observable required behavior, including relevant boundary and error cases; do not manufacture failures or add unrequested requirements.",
   "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Cite observed paths, return every expected criterion ID once, and give a consistent aggregate verdict. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
@@ -183,7 +183,7 @@ const codingModes=Object.freeze({
   "refactor": "REFACTOR ONLY. Improve a concrete duplication, complexity or reuse problem in assigned existing production files after trusted GREEN. Preserve public API, observable behavior and all frozen inputs. No new files, dependencies, project changes or tests. If no justified improvement, report a no-op. On regression repair only that regression; Host reruns checks."
 })
 const testingModes=Object.freeze({
-  'prepare-tests':'READ-ONLY TEST PREPARATION. The architect owns design and expected behavior. You own test framework, exact test project, files and build/test targets. Inspect only relevant existing project and package conventions; use authorized testRoots and the actual repository. Select one .csproj testTarget and exact testFiles for intended edits; existing unchanged project files need not be writable. Select every affected production .csproj and the testTarget as separate buildTargets. Include the approved solution only if appropriate for final verification, never as a substitute for the production build. Do not run commands or edit files in this preparation. Return pass with your selection; if the architecture truly lacks a required test root or accessible contract, return blocked with the concrete issue. Harness validates these targets and creates the frozen execution contract; later Testing will create/run tests. Do not invent criteria or change architectural requirements.',
+  'prepare-tests':'READ-ONLY TEST PREPARATION. The architect owns design and expected behavior. You own test framework, exact test project, files and build/test targets. Inspect only relevant existing project and package conventions; use authorized testRoots and the actual repository. Select one .csproj testTarget and exact testFiles for intended edits; existing unchanged project files need not be writable. Select every affected production .csproj as separate buildTargets. A separate build of the test project is optional; dotnet test builds it. Include the approved solution only if appropriate for final verification, never as a substitute for the production build. Do not run commands or edit files in this preparation. Return pass with your selection; if the architecture truly lacks a required test root or accessible contract, return blocked with the concrete issue. Harness validates these targets and creates the frozen execution contract; later Testing will create/run tests. Do not invent criteria or change architectural requirements.',
   "RED": "Prepare tests for RED, not production behavior. Use actual publicApiFacts, friendAssemblyCandidates and project facts as observations; ProjectReference does not grant access to internal types. If creating a project, write the assigned csproj first, then the test sources. Use confirmedProjectConventions and discoveredFacts before any project discovery. Reuse central package reference conventions; inspect only missing facts with targeted reads. Use the confirmed framework and accessible APIs, qualify type names if needed. A test project inside a production project is a plan defect; return blocked, never hide test code using #if or change Compile globs to bypass ownership. C# attribute arguments must be valid attribute types; use runtime case sources or ordinary test methods for decimal or other unsupported types. Test every linked behavioral requirement, including relevant error paths. Before reporting pass, compare each behavioral requirement and original request to actual executed tests. Verify concrete expected values, error outcomes and interaction effects; no-throw alone cannot prove correct error handling. Do not defer behavior to source review. Use the planned seam. If it is missing, report the exact contract gap. Use FluentAssertions with observable values, state, exception type or effects; never exact error-message text unless explicitly required. Avoid private details, broad Exception and vacuous checks. Verify helper behavior and actual interaction order when required. Preserve already-valid baseline tests. Return coverage self-review from authorCoverageInventory: every requirement and test ID, exact source anchors, correct and violating execution. Return nonempty expectedFailures with exact runner method/display names and caseCount for parameterized/multi-framework cases; never invent exception messages or group distinct methods. REQUIRED before pass: run every assigned build and test criterion with harness_run_check after your last edit. Build must pass; tests must execute with only intended RED failures. Fix test compilation, setup and assertion defects yourself in this activation; derive expectedFailures from the actual complete result. RED is acceptable only for System.NotImplementedException originating in production or a genuine FluentAssertions assertion failure caused by missing/incorrect requested behavior. Derive identities and case counts from actual results. All other failures are defects, not RED. Report inaccessible API or infrastructure blockers; never change production. Host independently verifies RED.",
   "RED-contract": "Read-only RED contract correction. Use exact observed test identities/counts and inspect assigned test sources. If selectorCorrection is supplied, independently confirm the proposed exact methods and counts and return them unchanged only if they match the intended failing cases. Never change source, omit tests, invent observations or claim RED.",
   "RED-repair": "Scoped pre-RED test-source repair. Fix only the supplied compiler, quality, coverage or observed RED defects. Read affected files, apply one coherent edit per file, preserve every valid test, assertion and case. Bind to actual compiler/source facts; do not guess members or friend grants. If the defect is in production or the frozen contract, report it rather than changing scope. Never edit production or controls, skip tests, hide tests using conditional compilation, or force failures. REQUIRED before pass: run every assigned build/test check yourself after the last edit and repair all actual test defects within the allowed scope. Baseline compilation repair must demonstrate actual test execution; this does not qualify RED. Return exact expectedFailures and coverage self-review from executed results; Host independently verifies RED."
@@ -337,10 +337,11 @@ export function mountEngineering(ctx,config,libs,xml){
     }catch(error){if(error.code==='ENOENT')return true;throw error}
   }
   const readShared=path=>{
-    const file=resolve(root,safePath(root,path)),st=lstatSync(file)
-    if(!st.isFile()||st.nlink!==1||realpathSync.native(file)!==file||st.size>2*1024*1024)throw Error('unsafe shared solution: '+path)
-    const bytes=readFileSync(file)
-    if(bytes.length!==st.size)throw Error('shared solution changed during read: '+path)
+    if(safePath(root,path)!==path)throw Error('noncanonical shared solution: '+path)
+    const file=resolve(root,path),st=lstatSync(file,{bigint:true})
+    if(!st.isFile()||st.nlink!==1n||realpathSync.native(file)!==file||st.size>2097152n)throw Error('unsafe shared solution: '+path)
+    const bytes=readFileSync(file),after=lstatSync(file,{bigint:true})
+    if(BigInt(bytes.length)!==st.size||['dev','ino','mtimeNs','ctimeNs','size','nlink'].some(k=>st[k]!==after[k]))throw Error('shared solution changed during read: '+path)
     new TextDecoder('utf-8',{fatal:true}).decode(bytes)
     return bytes
   }
@@ -352,7 +353,9 @@ export function mountEngineering(ctx,config,libs,xml){
   const proposedSharedWrite=(a,path,exec)=>{
     a.run.assertShared()
     if(a.sharedPending)throw Error('wait for pending shared solution mutation')
-    const bytes=readShared(path),allowed=registrationProjects(a.state.task,a.role).filter(p=>{try{return safePath(root,p)===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}})
+    const bytes=readShared(path)
+    if(!a.run.sharedSeals.get(path)?.equals(bytes))throw Error('shared solution differs from the verified preimage')
+    const allowed=registrationProjects(a.state.task,a.role).filter(p=>{try{return safePath(root,p)===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}})
     const expected=expectedScaffoldBytes({bytes},{name:exec.name,args:exec.arguments})
     if(!expected.length)throw Error('cannot establish exact proposed shared solution edit; use an exact edit against existing text')
     for(const candidate of expected){const issue=solutionRegistrationIssue(path,bytes.toString('utf8'),candidate.toString('utf8'),allowed);if(issue)throw Error(issue)}
@@ -429,6 +432,10 @@ export function mountEngineering(ctx,config,libs,xml){
       const issue=planReviewProtocolIssue(a.auditPlan,exec.arguments)
       if(issue){a.auditProtocolRejects=(a.auditProtocolRejects??0)+1;a.run.planReviewProtocolRejected=(a.run.planReviewProtocolRejected??0)+1;if(a.auditProtocolRejects>=4)stopAuthor(a,'Plan review protocol failed: '+issue);return deny(issue+' Correct your review output only; the saved plan is unchanged.')}
     }
+    if(a?.prepTask&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'){
+      const issue=materializeExecutionTask(a.prepTask,exec.arguments,{productionTargets:productionProjectsForTask(a.prepTask,a.run.projectPaths,a.run.testProjects),requireRequirements:a.run.requireRequirements})
+      if(!issue.valid)return deny('Correct Testing selection: '+JSON.stringify(issue.diagnostics).slice(0,6000))
+    }
     if(a?.state?.task.sharedFiles?.length&&['coding','testing'].includes(a.role)&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'){
       try{a.run.assertShared();checkMembership(a.state.task,a.role)}catch(error){return deny(String(error))}
     }
@@ -491,7 +498,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const actual=readShared(pending.path)
         if(!result.isError&&pending.expected.some(bytes=>bytes.equals(actual)))a.run.sharedSeals.set(pending.path,actual)
         else if(!actual.equals(pending.before))throw Error('shared solution mutation differs from the exact authorized addition: '+pending.path)
-      }catch(error){a.run.abort.abort(error);a.authorFailure=String(error)}
+      }catch(error){a.authorFailure=String(error);a.stopFocusedRepair('shared solution mutation unverified')}
     }
     let identity
     if(result.isError||['read','glob','grep'].includes(exec.name))try{
@@ -768,7 +775,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(!draft.valid||draft.clarification)return draft
         // Normal development evaluates the exact existing test targets,
         // even when broad advisory discovery is disabled.
-        if(host.requirementAudit){
+        if(host.requirementAudit||host.compactPlanning){
           const targets=existingTestFactTargets(draft.plan,run.projectPaths)
           if(targets.length>16)throw Error('too many existing test projects for bounded plan qualification')
           const diagnostics=[]
@@ -785,6 +792,10 @@ export function mountEngineering(ctx,config,libs,xml){
               fact=result.facts
             }
             if(!verifiedTestIdentity(fact))diagnostics.push({code:'PLAN_TEST_PROJECT_IDENTITY',path:target,reason:'PLAN_TEST_PROJECT_IDENTITY at '+target+': evaluated MSBuild IsTestProject is not true for every target framework; select an actual test project'})
+            else{
+              const actual=[...new Set(fact.variants.flatMap(v=>v.testFrameworks??[]))]
+              for(const task of draft.plan.filter(t=>t.criteria.some(c=>c.kind==='test'&&c.target===target)))if(actual.length===1&&task.testFramework&&task.testFramework!==actual[0])diagnostics.push({code:'TEST_FRAMEWORK',path:target,reason:'Existing test project uses '+actual[0]+'; preserve it instead of selecting '+task.testFramework})
+            }
           }
           if(diagnostics.length)return {valid:false,diagnostics}
         }
@@ -817,6 +828,7 @@ export function mountEngineering(ctx,config,libs,xml){
       async resumePlan(){
         if(!approved)return null
         const now=fresh();assertUnchanged(run,pending.snapshot,now,'approved plan')
+        run.approvedArchitectureSnapshot=now
         return pending.plan
       },
       async validate(plan){
@@ -837,13 +849,23 @@ export function mountEngineering(ctx,config,libs,xml){
         // Reject cross-task production/test ownership before granting writes.
         const overlaps=architecture.filter(t=>t.id!==task.id).flatMap(t=>t.codingFiles).filter(p=>selected.task.testFiles.some(x=>x.toLowerCase()===p.toLowerCase()))
         if(overlaps.length)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:task.id,reason:'test files overlap another task production scope: '+overlaps.join(', ')}]}
-        const checked=await host.validateDraft({tasks:candidate})
+        const target=selected.task.criteria.find(c=>c.kind==='test')?.target
+        if(target){
+          const dir=p=>p.toLowerCase().split('/').slice(0,-1).join('/'),selectedDir=dir(target)
+          const colliding=run.projectPaths.filter(p=>p.toLowerCase()!==target.toLowerCase()).find(p=>{const other=dir(p);return !other||!selectedDir||other===selectedDir||other.startsWith(selectedDir+'/')||selectedDir.startsWith(other+'/')})
+          if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}
+        }
+        const checked=await host.validateDraft({tasks:candidate},run.approvedArchitectureSnapshot??run.planningSnapshot)
         return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[]}:checked
       },
       async prepareExecutionPlan(tasks,architecture){
-        const checked=await host.validateDraft({tasks})
+        const snapshot=run.approvedArchitectureSnapshot??run.planningSnapshot
+        if(!snapshot?.available||!snapshot.tree)throw Error('approved architectural snapshot unavailable')
+        assertUnchanged(run,snapshot,fresh(),'approved architecture before execution')
+        const checked=await host.validateDraft({tasks},snapshot)
         if(!checked.valid)throw Error('Testing preparation failed: '+JSON.stringify(checked.diagnostics).slice(0,8000))
         if(checked.plan.some(t=>t.architectureOnly))throw Error('architecture cannot be executed without qualified test selection')
+        assertUnchanged(run,snapshot,fresh(),'approved architecture after test selection')
         await host.acceptPlan(checked.plan)
         return checked.plan
       },
@@ -1053,6 +1075,7 @@ export function mountEngineering(ctx,config,libs,xml){
           a.authorSnapshot=before
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
         }
+        if(role==='testing'&&extra.mode==='prepare-tests')a.prepTask=extra.task
         if(role==='verification'&&extra.mode==='plan-coverage'){a.auditPlan=extra.plan;a.stopAuthor=reason=>localAbort.abort(Error(reason))}
         if(role==='testing'&&!['prepare-tests','RED-contract',frozenProposalMode].includes(extra.mode)){
           a.authorChecks=new Map()
@@ -1065,9 +1088,16 @@ export function mountEngineering(ctx,config,libs,xml){
         assignments.set(id,a) // reserve before the native child can issue a tool call
         const reviewBudget=config.roleOutputLimits?.verification===undefined&&extra.auditInventory?Math.min(16384,Math.max(outputLimits[role],1600+extra.auditInventory.tests.length*220+extra.auditInventory.criteria.length*110)):outputLimits[role]
         let activation
+        const retainPlanningEvidence=()=>{
+          if(role!=='planning')return
+          try{
+            const session=(subject??ctx.agents.get(id))?.session,events=session?.ownEvents?.()??session?.snapshotEvents?.()
+            for(const p of rememberPlanningSessionReads(a.planningReads,events))try{a.observed.add(safePath(root,resolve(root,p)))}catch{}
+          }catch{}
+        }
         let disposal
         let handoffOutcome={status:'blocked',detail:'Agent did not return a validated result'}
-        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??null,objective:state?.task.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery||!!extra.correction,repairAttempt:extra.correction?.attempt??extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.correction?.diagnostic?.code?[extra.correction.diagnostic.code]:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
+        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??extra.task?.id??null,objective:state?.task.objective??extra.task?.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery||!!extra.correction,repairAttempt:extra.correction?.attempt??extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.correction?.diagnostic?.code?[extra.correction.diagnostic.code]:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
         const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
         try{
           const scaffold=role==='coding'&&extra.mode==='scaffold'
@@ -1112,6 +1142,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(attemptSignal.aborted)cancel()
           subject=ctx.agents.get(id)
           const result=await activation.result
+          retainPlanningEvidence()
           if(childSignal.aborted)throw Error('cancelled')
           if(a.authorFailure)throw Error(a.authorFailure)
           if(interrupted||recoverableAgentStop(result.stopReason)){const error=Error(role+' failed: '+(interrupted?'agent-no-progress: '+interrupted:result.stopReason));error.agentStop=interrupted?'agent-no-progress':result.stopReason;throw error}
@@ -1136,6 +1167,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const structured=confirmed?confirmed.structured:result.structured
           return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
+          retainPlanningEvidence()
           if(a.authorFailure&&!childSignal.aborted)error=Error(a.authorFailure)
           else if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}
           if(error.agentStop&&readOnly){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}}
@@ -1159,11 +1191,11 @@ export function mountEngineering(ctx,config,libs,xml){
     run.validateAuthorPlan=(raw,snapshot)=>host.validateDraft(raw,snapshot)
     run.validatePlanningDraft=(raw,deferFacts=true)=>{
       lock.assertOwned()
-      return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:host.requirementAudit,prepare:host.preparePlan,
+      return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:host.requirementAudit,allowOverlappingQuotes:true,prepare:host.preparePlan,
         scope:plan=>{
           // A tentative read-only plan may name an existing nonstandard
           // test project. This provisional identity never grants writes.
-          const candidates=deferFacts&&host.requirementAudit?existingTestFactTargets(plan,run.projectPaths):[]
+          const candidates=deferFacts&&(host.requirementAudit||host.compactPlanning)?existingTestFactTargets(plan,run.projectPaths):[]
           validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],approved?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
         }})
     }
