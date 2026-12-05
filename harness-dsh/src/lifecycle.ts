@@ -581,7 +581,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // compilation failure as an assertion-quality failure.
     if(role==='testing'&&state){
       const receipt=state.lastTestingCheck
-      if(receipt?.outcome==='unverified'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass'){
+      if(receipt?.outcome==='unverified'&&receipt.classifier!=='compile_failure'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass'){
         state.lastTestingFailure={...receipt,source:'Testing'}
         throw Error('Testing check '+(receipt.classifier??'infra_failure')+': '+String(receipt.summary??'controlled check unavailable').slice(0,3000))
       }

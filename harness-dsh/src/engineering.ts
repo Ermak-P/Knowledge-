@@ -490,7 +490,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(value.outcome==='pass')a.run.failedCodingChecks.delete(a.state)
         else a.run.failedCodingChecks.add(a.state)
       }
-      if(value.outcome==='unverified'||value.cleanupIncomplete||(!scaffold&&c.kind==='test'&&value.outcome==='fail'&&!['compile_failure','test_failure'].includes(value.classifier))){
+      if(value.outcome==='unverified'&&value.classifier!=='compile_failure'||value.cleanupIncomplete||(!scaffold&&c.kind==='test'&&value.outcome==='fail'&&!['compile_failure','test_failure'].includes(value.classifier))){
         a.greenCheckFailed=true
         if(a.role==='coding')a.run.failedCodingChecks.add(a.state)
       }
@@ -868,7 +868,7 @@ export function mountEngineering(ctx,config,libs,xml){
         const reusable=correcting?run.planningReads??[]:[]
         const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
         let interrupted=null,usage=null,subject=null
-        const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit,...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
+        const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit,...(role==='planning'?{toolLimit:48,failureLimit:8}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
         const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
         if(role==='testing'&&state)state.lastTestingCheck=undefined
         const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
@@ -941,6 +941,7 @@ export function mountEngineering(ctx,config,libs,xml){
           handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
           throw error
         }finally{
+          monitor.dispose()
           attemptSignal.removeEventListener('abort',cancel)
           try{const session=(subject??ctx.agents.get(id))?.session;const events=session?.ownEvents?.()??session?.snapshotEvents?.();if(events)usage=agentUsage(events)}catch{}
           onUsage?.(usage)

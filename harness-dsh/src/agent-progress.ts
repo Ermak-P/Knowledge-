@@ -2,19 +2,68 @@
 // A character budget avoids pretending that deltas are tokenizer tokens.
 export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
 export const defaultAgentTextLimit=131072
-export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity}={}){
+export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
-  const counts=new Map()
-  const halt=r=>{if(!reason){reason=r;stop(r)}}
+  const counts=new Map(),argumentsByCall=new Map()
+  let peakArgumentChars=0,peakArgumentMs=0
+  const clearArguments=()=>{
+    for(const value of argumentsByCall.values())if(value.timer!==undefined)unschedule(value.timer)
+    argumentsByCall.clear()
+  }
+  const halt=r=>{if(!reason){reason=r;clearArguments();stop(r)}}
+  const repeatedTail=value=>{
+    // Look only for sustained periodic output, not repeated JSON keys.
+    // A bounded suffix makes detection independent of total output length.
+    for(let period=32;period<=256;period++){
+      if(value.length<period*8)break
+      const unit=value.slice(-period)
+      if(value.endsWith(unit.repeat(8)))return true
+    }
+    return false
+  }
+  const argumentDelta=c=>{
+    const delta=typeof c.argumentsDelta==='string'?c.argumentsDelta:''
+    if(!delta)return
+    toolArgumentChars+=delta.length
+    const key=String(c.index??c.id??c.toolCallId??'single')
+    let value=argumentsByCall.get(key)
+    if(!value){
+      const name=String(c.name??c.toolName??'')
+      const writing=['write','edit'].includes(name)||(!name&&['coding','testing'].includes(role))
+      const planning=role==='planning'||name==='harness_validate_plan'
+      const limit=planning?planArgumentLimit:writing?writeArgumentLimit:argumentLimit
+      const timeout=writing&&!planning?writeArgumentTimeoutMs:argumentTimeoutMs
+      value={name,chars:0,started:clock(),limit,timeout,tail:'',checkedAt:0,writing:writing&&!planning}
+      argumentsByCall.set(key,value)
+      value.timer=schedule(()=>halt('tool argument generation timeout: '+(value.name||role)),timeout)
+      value.timer?.unref?.()
+    }
+    value.chars+=delta.length
+    peakArgumentChars=Math.max(peakArgumentChars,value.chars)
+    const elapsed=clock()-value.started
+    peakArgumentMs=Math.max(peakArgumentMs,elapsed)
+    if(value.chars>value.limit){halt('tool argument generation size limit: '+(value.name||role));return}
+    if(elapsed>=value.timeout){halt('tool argument generation timeout: '+(value.name||role));return}
+    if(!value.writing){
+      value.tail=(value.tail+delta).slice(-2048)
+      if(value.chars-value.checkedAt>=256){
+        value.checkedAt=value.chars
+        if(repeatedTail(value.tail))halt('repetitive tool argument generation: '+(value.name||role))
+      }
+    }
+  }
   return {
     frame(frame){
-      if(frame?.type==='start'){attempts++;continuous=0;tail='';counts.clear();return}
+      if(reason)return
+      if(frame?.type==='start'){clearArguments();attempts++;continuous=0;tail='';counts.clear();return}
+      if(['end','finish','error'].includes(frame?.type)){clearArguments();return}
       if(frame?.type!=='chunk')return
       const c=frame.chunk
       if(!c)return
       frames++
-      if(c.type==='tool-call-delta'){toolArgumentChars+=typeof c.argumentsDelta==='string'?c.argumentsDelta.length:0;return}
+      if(c.type==='tool-call-delta'){argumentDelta(c);return}
+      if(['tool-call','tool-call-end','finish','block-end'].includes(c.type)){clearArguments();return}
       if(c.type!=='text-delta'&&c.type!=='reasoning-delta'||typeof c.text!=='string')return
       if(c.type==='text-delta')textChars+=c.text.length
       else reasoningChars+=c.text.length
@@ -31,6 +80,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
     },
     tool(name,success,identity){
+      clearArguments()
       // Inspired by action/observation cycle detection. Only consecutive
       // identical settled actions count; a changed result resets the streak.
       const repeatable=identity&&(!success||['read','glob','grep'].includes(name))
@@ -44,7 +94,8 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       // Reset only on completed tools; a stream of tool arguments is not progress.
       continuous=0;tail='';counts.clear()
     },
-    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakContinuous,peakActionStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
+    dispose(){clearArguments()},
+    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakArgumentChars,peakArgumentMs,peakContinuous,peakActionStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
   }
 }
 export function recoverableAgentStop(reason){return ['max-tokens','agent-no-progress'].includes(reason)}
