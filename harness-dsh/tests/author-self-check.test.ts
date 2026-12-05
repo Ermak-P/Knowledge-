@@ -95,3 +95,13 @@ test('Testing cannot claim pass while an explicit behavioral requirement lacks a
  const wrongAnchor={...coverage,tests:[{...coverage.tests[0],anchors:[{path:'Tests/StoreTests.cs',line:1,excerpt:'nonexistent method'}]}],criteria:[...coverage.criteria,{id:'req:R2',status:'covered',testIds:['T1'],detail:'claimed witness'}]}
  assert.match(testingSelfCheckIssue({...o,output:{...output,coverage:wrongAnchor}}),/does not match/)
 })
+
+
+test('oversized narrative is rejected within Planning self-check rather than silently truncated',async()=>{
+ const gate=createPlanSelfCheck()
+ const result=await gate.validate({tasks:[{id:'a',context:'x'.repeat(2001)}]},async()=>{throw Error('should reject before repository checks')})
+ assert.equal(result.valid,false)
+ assert.equal(result.diagnostics[0].code,'PLAN_CONTEXT_TOO_LONG')
+ assert.match(gate.issue({tasks:[{id:'a',context:'x'.repeat(2001)}]}),/first obtain/)
+ assert.equal((await gate.validate(plan,valid)).valid,true)
+})

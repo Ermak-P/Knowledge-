@@ -3,15 +3,32 @@ import {PlanScopeError} from './planning-boundary.ts'
 export const planCoverageSchema={
   type:'object',properties:{
     verdict:{type:'string',enum:['pass','rework','blocked']},detail:{type:'string'},
+    assessments:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},requirementId:{type:'string'},verdict:{type:'string',enum:['pass','rework','blocked']},detail:{type:'string'}},required:['taskId','requirementId','verdict','detail'],additionalProperties:false}},
     requirements:{type:'array',items:{type:'object',properties:{
       quote:{type:'string'},kind:{type:'string',enum:['behavior','structural']},
       criteria:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},criterionId:{type:'string'}},required:['taskId','criterionId'],additionalProperties:false}}
     },required:['quote','kind','criteria'],additionalProperties:false}}
-  },required:['verdict','detail','requirements'],additionalProperties:false
+  },required:['verdict','detail'],additionalProperties:false
 }
 export function requirementTrace(request,plan,audit){
   const fail=detail=>{throw new PlanScopeError('PLAN_REQUIREMENTS_COVERAGE at tasks: '+String(detail).slice(0,2500),'PLAN_REQUIREMENTS_COVERAGE','tasks')}
   if(!audit||typeof audit.detail!=='string'||!audit.detail.trim()||audit.verdict!=='pass')fail(audit?.detail??'independent plan audit unavailable')
+  if(audit.assessments!==undefined){
+    if(audit.requirements!==undefined)fail('audit must use one assessment format, not duplicate the plan')
+    const expected=new Map(plan.flatMap(task=>(task.requirements??[]).map(req=>[JSON.stringify([task.id,req.id]),req])))
+    if(!expected.size||!Array.isArray(audit.assessments)||audit.assessments.length!==expected.size)fail('audit omitted or duplicated declared requirement assessments')
+    const seen=new Set()
+    for(const row of audit.assessments){
+      const key=JSON.stringify([row?.taskId,row?.requirementId]),req=expected.get(key)
+      if(!req||seen.has(key))fail('unknown or duplicate requirement assessment: '+key)
+      if(row.verdict!=='pass'||typeof row.detail!=='string'||!row.detail.trim()||row.detail.length>2000)fail('requirement assessment did not pass: '+key)
+      if(!request.includes(req.quote))fail('requirement quote not present in request: '+key)
+      seen.add(key)
+    }
+    return plan
+  }
+  // Legacy review shape retained for existing fixtures and clients; the live
+  // reviewer uses assessments and does not reconstruct the author plan.
   if(!Array.isArray(audit.requirements)||!audit.requirements.length||audit.requirements.length>128)fail('missing or excessive requirement inventory')
   const tasks=new Map(plan.map(t=>[t.id,t])),observed=new Map(),seen=new Set(),legacy=new Map()
   const declared=plan.every(t=>Array.isArray(t.requirements)&&t.requirements.length)

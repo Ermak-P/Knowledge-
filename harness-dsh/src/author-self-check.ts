@@ -18,7 +18,8 @@ export function createPlanSelfCheck(){
       receipt=null;checks++;checking=true
       const digest=authorDigest(raw)
       try{
-        const result=await validate(raw)
+        const excessive=Array.isArray(raw?.tasks)?raw.tasks.flatMap((task,i)=>typeof task?.context==='string'&&task.context.length>2000?[{code:'PLAN_CONTEXT_TOO_LONG',path:'tasks['+i+'].context',reason:'Context is advisory repository facts only, at most 2000 characters. Put decisions and observable behavior in requirements/criteria; remove narration, contradictions and repetition.'}]:[]):[]
+        const result=excessive.length?{valid:false,diagnostics:excessive}:await validate(raw)
         lastDiagnostics=result.diagnostics??[]
         if(result.valid)receipt=digest
         else rejected++

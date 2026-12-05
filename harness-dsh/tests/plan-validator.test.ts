@@ -60,3 +60,13 @@ test('author check rejects nested duplicate requirements and structural test-onl
  const corrected={...candidate,requirements:candidate.requirements.slice(0,2),criteria:[{...candidate.criteria[0],covers:['R1']},{...candidate.criteria[1],covers:['R2']}]}
  assert.equal(validateFormalPlan({tasks:[corrected]},{request,requireRequirements:true}).valid,true)
 })
+
+
+test('independent audit assesses IDs without duplicating or mutating author links',()=>{
+ const plan=validateFormalPlan({tasks:[task]},{request,requireRequirements:true}).plan
+ const assessments=task.requirements.map(req=>({taskId:task.id,requirementId:req.id,verdict:'pass',detail:'Reviewed behavior and linked test'}))
+ assert.equal(requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments}),plan)
+ assert.throws(()=>requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments:[assessments[0]]}),/omitted/)
+ assert.throws(()=>requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments:[assessments[0],assessments[0]]}),/duplicate/)
+ assert.throws(()=>requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments:[assessments[0],{...assessments[1],verdict:'rework'}]}),/did not pass/)
+})

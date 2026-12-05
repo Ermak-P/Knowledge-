@@ -115,7 +115,7 @@ const planSchema = {
           "testFramework":{"type":"string","enum":["nunit","mstest","xunit"]},
           "consoleInput":{"type":"string","description":"Legacy optional domain context; put behavior in requirements."},
           "requirements":{"type":"array","description":"User requirements, separate from checks. Each has an exact source quote, description, unique local ID and explicit kind.","items":{"type":"object","properties":{"id":{"type":"string"},"quote":{"type":"string"},"description":{"type":"string"},"kind":{"type":"string","enum":["behavior","structural"]}},"required":["id","quote","description","kind"],"additionalProperties":false}},
-          "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters. The host bounds advisory context without rejecting an otherwise valid plan."},
+          "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters; author validation rejects more than 2000. No repeated plan narration or contradictory API decisions."},
           "criteria": {
             "type": "array",
             "items": {
