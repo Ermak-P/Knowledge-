@@ -117,7 +117,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       }else if(role==='reviewing'){
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         for(const p of ['Src/value.txt','Tests/probe.txt'])emit(exec(child,'read',{file_path:p}),files.read(p))
-        structured={verdict:'pass',detail:'reviewed',issues:[]}
+        structured={verdict:'pass',detail:'reviewed'}
       }else throw Error('unexpected role')
       if(role==='planning'){const draft=compactFixture(structured);assert.equal(deny(child,'structured_output',{planId:'p1'}),true);const call=exec(child,'harness_validate_plan',draft);const value=await tools.get(call.name).execute(call.arguments,call);const accepted=JSON.parse(value);assert.equal(accepted.valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',draft),true);assert.equal(deny(child,'structured_output',{planId:'wrong'}),true);structured={planId:accepted.planId};assert.equal(deny(child,'structured_output',structured),false)}
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
@@ -240,7 +240,7 @@ for(const [protectedFile,mode] of [[false,'always'],[true,'always'],[true,'auto'
         assert.equal(denied,role!=='coding')
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
-      let structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',findings:[]}:{verdict:'blocked',detail:'intentional coding failure'}
+      let structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',detail:'Plan independently accepted'}:{verdict:'blocked',detail:'intentional coding failure'}
       if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:compactFixture(structured),signal:spec.signal,callId:'plan-check'};const accepted=JSON.parse(await tools.get(call.name).execute(call.arguments,call));assert.equal(accepted.valid,true);structured={planId:accepted.planId}}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}

@@ -770,7 +770,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // Rework/blocked are also independently grounded, never trust an
       // inconsistent aggregate or an unverified semantic snapshot.
       const validated=await evaluate()
-      settleReview(result,result.structured.verdict,result.structured.detail)
+      settleReview(result,validated.status==='blocked'?'rejected':result.structured.verdict,validated.status==='blocked'?'Semantic evidence not accepted: '+JSON.stringify(validated.details??validated.reasons??[]).slice(0,2500):result.structured.detail)
       if(result.structured.verdict==='blocked')return {...validated,status:'blocked'}
       if(result.structured.verdict==='rework'&&!validated.uncertain&&validated.status==='fail')return {...validated,status:'fail'}
       return validated
