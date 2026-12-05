@@ -518,7 +518,11 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     let identity
     if(result.isError||['read','glob','grep'].includes(exec.name))try{
-      const args=JSON.stringify(exec.arguments??{}),value=JSON.stringify([result.value,result.error,result.content])
+      const discovery=['read','glob','grep'].includes(exec.name)
+      // The actual observation, not pagination/limit/query spelling, determines
+      // whether discovery made progress. Read content includes the source path.
+      const args=JSON.stringify(discovery&&!result.isError?{}:knowledgeTool(exec.name)&&a.run.knowledgeUnavailable?{}:exec.arguments??{})
+      const value=JSON.stringify(discovery&&!result.isError?(result.content??result.value):[result.value,result.error,result.content])
       if(args.length<=65536&&value.length<=262144)identity=createHash('sha256').update(args).update('\0').update(value).digest('hex')
     }catch{}
     a.monitor.tool(exec.name,!result.isError,identity)

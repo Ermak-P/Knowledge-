@@ -5,7 +5,7 @@ export const defaultAgentTextLimit=131072
 export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
-  const counts=new Map(),argumentsByCall=new Map()
+  const counts=new Map(),argumentsByCall=new Map(),readObservations=new Map()
   let peakArgumentChars=0,peakArgumentMs=0
   const clearArguments=()=>{
     for(const value of argumentsByCall.values())if(value.timer!==undefined)unschedule(value.timer)
@@ -89,8 +89,18 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       const repeatable=identity&&(!success||['read','glob','grep'].includes(name))
       const key=repeatable?JSON.stringify([name,success,identity]):null
       actionStreak=key&&key===lastAction?actionStreak+1:key?1:0;lastAction=key
-      peakActionStreak=Math.max(peakActionStreak,actionStreak)
-      if(key&&actionStreak>=(success?4:3))halt(success?'repeated identical read observation':'repeated identical tool failure')
+      // Count repeated observations across intervening discovery calls and
+      // rejected queries. A successful non-discovery action starts a new epoch.
+      const discovery=['read','glob','grep'].includes(name)
+      if(success&&!discovery)readObservations.clear()
+      let observationCount=0
+      if(success&&discovery&&key){
+        observationCount=(readObservations.get(key)??0)+1
+        readObservations.set(key,observationCount)
+        if(readObservations.size>256)readObservations.delete(readObservations.keys().next().value)
+      }
+      peakActionStreak=Math.max(peakActionStreak,actionStreak,observationCount)
+      if(key&&(actionStreak>=(success?4:3)||observationCount>=4))halt(success?'repeated identical read observation':'repeated identical tool failure')
       toolResults++;if(success)successfulTools++;else failedTools++;if(success&&['write','edit'].includes(name))writes++
       if(failedTools>=failureLimit)halt('failed tool budget exceeded')
       if(toolResults>=toolLimit)halt('tool call budget exceeded')

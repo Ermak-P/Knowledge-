@@ -15,7 +15,20 @@ function locatedIn(frame,paths){
 }
 export function redFailureCause(row,task){
   if(row?.diagnosticTruncated||typeof row?.message!=='string'||typeof row?.stackTrace!=='string')return 'unknown-diagnostic';
-  const type=exceptionHeader.exec(row.message)?.[1]
+  // MSTest wraps the CLR diagnostic in a runner-owned, single-line header.
+  // Do not search arbitrary message text for an exception name.
+  const diagnostic=row.message.replace(/^\s*Test method [^\r\n]+ threw exception:[ \t]*(?:\r\n|\n|\r)/,'')
+  let type=exceptionHeader.exec(diagnostic)?.[1]
+  // Reflection invocation is transparent only when a genuine inner exception
+  // header and its stack boundary are present. Never unwrap arbitrary failures.
+  if(type==='System.Reflection.TargetInvocationException'||type==='TargetInvocationException'){
+    const inner=/(?:^|[\r\n]|[ \t])--->\s*((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Exception)\s*:/.exec(diagnostic)
+    if(!inner||!/^\s*--- End of inner exception stack trace ---\s*$/m.test(row.stackTrace))return 'unexpected-exception:'+type
+    type=inner[1]
+    // Only the single, recognized wrapper is supported; ambiguous chains
+    // remain invalid rather than attributing an unrelated throw to production.
+    if(/--->\s*(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Exception\s*:/.test(diagnostic.slice(inner.index+inner[0].length)))return 'unexpected-exception:'+type
+  }
   const frames=row.stackTrace.split(/\r\n|\r|\n/).map(s=>s.trim()).filter(s=>/^at\s+/.test(s))
   if(!frames.length)return 'unknown-diagnostic'
   if(type==='System.NotImplementedException'||type==='NotImplementedException'){

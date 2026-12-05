@@ -128,8 +128,28 @@ export function inspectTestSource(path,source,task){
   // Preserve line numbers and ordinary C# string literals while discarding
   // comments. This intentionally recognizes common assertion idioms only.
   const code=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.startsWith('//')||m.startsWith('/*')?m.replace(/[^\r\n]/g,' '):m)
+  // Recognize local console-capture helpers (including try/finally). Restrict
+  // hard findings to explicit Console.SetOut and StringWriter data flow.
+  const captureMethods=[...code.matchAll(/\b(?:private|internal|public)\s+static\s+(?:string|int|void)\s+(\w+)\s*\([^()]*\)\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g)].map(m=>{
+    const writer=/\b(?:var|StringWriter)\s+(\w+)\s*=\s*new\s+(?:System\.IO\.)?StringWriter\s*\(\s*\)\s*;/.exec(m[2])?.[1]
+    if(!writer||!new RegExp('\\bConsole\\.SetOut\\s*\\(\\s*'+writer+'\\s*\\)').test(m[2]))return null
+    const returnsText=new RegExp('\\breturn\\s+'+writer+'\\.ToString\\s*\\(\\s*\\)\\s*;').test(m[2])
+    return {name:m[1],body:m[2],index:m.index,writer,returnsText}
+  }).filter(Boolean)
   const issues=[],positions=[]
   const add=(match,kind,detail)=>{positions.push(match.index);issues.push({path,line:code.slice(0,match.index).split('\n').length,kind,detail})}
+  for(const outer of captureMethods.filter(m=>m.returnsText)){
+    for(const inner of captureMethods){
+      if(inner===outer||inner.returnsText)continue
+      const call=new RegExp('\\b'+inner.name+'\\s*\\([^;]*\\)\\s*;')
+      if(!call.test(outer.body))continue
+      // The nested invocation replaces Console.Out and restores it before the
+      // outer writer is read. Reject only the discarded inner capture idiom.
+      if(!/\bConsole\.SetOut\s*\(\s*\w+\s*\)\s*;/.test(inner.body)||/\bConsole\.(?:Write|WriteLine)\s*\(/.test(outer.body)||new RegExp('\\b'+inner.name+'\\s*\\([^;]*\\b'+outer.writer+'\\b').test(outer.body))continue
+      if(/\bConsole\.Out\s*;/.test(inner.body)&&/\bfinally\s*\{[\s\S]*?\bConsole\.SetOut\s*\(/.test(inner.body)&&!new RegExp('\\b'+inner.writer+'\\s*\\.\\s*(?:ToString|GetStringBuilder)\\s*\\(').test(inner.body))
+        add({index:outer.index},'shadowed-console-capture','Nested console helper redirects Console.Out to a different writer and discards it. Use one shared writer or return the inner captured output; verify the actual application output.')
+    }
+  }
   for(const m of code.matchAll(/\b(?:Throw(?:Async|Exactly|ExactlyAsync)?|Throws(?:Async|Any|AnyAsync)?)\s*<\s*(?:global::)?(?:System\.)?Exception\s*>/g))
     add(m,'broad-exception','Assert the specific documented exception or observable error, not Exception; a NotImplementedException scaffold must not satisfy the assertion.')
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Be\s*\(\s*(-?\d+\.\d{1,12}[dDfF]?)\s*[,)]/g))
@@ -233,6 +253,13 @@ export function inspectTestSource(path,source,task){
         'Assert\\s*\\.\\s*AreEqual\\s*\\(\\s*'+expected+'\\s*,\\s*'+e,
         'Assert\\s*\\.\\s*That\\s*\\(\\s*'+e+'\\s*,\\s*(?:Does\\.Contain|Is\\.EqualTo)\\s*\\(\\s*'+expected
       ].some(p=>new RegExp(p,'i').test(scenarioBody))
+    }
+    for(const helper of captureMethods.filter(m=>m.returnsText)){
+      for(const m of scenarioBody.matchAll(new RegExp('\\b(?:var|string|String)\\s+(\\w+)\\s*=\\s*'+helper.name+'\\s*\\(','g'))){
+        const output=m[1]
+        const weak=new RegExp('\\b'+output+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(')
+        if(weak.test(scenarioBody)&&!meaningful(output))add({index:start+m.index},'missing-observable-error','Captured console text must establish the actual error condition; prompts alone must not satisfy the test. Assert meaningful error content or a documented error signal, not an exact message unless required.')
+      }
     }
     for(const writer of writers){
       const aliases=[...scenarioBody.matchAll(new RegExp('\\b(?:var|string|String)\\s+(\\w+)\\s*=\\s*'+writer+'\\.ToString\\s*\\(\\s*\\)','g'))].map(m=>m[1])
