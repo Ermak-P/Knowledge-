@@ -7,7 +7,7 @@ import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 import { consumePublishedRepair } from './controlled-test-repair.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit, compactAuthorCoverageSchema } from './test-review-policy.ts'
 
 
 // Only compact the model-facing repair payload AFTER the host has checked
@@ -256,6 +256,7 @@ const testingSchema = {
   "type": "object",
   "properties": {
     "coverage": coverageAuditSchema,
+    "compactCoverage": compactAuthorCoverageSchema,
     "verdict": {
       "type": "string",
       "enum": [
