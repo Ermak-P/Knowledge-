@@ -430,9 +430,11 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     '[Fact] public void DivisionByZero() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n/\\n0\\n"),writer)); Assert.Equal("Division by zero",writer.ToString().Trim()); }',
     '[Fact] public void UnsupportedOperation() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n?\\n2\\n"),writer)); Assert.Equal("Unsupported operation",writer.ToString().Trim()); }','}'
   ].join('\n')
-  const plan={id:'calculator',objective:'Create a C# console calculator',codingFiles:[app,source,engine],testFiles:[project,testSource],tdd:true,criteria:[
-    {id:'build',kind:'build',target:app,desc:'Build the console app'},
-    {id:'test',kind:'test',target:project,desc:'Execute all calculator tests'},
+  const quotes=['Create a console calculator','+, -, *, /','error messages for bad input','unsupported operator','division by zero']
+  const requirements=quotes.map((quote,i)=>({id:'R'+(i+1),quote,description:quote,kind:i===0?'structural':'behavior'}))
+  const plan={id:'calculator',objective:'Create a C# console calculator',requirements,codingFiles:[app,source,engine],testFiles:[project,testSource],tdd:true,criteria:[
+    {id:'build',kind:'build',target:app,desc:'Build the console app',covers:['R1']},
+    {id:'test',kind:'test',target:project,desc:'Execute all calculator tests',covers:['R2','R3','R4','R5']},
     {id:'api',kind:'review',target:source,desc:'public static int Main(string[] args) delegates to public static int Qualification.Program.Run(TextReader input, TextWriter output)'},
     {id:'engine-api',kind:'review',target:engine,desc:'public static decimal Qualification.Engine.Add(decimal left, decimal right)'},
     {id:'coverage',kind:'review',target:testSource,desc:'Directly test Qualification.Program.Run(TextReader, TextWriter) for all four operations and specified errors'}
@@ -442,13 +444,13 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const read=file_path=>['read',{file_path}]
   const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{})} ))
   const script=new Script([
-    ['harness_run',{}],output({tasks:[bad]}),output({tasks:[plan]}),
-    output({verdict:'pass',detail:'Every requested operation and error has an observable criterion',requirements:['Create a console calculator','+, -, *, /','error messages for bad input','unsupported operator','division by zero'].map(quote=>({quote,kind:'behavior',criteria:[{taskId:'calculator',criterionId:'coverage'}]}))}),
+    ['harness_run',{}],output({tasks:[bad]}),output({verdict:'rework',detail:'The proposed executable Main signature is invalid; separate the testable helper.',requirements:[]}),output({tasks:[plan]}),
+    output({verdict:'pass',detail:'Every requested operation and error has an observable criterion',requirements:requirements.map((row,i)=>({quote:row.quote,kind:row.kind,criteria:[{taskId:'calculator',criterionId:i===0?'build':'test'}]}))}),
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
     // Independent read-only test review follows actual RED, before Coding.
-    read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:[{id:'api',status:'structural',testIds:[],detail:'Main and Run signatures and delegation inspected in scaffold'},{id:'engine-api',status:'structural',testIds:[],detail:'Add signature inspected in scaffold'},{id:'coverage',status:'covered',testIds:['T1','T2','T3','T4','T5'],detail:'All actual fixture methods and parameterized arithmetic cases covered'}]}),
+    read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
     read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
     // Final Reviewing must inspect all changed planned files, including both new projects.

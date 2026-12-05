@@ -128,35 +128,6 @@ export function uniqueCriterionIds(criteria,onRename=()=>{}){
   })
 }
 
-// Validate explicit C# console entry-point requirements before freezing the
-// engineering contract. This is a targeted lexical check, not a C# compiler.
-export function validateConsoleEntryPoints(tasks){
-  for(const task of tasks){
-    if(!task.codingFiles.some(p=>/\.cs$/i.test(p))||!task.criteria.some(c=>c.kind==='build'&&/\.csproj$/i.test(c.target)))continue
-    const texts=[task.objective,...task.criteria.filter(c=>c.kind==='review').map(c=>c.desc)]
-    const all=texts.join('\n')
-    if(!/\b(?:console|entry[\s-]?point|OutputType\s*[:=]?\s*Exe)\b|консоль|точк[аиу]\s+входа/iu.test(all))continue
-    const fail=detail=>{throw new PlanScopeError('invalid C# console entry-point contract for '+task.id+': '+detail+'. Keep static Main() or Main(string[] args) with void, int, Task or Task<int> return type; put injected I/O in a separate testable Run(TextReader, TextWriter) or equivalent method. Preserve the user behavior and scope.','PLAN_CONSOLE_ENTRY_POINT','tasks.'+task.id+'.criteria')}
-    for(const text of texts){
-      // Do not reject an explicitly non-entry-point overload where a valid
-      // entry point is separately specified. The compiler is authoritative.
-      const separateOverload=/\boverload\b|перегруз/iu.test(text)&&/\bMain\s*\(\s*(?:string\s*\[\s*\]\s*(?:\w+)?)?\s*\)/.test(text)
-      if(separateOverload)continue
-      for(const m of text.matchAll(/\bMain\s*\(([^()\r\n]{0,500})\)/g)){
-        const params=m[1].trim()
-        if(/,|\b(?:TextReader|TextWriter|StreamReader|StreamWriter|CancellationToken)\b/.test(params))fail('Main('+params+') cannot be the executable entry point')
-        if(/^(?:(?:System\.)?(?:String|string)\b(?!\s*\[)|(?:int|bool|decimal|double|object|char|long)\b)/.test(params))fail('Main('+params+') has an unsupported entry-point parameter')
-        const preceding=text.slice(Math.max(0,m.index-140),m.index)
-        const declared=/\bstatic\s+(?:async\s+)?([\w.]+(?:\s*<\s*[\w.]+\s*>)?)\s+(?:[\w.]+\.)?$/.exec(preceding)
-        if(declared&&!/^(?:void|int|System\.Void|System\.Int32|(?:System\.Threading\.Tasks\.)?Task(?:\s*<\s*(?:int|System\.Int32)\s*>)?)$/.test(declared[1]))fail('unsupported Main return type '+declared[1])
-        if(/\bstatic\s+async\s+void\s+(?:[\w.]+\.)?$/.test(preceding))fail('async void Main is not a supported entry point')
-        if(/\b(?:public|private|internal|protected)\s+(?:async\s+)?(?:void|int|(?:System\.Threading\.Tasks\.)?Task(?:\s*<\s*int\s*>)?)\s+(?:[\w.]+\.)?$/.test(preceding))fail('the entry point must be static')
-      }
-      const injected=/\bMain\b(?:\s*\([^()\r\n]*\))?\s+(?:method\s+)?(?:(?:must|should|will|can)\s+)?(?:accepts?|takes?|receives?)\b[^.;\r\n]{0,100}\b(?:TextReader|TextWriter|StreamReader|StreamWriter)\b/i.exec(text)
-      if(injected&&!/\b(?:does not|must not|should not|no injected|without|delegates?)\b/i.test(injected[0]))fail('Main is required to accept injected I/O parameters')
-    }
-  }
-}
 // Direct cross-assembly calls are an explicit frozen contract; older plans
 // still receive conservative checks of their actual API declarations.
 export function validateDirectTestApis(task,path){
@@ -179,49 +150,9 @@ export function declaredTestMembers(desc,type){
 export function behavioralDirectTestReviews(task){
   return task.criteria.filter(c=>c.kind==='review'&&task.testFiles.includes(c.target)&&!/\b(?:process integration|reflection|black.box|process.only|end.to.end executable)\b/i.test(c.desc??''))
 }
-export function plannedFramework(task){
-  const found=[...new Set((String(task.objective??'').match(/\b(?:NUnit|MSTest|xUnit)\b/gi)??[]).map(x=>x.toLowerCase()))]
-  if(task.testFramework&&found.length===1&&found[0]!==task.testFramework)throw new PlanScopeError('test framework field conflicts with objective for '+task.id,'PLAN_FRAMEWORK_CONFLICT','tasks.'+task.id+'.testFramework')
-  return task.testFramework??(found.length===1?found[0]:null)
-}
-export function validateFrameworkContinuity(previous,next){
-  if(!Array.isArray(previous))return
-  for(const task of next){
-    const old=previous.find(t=>t?.id===task.id),before=old&&plannedFramework(old),after=plannedFramework(task)
-    if(before&&before!==after)throw new PlanScopeError('unrelated plan correction changed test framework for '+task.id+' from '+before+' to '+(after??'unspecified')+'; preserve the framework unless the user explicitly revises the requirement','PLAN_FRAMEWORK_DRIFT','tasks.'+task.id+'.testFramework')
-  }
-}
-// Detect explicit cross-assembly contradictions, not every internal type.
-export function validateTestableApiContracts(tasks){
-  for(const task of tasks){
-    if(!task.tdd||!task.testFiles.some(p=>/\.csproj$/i.test(p)))continue
-    const reviews=task.criteria.filter(c=>c.kind==='review')
-    const production=reviews.filter(c=>task.codingFiles.includes(c.target))
-    const tests=reviews.filter(c=>task.testFiles.includes(c.target))
-    const testNames=task.testFiles.filter(p=>/\.csproj$/i.test(p)).map(p=>p.split('/').at(-1).replace(/\.csproj$/i,''))
-    const friend=production.some(c=>/\bInternalsVisibleTo(?:Attribute)?\b/.test(c.desc)&&testNames.some(n=>c.desc.includes(n))&&!/\b(?:no|without|not|avoid)\s+InternalsVisibleTo\b/i.test(c.desc))
-    const directTests=behavioralDirectTestReviews(task)
-    for(const c of production){
-      const fail=detail=>{throw new PlanScopeError('invalid cross-assembly API contract for '+task.id+': '+detail+' in '+c.target+' is required for direct tests in a separate assembly. Correct the plan to expose an accessible API, or explicitly plan and verify a matching friend assembly in approved files. Preserve a legal Main and all requested behavior; do not expand write scope silently.','PLAN_CROSS_ASSEMBLY_API','tasks.'+task.id+'.criteria.'+String(c.id??c.target))}
-      const types=[...c.desc.matchAll(/\b(internal|file)\s+(?:(?:static|sealed|abstract)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?)\s+(\w+)|(\w+)\s+class)\b/g)]
-      for(const t of types){
-        const type=t[2]??t[3]
-        // A distinct explicitly qualified facade is not the internal Program.
-        const qualified=directTests.some(v=>new RegExp('\\b'+type+'\\.\\w+\\s*\\(').test(v.desc))
-        const distinctRun=/\b(?!Program\b)\w+\.Run\s*\(/.test(c.desc)&&type==='Program'&&!/\bProgram\.Run\s*\(/.test(c.desc)
-        const declaredRun=/\b(?:testable\s+(?:Program\.)?Run|(?:public|internal|private|protected)\s+(?:static\s+)?(?:void|int|Task(?:\s*<\s*int\s*>)?)\s+(?:Program\.)?Run)\s*\(/i.test(c.desc)
-        const directRun=!distinctRun&&declaredRun&&directTests.some(v=>/\bRun\s*\(\s*(?:System\.IO\.)?TextReader\b/.test(v.desc))
-        const structured=task.testApi?.some(a=>a.path===c.target&&a.type.split('.').at(-1)===type)
-        const exposed=directTests.length>0&&declaredTestMembers(c.desc,type).length>0
-        if((qualified||directRun||structured||exposed)&&(t[1]==='file'||!friend))fail(t[1]+' '+type)
-      }
-      for(const m of c.desc.matchAll(/\b(private|internal|protected)\s+(?:static\s+)?(?:void|int|decimal|bool|string|Task(?:<int>)?)\s+(\w+)\s*\(/g)){
-        if(m[2]==='Main')continue
-        if(directTests.some(v=>new RegExp('\\b'+m[2]+'\\s*\\(').test(v.desc))&&(m[1]!=='internal'||!friend))fail(m[1]+' '+m[2])
-      }
-    }
-  }
-}
+// Only an explicit structured choice is authoritative; evaluated project facts
+// may supply a missing value. Prose mentions are never framework selection.
+export function plannedFramework(task){return task?.testFramework??null}
 export function scaffoldTask(task,writablePaths){
   return {...task,codingFiles:[...writablePaths],criteria:task.criteria.filter(c=>c.kind==='build'||c.kind==='test')}
 }

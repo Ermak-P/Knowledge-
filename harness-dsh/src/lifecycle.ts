@@ -1,7 +1,8 @@
 import {planCoverageSchema,requirementTrace} from './requirement-trace.ts'
+import {freeze,validatePlan,validateFormalPlan,planError} from './plan-validator.ts'
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
-import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds, validateDirectTestApis, validateFrameworkContinuity, plannedFramework } from './planning-boundary.ts'
+import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 import { consumePublishedRepair } from './controlled-test-repair.ts'
 import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit } from './test-review-policy.ts'
@@ -79,64 +80,6 @@ export function compilerRepairGuidance(errors,framework){
   if(codes.has('CS0122'))hints.push('Check both the declaring type and member accessibility. Do not use reflection, add friend grants or change production from Testing; report a proven frozen-contract or production defect.')
   return hints
 }
-function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
-
-function validatePlan(raw,onRename=()=>{}){
-  const fail=(code,path,detail)=>{throw new PlanValidationError(code,path,detail)}
-  if(!raw||!Array.isArray(raw.tasks)||raw.tasks.length===0||raw.tasks.length>32)fail('PLAN_TASKS','tasks','plan must contain 1–32 tasks')
-  const ids=new Set()
-  const str=v=>typeof v==='string'&&v.trim().length>0&&v.length<=8000
-  const validId=v=>str(v)&&/^[a-zA-Z0-9_-]{1,48}$/.test(v)
-  const pathValue=(v,path)=>{try{return normalizePlanPath(v)}catch(error){fail('PLAN_PATH',path,error.message)}}
-  const files=(v,path)=>{
-    if(!Array.isArray(v)||v.length>100)fail('PLAN_FILE_SCOPE',path,'invalid file scope')
-    const paths=v.map((x,i)=>{if(!str(x))fail('PLAN_FILE_SCOPE',path+'['+i+']','invalid file scope');return pathValue(x,path+'['+i+']')})
-    if(new Set(paths).size!==paths.length)fail('PLAN_FILE_SCOPE',path,'duplicate normalized file scope')
-    return paths
-  }
-  return freeze(raw.tasks.map((t,i)=>{
-    const path='tasks['+i+']'
-    if(!t||!validId(t.id)||ids.has(t.id))fail('PLAN_TASK_ID',path+'.id','invalid or duplicate task id')
-    if(!str(t.objective))fail('PLAN_OBJECTIVE',path+'.objective','invalid objective')
-    ids.add(t.id)
-    if(t.refactor!==undefined&&typeof t.refactor!=='boolean')fail('PLAN_REFACTOR',path+'.refactor','invalid refactor flag')
-    if(t.refactor&&!t.tdd)fail('PLAN_REFACTOR',path+'.refactor','refactor stage requires TDD')
-    if(typeof t.tdd!=='boolean')fail('PLAN_TDD',path+'.tdd','invalid TDD flag')
-    if(!Array.isArray(t.criteria)||!t.criteria.length||t.criteria.length>32)fail('PLAN_CRITERIA',path+'.criteria','invalid task criteria')
-    const codingFiles=files(t.codingFiles,path+'.codingFiles'),testFiles=files(t.testFiles,path+'.testFiles')
-    if(codingFiles.some(x=>testFiles.includes(x)))fail('PLAN_FILE_SCOPE',path+'.testFiles','overlapping coding/testing scope')
-    const validated=t.criteria.map((c,j)=>{
-      const field=path+'.criteria['+j+']'
-      if(!c||!validId(c.id))fail('PLAN_CRITERION_ID',field+'.id','invalid acceptance criterion id')
-      if(!str(c.desc))fail('PLAN_CRITERION_DESCRIPTION',field+'.desc','invalid acceptance criterion description')
-      if(!['build','test','file','review'].includes(c.kind))fail('PLAN_CRITERION_KIND',field+'.kind','invalid acceptance criterion kind')
-      if(!str(c.target))fail('PLAN_CRITERION_TARGET',field+'.target','invalid acceptance criterion target')
-      const target=pathValue(c.target,field+'.target')
-      // Existence cannot certify source content or behavioral/API semantics.
-      const kind=c.kind==='file'&&/\.cs(?:proj)?$/i.test(target)&&/\b(?:declares?|implements?|supports?|prompts?|reads?|writes?|calls?|returns?|contains?|covers?|validates?|handles?|references?|targets?)\b/i.test(c.desc)?'review':c.kind
-      if(c.coverage!==undefined&&(kind!=='review'||!['behavior','structural'].includes(c.coverage)))fail('PLAN_COVERAGE',field+'.coverage','coverage is only valid on review criteria: behavior or structural')
-      if(c.coverage==='structural'&&testFiles.includes(target)&&/\.cs$/i.test(target))fail('PLAN_COVERAGE',field+'.coverage','test source coverage cannot be structural')
-      return {id:c.id,desc:c.desc,kind,target,...(c.coverage?{coverage:c.coverage}:{})}
-    })
-    const criteria=uniqueCriterionIds(validated,change=>onRename({...change,taskId:t.id,path:path+'.criteria['+change.index+'].id'}))
-    if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))fail('PLAN_TDD_CRITERION',path+'.criteria','TDD requires test files and exactly one frozen test criterion')
-    // Context is advisory only; preserve the existing truncation policy.
-    if(t.context!==undefined&&typeof t.context!=='string')fail('PLAN_CONTEXT',path+'.context','invalid planning context type')
-    let context=t.context?.trim()
-    if(context&&context.length>2000){
-      const marker='\n[advisory context truncated]\n'
-      const prefix=context.slice(0,1400).replace(/[\uD800-\uDBFF]$/,'').trimEnd()
-      const suffix=context.slice(-(2000-1400-marker.length)).replace(/^[\uDC00-\uDFFF]/,'').trimStart()
-      context=prefix+marker+suffix
-    }
-    const testApi=validateDirectTestApis({...t,codingFiles},path)
-    if(t.testFramework!==undefined&&!['nunit','mstest','xunit'].includes(t.testFramework))fail('PLAN_TEST_FRAMEWORK',path+'.testFramework','invalid test framework')
-    if(t.consoleInput!==undefined&&!['separate-lines','single-expression'].includes(t.consoleInput))fail('PLAN_CONSOLE_INPUT',path+'.consoleInput','invalid console input protocol')
-    plannedFramework(t)
-    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria,...(context?{context}:{}),...(testApi!==undefined?{testApi}:{}),...(t.testFramework?{testFramework:t.testFramework}:{}),...(t.consoleInput?{consoleInput:t.consoleInput}:{})}
-  }))
-}
-
 const planSchema = {
   "type": "object",
   "properties": {
@@ -170,7 +113,8 @@ const planSchema = {
             "refactor": {"type":"boolean"},
           "testApi":{"type":"array","description":"Direct cross-assembly test calls; empty for process-only. Assigned production source, fully qualified type and member.","items":{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"string"},"member":{"type":"string","description":"One unqualified member identifier only, e.g. Execute. No modifiers, return type, parentheses, arguments, multiple members or exception prose."}},"required":["path","type","member"],"additionalProperties":false}},
           "testFramework":{"type":"string","enum":["nunit","mstest","xunit"]},
-          "consoleInput":{"type":"string","enum":["separate-lines","single-expression"]},
+          "consoleInput":{"type":"string","description":"Legacy optional domain context; put behavior in requirements."},
+          "requirements":{"type":"array","description":"User requirements, separate from checks. Each has an exact source quote, description, unique local ID and explicit kind.","items":{"type":"object","properties":{"id":{"type":"string"},"quote":{"type":"string"},"description":{"type":"string"},"kind":{"type":"string","enum":["behavior","structural"]}},"required":["id","quote","description","kind"],"additionalProperties":false}},
           "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters. The host bounds advisory context without rejecting an otherwise valid plan."},
           "criteria": {
             "type": "array",
@@ -195,7 +139,8 @@ const planSchema = {
                 "target": {
                   "type": "string"
                 },
-                "coverage":{"type":"string","enum":["behavior","structural"],"description":"Review criteria: behavior must be witnessed by executed RED tests; structural is only for non-behavioral properties. C# source review defaults to behavior."}
+                "coverage":{"type":"string","enum":["behavior","structural"],"description":"Optional explicit classification for a review criterion."},
+                "covers":{"type":"array","description":"Local requirement IDs this check covers. A test check may cover multiple behavioral requirements.","items":{"type":"string"}}
               },
               "required": [
                 "id",
@@ -569,6 +514,7 @@ function preservesTestInventory(actual,required){const counts=new Map();for(cons
 
 async function runEngineering(host,book,request,basis,runId,sessionId,signal,maxAttempts=3){
   let stage='setup',acceptedPlan,activeState
+  const planningMetrics={activations:0,formalAttempts:0,formalRejected:0,auditAttempts:0,auditRejected:0,corrections:0,diagnosticCodes:{}}
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
@@ -1167,24 +1113,28 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     let plan=resumed
     if(!plan){
       // Never mutate a frozen/approved plan. Repair only tentative read-only output.
-      // One bounded correction after the architect's own draft validation.
-      let correction,originalFrameworkPlan
+      // Exactly one bounded correction, using the same validator as draft submission.
+      let correction
       const defects=new Set(),maxPlanCorrections=1
       for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
+        planningMetrics.activations++
         const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
         plan=undefined
+        let origin='formal'
         try{
-          if(validateQuestions(planned.structured).length){
+          planningMetrics.formalAttempts++
+          const normalized=deduplicateIdenticalTasks(planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change)))
+          const result=host.validateDraft?host.validateDraft(normalized):validateFormalPlan(normalized,{request,requireRequirements:!!host.requirementAudit,prepare:host.preparePlan??(x=>x)})
+          if(!result.valid)throw planError(result.diagnostics)
+          if(result.clarification){
             if(!host.planningDecision)throw Error('planning clarification unavailable')
-            return await host.planningDecision(planned.structured,null,planned.fingerprint)
+            return {...await host.planningDecision(planned.structured,null,planned.fingerprint),planningMetrics}
           }
-          plan=validatePlan(deduplicateIdenticalTasks(host.preparePlan?host.preparePlan(planned.structured):planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change))),change=>progress('planning',null,'PLAN_CRITERION_ID_NORMALIZED '+JSON.stringify(change)))
-          if(!originalFrameworkPlan)originalFrameworkPlan=plan
-          else validateFrameworkContinuity(originalFrameworkPlan,plan)
-          validateConsoleEntryPoints(plan)
-          validateTestableApiContracts(plan)
-          await host.validate(plan)
+          plan=result.plan
+          if(!host.validateDraft)await host.validate(plan)
           if(host.requirementAudit){
+            origin='semantic'
+            planningMetrics.auditAttempts++
             const audit=await child('verification',null,{mode:'plan-coverage',request,plan},planCoverageSchema)
             plan=freeze(requirementTrace(request,plan,audit.structured))
             progress('planning',null,'Requirement trace verified')
@@ -1192,24 +1142,31 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }catch(error){
           if(!(error instanceof PlanScopeError))throw error
           check()
-          const diagnostic=planningDiagnostic(error)
-          progress('planning',null,diagnostic.reason)
-          const defect=JSON.stringify(diagnostic)
+          const diagnostics=error.diagnostics??[planningDiagnostic(error)],diagnostic=diagnostics[0]
+          if(origin==='formal')planningMetrics.formalRejected++
+          else planningMetrics.auditRejected++
+          for(const row of diagnostics)planningMetrics.diagnosticCodes[row.code]=(planningMetrics.diagnosticCodes[row.code]??0)+1
+          const defect=JSON.stringify(diagnostics)
+          progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
           if(attempt===maxPlanCorrections||defects.has(defect))throw error
-          defects.add(defect)
-          // Preserve the exact tentative output if structural validation failed.
-          // It is advisory data, never an approval or grant of write authority.
-          correction={reason:error.message,diagnostic,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,originalFrameworkPlan:originalFrameworkPlan?.map(t=>({id:t.id,objective:t.objective,testFramework:t.testFramework})), instruction:'Correct all diagnostics and dependent fields; revalidate the entire plan, preserving the original request, valid criteria, project conventions and write scope. Reuse verified facts; return a complete corrected plan or genuine unresolved questions via structured_output.'}
-          progress('planning',null,'PLAN_REPAIR '+JSON.stringify(diagnostic))
+          defects.add(defect);planningMetrics.corrections++
+          correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,instruction:'Repair only identified defects and dependent fields. Preserve every valid requirement, criterion, file scope and verified project fact. Return the complete compact corrected plan; no prose or repeated discovery. If a requirement is genuinely ambiguous, ask a concrete question.'}
+          progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))
           continue
         }
         await host.acceptPlan?.(plan)
         acceptedPlan=plan
         const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
-        if(decision)return decision
+        if(decision)return {...decision,planningMetrics}
         break
       }
-    }else {validateConsoleEntryPoints(plan);validateTestableApiContracts(plan);await host.validate(plan);await host.acceptPlan?.(plan);acceptedPlan=plan}
+    }else {
+      // Approved plan is immutable. Revalidate its structural scope without
+      // altering already-audited requirement identities or re-running the LLM.
+      if(host.validateDraft){const validated=host.validateDraft({tasks:plan});if(!validated.valid)throw planError(validated.diagnostics)}
+      else await host.validate(plan)
+      await host.acceptPlan?.(plan);acceptedPlan=plan
+    }
     if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
@@ -1241,7 +1198,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const gates=await book.evaluateMany(states,reviewed.fingerprint)
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
-        progress('completed',null);return {status:'completed',plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,verification:'pass',review:'pass'}))}
+        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length)throw Error('review blocked: '+r.detail)
       const affected=new Map()
@@ -1257,7 +1214,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const reason=scaffoldFailure&&!/^Error: Scaffold check /.test(String(error))?'Scaffold check '+scaffoldFailure.classifier+': '+scaffoldFailure.summary+'; handoff: '+String(error):String(error)
     if(activeState)host.recoveryPolicy?.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
     progress(status,null,reason)
-    return {status,failedStage,reason,...(rollback?{rollback}:{}),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error)}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure||scaffoldFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure??scaffoldFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
+    return {status,failedStage,reason,planningMetrics,...(rollback?{rollback}:{}),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error),...(error.diagnostics?{planningDiagnostics:error.diagnostics}:{})}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure||scaffoldFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure??scaffoldFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
   }
 }
 

@@ -43,14 +43,14 @@ async function lifecycleCases(core,check){
     check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Tests\\oneTests.cs']}]}),/overlapping/)
     check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Src\\..\\one.cs']}]}),/invalid plan path/)
   })
-  await run('semantic source requirements cannot be accepted as file existence',()=>{
+  await run('formal validator preserves explicitly chosen criterion types without interpreting prose',()=>{
     const f=fixture(core),t=f.task('one','test',true)
     const criteria=[...t.criteria,
       {id:'program',kind:'file',target:'one.cs',desc:'Program declares Main and prompts for two numbers'},
       {id:'project',kind:'file',target:'App.csproj',desc:'Project references required SDK'},
       {id:'exists',kind:'file',target:'one.cs',desc:'Source file exists'}]
     const [normalized]=core.validatePlan({tasks:[{...t,criteria}]})
-    check.deepEqual(normalized.criteria.map(c=>c.kind),['test','review','review','file'])
+    check.deepEqual(normalized.criteria.map(c=>c.kind),['test','file','file','file'])
     check.equal(criteria[1].kind,'file')
     check.equal(normalized.criteria[1].desc,criteria[1].desc)
   })
@@ -257,7 +257,7 @@ async function lifecycleCases(core,check){
     check.equal(x.counts.get('testing:a'),undefined)
   })
   await run('independent plan coverage repair runs before any writable role',async()=>{
-    const f=fixture(core),task=f.task('a')
+    const f=fixture(core),base=f.task('a'),task={...base,requirements:[{id:'R1',quote:'request',description:'request',kind:'structural'}],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
     const x=scenario({tasks:[task],requirementAudit:n=>n===1?{verdict:'rework',detail:'missing requirement',requirements:[]}:{verdict:'pass',detail:'mapped request',requirements:[{quote:'request',kind:'structural',criteria:[{taskId:'a',criterionId:'ac'}]}]}})
     const result=await x.execute()
     check.equal(result.status,'completed')
@@ -313,12 +313,9 @@ async function lifecycleCases(core,check){
     const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
     const bad=scenario({mixedPlan:true,persistentMixed:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),2);check.equal(bad.counts.get('coding:a'),undefined)
   })
-  await run('invalid console entry-point plan is corrected before any writing role or approval',async()=>{
-    const f=fixture(core),task={...f.task('a','test',true),objective:'Create console application',criteria:[...f.task('a','test',true).criteria,{id:'build',kind:'build',target:'App.csproj',desc:'Build console app'},{id:'api',kind:'review',target:'a.cs',desc:'Program.Main accepts optional injected TextReader/TextWriter so console I/O is testable'}]}
-    const corrected={...task,criteria:task.criteria.map(c=>c.id==='api'?{...c,desc:'static int Main(string[] args) delegates to Run(TextReader input, TextWriter output)'}:c)}
-    const x=scenario({tasks:[task],planResponse:(n,extra)=>{if(n===2){check.match(extra.correction.reason,/invalid C# console entry-point contract/);check.deepEqual(extra.correction.previousPlan[0].criteria,task.criteria)}return {tasks:[n===1?task:corrected]}}})
-    check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('planning:root'),2);check.ok(x.calls.lastIndexOf('planning:root')<x.calls.indexOf('testing:a'))
-    const bad=scenario({tasks:[task]});const r=await bad.execute();check.equal(r.status,'blocked');check.match(r.reason,/invalid C# console entry-point contract/);check.equal(bad.counts.get('planning:root'),2);check.equal(bad.calls.includes('coding:a'),false);check.equal(bad.calls.includes('testing:a'),false)
+  await run('valid plan shape is not rejected based on Main prose; semantic audit owns the decision',async()=>{
+    const f=fixture(core),task={...f.task('a','test',true),objective:'Create console application',criteria:[...f.task('a','test',true).criteria,{id:'build',kind:'build',target:'App.csproj',desc:'Build console app'},{id:'api',kind:'review',target:'a.cs',desc:'Main(TextReader input, TextWriter output) is a helper overload'}]}
+    check.equal(core.validatePlan({tasks:[task]})[0].criteria.at(-1).desc,task.criteria.at(-1).desc)
   })
   await run('correlated scaffold failure repairs only located source and rebuilds original project',async()=>{
     const f=fixture(core),task={...f.task('a','test',true),codingFiles:['a.cs','Other.cs','App.csproj']}

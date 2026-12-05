@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,validateConsoleEntryPoints,validateTestableApiContracts,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext,validateFrameworkContinuity,plannedFramework,validateDirectTestApis} from '../src/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,cleanPlanningContext,plannedFramework,validateDirectTestApis} from '../src/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -96,27 +96,6 @@ test('correction reuses bounded successful discovery and strips denial text from
   assert.match(raw.tasks[0].context,/danger-full-access/)
 })
 
-test('archive entry-point contract is rejected before authorization while ordinary legal entry points pass',()=>{
-  const task={id:'calculator-console',objective:'Create a C# console application',codingFiles:['App/Program.cs'],criteria:[{kind:'build',target:'App/App.csproj'},{kind:'review',target:'App/Program.cs',desc:''}]}
-  const check=desc=>validateConsoleEntryPoints([{...task,criteria:[task.criteria[0],{...task.criteria[1],desc}]}])
-  for(const desc of [
-    'Program.Main accepts optional injected TextReader/TextWriter so console I/O is testable',
-    'public static int Main(string[] args, TextReader input = null, TextWriter output = null)',
-    'public static string Main(string[] args)',
-    'public int Main(string[] args)',
-    'public static async void Main()',
-    'public static int Main(int value)'
-  ])assert.throws(()=>check(desc),/invalid C# console entry-point contract/)
-  for(const desc of [
-    'public static int Main(string[] args) delegates to Run(TextReader input, TextWriter output)',
-    'static async Task<int> Main(string[] args)',
-    'static void Main()',
-    'Main(string[] args) delegates to Run which accepts TextReader/TextWriter',
-    'Main() uses TextReader from Console.In',
-    'Use Main(string[] args) as entry point and a separate overload Main(TextReader input, TextWriter output)'
-  ])assert.doesNotThrow(()=>check(desc),desc)
-  assert.doesNotThrow(()=>validateConsoleEntryPoints([{...task,objective:'Modify library API',criteria:[task.criteria[0],{...task.criteria[1],desc:'Main(TextReader input, TextWriter output)'}]}]))
-})
 test('utility placement hints contain only actual discovered project paths; short change requests route to Harness',()=>{
   const paths=['IPM/Src/Backend/A.UnitTests/A.UnitTests.csproj','IPM/Src/Tools/B.UnitTests/B.UnitTests.csproj','IPM/Src/Utilities/C.Tests/C.Tests.csproj']
   assert.deepEqual(planningPlacementHints('Create a new console application Calculator',paths),paths.slice(1))
@@ -127,23 +106,6 @@ test('utility placement hints contain only actual discovered project paths; shor
 })
 
 
-test('archive internal Program and direct Run contract must be corrected before writes',()=>{
-  const program='Tools/Calculator/Program.cs',tests='Tools/Calculator.UnitTests/ProgramTests.cs',project='Tools/Calculator.UnitTests/Calculator.UnitTests.csproj'
-  const task={id:'calculator',tdd:true,codingFiles:[program],testFiles:[tests,project],criteria:[
-    {kind:'review',target:program,desc:'Program.cs declares namespace Calculator with an internal Program class exposing public static void Main(string[] args) that delegates to a testable Run(TextReader, TextWriter) method (or equivalent) reading two numbers.'},
-    {kind:'review',target:tests,desc:'ProgramTests.cs exercises Run(TextReader, TextWriter) with valid input and invalid input, asserting console output.'}]}
-  assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
-  const update=(a,b)=>({...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace(a,b)}))})
-  assert.doesNotThrow(()=>validateTestableApiContracts([update('internal Program','public Program')]))
-  const facade={...task,criteria:[{...task.criteria[0],desc:'internal Program class delegates to public ConsoleRunner.Run(TextReader, TextWriter)'},{...task.criteria[1],desc:'Exercise ConsoleRunner.Run(TextReader, TextWriter)'}]}
-  assert.doesNotThrow(()=>validateTestableApiContracts([facade]))
-  const friend={...task,criteria:[...task.criteria,{kind:'review',target:program,desc:'Declare InternalsVisibleTo("Calculator.UnitTests") in Program.cs.'}]}
-  assert.doesNotThrow(()=>validateTestableApiContracts([friend]))
-  assert.throws(()=>validateTestableApiContracts([{...friend,criteria:friend.criteria.map(c=>({...c,desc:c.desc.replace('Calculator.UnitTests','Other.Tests')}))}]),/invalid cross-assembly/)
-  const privateMember={...task,criteria:[{...task.criteria[0],desc:'public Program class exposes private static void Run(TextReader, TextWriter)'},task.criteria[1]]}
-  assert.throws(()=>validateTestableApiContracts([privateMember]),/invalid cross-assembly/)
-})
-
 test('utility placement derives nested source roots from real project inventory',()=>{
   const paths=['IPM/Src/Backend/A/A.csproj','IPM/Src/Tools/B/B.csproj','IPM/Src/Backend/C.Tests/C.Tests.csproj','Other/Source/D/D.csproj']
   assert.deepEqual(planningPlacementHints('Create console utility',paths),['IPM/Src/Tools/B/B.csproj'])
@@ -152,32 +114,6 @@ test('utility placement derives nested source roots from real project inventory'
   assert.deepEqual(planningSourceRoots('Create console utility',['A/A.csproj']),[])
 })
 
-
-test('December 4: public Run inside internal static Program is not accessible to a separate test project',()=>{
-  const app='Src/Tools/Calculator/Program.cs',tests='Src/Tools/Calculator.UnitTests/RunTests.cs'
-  const task={id:'calculator',tdd:true,codingFiles:[app],testFiles:[tests,'Src/Tools/Calculator.UnitTests/Calculator.UnitTests.csproj'],criteria:[
-    {kind:'review',target:app,desc:'Program.cs contains internal static class Program with static int Main(string[] args) that delegates to public static int Run(TextReader input, TextWriter output); Run prompts for the first number.'},
-    {kind:'review',target:tests,desc:'RunTests.cs drives Run(TextReader, TextWriter) with scripted readers/writers.'}
-  ]}
-  assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
-  assert.doesNotThrow(()=>validateTestableApiContracts([{...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace('internal static class Program','public static class Program')}))}]))
-})
-
-
-test('December 4 archive: arbitrary internal Calculator with exposed public methods and behavioral test prose is rejected',()=>{
-  const task={id:'calc',tdd:true,codingFiles:['App/Program.cs'],testFiles:['Tests/Tests.csproj','Tests/T.cs'],criteria:[
-    {id:'api',kind:'review',target:'App/Program.cs',desc:'Program.cs declares internal static class Calculator with public static string Calculate(decimal left, decimal right, char operation) plus a valid static int Main(string[] args) that delegates to a public static int Run(TextReader input, TextWriter output) in the same class'},
-    {id:'behavior',kind:'review',target:'Tests/T.cs',desc:'Tests cover all four operations, invalid input, prompt-before-read ordering and end-of-input'}]}
-  assert.throws(()=>validateTestableApiContracts([task]),/invalid cross-assembly API contract/)
-  assert.doesNotThrow(()=>validateTestableApiContracts([{...task,criteria:task.criteria.map(c=>({...c,desc:c.desc.replace('internal static class','public static class')}))}]))
-})
-
-test('unrelated corrections cannot silently replace the chosen test framework',()=>{
-  const old={id:'calc',objective:'Create app (NUnit)',testFramework:'nunit'}
-  assert.throws(()=>validateFrameworkContinuity([old],[{...old,objective:'Create app (MSTest)',testFramework:'mstest'}]),/changed test framework/)
-  assert.throws(()=>plannedFramework({...old,testFramework:'mstest'}),/conflicts with objective/)
-  assert.doesNotThrow(()=>validateFrameworkContinuity([old],[{...old,objective:'Create app in sibling directory (NUnit)'}]))
-})
 
 test('testApi member is a single name, not a signature or a declaration list',()=>{
   const base={codingFiles:['Src/Service.cs']}
@@ -193,4 +129,9 @@ test('central package catalogues use bounded reads even below the general byte t
  assert.match(planningReadDenial('read',{file_path:'Directory.Packages.props'},12000,seen),/central package catalogue/)
  assert.equal(planningReadDenial('read',{file_path:'Directory.Packages.props',limit:100},12000,seen),null)
  assert.equal(planningReadDenial('read',{file_path:'App.csproj'},12000,seen),null)
+})
+
+test('framework selection uses only explicit structured facts',()=>{
+  assert.equal(plannedFramework({objective:'Avoid NUnit; use existing test framework',testFramework:'xunit'}),'xunit')
+  assert.equal(plannedFramework({objective:'NUnit is obsolete'}),null)
 })

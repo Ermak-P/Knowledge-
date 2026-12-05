@@ -44,7 +44,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       let structured
       if(role==='planning'){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
-        structured={tasks:[{id:'one',objective:'write value',codingFiles:['Src/value.txt'],testFiles:['Tests/probe.txt'],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'},{id:'semantic',desc:'value implements request',kind:'review',target:'Src/value.txt'}]}]}
+        structured={tasks:[{id:'one',objective:'write value',requirements:[{id:'R1',quote:'Implement value',description:'Implement value',kind:'behavior'}],codingFiles:['Src/value.txt'],testFiles:['Tests/probe.txt'],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'},{id:'semantic',desc:'value implements request',kind:'review',target:'Src/value.txt',covers:['R1']}]}]}
       }else if(role==='coding'){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),false)
         if(config.fixtureHardlink){
@@ -217,7 +217,7 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
         assert.equal(denied,role!=='coding')
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
-      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt'}]}]}:role==='verification'?{verdict:'pass',detail:'mapped request',requirements:[{quote:request,kind:'structural',criteria:[{taskId:'one',criterionId:'exists'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
+      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',detail:'mapped request',requirements:[{quote:request,kind:'structural',criteria:[{taskId:'one',criterionId:'exists'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
@@ -280,13 +280,13 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
   mkdirSync(join(root,'IPM','Src'),{recursive:true})
   writeFileSync(join(root,'IPM','Src','Ipm.sln'),'Microsoft Visual Studio Solution File')
   const rootPlan={
-    id:'calculator-console',objective:'Create Calculator with signed decimals, invalid input and four operations',
+    id:'calculator-console',objective:'Create Calculator with signed decimals, invalid input and four operations',requirements:[{id:'R1',quote:'Create a new C# console application named Calculator.',description:'Create calculator',kind:'structural'},{id:'R2',quote:'Support decimal and negative numbers and handle invalid input.',description:'Handle signed decimal and invalid input',kind:'behavior'}],
     codingFiles:['IPM\\Src\\Tools\\Calculator\\Calculator.csproj','IPM\\Src\\Tools\\Calculator\\Calculator.cs','IPM\\Src\\Tools\\Calculator\\Program.cs','IPM\\Src\\Ipm.sln'],
     testFiles:['IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj','IPM\\Src\\Tools\\Calculator.UnitTests\\CalculatorTests.cs'],
     tdd:true,
     criteria:[
-      {id:'build',desc:'application builds',kind:'build',target:'IPM\\Src\\Tools\\Calculator\\Calculator.csproj'},
-      {id:'test',desc:'assert all four operations, signed fractions, invalid input, unsupported operation and division by zero through public entry point',kind:'test',target:'IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj'},
+      {id:'build',desc:'application builds',kind:'build',covers:['R1'],target:'IPM\\Src\\Tools\\Calculator\\Calculator.csproj'},
+      {id:'test',desc:'assert all four operations, signed fractions, invalid input, unsupported operation and division by zero through public entry point',kind:'test',covers:['R2'],target:'IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj'},
       {id:'registration',desc:'review both project registrations',kind:'review',target:'IPM\\Src\\Ipm.sln'},
       {id:'console',desc:'review console parsing and output',kind:'review',target:'IPM\\Src\\Tools\\Calculator\\Program.cs'}
     ]
@@ -301,15 +301,15 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
-      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',detail:'mapped request',requirements:[{quote:'Create a new C# console application named Calculator.',kind:'structural',criteria:[{taskId:rootPlan.id,criterionId:'build'}]},{quote:'Support decimal and negative numbers and handle invalid input.',kind:'behavior',criteria:[{taskId:rootPlan.id,criterionId:'console'}]}]}}),async dispose(){}}
+      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',detail:'mapped request',requirements:[{quote:'Create a new C# console application named Calculator.',kind:'structural',criteria:[{taskId:rootPlan.id,criterionId:'build'}]},{quote:'Support decimal and negative numbers and handle invalid input.',kind:'behavior',criteria:[{taskId:rootPlan.id,criterionId:'test'}]}]}}),async dispose(){}}
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
       assert.match(prompt,/observable input\/output\/error contract/)
       assert.match(prompt,/original request/)
       assert.match(prompt,/File criteria prove existence only/)
-      const proposed=roles.length===1?{...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln'))}:rootPlan
-      if(roles.length===2)assert.match(prompt,/outside its writable scope/)
+      const proposed=roles.length===1?{...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln')),criteria:rootPlan.criteria.map(c=>c.id==='registration'?{...c,target:'IPM/Src/Missing.sln'}:c)}:rootPlan
+      if(roles.length===2)assert.match(prompt,/criterion target does not exist/)
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[proposed]}}),async dispose(){}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:'auto'},libs,()=>{throw Error('XML not needed')})

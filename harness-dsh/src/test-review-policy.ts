@@ -145,7 +145,10 @@ export function coverageAuditInput(task,red){
   }
   if(identities.size!==evidence.failed||methods.size>256)return null
   const tests=[...methods].sort(([a],[b])=>ordered(a,b)).map(([method,cases],i)=>({id:'T'+(i+1),method,cases}))
-  return {tests,criteria:task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,target:c.target,coverage:c.coverage??(/\.cs$/i.test(c.target)?'behavior':'structural')})),caseCount:identities.size}
+  const explicit=Array.isArray(task.requirements)&&task.requirements.length>0
+  const requirementCriteria=explicit?task.requirements.filter(r=>r.kind==='behavior').map(r=>({id:'req:'+r.id,requirementId:r.id,description:r.description,quote:r.quote,coverage:'behavior',checkIds:task.criteria.filter(c=>c.kind==='test'&&c.covers?.includes(r.id)).map(c=>c.id)})):[]
+  const reviewCriteria=task.criteria.filter(c=>c.kind==='review'&&(!explicit||c.coverage==='behavior')).map(c=>({id:c.id,target:c.target,coverage:c.coverage??(/\.cs$/i.test(c.target)?'behavior':'structural')}))
+  return {tests,criteria:[...requirementCriteria,...reviewCriteria],caseCount:identities.size}
 }
 export function validateCoverageAudit(task,input,review,readSource){
   const d=review?.structured

@@ -90,7 +90,7 @@ export function controlFiles(plan): string[] {
   return [...new Set(plan.flatMap(t=>[...t.codingFiles,...t.testFiles]).filter(isControlFile))].sort() as string[]
 }
 export function plannedTestProjects(plan): string[] {
-  return [...new Set(plan.flatMap(t=>t.testFiles).filter(p=>/Tests\.csproj$/i.test(p)))].sort() as string[]
+  return [...new Set(plan.flatMap(t=>t.testFiles).filter(p=>/\.csproj$/i.test(p)))].sort() as string[]
 }
 // SDK projects normally recursively include *.cs under their own directory.
 // Do not infer safe custom Compile exclusions or change the write guard to
@@ -115,7 +115,7 @@ export function newTestLayoutIssues(plan,isNew,knownProjects=[]){
   ].filter(p=>/\.csproj$/i.test(p)&&!tests.has(key(p))&&!/Tests\.csproj$/i.test(p)))]
   const issues=[]
   for(const task of plan){
-    const assigned=task.testFiles.filter(p=>/Tests\.csproj$/i.test(p))
+    const assigned=task.testFiles.filter(p=>/\.csproj$/i.test(p))
     const targets=[...new Set([...assigned,...(task.tdd?task.criteria.filter(c=>c.kind==='test').map(c=>c.target):[])])]
     for(const test of targets){
       const testDir=dir(test)
@@ -147,60 +147,52 @@ export function normalizeTentativePlan(raw,testProjects=[]){
   })}
 }
 export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = []) {
-  const authorized=new Set(approvedControls)
-  const discovered=new Set(testProjects)
+  const diagnostics=[],add=(code,path,detail)=>diagnostics.push({code,path,reason:detail})
+  const reject=()=>{
+    if(!diagnostics.length)return
+    const first=diagnostics[0],error=new PlanScopeError(diagnostics.map(row=>row.reason).join('; '),first.code,first.path)
+    error.diagnostics=diagnostics
+    throw error
+  }
+  const authorized=new Set(approvedControls),discovered=new Set(testProjects)
   const availableBuilds=new Set<string>(),availableTests=new Set<string>(),availableFiles=new Set<string>()
-  const allTests=[...new Set([...testProjects,...plannedTestProjects(plan)])]
-  const paths=[...new Set(plan.flatMap(task=>[
-    ...task.codingFiles,...task.testFiles,...task.criteria.map(c=>c.target)
-  ]))]
-  for(const path of paths){
-    if(safePath(root,path)!==path)throw Error('plan paths must be canonical repo-relative: '+path)
-  }
-  const ignored=spawnSync('git',['check-ignore','--stdin','-z'],{
-    cwd:root,input:paths.join('\0')+'\0',timeout:30000,encoding:'utf8',windowsHide:true
-  })
+  const planned=plannedTestProjects(plan),allTests=[...new Set([...testProjects,...planned])]
+  const paths=[...new Set(plan.flatMap(task=>[...task.codingFiles,...task.testFiles,...task.criteria.map(c=>c.target)]))]
+  for(const path of paths)try{if(safePath(root,path)!==path)throw Error('plan paths must be canonical repo-relative: '+path)}catch(error){add('PLAN_PATH','tasks.files',String(error))}
+  reject() // No Git or filesystem evaluation with unsafe paths.
+  const ignored=spawnSync('git',['check-ignore','--stdin','-z'],{cwd:root,input:paths.join('\0')+'\0',timeout:30000,encoding:'utf8',windowsHide:true})
   if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
-  if(ignored.status===0)throw Error('plan path is Git-ignored: '+ignored.stdout.split('\0')[0])
-  const layoutIssues=newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p),knownProjects)
-  const independentIssues=layoutIssues.length?[new PlanScopeError('invalid new test project layout: '+layoutIssues.slice(0,8).join('; '),'PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles')]:[]
-  const ownershipIssues=testOwnershipIssues(plan)
-  if(ownershipIssues.length)independentIssues.push(new PlanScopeError('PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+ownershipIssues.slice(0,8).join('; '),'PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles'))
+  if(ignored.status===0)for(const path of ignored.stdout.split('\0').filter(Boolean))add('PLAN_IGNORED_PATH','tasks.files','plan path is Git-ignored: '+path)
+  for(const detail of newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p),knownProjects))add('PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles','invalid new test project layout: '+detail)
+  for(const detail of testOwnershipIssues(plan))add('PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles','PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+detail)
+  const key=p=>process.platform==='win32'?p.toLowerCase():p
   for(const task of plan){
-    const owned=[...task.codingFiles,...task.testFiles]
-    for(const c of task.criteria)if(c.kind==='review'&&isControlFile(c.target)&&!owned.includes(c.target))independentIssues.push(new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval'))
-  }
-  if(independentIssues.length===1)throw independentIssues[0]
-  if(independentIssues.length>1)throw new PlanScopeError(independentIssues.map(e=>e.code+': '+e.message).join('\n'),'PLAN_MULTIPLE','tasks')
-  for(const task of plan){
-    const paths=[...task.codingFiles,...task.testFiles]
-    const key=p=>process.platform==='win32'?p.toLowerCase():p
-    if(new Set(paths.map(key)).size!==paths.length)throw Error('overlapping file scopes')
-    for(const p of paths){
-      if(isControlFile(p)&&!authorized.has(p))throw Error('build/test control file requires separate approval: '+p)
-      if(task.codingFiles.includes(p)&&isTestPath(p,allTests))throw new PlanScopeError('Coding scope contains tests: '+p+' (task '+task.id+'); separate production and test paths without weakening role restrictions')
-      if(task.testFiles.includes(p)&&!isTestPath(p,allTests))throw new PlanScopeError('Testing scope contains production file: '+p+' (task '+task.id+'); declare exact test paths in a separate test project')
-      if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))throw Error('tracked project is missing: '+p)
+    const field='tasks.'+task.id,owned=[...task.codingFiles,...task.testFiles]
+    if(new Set(owned.map(key)).size!==owned.length)add('PLAN_FILE_SCOPE',field,'overlapping file scopes')
+    for(const p of owned){
+      if(isControlFile(p)&&!authorized.has(p))add('PLAN_CONTROL_APPROVAL',field,'build/test control file requires separate approval: '+p)
+      if(task.codingFiles.includes(p)&&isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.codingFiles','Coding scope contains tests: '+p+' (task '+task.id+')')
+      if(task.testFiles.includes(p)&&!isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.testFiles','Testing scope contains production file: '+p+' (task '+task.id+')')
+      if(task.testFiles.includes(p)&&/\.csproj$/i.test(p)&&existsSync(resolve(root,p))&&!discovered.has(p))add('PLAN_TEST_PROJECT_IDENTITY',field+'.testFiles','existing project is not established as a test project: '+p+'; use evaluated project facts before granting test write scope')
+      if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))add('PLAN_TRACKED_PROJECT_MISSING',field,'tracked project is missing: '+p)
     }
     for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
-    // A test project is also a valid build target, even before Testing creates it.
-    for(const p of task.testFiles)if(/Tests\.csproj$/i.test(p)){availableTests.add(p);availableBuilds.add(p)}
-    for(const p of paths)availableFiles.add(p)
+    for(const p of task.testFiles)if(/\.csproj$/i.test(p)){availableTests.add(p);availableBuilds.add(p)}
+    for(const p of owned)availableFiles.add(p)
     for(const c of task.criteria){
-      // A target that must exist cannot refer to an unowned future file.
-      // An existing read-only reference is valid; current/earlier tasks can
-      // create new targets. Never grant new write scope automatically.
-      if((c.kind==='review'||c.kind==='file')&&!availableFiles.has(c.target)&&!existsSync(resolve(root,c.target)))throw new PlanScopeError('criterion target does not exist or belong to the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+'); add the required source to the correct approved scope or correct the target')
-      // A build may use an existing solution without modifying it; a protected-file review needs an explicit owner.
-      if(c.kind==='review'&&isControlFile(c.target)&&!paths.includes(c.target))throw new PlanScopeError('task '+task.id+' criterion '+c.id+' reviews protected file '+c.target+' outside its writable scope; remove unrequested registration/control changes or declare the necessary file in codingFiles/testFiles for explicit user approval')
-      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))throw new PlanScopeError('build target must exist or be created in the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
-      if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))throw new PlanScopeError('test target is not a discovered or planned *Tests.csproj: '+c.target+' (task '+task.id+', criterion '+c.id+')')
+      const at=field+'.criteria.'+c.id
+      if((c.kind==='review'||c.kind==='file')&&!availableFiles.has(c.target)&&!existsSync(resolve(root,c.target)))add('PLAN_TARGET',at,'criterion target does not exist or belong to the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
+      // Read-only review of an existing protected file does not grant write
+      // permission. Changes still require scope and explicit user approval.
+      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))add('PLAN_BUILD_TARGET',at,'build target must exist or be created in the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
+      if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))add('PLAN_TEST_TARGET',at,'test target is not a discovered or planned test project: '+c.target+' (task '+task.id+', criterion '+c.id+')')
     }
-    if(paths.some(p=>/\.(cs|csproj)$/i.test(p))){
-      if(!task.criteria.some(c=>c.kind==='build'))throw new PlanScopeError('C# changes require a build criterion (task '+task.id+')')
-      if(!task.criteria.some(c=>c.kind==='test'))throw new PlanScopeError('C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
+    if(owned.some(p=>/\.(cs|csproj)$/i.test(p))){
+      if(!task.criteria.some(c=>c.kind==='build'))add('PLAN_BUILD_REQUIRED',field,'C# changes require a build criterion (task '+task.id+')')
+      if(!task.criteria.some(c=>c.kind==='test'))add('PLAN_TEST_REQUIRED',field,'C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
     }
   }
+  reject()
 }
 function arr(v){return v===undefined||v===null?[]:Array.isArray(v)?v:[v]}
 function integer(v){const n=typeof v==='number'?v:typeof v==='string'&&/^\d+$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n)||n<0)throw Error('invalid TRX counter');return n}

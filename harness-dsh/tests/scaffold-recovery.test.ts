@@ -13,10 +13,10 @@ test('trace links exact requirements to actual criteria; rejects omitted referen
   const request='Store records atomically. Reject duplicate identifiers.'
   const plan=[{id:'storage',tdd:true,criteria:[{id:'atomic',kind:'review',coverage:'behavior'},{id:'reject',kind:'review',coverage:'behavior'},{id:'test',kind:'test'}]}]
   const row=(quote,criterionId)=>({quote,kind:'behavior',criteria:[{taskId:'storage',criterionId}]})
-  const audit={verdict:'pass',detail:'compared request',requirements:[row('Store records atomically.','atomic'),row('Reject duplicate identifiers.','reject')]}
+  const audit={verdict:'pass',detail:'compared request',requirements:[row('Store records atomically.','test'),row('Reject duplicate identifiers.','test')]}
   assert.equal(requirementTrace(request,plan,audit)[0].requirements.length,2)
   assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('invented','atomic')]}),/non-verbatim/)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('Store records atomically.','test')]}),/observable/)
+  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('Store records atomically.','atomic')]}),/executable test check/)
   assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('Store records atomically.','missing')]}),/unknown/)
   assert.throws(()=>requirementTrace(request,plan,{...audit,verdict:'rework',detail:'Missing duplicate behavior'}),/Missing duplicate/)
 })
