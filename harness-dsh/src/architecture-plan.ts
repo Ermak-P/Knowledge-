@@ -1,4 +1,4 @@
-import {normalizePlanPath,PlanScopeError,planningDiagnostic} from './planning-boundary.ts'
+import {normalizePlanPath,PlanScopeError,planningDiagnostic,validateDirectTestApis} from './planning-boundary.ts'
 import {freeze} from './plan-validator.ts'
 
 const str={type:'string'},strings={type:'array',items:str},bool={type:'boolean'}
@@ -12,6 +12,7 @@ export const architecturePlanSchema=object({
     testRoots:{...strings,description:'Repository-relative directories in which Testing may select and create test files. No filenames or commands required. Empty for work not requiring executable tests.'},
     sharedFiles:{...strings,description:'Existing .sln files where the agents must register their own projects. Other build/config changes have one explicit owner and must be inside the validated plan.'},
     refactor:bool,
+    testApi:{type:'array',description:'Architectural public callable API for required behavior, including interaction boundary for new console apps. Not test cases or commands.',items:object({path:str,type:str,member:str},['path','type','member'])},
     context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},
@@ -76,7 +77,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
   let earlierExecutable=false
   for(const [i,t] of raw.tasks.entries()){
     const field='tasks['+i+']'
-    const keys=['objective','codingFiles','testRoots','sharedFiles','refactor','context','requirements']
+    const keys=['objective','codingFiles','testRoots','sharedFiles','refactor','context','requirements','testApi']
     if(!exact(t,internal?[...keys,'id','architectureOnly','criteria','testFiles','tdd']:keys)){add('PLAN_ARCH_TASK',field,'use architecture and requirements only; Testing selects test files, framework and commands');continue}
     if(internal&&(t.architectureOnly!==true||t.id!=='task-'+(i+1)||!Array.isArray(t.criteria)||t.criteria.length||!Array.isArray(t.testFiles)||t.testFiles.length)){add('PLAN_ARCH_TASK',field,'invalid saved architectural contract');continue}
     if(!text(t.objective,8000))add('PLAN_OBJECTIVE',field+'.objective','missing objective')
@@ -106,7 +107,14 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
       const req={id:'R'+(requirements.length+1),quote:row.quote,description:expected,kind:row.kind}
       byQuote.set(row.quote,req);requirements.push(req)
     }
-    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,...(t.refactor!==undefined?{refactor:t.refactor}:{}),requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
+    let testApi
+    try{testApi=validateDirectTestApis({...t,codingFiles},field)}catch(error){add('PLAN_TEST_API',field+'.testApi',String(error.message??error))}
+    // Require a callable boundary for explicitly requested new console
+    // applications, not arbitrary edits to legacy executables.
+    const newConsole=tdd&&/\b(?:new|create|add|implement|build)\b[^.\n]{0,100}\bconsole\s+(?:application|app|program)\b|(?:созда\w*|нов\w*|реализ\w*)[^.\n]{0,100}консольн\w*\s+приложен/iu.test([request,t.objective,...requirements.map(r=>r.quote)].join('\n'))
+      &&codingFiles.some(p=>/\.csproj$/i.test(p))&&requirements.some(r=>r.kind==='behavior')
+    if(newConsole&&(!testApi?.length||testApi.every(api=>api.member==='Main')))add('PLAN_INTERACTION_API',field+'.testApi','Declare a public callable interaction boundary other than Main (e.g. Run with input/output). Cover input, dispatch, result and errors; Main is a thin adapter. Testing owns test design.')
+    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,...(t.refactor!==undefined?{refactor:t.refactor}:{}),requirements,testFiles:[],criteria:[],...(testApi!==undefined?{testApi}:{}),...(t.context?{context:t.context}: {})}
     if(requiresExecutableTests(task)&&!testRoots.length)add('PLAN_TEST_ROOT',field+'.testRoots','authorize a suitable test directory; Testing chooses actual project and files')
     earlierExecutable ||= tdd
     tasks.push(task)

@@ -3,7 +3,7 @@ import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey, propose
 import { verifyGreen } from './reprolab/green-verifier.ts'
 import { verifyRegression } from './reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
-import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from './compile-routing.ts'
+import { publicApiFacts, compileOwner, accessibilityIssues, declaredPublicApiIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from './compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import { resolve } from 'node:path'
 import { testInputFiles, gitContainsPath, hashFiles, isTestPath, isControlFile, scopedCompileRepair, safePath, describeFingerprintDifference, describeInputChanges } from './dotnet.ts'
@@ -249,6 +249,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     friendFacts,
     friendGrantDigest,
     apiIssues,
+    declaredApiIssues:s=>declaredPublicApiIssues(s.task,apiFacts(s)),
     modifierIssues,
     scaffoldStubIssues:(s,paths)=>scaffoldDefaultStubIssues(s.task,paths.filter(p=>/\.cs$/i.test(p)).map(path=>({path,source:readSource(path)}))),
     routeCompile,

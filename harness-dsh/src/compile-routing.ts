@@ -61,6 +61,17 @@ function repairableAccess(a,m,requirements,friends){
   // Widen a member only if its public accessibility is explicitly required.
   return a.access==='public'&&m.access!=='public'&&requirements.some(c=>new RegExp('\\bpublic\\s+(?:(?:static|async|virtual)\\s+)*(?:[\\w.]+(?:<[^>]+>)?)\\s+(?:'+a.qualifiedName.replace(/\./g,'\\.')+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
 }
+// Explicit public architecture contract, independent of prose heuristics.
+export function declaredPublicApiIssues(task,apis){
+  const issues=[]
+  for(const api of task.testApi??[]){
+    const types=apis.filter(a=>a.path===api.path&&a.qualifiedName===api.type)
+    const members=types.length===1?(types[0].methods??[]).filter(m=>m.name===api.member):[]
+    if(types.length===1&&types[0].access==='public'&&members.some(m=>m.access==='public'))continue
+    issues.push({...api,reason:'Declared public API member missing or inaccessible',repairable:types.length===1&&members.length===1&&types[0].access!=='file'})
+  }
+  return issues
+}
 export function accessibilityIssues(task,apis,friends=[]){
   const reviews=task.criteria.filter(c=>c.kind==='review'),testReviews=behavioralDirectTestReviews(task)
   const issues=[]

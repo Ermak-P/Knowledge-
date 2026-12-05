@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {assertionOwner,helperAssertionFindings} from '../src/test-assertion-boundary.ts'
+import {declaredPublicApiIssues,publicApiFacts} from '../src/compile-routing.ts'
 import {redFailureCause} from '../src/red-cause-policy.ts'
 
 test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
@@ -17,4 +18,13 @@ test('helper/setup assertions and ordinary infrastructure exceptions never quali
 })
 test('process read before explicit start is a test helper defect',()=>{
   assert.equal(helperAssertionFindings('private static void Run(){ var output = process.StandardOutput; process.Start(); }')[0].kind,'process-read-before-start')
+})
+
+test('declared scaffold API requires a real public type and callable public member',()=>{
+  const task={testApi:[{path:'App.cs',type:'App.Interaction',member:'Run'}]}
+  const inspect=src=>declaredPublicApiIssues(task,publicApiFacts('App.cs',src))
+  assert.equal(inspect('namespace App; internal class Interaction { public static void Run() {} }').length,1)
+  assert.equal(inspect('namespace App; public class Interaction { private static void Run() {} }').length,1)
+  assert.equal(inspect('namespace App; public class Interaction { public static void Other() {} }').length,1)
+  assert.deepEqual(inspect('namespace App; public class Interaction { public static void Run() {} }'),[])
 })
