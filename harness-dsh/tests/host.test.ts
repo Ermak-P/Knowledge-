@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported } from '../src/engineering.ts'
+import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import {compactFixture} from './compact-plan-fixture.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
@@ -591,4 +591,13 @@ test('native root routing section applies to root only and conclusion is capabil
  assert.equal(concludeRootIfSupported(exec,'blocked'),'native-requested')
  assert.equal(calls,1)
  assert.equal(concludeRootIfSupported({concludeTurn(){throw Error('unsupported')}},'completed'),'native-request-failed')
+})
+
+test('Testing receives only executable build/test IDs without losing semantic requirements',()=>{
+  const task={criteria:[{id:'build',kind:'build'},{id:'test',kind:'test'},{id:'review',kind:'review'},{id:'file',kind:'file'}],requirements:[{id:'R1',kind:'behavior'}]}
+  const view=testingTaskView(task)
+  assert.deepEqual(view.criteria.map(c=>c.id),['build','test'])
+  assert.deepEqual(view.nonExecutableCriteria.map(c=>c.id),['review','file'])
+  assert.deepEqual(view.requirements,task.requirements)
+  assert.equal(task.criteria.length,4)
 })
