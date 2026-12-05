@@ -1,12 +1,12 @@
 // Author guidance and early deterministic feedback. No extra agent invocation.
 export const nunitAuthorGuidance=[
-  'Use NUnit and FluentAssertions; use repository-confirmed package versions.',
+  'Use NUnit/FluentAssertions; confirmed versions. FluentAssertions only in actual tests. Helpers/setup/teardown throw System.Exception for infrastructure faults; return observations.' ,
   'NUnit [TestCase] cannot contain decimal literals (CS0182). Use typed TestCaseSource data or ordinary [Test]; preserve decimal semantics.',
   'ProjectReference does not expose internal members. Use accessible contracts, global:: for namespace/type conflicts, explicit required imports.',
   'Wrong: act.Should().Throw<Exception>(); right: act.Should().ThrowExactly<FormatException>() only if the contract requires that type. Otherwise assert the contract-defined error. A scaffold NotImplementedException must not satisfy a test. No invented types or exact messages.',
   'Wrong: output.Should().Contain("5"); parse the result, e.g. actual.Should().Be(5m). Wrong: output.Should().NotBeEmpty() for an error; assert required diagnostic or error signal, not prompts. Exact decimal/integer equality; justified floating tolerance.',
   'Exercise the required user-facing boundary. Pin/restore culture and Console streams; isolate shared state. For process tests use verified dotnet host/apphost, not Assembly.Location directly; drain both streams concurrently, enforce timeout, dispose/terminate safely.',
-  'For each behavior mentally execute a correct implementation and a concrete violating implementation (constant return, ignored input, wrong result, missing error/side effect). Correct must pass; wrong must fail. Check each parameter case and independent expected values; no extra report.'
+  'Mentally execute correct and violating implementations (constant result, ignored input, missing error/effect). Correct must pass; wrong must fail. Check each case; no extra report.'
 ].join('\n')
 export function testingQualityPreflight({role,baselineCompileRepair=false,inspect}){
   if(role!=='testing'||baselineCompileRepair)return null

@@ -4,7 +4,8 @@
 // For FluentAssertions, require an actual assertion frame, not a keyword in the message.
 // Unknown/truncated diagnostics are invalid RED; independent coverage review still
 // establishes whether the assertion tests the requested behavior.
-const exceptionHeader=/^\s*(?:--->\s*)?((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Exception)\s*:/;
+import {assertionOwner} from './test-assertion-boundary.ts'
+const exceptionHeader=/^\s*(?:--->\s*)?((?:[A-Za-z_]\w*\.)*(?:[A-Za-z_]\w*)?Exception)\s*:/;
 const assertTypes=new Set(['NUnit.Framework.AssertionException','AssertionException','Xunit.Sdk.XunitException','XunitException','Xunit.Sdk.EqualException','Xunit.Sdk.TrueException','Xunit.Sdk.FalseException','Microsoft.VisualStudio.TestTools.UnitTesting.AssertFailedException','AssertFailedException','FluentAssertions.Execution.AssertionFailedException','AssertionFailedException']);
 const normalized=p=>String(p??'').replaceAll('\\','/').toLowerCase();
 function locatedIn(frame,paths){
@@ -13,7 +14,7 @@ function locatedIn(frame,paths){
   const full=normalized(location)
   return paths.some(p=>{const path=normalized(p);return full===path||full.endsWith('/'+path)})
 }
-export function redFailureCause(row,task){
+export function redFailureCause(row,task,readSource){
   if(row?.diagnosticTruncated||typeof row?.message!=='string'||typeof row?.stackTrace!=='string')return 'unknown-diagnostic';
   // MSTest wraps the CLR diagnostic in a runner-owned, single-line header.
   // Do not search arbitrary message text for an exception name.
@@ -22,12 +23,12 @@ export function redFailureCause(row,task){
   // Reflection invocation is transparent only when a genuine inner exception
   // header and its stack boundary are present. Never unwrap arbitrary failures.
   if(type==='System.Reflection.TargetInvocationException'||type==='TargetInvocationException'){
-    const inner=/(?:^|[\r\n]|[ \t])--->\s*((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Exception)\s*:/.exec(diagnostic)
+    const inner=/(?:^|[\r\n]|[ \t])--->\s*((?:[A-Za-z_]\w*\.)*(?:[A-Za-z_]\w*)?Exception)\s*:/.exec(diagnostic)
     if(!inner||!/^\s*--- End of inner exception stack trace ---\s*$/m.test(row.stackTrace))return 'unexpected-exception:'+type
     type=inner[1]
     // Only the single, recognized wrapper is supported; ambiguous chains
     // remain invalid rather than attributing an unrelated throw to production.
-    if(/--->\s*(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*Exception\s*:/.test(diagnostic.slice(inner.index+inner[0].length)))return 'unexpected-exception:'+type
+    if(/--->\s*(?:[A-Za-z_]\w*\.)*(?:[A-Za-z_]\w*)?Exception\s*:/.test(diagnostic.slice(inner.index+inner[0].length)))return 'unexpected-exception:'+type
   }
   const frames=row.stackTrace.split(/\r\n|\r|\n/).map(s=>s.trim()).filter(s=>/^at\s+/.test(s))
   if(!frames.length)return 'unknown-diagnostic'
@@ -38,9 +39,20 @@ export function redFailureCause(row,task){
   // A setup/teardown or a custom exception may include assertion text; demand
   // a real FluentAssertions assertion-execution stack frame and a test caller.
   const assertion=frames.some(f=>/^at (?:global::)?FluentAssertions\.(?:Execution\.|Primitives\.|Specialized\.|Collections\.|Numeric\.|Types\.|AndConstraint)/.test(f))
-  if(assertion&&frames.some(f=>locatedIn(f,task.testFiles??[])))return 'fluent-assertion'
+  if(assertion){
+    const first=frames.find(f=>locatedIn(f,task.testFiles??[]))
+    if(first){
+      const path=(task.testFiles??[]).find(p=>locatedIn(first,[p])),line=Number(/:line\s+(\d+)\s*$/.exec(first)?.[1])
+      if(typeof readSource==='function'&&path&&line){
+        let source;try{source=readSource(path)}catch{return 'assertion-source-unavailable'}
+        if(typeof source!=='string')return 'assertion-source-unavailable'
+        if(assertionOwner(source,line)==='helper')return 'assertion-outside-test-method'
+      }
+      return 'fluent-assertion'
+    }
+  }
   return type?'unexpected-exception:'+type:'unknown-diagnostic'
 }
-export function redCauseIssues(rows,task){
-  return rows.map(row=>({name:row.name,method:row.method,cause:redFailureCause(row,task),message:row.message,stackTrace:row.stackTrace})).filter(row=>!['not-implemented','fluent-assertion'].includes(row.cause))
+export function redCauseIssues(rows,task,readSource){
+  return rows.map(row=>({name:row.name,method:row.method,cause:redFailureCause(row,task,readSource),message:row.message,stackTrace:row.stackTrace})).filter(row=>!['not-implemented','fluent-assertion'].includes(row.cause))
 }

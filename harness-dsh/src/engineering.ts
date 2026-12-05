@@ -389,7 +389,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     const derived=testingHandoff(options)
     if(derived.reason)return derived
-    const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>[]})
+    const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>[],readSource:path=>a.run.readAuthorSource(path)})
     return reason?{reason}:derived
   }
   // DSH serial agent/created runs after scoped setup/structured output and
@@ -702,9 +702,9 @@ export function mountEngineering(ctx,config,libs,xml){
     const isRedAuthor=testing&&a.state.task.tdd&&!a.baselineCompileRepair
     const needingRepair=[]
     for(const f of failures){
-      const cause=redFailureCause(f,a.state.task)
+      const cause=redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))
       causeCounts.set(cause,(causeCounts.get(cause)??0)+1)
-      if(!isRedAuthor||!['not-implemented','fluent-assertion'].includes(cause))needingRepair.push({f,cause})
+      if(!isRedAuthor||cause!=='not-implemented')needingRepair.push({f,cause})
     }
     const compactFailures=needingRepair.slice(0,256).map(({f,cause})=>{
       const diagnostic={cause,message:String(f.message??'').slice(0,400),stackTrace:String(f.stackTrace??'').slice(0,600)}
@@ -716,9 +716,9 @@ export function mountEngineering(ctx,config,libs,xml){
       return {name:f.name,method:f.method,diagnosticId:diagnosticIds.get(key)}
     })
     const observed=testing?{
-      resultCount:rows.length,failureCount:failures.length,nextAction:'Review every required behavior and helper; fix actual defects. Harness records all failure identities and counts. Return only verdict and brief detail after all checks.',
+      resultCount:rows.length,failureCount:failures.length,nextAction:'Inspect assertion diagnostics: setup/host/helper faults are not RED. Use Exception for infrastructure; FluentAssertions only in actual tests. Fix defects; return verdict/detail after current checks.',
       causeCounts:Object.fromEntries(causeCounts),
-      repairFailureCount:needingRepair.length,failures:compactFailures,diagnostics,
+      repairFailureCount:[...causeCounts].filter(([cause])=>!['not-implemented','fluent-assertion'].includes(cause)).reduce((n,[,count])=>n+count,0),failures:compactFailures,diagnostics,
       truncated:needingRepair.length>256
     }:undefined
     const rendered=JSON.stringify({...diagnostic(value,sourceHints,!testing),...(value.sdkDiagnostics?.length?{sdkDiagnostics:value.sdkDiagnostics}:{}),...(value.buildDiagnosis?{buildDiagnosis:value.buildDiagnosis}:{}),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:{})})
@@ -851,7 +851,7 @@ export function mountEngineering(ctx,config,libs,xml){
       host.progress({phase:phase+'-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
-    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:redCauseIssues,verifyShared:()=>run.assertShared(),compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects)})
+    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:(rows,task)=>redCauseIssues(rows,task,path=>run.readAuthorSource(path)),verifyShared:()=>run.assertShared(),compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects)})
     run.repairHints=tdd.repairHints
     run.authorTestQuality=state=>tdd.quality(state)
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{

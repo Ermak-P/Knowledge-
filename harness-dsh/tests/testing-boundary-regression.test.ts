@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {assertionOwner,helperAssertionFindings} from '../src/test-assertion-boundary.ts'
+import {redFailureCause} from '../src/red-cause-policy.ts'
+
+test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
+  const source='[Test]\npublic void Executes() { Read().Should().Be(5); }\nprivate static int Read() { File.Exists(path).Should().BeTrue(); return 5; }\n[SetUp]\npublic void Init() { host.Should().NotBeNull(); }\n'
+  assert.deepEqual(helperAssertionFindings(source).map(x=>x.kind),['assertion-in-test-helper','assertion-in-test-helper'])
+  assert.equal(assertionOwner(source,2),'test')
+  assert.equal(assertionOwner(source,3),'helper')
+  const task={codingFiles:['App.cs'],testFiles:['Tests.cs']}
+  const row={message:'NUnit.Framework.AssertionException: expected true',stackTrace:'at FluentAssertions.Primitives.BooleanAssertions.BeTrue()\nat Tests.Read() in C:/repo/Tests.cs:line 3\nat Tests.Executes() in C:/repo/Tests.cs:line 2'}
+  assert.equal(redFailureCause(row,task,()=>source),'assertion-outside-test-method')
+  assert.equal(redFailureCause({...row,stackTrace:'at FluentAssertions.Numeric.NumericAssertions.Be()\nat Tests.Executes() in C:/repo/Tests.cs:line 2'},task,()=>source),'fluent-assertion')
+  assert.equal(redFailureCause({...row,message:'System.Exception: missing host'},task,()=>source),'unexpected-exception:System.Exception')
+  assert.deepEqual(helperAssertionFindings(source.replace('File.Exists(path).Should().BeTrue();','if (!File.Exists(path)) throw new Exception("missing host");').replace('host.Should().NotBeNull();','if(host==null) throw new Exception("missing host");')),[])
+})
+test('process read before explicit start is a test helper defect',()=>{
+  assert.equal(helperAssertionFindings('private static void Run(){ var output = process.StandardOutput; process.Start(); }')[0].kind,'process-read-before-start')
+})
