@@ -26,3 +26,31 @@ export function recordTestingAudit(previous,outcome){
   const first=previous??{audits:0,protocolAttempts:0,firstAuditAccepted:accepted&&outcome.attempts===1,firstAuditVerdict:outcome.verdict}
   return {...first,audits:first.audits+1,protocolAttempts:first.protocolAttempts+outcome.attempts,lastAuditAccepted:accepted,lastAuditVerdict:outcome.verdict}
 }
+
+
+// This digest is only a cheap progress hint. Never use it as proof of RED,
+// current inputs, or sandbox integrity; those still require the host seal.
+export function createTestingCheckProgress({maxSameDiagnostic=3,maxRepeatedInput=3}={}){
+  const seen=new Map(),streaks=new Map()
+  let repeated=0
+  return {
+    before(id,digest,hasCurrentReceipt){
+      const old=seen.get(id)?.get(digest)
+      if(!old||!old.bad&&!hasCurrentReceipt)return null
+      repeated++
+      return {outcome:'not-run',classifier:'unchanged_test_inputs',detail:'This assigned source state has already been checked. Repair the reported cause or use the current receipt; do not return to a rejected approach.',previous:old.summary,exhausted:repeated>=maxRepeatedInput}
+    },
+    after(id,digest,value,causes=[],expectsRed=true){
+      if(!['pass','fail'].includes(value.outcome)||!['compile_failure','test_failure','test_pass',undefined].includes(value.classifier))return null
+      const bad=value.kind==='test'?(expectsRed?(value.classifier!=='test_failure'||!causes.length||causes.some(c=>!['not-implemented','fluent-assertion'].includes(c.cause))):value.outcome!=='pass'):value.outcome!=='pass'
+      const summary={outcome:value.outcome,classifier:value.classifier,compileErrors:(value.compileErrors??[]).slice(0,16),causes:causes.filter(c=>!['not-implemented','fluent-assertion'].includes(c.cause)).slice(0,16)}
+      if(!seen.has(id))seen.set(id,new Map())
+      seen.get(id).set(digest,{summary,bad})
+      if(!bad){streaks.delete(id);return null}
+      const sig=JSON.stringify([value.classifier,(value.compileErrors??[]).map(x=>JSON.stringify([x.code,x.path,x.message??x.detail??x.reason])).sort(),causes.filter(c=>!['not-implemented','fluent-assertion'].includes(c.cause)).map(c=>JSON.stringify([c.name,c.cause])).sort()])
+      const old=streaks.get(id),count=old?.sig===sig?old.count+1:1
+      streaks.set(id,{sig,count})
+      return count>=maxSameDiagnostic?'Repeated identical runner defects across changed source states: '+id:null
+    }
+  }
+}

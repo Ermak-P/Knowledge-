@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {assertionOwner,helperAssertionFindings} from '../src/test-assertion-boundary.ts'
 import {declaredPublicApiIssues,publicApiFacts} from '../src/compile-routing.ts'
+import {createTestingCheckProgress} from '../src/testing-author-policy.ts'
 import {redFailureCause} from '../src/red-cause-policy.ts'
 
 test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
@@ -27,4 +28,20 @@ test('declared scaffold API requires a real public type and callable public memb
   assert.equal(inspect('namespace App; public class Interaction { private static void Run() {} }').length,1)
   assert.equal(inspect('namespace App; public class Interaction { public static void Other() {} }').length,1)
   assert.deepEqual(inspect('namespace App; public class Interaction { public static void Run() {} }'),[])
+})
+
+test('Testing prevents repeated failed source states, not distinct repairs',()=>{
+  const p=createTestingCheckProgress()
+  const value={kind:'test',outcome:'fail',classifier:'compile_failure',compileErrors:[{code:'CS0122',path:'Tests.cs',message:'inaccessible'}]}
+  assert.equal(p.before('test','A',false),null)
+  assert.equal(p.after('test','A',value),null)
+  assert.equal(p.before('test','B',false),null)
+  assert.equal(p.after('test','B',value),null)
+  assert.equal(p.before('test','A',false).classifier,'unchanged_test_inputs')
+  assert.equal(p.after('test','C',value),'Repeated identical runner defects across changed source states: test')
+  assert.equal(p.before('build','A',false),null)
+  const ok={kind:'test',outcome:'fail',classifier:'test_failure'}
+  assert.equal(p.after('test','D',ok,[{name:'test1',cause:'not-implemented'}]),null)
+  assert.equal(p.before('test','D',false),null)
+  assert.equal(p.before('test','D',true).classifier,'unchanged_test_inputs')
 })

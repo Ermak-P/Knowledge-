@@ -11,7 +11,7 @@ import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHa
 import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from './architecture-plan.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from './shared-solution.ts'
 import {planReviewProtocolIssue} from './requirement-trace.ts'
-import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit} from './testing-author-policy.ts'
+import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit,createTestingCheckProgress} from './testing-author-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
 import { redCauseIssues, redFailureCause } from './red-cause-policy.ts'
@@ -119,8 +119,8 @@ export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecture
 // Count requests, including cache hits; mandatory host checks are independent.
 export function reserveCodingCheck(assignment,kind){
   const checks=['coding','testing'].includes(assignment.role)&&assignment.state?assignment.state.task.criteria.filter(c=>['build','test'].includes(c.kind)):[]
-  const totalLimit=assignment.mode==='scaffold'?2:Math.max(8,checks.length*4)
-  const testLimit=Math.max(4,checks.filter(c=>c.kind==='test').length*4)
+  const totalLimit=assignment.mode==='scaffold'?2:assignment.role==='testing'?Math.max(24,checks.length*8):Math.max(8,checks.length*4)
+  const testLimit=assignment.role==='testing'?12:Math.max(4,checks.filter(c=>c.kind==='test').length*4)
   if(assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=totalLimit||kind==='test'&&assignment.testCalls>=testLimit)return false
   assignment.checkCalls++;if(kind==='test')assignment.testCalls++
   return true
@@ -650,6 +650,15 @@ export function mountEngineering(ctx,config,libs,xml){
         return JSON.stringify(preflight)
       }
     }
+    const testingDigest=a.role==='testing'?hashFiles(root,[...a.state.task.codingFiles,...a.state.task.testFiles,...(a.state.task.sharedFiles??[])]):null
+    if(testingDigest){
+      const repeated=a.testingCheckProgress.before(c.id,testingDigest,a.authorChecks.has(c.id))
+      if(repeated){
+        a.testingMetrics.unchangedChecksPrevented++
+        if(repeated.exhausted)stopAuthor(a,'Testing repeated unchanged or previously rejected source states')
+        return JSON.stringify(repeated)
+      }
+    }
     if(!reserveCodingCheck(a,c.kind))return JSON.stringify({outcome:'not-run',reason:'Role check budget exhausted; return a grounded blocker or rework, never pass without the required current receipts'})
     if(a.mode==='scaffold'){
       const digest=hashFiles(root,a.writablePaths??a.state.task.codingFiles)
@@ -669,6 +678,9 @@ export function mountEngineering(ctx,config,libs,xml){
       a.run.checks.add(pending)
       value=await pending
       if(a.role==='testing'){
+        const causes=c.kind==='test'?(value.failures??[]).map(f=>({name:f.name,cause:redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))})):[]
+        const stalled=a.testingCheckProgress.after(c.id,testingDigest,value,causes,a.state.task.tdd&&!a.baselineCompileRepair)
+        if(stalled)stopAuthor(a,stalled)
         if(c.kind==='test'){
           const compilation=testingCompilationObservation(value)
           if(a.testingMetrics.firstTestCompilation===null&&compilation!==null)a.testingMetrics.firstTestCompilation=compilation
@@ -1204,7 +1216,8 @@ export function mountEngineering(ctx,config,libs,xml){
           a.authorChecks=new Map()
           a.authorRevision=0
           a.authorOutputGuard=createAuthorOutputGuard()
-          a.testingMetrics={qualityBlocks:0,firstTestCompilation:null,testCompilationAttempts:0,reusedChecks:0}
+          a.testingMetrics={qualityBlocks:0,firstTestCompilation:null,testCompilationAttempts:0,reusedChecks:0,unchangedChecksPrevented:0}
+          a.testingCheckProgress=createTestingCheckProgress()
           a.qualityPreflightGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:8})
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
           a.baselineCompileRepair=extra.baselineCompileRepair===true
