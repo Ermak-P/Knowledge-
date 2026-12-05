@@ -162,7 +162,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const workflow=awaitingApproval||planningDrift?[]:recovery?[
     readFile(testFile),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
     readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,readFileSync(join(root,testFile),'utf8'),'AddsTwoNumbers','T1','Correct sum satisfies equality','Wrong sum fails equality')],criteria:[]}),
-    readFile(source),codeFile(source,good),output(pass),
+    readFile(source),codeFile(source,good),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:wrongOracle?[
     readFile(testFile),codeFile(testFile,updatedTest),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.',expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
@@ -170,7 +170,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     readFile(testFile),codeFile(testFile,updatedTest),
     ['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
     readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,updatedTest,'AppliesSpecialCase','T1','Special case returns 16','Ordinary sum 15 fails equality')],criteria:[]}),
-    readFile(source),codeFile(source,updatedCode),output(pass),
+    readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),codeFile(source,refactored),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:cancel?[
@@ -453,7 +453,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     write(project,fixtureProject),write(testSource,tests),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...pass,expectedFailures,coverage:{...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}}),
     // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}),
-    read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
+    read(source),read(engine),write(source,implementation),write(engine,engineImpl),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     read(app),read(source),read(engine),read(testSource),output({...pass,criteria:[{id:'review',verdict:'pass',detail:'Inspected assigned fixture sources and project conventions',paths:[app,source,engine,testSource]}]}),
     // Final Reviewing must inspect all changed planned files, including both new projects.
     read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
@@ -478,6 +478,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.equal(registrations.length,1)
   assert.equal(registrations[0].result.isError,false)
   assert.ok(testChecks.includes(registrations[0].id),'same Testing activation registers scope and runs RED')
+  assert.ok(testChecks.some(id=>id!==registrations[0].id),'Coding runs its own GREEN test check')
   assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
