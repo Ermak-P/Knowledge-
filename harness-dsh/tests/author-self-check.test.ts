@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createPlanSelfCheck,testingSelfCheckIssue,maxPlanChecks} from '../src/author-self-check.ts'
+import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,maxPlanChecks} from '../src/author-self-check.ts'
 const plan={tasks:[{id:'a',objective:'one'}]}
 const valid=async()=>({valid:true,diagnostics:[]})
 test('Planning receipt binds exact candidate, not object key order',async()=>{
@@ -145,4 +145,33 @@ test('identical rejected architectures do not consume distinct correction attemp
    assert.equal(gate.stats().checks,2)
    assert.match(gate.confirmationIssue({planId:good.planId}),/First submit/)
  }
+})
+
+test('Coding cannot claim GREEN before its own current successful build and test receipts',()=>{
+  const o=options(),green={classifier:'test_pass',outcome:'pass',fingerprint,results:[{...failed,outcome:'Passed'}],failures:[]}
+  const receipts=new Map(),input={...o,receipts}
+  assert.match(codingSelfCheckIssue(input),/Run harness_run_check for build/)
+  receipts.set('build',build)
+  assert.match(codingSelfCheckIssue(input),/Run harness_run_check for test/)
+  receipts.set('test',red)
+  assert.match(codingSelfCheckIssue(input),/must execute and pass/)
+  receipts.set('test',green)
+  assert.equal(codingSelfCheckIssue(input),null)
+  assert.match(codingSelfCheckIssue({...input,fresh:()=>({available:true,tree:'changed'})}),/Stale check/)
+  receipts.clear()
+  assert.match(codingSelfCheckIssue(input),/Run harness_run_check/)
+})
+test('Compact author coverage is tied to actual executed test IDs and all requirements',()=>{
+  const explicit={...task,requirements:[{id:'R1',quote:'Save result.',description:'Save result',kind:'behavior'},{id:'R2',quote:'Report errors.',description:'Report errors',kind:'behavior'}],criteria:[task.criteria[0],{...task.criteria[1],covers:['R1','R2']}]}
+  const o={...options(),task:explicit}
+  const witness={testIds:['T1'],positive:'Correct result is observed',negative:'An incorrect result fails the equality assertion'}
+  const compactCoverage={checkedTestIds:['T1'],criteria:[{id:'req:R1',...witness},{id:'req:R2',...witness}]}
+  const check=coverage=>testingSelfCheckIssue({...o,output:{...output,compactCoverage:coverage}})
+  // The author maps observed identities; the independent semantic gate still
+  // must reject an incorrect assertion about what the test actually covers.
+  assert.equal(check(compactCoverage),null)
+  assert.match(check({...compactCoverage,checkedTestIds:['T2']}),/omitted, duplicated or invented/)
+  assert.match(check({...compactCoverage,criteria:compactCoverage.criteria.slice(0,1)}),/omitted, duplicated or invented/)
+  assert.match(check({...compactCoverage,criteria:[compactCoverage.criteria[0],{...compactCoverage.criteria[1],testIds:[]}]}),/invalid behavioral witness/)
+  assert.match(check({...compactCoverage,criteria:[compactCoverage.criteria[0],{...compactCoverage.criteria[1],negative:''}]}),/invalid behavioral witness/)
 })
