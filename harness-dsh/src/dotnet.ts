@@ -87,7 +87,7 @@ export function testInputFiles(root,projects,{full=false}={}){
   }catch{return all()}
 }
 export function controlFiles(plan): string[] {
-  return [...new Set(plan.flatMap(t=>[...t.codingFiles,...t.testFiles]).filter(isControlFile))].sort() as string[]
+  return [...new Set(plan.flatMap(t=>[...t.codingFiles,...t.testFiles,...(t.sharedFiles??[])]).filter(isControlFile))].sort() as string[]
 }
 export function plannedTestProjects(plan): string[] {
   return [...new Set(plan.flatMap(t=>t.testFiles).filter(p=>/\.csproj$/i.test(p)))].sort() as string[]
@@ -146,7 +146,7 @@ export function normalizeTentativePlan(raw,testProjects=[]){
     return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
   })}
 }
-export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = []) {
+export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = [], {architectureOnly=false}={}) {
   const diagnostics=[],add=(code,path,detail)=>diagnostics.push({code,path,reason:detail})
   const reject=()=>{
     if(!diagnostics.length)return
@@ -157,7 +157,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   const authorized=new Set(approvedControls),discovered=new Set(testProjects)
   const availableBuilds=new Set<string>(),availableTests=new Set<string>(),availableFiles=new Set<string>()
   const planned=plannedTestProjects(plan),allTests=[...new Set([...testProjects,...planned])]
-  const paths=[...new Set(plan.flatMap(task=>[...task.codingFiles,...task.testFiles,...task.criteria.map(c=>c.target)]))]
+  const paths=[...new Set(plan.flatMap(task=>[...task.codingFiles,...task.testFiles,...(task.sharedFiles??[]),...(task.testRoots??[]),...task.criteria.map(c=>c.target)]))]
   for(const path of paths)try{if(safePath(root,path)!==path)throw Error('plan paths must be canonical repo-relative: '+path)}catch(error){add('PLAN_PATH','tasks.files',String(error))}
   reject() // No Git or filesystem evaluation with unsafe paths.
   const ignored=spawnSync('git',['check-ignore','--stdin','-z'],{cwd:root,input:paths.join('\0')+'\0',timeout:30000,encoding:'utf8',windowsHide:true})
@@ -167,7 +167,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   for(const detail of testOwnershipIssues(plan))add('PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles','PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+detail)
   const key=p=>process.platform==='win32'?p.toLowerCase():p
   for(const task of plan){
-    const field='tasks.'+task.id,owned=[...task.codingFiles,...task.testFiles]
+    const field='tasks.'+task.id,owned=[...task.codingFiles,...task.testFiles,...(task.sharedFiles??[])]
     if(new Set(owned.map(key)).size!==owned.length)add('PLAN_FILE_SCOPE',field,'overlapping file scopes')
     for(const p of owned){
       if(isControlFile(p)&&!authorized.has(p))add('PLAN_CONTROL_APPROVAL',field,'build/test control file requires separate approval: '+p)
@@ -175,6 +175,12 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
       if(task.testFiles.includes(p)&&!isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.testFiles','Testing scope contains production file: '+p+' (task '+task.id+')')
       if(task.testFiles.includes(p)&&/\.csproj$/i.test(p)&&existsSync(resolve(root,p))&&!discovered.has(p))add('PLAN_TEST_PROJECT_IDENTITY',field+'.testFiles','existing project is not established as a test project: '+p+'; use evaluated project facts before granting test write scope')
       if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))add('PLAN_TRACKED_PROJECT_MISSING',field,'tracked project is missing: '+p)
+    }
+    for(const p of task.sharedFiles??[]){if(!/\.sln$/i.test(p)||!existsSync(resolve(root,p))||!lstatSync(resolve(root,p)).isFile())add('PLAN_SHARED_SCOPE',field+'.sharedFiles','shared registration requires an existing solution file: '+p);else availableBuilds.add(p)}
+    for(const rootPath of task.testRoots??[]){
+      const matching=knownProjects.filter(p=>p.toLowerCase().startsWith(rootPath.toLowerCase()+'/'))
+      if(matching.some(p=>!allTests.some(x=>x.toLowerCase()===p.toLowerCase())&&task.codingFiles.some(x=>x.toLowerCase().startsWith(rootPath.toLowerCase()+'/'))))add('PLAN_TEST_ROOT',field+'.testRoots','test root overlaps production project: '+rootPath)
+      if(existsSync(resolve(root,rootPath))&&!lstatSync(resolve(root,rootPath)).isDirectory())add('PLAN_TEST_ROOT',field+'.testRoots','test root must be a directory: '+rootPath)
     }
     for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
     for(const p of task.testFiles)if(/\.csproj$/i.test(p)){availableTests.add(p);availableBuilds.add(p)}
@@ -187,7 +193,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
       if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))add('PLAN_BUILD_TARGET',at,'build target must exist or be created in the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
       if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))add('PLAN_TEST_TARGET',at,'test target is not a discovered or planned test project: '+c.target+' (task '+task.id+', criterion '+c.id+')')
     }
-    if(owned.some(p=>/\.(cs|csproj)$/i.test(p))){
+    if(!architectureOnly&&owned.some(p=>/\.(cs|csproj)$/i.test(p))){
       if(!task.criteria.some(c=>c.kind==='build'))add('PLAN_BUILD_REQUIRED',field,'C# changes require a build criterion (task '+task.id+')')
       if(!task.criteria.some(c=>c.kind==='test'))add('PLAN_TEST_REQUIRED',field,'C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
     }

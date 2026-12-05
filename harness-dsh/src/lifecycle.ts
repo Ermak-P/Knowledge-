@@ -1,5 +1,6 @@
 import {planCoverageSchema,requirementTrace,compactPlanReviewSchema,acceptCompactPlanReview} from './requirement-trace.ts'
-import {compactPlanSchema,planConfirmationSchema} from './compact-plan.ts'
+import {planConfirmationSchema} from './compact-plan.ts'
+import {architecturePlanSchema,testingPreparationSchema,requiresExecutableTests} from './architecture-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from './plan-validator.ts'
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
@@ -362,7 +363,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,compactPlanSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
+  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -392,7 +393,7 @@ class EvidenceBook {
     if(this.tasks.has(task.id))throw Error('duplicate task')
     const {v,e}=this.lib
     const criteria=task.criteria.map(c=>({id:c.id,desc:c.desc+(c.covers?.length?'\nLinked requirements: '+(task.requirements??[]).filter(r=>c.covers.includes(r.id)).map(r=>r.id+': '+r.description).join('; '):''),oracleHint:c.kind==='test'?'test':c.kind==='file'?'file':c.kind==='review'?'review':'run',...(c.kind==='review'?{}:{selector:{schemaVersion:1,toolIdentity:'harness_run_check',normalizedArgsHash:e.normalizedArgsHash({criterion_id:c.id}),evidenceType:c.kind==='test'?'test_run':c.kind==='file'?'file_exists':'command_output'}})}))
-    const contract=freeze(e.TaskContractSchema.parse(v.mintContract({sessionId,origin:'model-self-declared',goal:runId+'/'+task.id+': '+task.objective,acceptanceCriteria:criteria,constraints:[],inputs:task.codingFiles.concat(task.testFiles),outOfScope:[],basis})))
+    const contract=freeze(e.TaskContractSchema.parse(v.mintContract({sessionId,origin:'model-self-declared',goal:runId+'/'+task.id+': '+task.objective,acceptanceCriteria:criteria,constraints:[],inputs:task.codingFiles.concat(task.testFiles,task.sharedFiles??[]),outOfScope:[],basis})))
     const state={task,contract,identity:freeze(e.contractIdentityOf(contract)),refs:[],failures:[],semantic:new Map(),attempts:0,red:null}
     this.tasks.set(task.id,state);return state
   }
@@ -520,7 +521,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
+    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='testing'&&extra.mode==='prepare-tests'?'testing-preparation':role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -1169,6 +1170,27 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(host.validateDraft){const validated=await host.validateDraft({tasks:plan});if(!validated.valid)throw planError(validated.diagnostics);if(JSON.stringify(validated.plan)!==JSON.stringify(plan))throw Error('approved plan validation would change the frozen contract; obtain a new approval')}
       else await host.validate(plan)
       await host.acceptPlan?.(plan);acceptedPlan=plan
+    }
+    if(host.prepareExecutionPlan&&plan.every(t=>t.architectureOnly===true)){
+      // The user approved architecture, not arbitrary test writes. Select the
+      // executable contract read-only and validate the whole set before writes.
+      const architecture=plan
+      const prepared=[]
+      for(const task of architecture){
+        let selected=null,correction=null
+        for(let attempt=0;attempt<3;attempt++){
+          const proposal=requiresExecutableTests(task)?await child('testing',null,{mode:'prepare-tests',task,...(correction?{correction}:{})},testingPreparationSchema):null
+          if(proposal&&proposal.structured.verdict==='blocked')throw Error('Testing preparation blocked: '+proposal.structured.detail)
+          const result=await host.prepareExecutionTask(task,proposal?.structured??null,prepared,architecture)
+          if(result.valid){selected=result.task;break}
+          correction={diagnostics:result.diagnostics,instruction:'Correct only your verification proposal; preserve approved architecture. Do not write files.'}
+          progress('testing-preparation',task,JSON.stringify(result.diagnostics).slice(0,8000))
+        }
+        if(!selected)throw Error('Testing preparation failed: '+JSON.stringify(correction?.diagnostics??[]).slice(0,8000))
+        prepared.push(selected)
+      }
+      plan=await host.prepareExecutionPlan(prepared,architecture)
+      acceptedPlan=plan
     }
     if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))

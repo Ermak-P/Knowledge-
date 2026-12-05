@@ -34,7 +34,8 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
     if(!nonblank(t.objective))add('PLAN_OBJECTIVE',path+'.objective','invalid objective')
     if(t.refactor!==undefined&&typeof t.refactor!=='boolean'||t.refactor&&!t.tdd)add('PLAN_REFACTOR',path+'.refactor','refactor stage requires TDD and a boolean flag')
     if(typeof t.tdd!=='boolean')add('PLAN_TDD',path+'.tdd','invalid TDD flag')
-    const codingFiles=files(t.codingFiles,path+'.codingFiles'),testFiles=files(t.testFiles,path+'.testFiles')
+    const codingFiles=files(t.codingFiles,path+'.codingFiles'),testFiles=files(t.testFiles,path+'.testFiles'),sharedFiles=t.sharedFiles===undefined?[]:files(t.sharedFiles,path+'.sharedFiles')
+    if(sharedFiles.some(p=>!/\.sln$/i.test(p)||[...codingFiles,...testFiles].some(x=>x.toLowerCase()===p.toLowerCase())))add('PLAN_SHARED_SCOPE',path+'.sharedFiles','shared solution must be separate from production and test files')
     if(codingFiles.some(p=>testFiles.includes(p)))add('PLAN_FILE_SCOPE',path+'.testFiles','overlapping coding/testing scope')
     const requirementIds=new Set(),requirementQuotes=new Set(),requirements=[]
     const missingRequirements=(t.requirements!==undefined||requireRequirements)&&(!Array.isArray(t.requirements)||!t.requirements.length||t.requirements.length>128)
@@ -87,7 +88,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
     const testApi=capture(()=>validateDirectTestApis({...t,codingFiles},path))
     if(t.testFramework!==undefined&&!['nunit','mstest','xunit'].includes(t.testFramework))add('PLAN_TEST_FRAMEWORK',path+'.testFramework','invalid test framework')
     // Legacy consoleInput is advisory domain data, not a universal plan rule.
-    return {id:t.id,objective:t.objective,codingFiles,testFiles,tdd:t.tdd,refactor:t.refactor??false,criteria:normalizedCriteria,...(requirements.length?{requirements}:{}),...(context?{context}:{}),...(testApi!==undefined?{testApi}:{}),...(t.testFramework?{testFramework:t.testFramework}:{}),...(typeof t.consoleInput==='string'?{consoleInput:t.consoleInput}:{})}
+    return {id:t.id,objective:t.objective,codingFiles,testFiles,...(sharedFiles.length?{sharedFiles}:{}),tdd:t.tdd,refactor:t.refactor??false,criteria:normalizedCriteria,...(requirements.length?{requirements}:{}),...(context?{context}:{}),...(testApi!==undefined?{testApi}:{}),...(t.testFramework?{testFramework:t.testFramework}:{}),...(typeof t.consoleInput==='string'?{consoleInput:t.consoleInput}:{})}
   })
   return diagnostics.length?{valid:false,diagnostics}:{valid:true,diagnostics,plan:freeze(tasks)}
 }

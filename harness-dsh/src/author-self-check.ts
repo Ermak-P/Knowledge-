@@ -10,13 +10,17 @@ export const maxPlanChecks=maxPlanCorrections+1
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value
 export const authorDigest=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 export function createPlanSelfCheck(){
-  let checks=0,rejected=0,denied=0,receipt=null,stored=null,lastDiagnostics=[],checking=false
+  let checks=0,rejected=0,denied=0,receipt=null,stored=null,lastDiagnostics=[],checking=false,lastInvalid=null,repeatedInvalid=0
   return {
     async validate(raw,validate){
       if(checking)return {valid:false,diagnostics:[{code:'PLAN_SELF_CHECK_RUNNING',reason:'Wait for the current validation; submit one complete candidate at a time.'}],remainingChecks:maxPlanChecks-checks}
       if(checks>=maxPlanChecks)return {valid:false,exhausted:true,diagnostics:[{code:'PLAN_SELF_CHECK_LIMIT',reason:'Initial validation plus 10 correction attempts exhausted. '+JSON.stringify(lastDiagnostics).slice(0,5000)}]}
-      receipt=null;stored=null;checks++;checking=true
       const digest=authorDigest(raw)
+      if(lastInvalid===digest){
+        repeatedInvalid++
+        return {valid:false,duplicate:true,exhausted:repeatedInvalid>=3,diagnostics:[{code:'PLAN_NO_PROGRESS',reason:'This is the identical rejected architecture. Change the diagnosed field instead of resubmitting.'},...lastDiagnostics],remainingChecks:maxPlanChecks-checks}
+      }
+      receipt=null;stored=null;checks++;checking=true
       try{
         const excessive=Array.isArray(raw?.tasks)?raw.tasks.flatMap((task,i)=>typeof task?.context==='string'&&task.context.length>2000?[{code:'PLAN_CONTEXT_TOO_LONG',path:'tasks['+i+'].context',reason:'Context is advisory repository facts only, at most 2000 characters. Put decisions and observable behavior in check expectations; remove narration, contradictions and repetition.'}]:[]):[]
         const result=excessive.length?{valid:false,diagnostics:excessive}:await validate(raw)
@@ -25,7 +29,8 @@ export function createPlanSelfCheck(){
           receipt=digest
           const structured=result.clarification?{tasks:[],questions:raw.questions??[]}:result.plan?{tasks:result.plan}:raw
           stored={planId:'p'+checks,structured:JSON.parse(JSON.stringify(structured)),draft:JSON.parse(JSON.stringify(raw))}
-        }else rejected++
+          lastInvalid=null;repeatedInvalid=0
+        }else{rejected++;lastInvalid=digest;repeatedInvalid=0}
         return {...result,...(stored?{planId:stored.planId}:{}),exhausted:!result.valid&&checks===maxPlanChecks,remainingChecks:maxPlanChecks-checks}
       }finally{checking=false}
     },
@@ -46,7 +51,7 @@ export function createPlanSelfCheck(){
       return JSON.parse(JSON.stringify(stored))
     },
     rejectOutput(){denied++;return denied>maxPlanCorrections},
-    stats(){return {checks,rejected,denied,verified:!!receipt,remainingChecks:maxPlanChecks-checks,lastDiagnostics}}
+    stats(){return {checks,rejected,denied,verified:!!receipt,remainingChecks:maxPlanChecks-checks,repeatedInvalid,lastDiagnostics}}
   }
 }
 
