@@ -383,9 +383,6 @@ export function mountEngineering(ctx,config,libs,xml){
           if(a.authorPlan.rejectOutput()||a.authorPlan.stats().remainingChecks===0)stopAuthor(a,'Planning self-check failed: '+issue+'; '+JSON.stringify(a.authorPlan.stats().lastDiagnostics).slice(0,5000))
           return deny(issue+' Correct the plan inside this activation. Do not repeat repository discovery.')
         }
-      }else{
-        const result=a.run.validatePlanningDraft(exec.arguments)
-        if(!result.valid&&(a.planOutputRejects=(a.planOutputRejects??0)+1)<=1)return deny(JSON.stringify(result.diagnostics).slice(0,12000))
       }
       return undefined
     }
@@ -475,10 +472,7 @@ export function mountEngineering(ctx,config,libs,xml){
   ctx.effect(()=>ctx.tools.register(tool(planTool,'Validate a tentative architecture plan without granting write permission. Correct all reported defects before structured_output.',planSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
     if(a?.role!=='planning'||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('plan validation is Planning-only')
-    if(!a.authorPlan){
-      const result=a.run.validatePlanningDraft(args)
-      return JSON.stringify({valid:result.valid,diagnostics:result.diagnostics})
-    }
+    if(!a.authorPlan)throw Error('Planning self-check receipt store unavailable')
     a.run.planSelfChecks=(a.run.planSelfChecks??0)+1
     const result=await a.authorPlan.validate(args,raw=>a.run.validateAuthorPlan(cleanPlanningContext(raw),a.authorSnapshot))
     if(!result.valid){
@@ -944,12 +938,12 @@ export function mountEngineering(ctx,config,libs,xml){
         const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
         if(role==='testing'&&state)state.lastTestingCheck=undefined
         const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
-        if(host.requirementAudit&&role==='planning'){
+        if(role==='planning'){
           a.authorPlan=createPlanSelfCheck()
           a.authorSnapshot=before
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
         }
-        if(host.requirementAudit&&role==='testing'&&!['RED-contract',frozenProposalMode].includes(extra.mode)){
+        if(role==='testing'&&!['RED-contract',frozenProposalMode].includes(extra.mode)){
           a.authorChecks=new Map()
           a.authorRevision=0
           a.baselineCompileRepair=extra.baselineCompileRepair===true

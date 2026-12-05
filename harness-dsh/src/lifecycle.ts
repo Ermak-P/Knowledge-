@@ -1036,6 +1036,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(!s.task.tdd&&(s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
         const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage'},testingSchema)
+        if(tested.structured.verdict==='rework'){reason='Testing self-check: '+tested.structured.detail;continue}
         if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
       }
       const apiContradictions=host.apiContractIssues?.(s)??[]
@@ -1148,7 +1149,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           for(const row of diagnostics)planningMetrics.diagnosticCodes[row.code]=(planningMetrics.diagnosticCodes[row.code]??0)+1
           const defect=JSON.stringify(diagnostics)
           progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
-          if(origin==='formal'&&host.requirementAudit&&host.validateDraft||attempt===maxPlanCorrections||defects.has(defect))throw error
+          if(origin==='formal'&&host.validateDraft||attempt===maxPlanCorrections||defects.has(defect))throw error
           defects.add(defect);planningMetrics.corrections++
           correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,instruction:'Repair only identified defects and dependent fields. Preserve every valid requirement, criterion, file scope and verified project fact. Return the complete compact corrected plan; no prose or repeated discovery. If a requirement is genuinely ambiguous, ask a concrete question.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))

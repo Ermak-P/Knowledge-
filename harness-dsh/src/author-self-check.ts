@@ -50,6 +50,7 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
     if(run.classifier!=='test_failure'||run.outcome!=='fail'||!Array.isArray(run.results)||!run.results.length||!Array.isArray(run.failures)||!run.failures.length)return 'RED requires actual executed failing tests after successful compilation: '+criterion.id+'; '+String(run.summary??run.classifier).slice(0,1000)
     const invalid=redExpectationError(output.expectedFailures,baselineFailures,recoveryFailures)
     if(invalid)return invalid
+    if(run.results.filter(row=>row.outcome==='Failed').length!==run.failures.length)return 'RED result/failure inventory is incomplete or inconsistent: '+criterion.id
     const causes=redCauseIssues(run.failures,task)
     if(causes.length)return 'Invalid RED causes: '+JSON.stringify(causes.map(({name,cause})=>({name,cause}))).slice(0,2500)
     const mismatch=redMismatch(output.expectedFailures,baselineFailures,run,baselineRows)

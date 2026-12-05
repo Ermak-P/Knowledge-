@@ -43,7 +43,7 @@ function auditWitness(path,text,name,id,positive,negative){
 
 class Script extends LlmAdapter {
   requests=0
-  constructor(steps,supportsReasoning=true){super();this.steps=steps;this.supportsReasoning=supportsReasoning}
+  constructor(steps,supportsReasoning=true){super();this.steps=steps.flatMap(step=>step[0]==='structured_output'&&Array.isArray(step[1]?.tasks)?[['harness_validate_plan',step[1]],step]:[step]);this.supportsReasoning=supportsReasoning}
   async resolveModel(provider,id){return {provider,id,name:id,...(this.supportsReasoning?{reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}:{})}}
   async *stream(options){
     this.requests++
@@ -157,16 +157,15 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const updatedCode=good.replace('left + right','left == 10 && right == 5 ? 16 : left + right')
   const refactored=updatedCode.replace('left == 10 && right == 5','(left, right) == (10, 5)')
   const workflow=awaitingApproval||planningDrift?[]:recovery?[
-    readFile(testFile),output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
+    readFile(testFile),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
     readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,readFileSync(join(root,testFile),'utf8'),'AddsTwoNumbers','T1','Correct sum satisfies equality','Wrong sum fails equality')],criteria:[]}),
     readFile(source),codeFile(source,good),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:wrongOracle?[
-    readFile(testFile),codeFile(testFile,updatedTest),output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
-    output({...testsPass,verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.',expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
+    readFile(testFile),codeFile(testFile,updatedTest),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.',expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
   ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
-    output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
+    ['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
     readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,updatedTest,'AppliesSpecialCase','T1','Special case returns 16','Ordinary sum 15 fails equality')],criteria:[]}),
     readFile(source),codeFile(source,updatedCode),output(pass),
     readFile(source),codeFile(source,refactored),output(pass),
@@ -175,10 +174,10 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     codeFile('value.txt','first'),output(pass),
     [async ({signal})=>{inVerification.resolve();await setTimeout(30000,undefined,{signal})}],
   ]:replaced?[['harness_run_check',{criterion_id:'file'}],output(pass)]:unavailable?[
-    output(pass),output(testsPass),
+    output(pass),['harness_run_check',{criterion_id:'build'}],output({...testsPass,verdict:'blocked',detail:'Controlled build infrastructure unavailable'}),
   ]:dotnet?[
-    readFile(source),codeFile(source,bad),output(pass),output(testsPass),
-    readFile(source),codeFile(source,good),output(pass),output(testsPass),
+    readFile(source),codeFile(source,bad),output(pass),['harness_run_check',{criterion_id:'build'}],output({...testsPass,verdict:'rework',detail:'Build/test self-check failed; repair production'}),
+    readFile(source),codeFile(source,good),output(pass),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(testsPass),
     readFile(source),output({...pass,issues:[]}),
   ]:limit?[output(pass),output(pass)]:[
     ...scopeViolation?[codeFile('outside.txt','not allowed')]:[],
@@ -448,7 +447,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     output({verdict:'pass',detail:'Every requested operation and error has an observable criterion',requirements:requirements.map((row,i)=>({quote:row.quote,kind:row.kind,criteria:[{taskId:'calculator',criterionId:i===0?'build':'test'}]}))}),
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
-    write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),
+    write(project,fixtureProject),write(testSource,tests),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...pass,expectedFailures}),
     // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),

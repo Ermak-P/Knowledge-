@@ -97,6 +97,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         for(const p of ['Src/value.txt','Tests/probe.txt'])emit(exec(child,'read',{file_path:p}),files.read(p))
         structured={verdict:'pass',detail:'reviewed',issues:[]}
       }else throw Error('unexpected role')
+      if(role==='planning'){assert.equal(deny(child,'structured_output',structured),true);const call=exec(child,'harness_validate_plan',structured);const value=await tools.get(call.name).execute(call.arguments,call);assert.equal(JSON.parse(value).valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',structured),false)}
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }
@@ -218,6 +219,7 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
       const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',detail:'mapped request',requirements:[{quote:request,kind:'structural',criteria:[{taskId:'one',criterionId:'exists'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
+      if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:structured,signal:spec.signal,callId:'plan-check'};assert.equal(JSON.parse(await tools.get(call.name).execute(call.arguments,call)).valid,true)}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
@@ -294,10 +296,11 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
   const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false
   let fingerprintCalls=0
   libs.s.computeFingerprint=()=>++fingerprintCalls===1?{available:false,tree:null,reason:'budget'}:{available:true,tree:'constant'}
-  const roles=[],tools=new Map(),guards=[]
+  const roles=[],tools=new Map(),guards=[],agents=new Map()
   const request='Create a new C# console application named Calculator. Support decimal and negative numbers and handle invalid input.'
   const parent={id:'root',session:{id:'root',header:{cwd:root},snapshotEvents:()=>[{type:'turn/start',seq:1},{type:'user/message',seq:2,data:{source:{kind:'user'},content:[{type:'text',text:request}]}}]}}
-  const ctx={agents:{get:id=>id===parent.id?parent:undefined},shell:{},on(){},effect:fn=>fn(),
+  agents.set(parent.id,parent)
+  const ctx={agents:{get:id=>agents.get(id)},shell:{},on(){},effect:fn=>fn(),
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
@@ -308,17 +311,25 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
       assert.match(prompt,/observable input\/output\/error contract/)
       assert.match(prompt,/original request/)
       assert.match(prompt,/File criteria prove existence only/)
-      const proposed=roles.length===1?{...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln')),criteria:rootPlan.criteria.map(c=>c.id==='registration'?{...c,target:'IPM/Src/Missing.sln'}:c)}:rootPlan
-      if(roles.length===2)assert.match(prompt,/criterion target does not exist/)
-      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[proposed]}}),async dispose(){}}
+      const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}}
+      agents.set(child.id,child)
+      const check=async plan=>JSON.parse(await tools.get('harness_validate_plan').execute({tasks:[plan]},{agent:child,name:'harness_validate_plan',arguments:{tasks:[plan]},signal:spec.signal,callId:'plan-check'}))
+      const proposed={...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln')),criteria:rootPlan.criteria.map(c=>c.id==='registration'?{...c,target:'IPM/Src/Missing.sln'}:c)}
+      const rejected=await check(proposed)
+      assert.equal(rejected.valid,false);assert.match(JSON.stringify(rejected.diagnostics),/criterion target does not exist/)
+      const accepted=await check(rootPlan);assert.equal(accepted.valid,true,JSON.stringify(accepted))
+      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[rootPlan]}}),async dispose(){agents.delete(child.id)}}
+
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:'auto'},libs,()=>{throw Error('XML not needed')})
   const exec={agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal}
   assert(guards.some(g=>g({...exec,name:'glob'})))
   const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
   assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
-  assert.deepEqual(roles,['planning','planning','verification'])
-  assert.equal(fingerprintCalls,7,'one failed snapshot, one recovery and three read-only activation pairs')
+  assert.deepEqual(roles,['planning','verification'])
+  assert.equal(fingerprintCalls,5,'one failed snapshot, one recovery and two read-only activation pairs')
+  assert.equal(outcome.planningMetrics.selfChecks,2)
+  assert.equal(outcome.planningMetrics.rejectedSelfChecks,1)
   assert.deepEqual(outcome.protectedFiles,['IPM/Src/Ipm.sln'])
   assert.equal(outcome.plan[0].tdd,true)
   assert.equal(outcome.plan[0].testFiles.length,2)
