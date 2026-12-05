@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {testingQualityPreflight,testingCompilationObservation,nunitAuthorGuidance} from '../src/testing-author-policy.ts'
+import {testingQualityPreflight,testingCompilationObservation,nunitAuthorGuidance,recordTestingAudit} from '../src/testing-author-policy.ts'
 import {inspectTestSource} from '../src/test-quality.ts'
 import {authorTestingSchema} from '../src/lifecycle.ts'
 
@@ -34,4 +34,15 @@ test('quality catches invalid attributes, broad exception and unsafe console hel
   for(const kind of ['nunit-decimal-attribute','broad-exception','missing-observable-error','managed-assembly-process','ignored-process-timeout'])assert.ok(kinds.includes(kind),kind)
   const correct='using NUnit.Framework;\n[TestCase("1m")]\npublic void Parse(string x) { act.Should().ThrowExactly<FormatException>(); }\n'
   assert.deepEqual(inspectTestSource('Tests.cs',correct,{testFramework:'nunit'}),[])
+})
+
+test('first audit metric distinguishes true first-pass acceptance from protocol and quality repair',()=>{
+  const first=recordTestingAudit(undefined,{accepted:false,attempts:1,verdict:'rework'})
+  const later=recordTestingAudit(first,{accepted:true,attempts:1,verdict:'pass'})
+  assert.equal(later.firstAuditAccepted,false)
+  assert.equal(later.lastAuditAccepted,true)
+  assert.equal(later.audits,2)
+  assert.equal(later.protocolAttempts,2)
+  assert.equal(recordTestingAudit(undefined,{accepted:true,attempts:2,verdict:'pass'}).firstAuditAccepted,false)
+  assert.equal(recordTestingAudit(undefined,{accepted:true,attempts:1,verdict:'pass'}).firstAuditAccepted,true)
 })

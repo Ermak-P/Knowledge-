@@ -11,7 +11,7 @@ import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHa
 import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from './architecture-plan.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from './shared-solution.ts'
 import {planReviewProtocolIssue} from './requirement-trace.ts'
-import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation} from './testing-author-policy.ts'
+import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit} from './testing-author-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
 import { redCauseIssues, redFailureCause } from './red-cause-policy.ts'
@@ -1071,6 +1071,12 @@ export function mountEngineering(ctx,config,libs,xml){
       reviewProductionPaths:state=>state.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
       hasFailedCodingCheck:state=>run.failedCodingChecks.has(state),
       coverageReview:state=>state.task.tdd&&state.task.testFiles.some(p=>/\.cs$/i.test(p)),
+      recordTestingAudit:(state,outcome)=>{
+        run.testingAudits??=new Map()
+        const metrics=recordTestingAudit(run.testingAudits.get(state.task.id),outcome)
+        run.testingAudits.set(state.task.id,metrics)
+        console.log('[harness-dsh-testing-audit] '+JSON.stringify({runId:run.id,taskId:state.task.id,...metrics}))
+      },
       scaffoldPaths(state){
         const task=state.task
         if(!task.tdd)return []
@@ -1374,6 +1380,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
     displayResult={...displayResult,planningMetrics:{...result.planningMetrics,actualActivations:run.planningActivations??0,restarts:run.planningRestarts??0,selfChecks:run.planSelfChecks??0,rejectedSelfChecks:run.planSelfCheckRejected??0,reviewProtocolRejected:run.planReviewProtocolRejected??0,retainedDiscovery:run.planningReads?.length??0,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
     const recoverySummary=run.recovery.snapshot()
+    if(run.testingAudits?.size)displayResult={...displayResult,testingAuditMetrics:Object.fromEntries(run.testingAudits)}
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
     displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),requirementAudit:config.requirementAudit!==false,testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:typeof exec.concludeTurn==='function'},hostSummary:formatHarnessSummary(displayResult)}
     return JSON.stringify(displayResult)

@@ -515,7 +515,7 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
 test('all role prompts are bounded and independent of the Calculator example',()=>{
   for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
     const prompt=rolePrompt(role,mode)
-    assert.ok(prompt.length<(role==='testing'?3300:2600),role+'/'+mode+' '+prompt.length)
+    assert.ok(prompt.length<2600,role+'/'+mode+' '+prompt.length)
     assert.doesNotMatch(prompt,/Calculator|TextReader|AllowLeadingSign/)
   }
 })

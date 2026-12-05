@@ -934,8 +934,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                 const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
                 if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
                 const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{})}
-                let reviewed,invalid
+                let reviewed,invalid,auditAttempts=0
                 for(let audit=0;audit<(strict?2:1);audit++){
+                  auditAttempts++
                   reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},strict?coverageAuditSchema:resultSchema)
                   if(strict){
                     if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
@@ -943,7 +944,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   }
                   if(!invalid)break
                 }
-                if(invalid)throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)
+                if(invalid){host.recordTestingAudit?.(s,{accepted:false,attempts:auditAttempts,verdict:'invalid'});throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)}
                 if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint,s.task.id))throw Error('independent test review evidence stale after source binding')
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
                 if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
@@ -953,6 +954,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same')throw Error('independent test review evidence stale since RED')
                 }
                 if(reviewed.structured.verdict==='pass'&&required.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('test coverage review did not inspect every assigned test source')
+                host.recordTestingAudit?.(s,{accepted:reviewed.structured.verdict==='pass',attempts:auditAttempts,verdict:reviewed.structured.verdict})
                 if(reviewed.structured.verdict!=='pass'){
                   if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
                   coverageRepairUsed=true;preserveExpected(expected)
