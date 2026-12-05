@@ -244,7 +244,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,testQualityMode:advisory?'advisory':'blocking',concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,requirementAudit:false,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,testQualityMode:advisory?'advisory':'blocking',concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
@@ -273,7 +273,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     resumedContext.llm.registerAdapter(['script'],resumedScript)
     await resumedContext.plugin(Loader)
     await resumedContext.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,
-      config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:1,presets:{planning:null,coding:null}}})
+      config:{workspace:root,requirementAudit:false,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:1,presets:{planning:null,coding:null}}})
     await resumedContext.loader.await()
     rmSync(join(root,'value.txt'))
     const resumedResult=[]
@@ -443,6 +443,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{})} ))
   const script=new Script([
     ['harness_run',{}],output({tasks:[bad]}),output({tasks:[plan]}),
+    output({verdict:'pass',detail:'Every requested operation and error has an observable criterion',requirements:['Create a console calculator','+, -, *, /','error messages for bad input','unsupported operator','division by zero'].map(quote=>({quote,kind:'behavior',criteria:[{taskId:'calculator',criterionId:'coverage'}]}))}),
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),output({...pass,expectedFailures}),

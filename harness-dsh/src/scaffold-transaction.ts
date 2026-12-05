@@ -19,14 +19,18 @@ function snapshot(root,path){
 const same=(a,b)=>a===null||b===null?a===b:a.stamp===b.stamp&&a.bytes.equals(b.bytes)
 export function createScaffoldTransaction(root,allowed,assertOwned){
   const scope=new Set(allowed),entries=new Map()
-  let pending=null,closed=false
+  let pending=null,closed=false,bytesRetained=0
   return {
     begin(path,key){
       assertOwned()
       if(closed||pending||!scope.has(path)||key==null)throw Error('scaffold transaction scope or pending mutation')
       const current=snapshot(root,path),old=entries.get(path)
       if(old&&(old.uncertain||!same(current,old.after)))throw Error('scaffold file changed outside owned mutation: '+path)
-      if(!old)entries.set(path,{before:current,after:current,uncertain:false})
+      if(!old){
+        if(bytesRetained+(current?.bytes.length??0)>32*1024*1024)throw Error('scaffold transaction byte budget exceeded')
+        bytesRetained+=current?.bytes.length??0
+        entries.set(path,{before:current,after:current,uncertain:false})
+      }
       pending={path,key,current}
     },
     settle(key,success){
@@ -54,7 +58,7 @@ export function createScaffoldTransaction(root,allowed,assertOwned){
           const file=resolve(root,path)
           if(entry.before===null){
             // Only a file created by a settled owned write; never delete dirs.
-            if(entry.after!==null)unlinkSync(file)
+            if(entry.after!==null){unlinkSync(file);if(snapshot(root,path)!==null)throw Error('new-file rollback verification failed')}
           }else{
             if(entry.after===null)throw Error('file missing; cannot restore identity safely')
             const fd=openSync(file,'r+')

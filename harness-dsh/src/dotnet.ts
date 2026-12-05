@@ -421,8 +421,10 @@ export function sdkFailureDiagnostics(text){
   return rows
 }
 export function compileInventoryDiagnosis(project,inputs){
-  const unique=[...new Set(inputs)]
-  const repeated=unique.filter(p=>inputs.filter(x=>x===p).length>1).slice(0,20)
+  const counts=new Map()
+  for(const p of inputs)counts.set(p,(counts.get(p)??0)+1)
+  const unique=[...counts.keys()]
+  const repeated=unique.filter(p=>counts.get(p)>1).slice(0,20)
   const generated=unique.filter(p=>/(?:^|[\\/])(?:obj|bin)(?:[\\/]|$)|(?:\.AssemblyInfo|\.AssemblyAttributes|\.GlobalUsings|\.g)\.cs$/i.test(p)).slice(0,30)
   return {project,kind:'evaluated-compile-items',compileCount:inputs.length,repeated,generated,
     conclusion:repeated.length?'repeated evaluated Compile items':generated.length?'generated-looking files are explicitly present in evaluated Compile; inspect provenance/exclusion rules':'evaluation found no repeated/generated-looking Compile items; actual compiler target inputs may differ'}
@@ -668,6 +670,41 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(!direct)for(const framework of frameworks)docs.push(await evaluate(framework,undefined,discovery,evaluationTarget))
       return {frameworks,docs}
     }
+    const diagnoseCompileInventory=async(rows)=>{
+      if(!rows.some(row=>['CS0579','CS0101','CS0111','NETSDK1022'].includes(row.code))||diagnosticShell?.stdout?.truncated||diagnosticShell?.stderr?.truncated||signal.aborted)return undefined
+      // MSBuild may report a referenced project, not the command entry.
+      // Only evaluate repository-owned, exact project paths from SDK diagnostics.
+      const targets=new Set()
+      for(const row of rows){
+        if(!['CS0579','CS0101','CS0111','NETSDK1022'].includes(row.code))continue
+        const raw=/\s+\[([^\]\r\n]+\.csproj)(?:::[^\]]*)?\]\s*$/i.exec(row.message)?.[1]
+        try{if(raw){const rel=safePath(root,raw);if(gitContainsPath(root,rel)&&existsSync(resolve(root,rel)))targets.add(rel)}}catch{}
+      }
+      if(!targets.size&&/\.csproj$/i.test(target))targets.add(target)
+      if(!targets.size)return {kind:'compile-inventory-unavailable',reason:'no trusted failing project identity'}
+      const reports=[],unavailable=[]
+      const canonical=value=>{
+        if(typeof value!=='string'||!isAbsolute(value))throw Error('invalid Compile path')
+        const full=resolve(value),rel=relative(root,full)
+        if(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))return '[external:'+createHash('sha256').update(full).digest('hex').slice(0,16)+']/'+basename(full)
+        return rel.split(sep).join('/')
+      }
+      for(const project of [...targets].slice(0,3)){
+        try{
+          const entry=resolve(root,project)
+          const {frameworks,docs}=await evaluateVariants(false,entry)
+          for(const [i,doc] of docs.entries()){
+            const props=doc?.Properties
+            if(!props||canonical(props.MSBuildProjectFullPath)!==canonical(entry)||!Array.isArray(doc.Items?.Compile)||(frameworks[i].startsWith('legacy:')?'legacy:'+props.TargetFrameworkVersion!==frameworks[i]:props.TargetFramework!==frameworks[i]))throw Error('invalid evaluated Compile inventory')
+            reports.push({framework:frameworks[i],...compileInventoryDiagnosis(project,doc.Items.Compile.map(item=>canonical(item.FullPath)))})
+          }
+        }catch(error){
+          if(error instanceof WindowsJobCleanupError)throw error
+          unavailable.push({project,reason:String(error).slice(0,300)})
+        }
+      }
+      return {kind:reports.length?'evaluated-compile-inventory':'compile-inventory-unavailable',frameworks:reports,unavailable,omittedProjects:Math.max(0,targets.size-3)}
+    }
     if(projectFacts){
       let facts
       try{
@@ -775,31 +812,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         preparedOutputs={project,outputs:outputSeal(project),...graph,...(facts?{facts}:{}),...(observedInputs?{observedInputs}:{})}
       }
       const sdkDiagnostics=outcome==='fail'?sdkFailureDiagnostics(text):[]
-      let buildDiagnosis
-      // Evaluate the actual failing project through the same supervised shell.
-      // This is observation only, never authorization to edit/delete artifacts.
-      if(criterion.scaffoldDiagnostics===true&&outcome==='fail'&&/\.csproj$/i.test(target)&&sdkDiagnostics.some(row=>['CS0579','CS0101','CS0111','NETSDK1022'].includes(row.code))&&!shell.stdout?.truncated&&!shell.stderr?.truncated){
-        try{
-          const {frameworks,docs}=await evaluateVariants()
-          const canonical=value=>{
-            if(typeof value!=='string'||!isAbsolute(value))throw Error('invalid Compile path')
-            const full=resolve(value),rel=relative(root,full)
-            if(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))return '[external]/'+basename(full)
-            return rel.split(sep).join('/')
-          }
-          const inputs=[]
-          for(const [i,doc] of docs.entries()){
-            const props=doc?.Properties
-            if(!props||canonical(props.MSBuildProjectFullPath)!==canonical(path)||!Array.isArray(doc.Items?.Compile)||(frameworks[i].startsWith('legacy:')?'legacy:'+props.TargetFrameworkVersion!==frameworks[i]:props.TargetFramework!==frameworks[i]))throw Error('invalid evaluated Compile inventory')
-            const report=compileInventoryDiagnosis(target,doc.Items.Compile.map(item=>canonical(item.FullPath)))
-            inputs.push({framework:frameworks[i],...report})
-          }
-          buildDiagnosis={kind:'evaluated-compile-inventory',frameworks:inputs}
-        }catch(error){
-          if(error instanceof WindowsJobCleanupError)throw error
-          buildDiagnosis={kind:'compile-inventory-unavailable',reason:String(error).slice(0,500)}
-        }
-      }
+      const buildDiagnosis=await diagnoseCompileInventory(sdkDiagnostics)
       const after=fresh()
       if(signal.aborted||recoveryExpired())return {...unknown('check cancelled or timed out during freshness validation'),sdkDiagnostics,buildDiagnosis}
       if(compare(before,after)!=='same')return {...unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after)),sdkDiagnostics,buildDiagnosis}
@@ -832,18 +845,19 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(outputSeal(trx.testProject).digest!==prepared.semanticCompilation.outputs.digest)return unknown('prepared test binaries changed during execution')
       if(prepared.semanticCompilation.observedInputs)verifyInputs(prepared.semanticCompilation.observedInputs)
     }
-    const after=fresh()
-    if(signal.aborted||recoveryExpired())return unknown('check cancelled or timed out during freshness validation')
-      if(compare(before,after)!=='same')return unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after))
     const initialClassifier=classifyTest(shell,trx)
+    const sdkDiagnostics=initialClassifier==='infra_failure'?sdkFailureDiagnostics(text):[]
+    const buildDiagnosis=initialClassifier==='infra_failure'&&!infrastructureFailure(shell)?await diagnoseCompileInventory(sdkDiagnostics):undefined
+    const after=fresh()
+    if(signal.aborted||recoveryExpired())return {...unknown('check cancelled or timed out during freshness validation'),sdkDiagnostics,buildDiagnosis}
+    if(compare(before,after)!=='same')return {...unknown('workspace changed, cancelled or fingerprint unavailable during check: '+describeFingerprintDifference(before,after)),sdkDiagnostics,buildDiagnosis}
     const compileErrors=initialClassifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&shell.exitCode!==0&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated?compilerDiagnostics(text,p=>safePath(root,p)):[]
     // A compiler failure is neither an executed failing test nor an infrastructure failure.
     // Keep the outcome unverified: it must never satisfy the test evidence gate.
-    const sdkDiagnostics=initialClassifier==='infra_failure'?sdkFailureDiagnostics(text):[]
     const classifier=compileErrors.length||initialClassifier==='infra_failure'&&parseError==='Error: no fresh TRX results'&&!infrastructureFailure(shell)&&!shell.stdout?.truncated&&!shell.stderr?.truncated&&sdkDiagnostics.some(row=>/^CS\d+$/.test(row.code))&&!sdkDiagnostics.some(row=>!/^CS\d+$/.test(row.code))?'compile_failure':initialClassifier
     diagnosticPhase=classifier;diagnosticSummary=testDiagnosticSummary(parseError,classifier,trx,shell.exitCode,text,shell)
     const outcome=classifier==='test_pass'?'pass':classifier==='test_failure'?'fail':'unverified'
-    return {kind:'test',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,classifier,...(trx??{}),summary:diagnosticSummary,fingerprint:after,...(sdkDiagnostics.length?{sdkDiagnostics}:{}),...(compileErrors.length?{compileErrors}:{})}
+    return {kind:'test',outcome,policyMode:policy?.mode??null,exitCode:shell.exitCode,classifier,...(trx??{}),summary:diagnosticSummary,fingerprint:after,...(sdkDiagnostics.length?{sdkDiagnostics}:{}),...(buildDiagnosis?{buildDiagnosis}:{}),...(compileErrors.length?{compileErrors}:{})}
   }catch(e){
     if(e instanceof WindowsJobCleanupError){
       retainTemp=true

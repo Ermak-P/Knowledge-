@@ -110,6 +110,7 @@ async function lifecycleCases(core,check){
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
+      requirementAudit:!!opts.requirementAudit,
       independentGreenDiagnosis:!!opts.independentDiagnosis,
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
       ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
@@ -148,6 +149,7 @@ async function lifecycleCases(core,check){
           calls.push('selector-correction:'+s.task.id)
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
+        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.requirementAudit(counts.get(key),extra)}
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
         if(role==='coding'){codingCalls.push(extra);if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
@@ -240,6 +242,19 @@ async function lifecycleCases(core,check){
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
     return {f,events,calls,counts,codingCalls,recoveryPolicy:host.recoveryPolicy,fingerprintCalls:()=>fingerprintCalls,execute}
   }
+  await run('independent plan coverage repair runs before any writable role',async()=>{
+    const f=fixture(core),task=f.task('a')
+    const x=scenario({tasks:[task],requirementAudit:n=>n===1?{verdict:'rework',detail:'missing requirement',requirements:[]}:{verdict:'pass',detail:'mapped request',requirements:[{quote:'request',kind:'structural',criteria:[{taskId:'a',criterionId:'ac'}]}]}})
+    const result=await x.execute()
+    check.equal(result.status,'completed')
+    check.equal(x.counts.get('planning:root'),2)
+    check.equal(x.counts.get('verification:root'),2)
+    check.equal(result.plan[0].requirements[0].quote,'request')
+    check.ok(x.calls.lastIndexOf('verification:root')<x.calls.indexOf('coding:a'))
+    const bad=scenario({tasks:[task],requirementAudit:()=>({verdict:'rework',detail:'missing requirement',requirements:[]})})
+    check.equal((await bad.execute()).status,'blocked')
+    check.equal(bad.counts.get('coding:a'),undefined)
+  })
   await run('duplicate tentative criterion IDs are normalized without dropping requirements or stealing original IDs',async()=>{
     const f=fixture(core),task=f.task('a')
     const id='x'.repeat(48)
@@ -266,11 +281,11 @@ async function lifecycleCases(core,check){
     const blocked=await repeat.execute();check.equal(blocked.status,'blocked');check.equal(blocked.planningDiagnostic.code,'PLAN_CRITERION_ID');check.equal(repeat.counts.get('planning:root'),2)
     check.equal(repeat.counts.get('coding:a'),undefined)
   })
-  await run('distinct plan defects can use three repairs but no fourth repair',async()=>{
+  await run('distinct plan defects receive only the bounded planning correction',async()=>{
     const f=fixture(core),task=f.task('a')
     const errors=[{id:'invalid id'},{desc:''},{kind:'bad'},{target:''}]
     const x=scenario({tasks:[task],planResponse:n=>({tasks:[{...task,criteria:[{...task.criteria[0],...errors[n-1]}]}]})})
-    check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('planning:root'),4)
+    check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('planning:root'),2)
     check.equal(x.counts.get('coding:a'),undefined)
   })
   await run('structured test API is frozen and scoped to assigned production source',async()=>{
@@ -913,7 +928,7 @@ test('schema compatibility regression blocks before Planning and before source w
 test('official DSH schema validator is invoked for all seven schemas and its rejection is authoritative',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,9)
+  assert.equal(seen.length,10)
   assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: planSchema:.*native unsupported keyword/)
 })
 

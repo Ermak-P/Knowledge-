@@ -8,6 +8,7 @@ export function windowsProcessFailure(reason){
 export function failureClass(reason) {
   const text=String(reason).replace(/^(?:PlanScopeError|PlanValidationError): /,'Error: ')
   // These are trusted host summaries, not guesses based on examples.
+  if(/^(?:Error: )?Scaffold check compile_failure:/i.test(text))return 'csharp-compilation-failed'
   if(/^(?:Error: )?PLAN_[A-Z_]+ at /i.test(text))return 'invalid-plan-scope'
   if(/^(?:Error: )?unrelated plan correction changed test framework/i.test(text))return 'invalid-plan-scope'
   if(/^(?:Error: )?invalid cross-assembly API contract/i.test(text))return 'invalid-cross-assembly-api-contract'
@@ -52,7 +53,6 @@ export function failureClass(reason) {
   if(/Command failed: git|spawnSync git|git command failed|fingerprint unavailable: (?:git-missing|not-git|ls-files-failed|status-failed)/i.test(text))return 'git-command-failed'
   if(/freshness unavailable|fingerprint unavailable|establish proposed plan freshness/i.test(text))return 'fingerprint-unavailable'
   if(/invalid RED contract/i.test(text))return 'invalid-red-contract'
-  if(/^(?:Error: )?Scaffold check compile_failure:/i.test(text))return 'csharp-compilation-failed'
   if(/^(?:Error: )?Scaffold check infra_failure:/i.test(text))return 'scaffold-build-unverified'
   if(/^(?:Error: )?Scaffold check build_failure:/i.test(text))return 'dotnet-build-failed'
   if(/^(?:Error: )?Testing check compile_failure:/i.test(text))return 'csharp-compilation-failed'

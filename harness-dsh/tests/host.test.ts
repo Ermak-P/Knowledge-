@@ -29,6 +29,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
+      const planAudit=role==='verification'&&spec.prompt[0].text.includes('INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT')
       if(role!=='planning'&&role!=='reviewing')assert.match(spec.prompt[0].text,/Work directly on the assigned files/)
       const shown=handoffJournal.snapshot().runs[0]
       assert.equal(shown.steps.at(-1).role,role)
@@ -38,8 +39,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.deepEqual(spec.agentOptions,{...(config.subagentReasoningEffort==='inherit'||config.fixtureNoReasoning?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
-      assert.equal(deny(child,'mcp__knowledge__knowledge_context'),false)
-      assert.equal(deny(child,'mcp__knowledge__knowledge_capabilities'),false,role+' capability discovery')
+      assert.equal(deny(child,'mcp__knowledge__knowledge_context'),planAudit)
+      assert.equal(deny(child,'mcp__knowledge__knowledge_capabilities'),planAudit,role+' capability discovery')
       let structured
       if(role==='planning'){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
@@ -77,11 +78,15 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
           }
           return {childId:child.id,result:Promise.resolve({stopReason:config.fixtureAgentStop==='max-tokens'?'max-tokens':'cancelled'}),async dispose(){disposed++;agents.delete(child.id)}}
         }
-        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,3);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
+        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,4);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),false)
         files.write('Tests/probe.txt','test fixture');version++
         structured={verdict:'pass',detail:'tests inspected',expectedFailures:[]}
+      }else if(planAudit){
+        assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
+        assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
+        structured={verdict:'pass',detail:'mapped request',requirements:[{quote:'Implement value',kind:'behavior',criteria:[{taskId:'one',criterionId:'semantic'}]}]}
       }else if(role==='verification'){
         assert.equal(deny(child,'harness_run_check',{criterion_id:'exists'}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
@@ -104,8 +109,9 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
-  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,coding,testing,testing,verification,reviewing':'planning,coding,testing,verification,reviewing')
-  assert.equal(disposed,config.fixtureAgentStop?6:5);assert.equal(checks,1)
+  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,coding,testing,testing,verification,reviewing':'planning,verification,coding,testing,verification,reviewing')
+  assert.equal(disposed,config.fixtureAgentStop?7:6);assert.equal(checks,1)
+  assert.equal(result.plan[0].requirements[0].quote,'Implement value')
   const shown=handoffJournal.snapshot().runs[0]
   assert.equal(shown.status,'completed')
   assert.deepEqual(shown.steps.map(s=>s.role),roles)
@@ -208,10 +214,10 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       if(protectedFile){
         const denied=guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'App.sln'}}))
-        assert.equal(denied,role==='planning')
+        assert.equal(denied,role!=='coding')
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
-      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
+      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt'}]}]}:role==='verification'?{verdict:'pass',detail:'mapped request',requirements:[{quote:request,kind:'structural',criteria:[{taskId:'one',criterionId:'exists'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
@@ -221,16 +227,16 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert.equal(proposed.status,'awaiting_plan_approval')
   assert.deepEqual(proposed.protectedFiles,protectedFile?['App.sln']:[])
   assert.equal(handoffJournal.snapshot().runs[0].status,'awaiting_plan_approval')
-  assert.deepEqual(roles,['planning'])
+  assert.deepEqual(roles,['planning','verification'])
   assert.deepEqual(proposed.plan[0].codingFiles,['Src/value.txt',...(protectedFile?['App.sln']:[])])
   assert.equal(proposed.plan[0].criteria[0].target,'Src/value.txt')
   const waiting=await invoke('Unrelated user request')
   assert.equal(waiting.status,'awaiting_plan_approval')
   assert.deepEqual(waiting.plan,proposed.plan)
   assert.equal(waiting.approvalCommand,proposed.approvalCommand)
-  assert.deepEqual(roles,['planning'])
+  assert.deepEqual(roles,['planning','verification'])
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
-  assert.deepEqual(roles,['planning','coding'])
+  assert.deepEqual(roles,['planning','verification','coding'])
   for(const name of ['read','grep','glob','pwsh','skill'])assert(guards.some(g=>g({...exec(),name})),name+' must not continue a blocked run')
   seq+=2;request='Explain the previous failure'
   assert(guards.every(g=>!g({...exec(),name:'grep'})))
@@ -238,17 +244,17 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
   assert(guards.some(g=>g({...exec(),name:'harness_run'})))
   assert(guards.some(g=>g({...exec(),name:'ask_user_question'})))
   assert.equal((await invoke(proposed.approvalCommand)).status,'blocked')
-  assert.deepEqual(roles,['planning','coding'])
+  assert.deepEqual(roles,['planning','verification','coding'])
   const proposed2=await invoke('Create value again')
   assert.equal(proposed2.status,'awaiting_plan_approval')
   version++
   assert.equal((await invoke(proposed2.approvalCommand)).status,'blocked')
-  assert.deepEqual(roles,['planning','coding','planning'])
+  assert.deepEqual(roles,['planning','verification','coding','planning','verification'])
   unavailable=true
   const failure=await invoke('Create another value')
   assert.equal(failure.status,'blocked')
   assert.equal(failure.failureClass,'fingerprint-timeout')
-  assert.deepEqual(roles,['planning','coding','planning'])
+  assert.deepEqual(roles,['planning','verification','coding','planning','verification'])
 })
 
 test('invalid fingerprint strategy is rejected at mount',t=>{
@@ -295,6 +301,7 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
+      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',detail:'mapped request',requirements:[{quote:'Create a new C# console application named Calculator.',kind:'structural',criteria:[{taskId:rootPlan.id,criterionId:'build'}]},{quote:'Support decimal and negative numbers and handle invalid input.',kind:'behavior',criteria:[{taskId:rootPlan.id,criterionId:'console'}]}]}}),async dispose(){}}
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
@@ -310,8 +317,8 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
   assert(guards.some(g=>g({...exec,name:'glob'})))
   const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
   assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
-  assert.deepEqual(roles,['planning','planning'])
-  assert.equal(fingerprintCalls,5,'one failed full snapshot, one recovery and both read-only Planning snapshots')
+  assert.deepEqual(roles,['planning','planning','verification'])
+  assert.equal(fingerprintCalls,7,'one failed snapshot, one recovery and three read-only activation pairs')
   assert.deepEqual(outcome.protectedFiles,['IPM/Src/Ipm.sln'])
   assert.equal(outcome.plan[0].tdd,true)
   assert.equal(outcome.plan[0].testFiles.length,2)

@@ -391,3 +391,10 @@ behavior; passing tests alone cannot establish semantic equivalence.
 The automatic source-count and repair-count signals are conservative heuristics
 rather than a Roslyn-based refactoring analyzer. No new dependency or agent role
 is introduced. Native Windows and real DSH acceptance must still be run.
+
+
+### Requirement coverage and scaffold failure recovery
+
+Before writes or plan approval, a separate read-only Verification activation audits the original user request against explicit acceptance criteria. The host verifies verbatim requirement excerpts and exact task/criterion references, freezes the trace with the plan, and gives Planning one bounded correction. Natural-language completeness is a semantic review, not a deterministic claim. `requirementAudit` defaults to `true`; `false` exists only for legacy scripted qualification flows, and is not recommended for normal development.
+
+Scaffold writes are journaled in memory within the existing lock and exact assigned scope. A failing controlled build permits only compiler-located assigned C# source repairs, never project-setting experiments. Duplicate compiler diagnostics trigger bounded read-only MSBuild Compile evaluation. Generated-source diagnostics are retained separately from writable repair paths. A failed scaffold restores only settled, unchanged agent-owned file mutations; later edits, ambiguous writes, or unconfirmed process cleanup are never overwritten. No recursive cleaning, Git reset, generated-artifact deletion, or durable crash recovery is implied. A conflict is reported for inspection. Existing generated artifacts may need separate verified cleanup.

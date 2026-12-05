@@ -208,6 +208,7 @@ export function mountEngineering(ctx,config,libs,xml){
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean'||config.experimentalFrozenTestProposal===true&&!checkpointBase)throw Error('experimentalFrozenTestProposal requires experimentalCheckpointDirectory')
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
+  if(config.requirementAudit!==undefined&&typeof config.requirementAudit!=='boolean')throw Error('invalid requirementAudit')
   if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
   const testQualityMode=config.testQualityMode??'blocking'
   if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
@@ -325,7 +326,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const a=assignment(agent)
     if(!a){hideRootAgentTools(agent);return}
     const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
-    if(a.mode===frozenProposalMode){
+    if(a.mode===frozenProposalMode||a.mode==='plan-coverage'){
       restrictFrozenProposalTools(ctx,agent)
     }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning')
     a.visibilityRestricted=true
@@ -335,7 +336,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!scoped(exec.agent))return undefined
     if(!own(exec.agent))return deny('unknown agent')
     if(a?.attemptSignal?.aborted)return deny('agent activation stopped')
-    if(a?.mode===frozenProposalMode&&!proposalToolAllowed(exec.name))return deny('frozen test proposal is structured-output only')
+    if((a?.mode===frozenProposalMode||a?.mode==='plan-coverage')&&!proposalToolAllowed(exec.name))return deny('read-only evidence assessment is structured-output only')
     if(a?.run.teardownFailed&&['write','edit',commandTool].includes(exec.name))return deny('process cleanup unconfirmed; workspace remains locked')
     if(isRoot(exec.agent)&&blockedThisTurn(exec.agent))return deny('FINAL RESPONSE ONLY. The Harness result is already authoritative. Do not read files, call tools, investigate, or ask questions in this turn. Report failedStage, failureClass and exact reason. Stop.')
     if(a?.focusedRepair){
@@ -468,6 +469,11 @@ export function mountEngineering(ctx,config,libs,xml){
     const signal=AbortSignal.any([exec.signal,a.run.signal,a.attemptSignal])
     if(signal.aborted)throw Error('check cancelled')
     if(!reserveCodingCheck(a,c.kind))return JSON.stringify({outcome:'not-run',reason:'Role diagnostic check limit reached; return control to Harness for mandatory verification'})
+    if(a.mode==='scaffold'){
+      const digest=hashFiles(root,a.writablePaths??a.state.task.codingFiles)
+      if(a.lastScaffoldDigest===digest)return JSON.stringify({outcome:'not-run',reason:'Unchanged assigned sources since the last controlled build; do not repeat it. Return the result or repair only authorized source diagnostics.'})
+      a.lastScaffoldDigest=digest
+    }
     const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):undefined
     const guardedTddTest=a.role==='coding'&&a.state.red?.valid&&c.kind==='test'
     a.greenCheckRunning=true
@@ -492,8 +498,8 @@ export function mountEngineering(ctx,config,libs,xml){
         if(value.outcome!=='pass'){
           const repairPaths=(value.compileErrors??[]).map(row=>row.path)
           a.scaffoldRepairPaths=new Set(repairPaths.filter(p=>/\.cs$/i.test(p)&&a.writablePaths?.includes(p)))
-          if(!repairPaths.length||repairPaths.some(p=>!a.scaffoldRepairPaths.has(p))||value.outcome!=='fail')a.greenCheckFailed=true
-        }
+          if(!repairPaths.length||repairPaths.some(p=>!a.scaffoldRepairPaths.has(p))||value.outcome!=='fail'||a.checkCalls>=2)a.greenCheckFailed=true
+        }else a.scaffoldRepairPaths=new Set()
         return JSON.stringify({kind:'build',outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis,...(a.greenCheckFailed?{handoffRequired:true,nextAction:'No authorized source repair; stop edits and return blocked.'}:{})})
       }
     }finally{if(pending)a.run.checks.delete(pending);a.greenCheckRunning=false}
@@ -774,12 +780,12 @@ export function mountEngineering(ctx,config,libs,xml){
           const receipts=run.scaffoldReceipts??=new Map()
           const key=state.task.id+'\0'+target
           const result=await checkWithRecoveryBudget(run,parent,state,criterion,checkSignal,receipts.get(key))
-          if(result.outcome==='pass'&&result.fingerprint?.available)receipts.set(key,{criterion:JSON.stringify(criterion),policyMode:result.policyMode??null,value:result})
+          if(['pass','fail'].includes(result.outcome)&&result.fingerprint?.available)receipts.set(key,{criterion:JSON.stringify(criterion),policyMode:result.policyMode??null,value:result})
           else receipts.delete(key)
           log(run,{taskId:state.task.id,phase:'scaffold-build-result',detail:JSON.stringify(diagnostic(result))})
           if(result.outcome!=='pass'){
-            const classifier=result.sdkDiagnostics?.some(row=>/^CS\d+$/.test(row.code))?'compile_failure':result.outcome==='unverified'?'infra_failure':'build_failure'
-            state.lastScaffoldFailure={source:'Scaffold',classifier,outcome:result.outcome,summary:result.summary,sdkDiagnostics:result.sdkDiagnostics??[],buildDiagnosis:result.buildDiagnosis,compileErrors:result.compileErrors??[]}
+            const classifier=result.sdkDiagnostics?.some(row=>/^CS\d+$/.test(row.code))&&!result.sdkDiagnostics.some(row=>!/^CS\d+$/.test(row.code))?'compile_failure':result.outcome==='unverified'?'infra_failure':'build_failure'
+            state.lastScaffoldFailure={source:'Scaffold',classifier,outcome:result.outcome,summary:(result.sdkDiagnostics?.length?result.sdkDiagnostics.map(row=>row.message).join('\n').slice(0,3000)+(result.outcome==='unverified'?'\nEvidence unavailable: '+result.summary:''):result.summary),sdkDiagnostics:result.sdkDiagnostics??[],buildDiagnosis:result.buildDiagnosis,compileErrors:result.compileErrors??[]}
             return {...result,compileErrors:scopedCompileRepair(result.compileErrors,paths)}
           }
         }
@@ -967,7 +973,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
-    displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:typeof exec.concludeTurn==='function'},hostSummary:formatHarnessSummary(displayResult)}
+    displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),requirementAudit:config.requirementAudit!==false,testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:typeof exec.concludeTurn==='function'},hostSummary:formatHarnessSummary(displayResult)}
     return JSON.stringify(displayResult)
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)
