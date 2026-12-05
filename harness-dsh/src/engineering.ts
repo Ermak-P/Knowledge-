@@ -11,6 +11,7 @@ import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHa
 import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from './architecture-plan.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,proposeSolutionRegistration} from './shared-solution.ts'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from './compact-review.ts'
+import {compactGreenDiagnosis} from './test-review-policy.ts'
 import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit,createTestingCheckProgress} from './testing-author-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
@@ -207,7 +208,7 @@ const testingModes=Object.freeze({
   "RED-repair": "Fix only supplied compiler, quality, coverage or observed RED defects in assigned tests. Apply coherent edits; preserve every valid test, assertion and case. Use actual API/compiler facts. No production/control edits, skipped cases or forced failures. Run every assigned build/test check after final edits; repair all actual defects in this activation. Baseline compilation repair requires actual test execution, not RED. Return only verdict and brief detail via structured_output; report exact out-of-scope blocker."
 })
 const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include every parameterized case in each inventory group, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. A group passes only if every actual case has a correct oracle. For user-facing/console requirements require a test that actually exercises the user-facing boundary and asserts the requested observable result; internal engine tests alone do not cover that boundary. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
-const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite exact sources and criterion IDs. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
+const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite actual source locations using the requested schema. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
 const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return the complete replacement via structured_output, echo scope.path, scope.criterionIds and scope.testIdentities, describe predicted expectedRed and expectedGreen. Otherwise return blocked and empty replacement. Only structured_output is allowed."
 export function rolePrompt(role,mode){
   if(role==='testing'&&mode===frozenProposalMode)return frozenPrompt
@@ -512,6 +513,10 @@ export function mountEngineering(ctx,config,libs,xml){
         }
       }
       return undefined
+    }
+    if(a?.compactDiagnosis&&exec.name==='structured_output'){
+      const {error:issue}=compactGreenDiagnosis(a.state.task,a.reviewExtra.actualGreenFailures,{structured:exec.arguments,observedPaths:[...a.observed]},p=>a.run.readAuthorSource(p))
+      if(issue){rejectReviewOutput(a,exec,issue);return deny(issue+' Correct here; do not copy runner IDs or diagnostics.')}
     }
     if(a?.reviewKind&&exec.name==='structured_output'){
       const issue=compactReviewIssue(a.reviewKind,a.reviewExtra,exec.arguments,[...a.observed])
@@ -1280,7 +1285,8 @@ export function mountEngineering(ctx,config,libs,xml){
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
         }
         a.reviewKind=compactReviewKind(role,extra.mode)
-        if(a.reviewKind){
+        a.compactDiagnosis=role==='verification'&&extra.compactDiagnosis===true
+        if(a.reviewKind||a.compactDiagnosis){
           a.reviewExtra=extra
           a.reviewOutputGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:5})
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
@@ -1322,7 +1328,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
-          const evidenceInstructions=extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
+          const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
           const payload=extra.mode===frozenProposalMode?extra:{
             ...extra,request,workspace:root,
             ...(['coding','testing'].includes(role)?{
@@ -1369,6 +1375,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
           let compactReviewed
+          if(a.compactDiagnosis){const {error}=compactGreenDiagnosis(state.task,extra.actualGreenFailures,{structured:result.structured,observedPaths:[...a.observed]},host.readReviewSource);if(error)throw Error('GREEN diagnosis output rejected: '+error)}
           if(a.reviewKind){
             const adapted=compactReviewHandoff(a.reviewKind,extra,result.structured,[...a.observed])
             if(adapted.issue)throw Error('Review output rejected: '+adapted.issue)

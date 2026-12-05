@@ -8,7 +8,7 @@ import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from './planning-boundary.ts'
 import { redExpectationError } from './reprolab/red-verifier.ts'
 import { consumePublishedRepair } from './controlled-test-repair.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit, compactAuthorCoverageSchema } from './test-review-policy.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit, compactAuthorCoverageSchema, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from './test-review-policy.ts'
 
 
 // Only compact the model-facing repair payload AFTER the host has checked
@@ -376,7 +376,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
+  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -597,16 +597,17 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
     const strict=typeof host.readReviewSource==='function',diagnosticInventory=strict?groundedGreenInput(evidence):null
     if(strict&&!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
-    const payload={...taskPrompt(s),mode:'green-diagnosis',request,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
+    const compact=host.compactReviews&&strict&&compactGreenEligible(s.task,evidence)
+    const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
       ...(strict?{diagnosticInventory}:{}),executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
     let reviewed,invalid,diagnosticCorrection
     for(let attempt=0;attempt<(strict?2:1);attempt++){
-      reviewed=await child('verification',s,{...payload,...(invalid||diagnosticCorrection?{reviewCorrection:invalid??diagnosticCorrection}: {})},strict?groundedGreenDiagnosisSchema:greenDiagnosisSchema)
+      reviewed=await child('verification',s,{...payload,...(invalid||diagnosticCorrection?{reviewCorrection:invalid??diagnosticCorrection}: {})},compact?compactGreenDiagnosisSchema:strict?groundedGreenDiagnosisSchema:greenDiagnosisSchema)
       if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale; '+g.reason)
       if(strict){
-        const validated=validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
+        const validated=compact?compactGreenDiagnosis(s.task,evidence,reviewed,host.readReviewSource):validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
         invalid=validated.error
         if(!invalid)reviewed={...reviewed,structured:validated.structured}
       }else invalid=validateGreenDiagnosis(s.task,evidence,reviewed)

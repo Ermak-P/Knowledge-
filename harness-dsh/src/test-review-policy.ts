@@ -228,3 +228,35 @@ export function authorCoverageIssue(task,run,coverage,readSource,compactCoverage
   if(typeof readSource!=='function')return 'Author coverage source verification unavailable'
   return validateCoverageAudit(task,input,{structured:coverage,observedPaths:[...task.testFiles,...task.codingFiles]},readSource)
 }
+
+
+export const compactGreenDiagnosisSchema={type:'object',properties:{
+  classification:enumeration(classifications),detail:stringSchema,
+  locations:{type:'array',items:record({path:stringSchema,line:{type:'integer'}})},repairPath:stringSchema
+},required:['classification','detail'],additionalProperties:false}
+
+export function compactGreenEligible(task,evidence){
+  return task.criteria.filter(c=>c.kind==='test').length===1&&Array.isArray(evidence?.failures)&&evidence.failures.length>0&&evidence.failed===evidence.failures.length
+}
+export function compactGreenDiagnosis(task,evidence,review,readSource){
+  const d=review?.structured,fail=error=>({error})
+  if(!compactGreenEligible(task,evidence)||!d||Object.keys(d).some(k=>!['classification','detail','locations','repairPath'].includes(k))||!classifications.includes(d.classification)||!bounded(d.detail,4000))return fail('Return classification and brief detail; do not copy diagnostics or criterion IDs.')
+  const requiresSource=['production-defect','test-defect','contract-defect'].includes(d.classification)
+  const allowed=new Set([...task.testFiles,...task.codingFiles]),loc=d.locations??[],paths=new Set(),anchors=[]
+  if(!Array.isArray(loc)||loc.length>16)return fail('Return at most 16 source locations.')
+  for(const a of loc){
+    if(!exactKeys(a,['path','line'])||!allowed.has(a.path)||!review.observedPaths?.includes(a.path)||!Number.isSafeInteger(a.line)||a.line<1)return fail('Cite actual read assigned source path and line.')
+    try{
+      const src=readSource(a.path),excerpt=typeof src==='string'&&src.length<=2*1024*1024?src.split(/\r\n|\r|\n/)[a.line-1]?.trim().slice(0,512):null
+      if(!excerpt||anchors.some(x=>x.path===a.path&&x.line===a.line))return fail('Empty or duplicate source location: '+a.path+':'+a.line)
+      paths.add(a.path);anchors.push({...a,excerpt})
+    }catch{return fail('Source unavailable: '+a.path)}
+  }
+  if(requiresSource&&(evidence.failures.some(f=>f.diagnosticTruncated)||!anchors.some(a=>task.testFiles.includes(a.path))||!anchors.some(a=>task.codingFiles.includes(a.path))))return fail('A defect classification needs complete runner diagnostics and observed locations on both test and production sides.')
+  if(d.classification==='test-defect'){
+    if(!task.testFiles.includes(d.repairPath)||!/\.cs$/i.test(d.repairPath)||!paths.has(d.repairPath))return fail('Test defect requires one cited assigned C# test repair path.')
+  }else if(d.repairPath)return fail('Only test-defect may nominate a repair path.')
+  const structured={classification:d.classification,detail:d.detail,criterionIds:requiresSource?task.criteria.filter(c=>c.kind==='test').map(c=>c.id):[],testIdentities:evidence.failures.map(f=>f.identity),paths:[...paths],repairPaths:d.classification==='test-defect'?[d.repairPath]:[],anchors}
+  const invalid=validateGreenDiagnosis(task,evidence,{...review,structured})
+  return invalid?fail(invalid):{structured}
+}
