@@ -204,7 +204,7 @@ test('handoff terminal states follow actual cancellation and failed native clean
   })
 })
 
-for(const protectedFile of [false,true])test('interactive pending plan is session-bound and unrelated requests cannot authorize coding (protected='+protectedFile+')',async t=>{
+for(const [protectedFile,mode] of [[false,'always'],[true,'always'],[true,'auto'],[true,undefined]])test('plan acceptance and exact protected scope (protected='+protectedFile+', mode='+(mode??'default')+')',async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-interactive-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'))
@@ -228,10 +228,18 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
       if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:compactFixture(structured),signal:spec.signal,callId:'plan-check'};const accepted=JSON.parse(await tools.get(call.name).execute(call.arguments,call));assert.equal(accepted.valid,true);structured={planId:accepted.planId}}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
-  mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
+  mountEngineering(ctx,{workspace:root,...(mode?{planApproval:mode}:{})},libs,()=>{throw Error('XML not needed')})
   const exec=()=>({agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal})
   const invoke=async text=>{seq+=2;request=text;return JSON.parse(await tools.get('harness_run').execute({},exec()))}
   const proposed=await invoke('Create value')
+  if(mode!=='always'){
+    assert.equal(proposed.status,'blocked',proposed.reason)
+    assert.match(proposed.reason,/intentional coding failure/)
+    assert.equal(proposed.approvalCommand,undefined)
+    assert.deepEqual(roles,['planning','verification','coding'])
+    assert.equal(proposed.plan[0].tdd,false)
+    return
+  }
   assert.equal(proposed.status,'awaiting_plan_approval')
   assert.deepEqual(proposed.protectedFiles,protectedFile?['App.sln']:[])
   assert.equal(handoffJournal.snapshot().runs[0].status,'awaiting_plan_approval')
@@ -281,7 +289,7 @@ test('explicit legacy fingerprint strategy works through the host lifecycle',asy
 
 // Regression for the path shape and protected solution entry observed in the
 // greenfield Calculator Planning failure. No live SDK is needed before approval.
-test('Windows Calculator contradictory plan is corrected before approval',async t=>{
+for(const mode of ['always','auto',undefined])test('Windows Calculator architecture selects TDD and honors acceptance mode '+(mode??'default'),async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-calculator-plan-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
@@ -311,6 +319,12 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
       if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',findings:[]}}),async dispose(){}}
+      if(role==='testing'){
+        assert.notEqual(mode,'always')
+        assert.match(spec.prompt[0].text,/READ-ONLY TEST PREPARATION/)
+        assert.match(spec.prompt[0].text,/"tdd":true/)
+        return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'blocked',detail:'intentional preparation stop',testFiles:[],testTarget:'',buildTargets:[]}}),async dispose(){}}
+      }
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
@@ -328,10 +342,19 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{planId:accepted.planId}}),async dispose(){agents.delete(child.id)}}
 
     }}}
-  mountEngineering(ctx,{workspace:root,planApproval:'auto'},libs,()=>{throw Error('XML not needed')})
+  mountEngineering(ctx,{workspace:root,...(mode?{planApproval:mode}:{})},libs,()=>{throw Error('XML not needed')})
   const exec={agent:parent,name:'harness_run',arguments:{},signal:new AbortController().signal}
   assert(guards.some(g=>g({...exec,name:'glob'})))
   const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
+  if(mode!=='always'){
+    assert.equal(outcome.status,'blocked',outcome.reason)
+    assert.match(outcome.reason,/intentional preparation stop/)
+    assert.deepEqual(roles,['planning','verification','testing'])
+    assert.equal(outcome.approvalCommand,undefined)
+    assert.equal(outcome.plan[0].tdd,true)
+    assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File')
+    return
+  }
   assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
   assert.deepEqual(roles,['planning','verification'])
   assert.equal(fingerprintCalls,5,'one failed snapshot, one recovery and two read-only activation pairs')

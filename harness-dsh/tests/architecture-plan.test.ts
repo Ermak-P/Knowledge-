@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {validateArchitecture,materializeExecutionTask,needsTestPreparation} from '../src/architecture-plan.ts'
+import {architecturePlanSchema,validateArchitecture,materializeExecutionTask,needsTestPreparation,selectTdd} from '../src/architecture-plan.ts'
 const request='Create a calculator. Accept invalid input safely. Read two numbers.'
-const architecture={objective:'Implement calculator',codingFiles:['App/App.csproj','App/Program.cs'],testRoots:['Tests'],sharedFiles:['Ipm.sln'],tdd:true,requirements:[{quote:'Create a calculator.',expected:'Create console application',kind:'structural'},{quote:'Accept invalid input safely.',expected:'Show useful error',kind:'behavior'},{quote:'Read two numbers.',expected:'Read and use both inputs',kind:'behavior'}]}
+const architecture={objective:'Implement calculator',codingFiles:['App/App.csproj','App/Program.cs'],testRoots:['Tests'],sharedFiles:['Ipm.sln'],requirements:[{quote:'Create a calculator.',expected:'Create console application',kind:'structural'},{quote:'Accept invalid input safely.',expected:'Show useful error',kind:'behavior'},{quote:'Read two numbers.',expected:'Read and use both inputs',kind:'behavior'}]}
 const prepare={verdict:'pass',detail:'Use existing convention',testFiles:['Tests/Unit/Unit.csproj','Tests/Unit/CalculatorTests.cs'],testTarget:'Tests/Unit/Unit.csproj',buildTargets:['App/App.csproj'],testFramework:'mstest'}
 const validate=(task=architecture)=>validateArchitecture({tasks:[task]},{request})
 test('Planning owns only architecture; persisted plan is immutable and idempotently validated',()=>{
  const result=validate();assert.equal(result.valid,true,JSON.stringify(result))
  const [task]=result.plan
- assert.equal(task.architectureOnly,true);assert.deepEqual(task.criteria,[]);assert.deepEqual(task.testFiles,[])
+ assert.equal(task.architectureOnly,true);assert.equal(task.tdd,true);assert.deepEqual(task.criteria,[]);assert.deepEqual(task.testFiles,[])
  assert.equal(task.testFramework,undefined);assert.equal(Object.isFrozen(task),true)
  assert.deepEqual(validateArchitecture({tasks:result.plan},{request,internal:true}).plan,result.plan)
- for(const extra of [{checks:[]},{criteria:[]},{testFramework:'mstest'},{testTarget:'Tests.csproj'},{testFiles:[]}])assert.equal(validate({...architecture,...extra}).valid,false)
+ for(const extra of [{tdd:false},{tdd:true},{checks:[]},{criteria:[]},{testFramework:'mstest'},{testTarget:'Tests.csproj'},{testFiles:[]}])assert.equal(validate({...architecture,...extra}).valid,false)
 })
 test('Testing selects actual project and framework; host binds behavior to executable tests and structural result to review',()=>{
  const task=validate().plan[0];assert.equal(needsTestPreparation(task),true)
@@ -45,9 +45,28 @@ test('shared solution is not exclusive ownership and cannot be changed after pre
  assert.equal(result.valid,false);assert.ok(result.diagnostics.some(d=>d.code==='PLAN_SHARED_AFTER_FREEZE'))
 })
 test('non-executable test preparation chooses probe files without fabricated test command',()=>{
- const raw={objective:'Write text',codingFiles:['Src/value.txt'],testRoots:['Tests'],sharedFiles:[],tdd:false,requirements:[{quote:'Write text',expected:'The requested text exists',kind:'behavior'}]}
+ const raw={objective:'Write text',codingFiles:['Src/value.txt'],testRoots:['Tests'],sharedFiles:[],requirements:[{quote:'Write text',expected:'The requested text exists',kind:'behavior'}]}
  const task=validateArchitecture({tasks:[raw]},{request:'Write text'}).plan[0]
  const result=materializeExecutionTask(task,{verdict:'pass',detail:'Choose probe',testFiles:['Tests/probe.txt'],testTarget:'',buildTargets:[]})
  assert.equal(result.valid,true);assert.equal(result.task.criteria.some(c=>c.kind==='test'),false)
  assert.equal(result.task.criteria[0].kind,'review')
+})
+
+test('host selects TDD independently of Planning, with explicit opt-out and no fake RED for configuration-only changes',()=>{
+ assert.equal(architecturePlanSchema.properties.tasks.items.properties.tdd,undefined)
+ assert.equal(selectTdd(['App/Program.cs']),true)
+ assert.equal(selectTdd(['App/App.csproj','App/Service.CS']),true)
+ assert.equal(selectTdd(['App/App.csproj','Directory.Build.props','Ipm.sln']),false)
+ assert.equal(selectTdd(['README.md']),false)
+ assert.equal(selectTdd(['App/Program.cs'],{request:'TDD: OFF\nImplement calculator'}),false)
+ assert.equal(selectTdd(['App/Program.cs'],{request:'Implement calculator. The old README says TDD: OFF'}),true)
+ assert.equal(selectTdd(['App/Program.cs'],{tddMode:'off'}),false)
+ assert.throws(()=>selectTdd(['App/Program.cs'],{tddMode:'typo'}),/invalid tddMode/)
+ const off=validateArchitecture({tasks:[architecture]},{request,tddMode:'off'})
+ assert.equal(off.valid,true);assert.equal(off.plan[0].tdd,false)
+ assert.equal(materializeExecutionTask(off.plan[0],prepare).task.tdd,false)
+ const auto=validate()
+ assert.equal(materializeExecutionTask(auto.plan[0],prepare).task.tdd,true)
+ assert.equal(validateArchitecture({tasks:[{...auto.plan[0],tdd:false}]},{request,internal:true}).valid,false)
+ assert.equal(validateArchitecture({tasks:auto.plan},{request,internal:true,tddMode:'off'}).valid,false)
 })

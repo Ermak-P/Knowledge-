@@ -169,7 +169,7 @@ function diagnostic(value,sourceHints=[]){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 const roleInstructions=Object.freeze({
-  "planning": "Plan only; no mutations. You are the architect. Investigate actual repository structure, framework and project conventions. Design the smallest complete solution, including public contracts, expected behavior and file placement. Use exact forward-slash repo-relative codingFiles. Give Testing only authorized testRoots directories; it chooses the actual test projects, framework, filenames, cases and verification targets. Use separate sibling directories, not nested. For executables describe a legal entry point and accessible API for direct cross-assembly tests when appropriate; Testing chooses how to exercise that API. Put an existing .sln requiring project registration in sharedFiles only, never in codingFiles or testRoots. Other configuration changes have one explicit owner. One delivery task includes all development roles. List each material user requirement with its exact quote, required observable result and kind (behavior or structural). No criteria, checks, covers, testApi, framework selection, build/test commands, test case design or service IDs. Set optional refactor only for a requested refactoring scope. Describe architecture and public contract in context. Check all requirements and feasibility of the design, not testing procedures. Submit the architecture through harness_validate_plan. Correct errors in this activation, initial plus 10 distinct corrections. On valid:true return only planId through structured_output. No build, no edits, no repeated discovery.",
+  "planning": "Plan only; no mutations. You are the architect. Investigate actual repository structure, framework and project conventions. Design the smallest complete solution, including public contracts, expected behavior and file placement. Use exact forward-slash repo-relative codingFiles. Give Testing only authorized testRoots directories; it chooses the actual test projects, framework, filenames, cases and verification targets. Use separate sibling directories, not nested. For executables describe a legal entry point and accessible API for direct cross-assembly tests when appropriate; Testing chooses how to exercise that API. Put an existing .sln requiring project registration in sharedFiles only, never in codingFiles or testRoots. Other configuration changes have one explicit owner. One delivery task includes all development roles. List each material user requirement with its exact quote, required observable result and kind (behavior or structural). No criteria, checks, covers, testApi, framework selection, build/test commands, test case design or service IDs. Do not select TDD or return a tdd field: Harness selects it automatically for production C# source changes. Set optional refactor only for a requested post-GREEN refactoring scope when TDD applies. Describe architecture and public contract in context. Check all requirements and feasibility of the design, not testing procedures. Submit the architecture through harness_validate_plan. Correct errors in this activation, initial plus 10 distinct corrections. On valid:true return only planId through structured_output. No build, no edits, no repeated discovery.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
   "testing": "Independently assess coverage of the acceptance criteria. Before pass, run every assigned build and test check yourself after the final edit; for non-TDD all must pass. Correct your own test defects in this activation. Only report rework for a grounded production failure outside Testing authority. Read relevant production and test sources and write only assigned testFiles before Freeze. Use the existing test framework. Cover observable required behavior, including relevant boundary and error cases; do not manufacture failures or add unrequested requirements.",
   "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Cite observed paths, return every expected criterion ID once, and give a consistent aggregate verdict. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
@@ -247,8 +247,10 @@ export function mountEngineering(ctx,config,libs,xml){
   const subagentReasoningEffort=config.subagentReasoningEffort??'off'
   if(!['off','inherit'].includes(subagentReasoningEffort))throw Error('invalid subagentReasoningEffort')
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
-  const approval=config.planApproval??'on-request'
+  const approval=config.planApproval??'auto'
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
+  const tddMode=config.tddMode??'auto'
+  if(!['auto','off'].includes(tddMode))throw Error('invalid tddMode')
   const computeFresh=budget=>createWorkspaceFingerprint(root,s,budget,metrics=>{
     const run=runs.values().next().value
     if(!run)return
@@ -817,12 +819,22 @@ export function mountEngineering(ctx,config,libs,xml){
         }
         if(approved)return null
         const protectedFiles=controlFiles(plan)
-        if(requireApproval||protectedFiles.length){
+        if(approval!=='auto'&&(requireApproval||protectedFiles.length)){
           const token=randomUUID(),snapshot=plannedFingerprint
           if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
           pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,discoveredFacts:[...run.discoveredFacts],requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
           return planApprovalResponse(pendingPlans.get(sid))
         }
+        // Automatic acceptance is not unrestricted permission: only the
+        // exact audited plan's controls, on its unchanged workspace, qualify.
+        lock.assertOwned()
+        if(!plannedFingerprint?.available||!plannedFingerprint.tree)throw Error('cannot establish proposed plan freshness')
+        const now=fresh()
+        if(!now?.available||!now.tree)throw Error('cannot establish automatic plan acceptance freshness')
+        assertUnchanged(run,plannedFingerprint,now,'automatically accepted plan')
+        run.approvedArchitectureSnapshot=now
+        run.approvedControls=new Set(protectedFiles)
+        log(run,{phase:'plan-auto-accepted',detail:JSON.stringify({mode:approval,protectedFiles,tddTasks:plan.filter(t=>t.tdd).map(t=>t.id)})})
         return null
       },
       async resumePlan(){
@@ -832,9 +844,9 @@ export function mountEngineering(ctx,config,libs,xml){
         return pending.plan
       },
       async validate(plan){
-        // Preflight validates the proposed scope, without granting writes. Only
-        // a matching direct-user approval of the frozen plan enables controls.
-        validateTaskPaths(root,plan,run.testProjects,approved?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
+        // Provisional validation grants no writes. After plan acceptance, the
+        // exact frozen control-file list remains authoritative for preparation.
+        validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
       },
       async acceptPlan(plan){
         if(plan.every(t=>t.architectureOnly===true))return
@@ -1185,7 +1197,7 @@ export function mountEngineering(ctx,config,libs,xml){
     run.requireRequirements=host.requirementAudit
     run.validateArchitecture=(raw,internal)=>{
       lock.assertOwned()
-      return validateArchitecture(raw,{request,internal,requireRequirements:host.requirementAudit,scope:plan=>validateTaskPaths(root,plan,run.testProjects,approved?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
+      return validateArchitecture(raw,{request,internal,tddMode,requireRequirements:host.requirementAudit,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
     }
     run.readAuthorSource=path=>host.readReviewSource(path)
     run.validateAuthorPlan=(raw,snapshot)=>host.validateDraft(raw,snapshot)
@@ -1196,7 +1208,7 @@ export function mountEngineering(ctx,config,libs,xml){
           // A tentative read-only plan may name an existing nonstandard
           // test project. This provisional identity never grants writes.
           const candidates=deferFacts&&(host.requirementAudit||host.compactPlanning)?existingTestFactTargets(plan,run.projectPaths):[]
-          validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],approved?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
+          validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
         }})
     }
     run.scaffoldSelfCheck=(state,signal)=>host.scaffoldCheck(state,state.task.codingFiles,signal)

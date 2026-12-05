@@ -8,7 +8,7 @@ export function compactFixture(raw){
     const sharedFiles=dotnet?task.codingFiles.filter(p=>/\.sln$/i.test(p)).map(normalize):[]
     const testRoots=[...new Set([...(task.testFiles??[]),...task.criteria.filter(c=>c.kind==='test').map(c=>c.target)].filter(p=>!/\.sln$/i.test(p)).map(dir).filter(Boolean))]
     const context=[task.context,...task.criteria.filter(c=>c.kind==='review').map(c=>c.desc)].filter(Boolean).join('\n')
-    return {objective:task.objective,codingFiles:task.codingFiles.map(normalize).filter(p=>!sharedFiles.includes(p)),testRoots,sharedFiles,tdd:task.tdd,...(task.refactor!==undefined?{refactor:task.refactor}:{}),requirements:(task.requirements??[]).map(r=>({quote:r.quote,expected:r.description,kind:r.kind})),...(context?{context}:{})}
+    return {objective:task.objective,codingFiles:task.codingFiles.map(normalize).filter(p=>!sharedFiles.includes(p)),testRoots,sharedFiles,...(task.refactor!==undefined?{refactor:task.refactor}:{}),requirements:(task.requirements??[]).map(r=>({quote:r.quote,expected:r.description,kind:r.kind})),...(context?{context}:{})}
   }),...(raw.questions?{questions:raw.questions}:{})}
 }
 export function testingFixture(task){
