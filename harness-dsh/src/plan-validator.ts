@@ -37,6 +37,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
     const codingFiles=files(t.codingFiles,path+'.codingFiles'),testFiles=files(t.testFiles,path+'.testFiles')
     if(codingFiles.some(p=>testFiles.includes(p)))add('PLAN_FILE_SCOPE',path+'.testFiles','overlapping coding/testing scope')
     const requirementIds=new Set(),requirementQuotes=new Set(),requirements=[]
+    const missingRequirements=(t.requirements!==undefined||requireRequirements)&&(!Array.isArray(t.requirements)||!t.requirements.length||t.requirements.length>128)
     if(t.requirements!==undefined||requireRequirements){
       if(!Array.isArray(t.requirements)||!t.requirements.length||t.requirements.length>128)add('PLAN_REQUIREMENTS',path+'.requirements','declare 1–128 explicit user requirements separately from executable checks')
       else for(const [j,row] of t.requirements.entries()){
@@ -44,7 +45,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
         if(!row||!validId(row.id)||requirementIds.has(row.id)){add('PLAN_REQUIREMENT_ID',field+'.id','invalid or duplicate requirement ID');continue}
         requirementIds.add(row.id)
         if(!nonblank(row.quote,4000)||typeof request==='string'&&!request.includes(row.quote)||requirementQuotes.has(row.quote))add('PLAN_REQUIREMENT_QUOTE',field+'.quote','quote must be an exact, unique, nonempty excerpt of the original request within this task')
-        if(typeof row.quote==='string'&&[...requirementQuotes].some(q=>typeof q==='string'&&q!==row.quote&&(q.includes(row.quote)||row.quote.includes(q))))add('PLAN_REQUIREMENT_OVERLAP',field+'.quote','nested duplicate requirement excerpts; split into distinct non-overlapping requirements')
+        if(typeof row.quote==='string'&&row.quote.trim()&&[...requirementQuotes].some(q=>typeof q==='string'&&q!==row.quote&&(q.includes(row.quote)||row.quote.includes(q))))add('PLAN_REQUIREMENT_OVERLAP',field+'.quote','nested duplicate requirement excerpts; split into distinct non-overlapping requirements')
         requirementQuotes.add(row.quote)
         if(!nonblank(row.description,4000))add('PLAN_REQUIREMENT_DESCRIPTION',field+'.description','missing requirement description')
         if(!['behavior','structural'].includes(row.kind))add('PLAN_REQUIREMENT_KIND',field+'.kind','invalid requirement kind')
@@ -63,7 +64,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
       const target=pathValue(c.target,field+'.target')
       if(c.coverage!==undefined&&(c.kind!=='review'||!['behavior','structural'].includes(c.coverage)))add('PLAN_COVERAGE',field+'.coverage','coverage is only valid on review criteria: behavior or structural')
       const covers=c.covers
-      if(covers!==undefined&&(!Array.isArray(covers)||covers.length>128||new Set(covers).size!==covers.length||covers.some(id=>!requirementIds.has(id))))add('PLAN_REQUIREMENT_LINK',field+'.covers','duplicate or unknown requirement IDs')
+      if(!missingRequirements&&covers!==undefined&&(!Array.isArray(covers)||covers.length>128||new Set(covers).size!==covers.length||covers.some(id=>!requirementIds.has(id))))add('PLAN_REQUIREMENT_LINK',field+'.covers','duplicate or unknown requirement IDs')
       criteria.push({id:c.id,desc:c.desc,kind:c.kind,target,...(c.coverage?{coverage:c.coverage}:{}),...(Array.isArray(covers)?{covers:[...covers]}:{})})
     }
     // This is a structural link policy, never a semantic judgment about a description.

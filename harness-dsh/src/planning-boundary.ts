@@ -182,18 +182,38 @@ export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize,testPr
 
 // Only complete, small successful read results are shared across a correction.
 // Denied/error outputs are never captured. No session-log rewriting.
+export function planningObservationText(value,depth=0){
+  if(depth>5||value===null||value===undefined)return undefined
+  if(typeof value==='string')return value
+  if(Array.isArray(value)){
+    if(value.length&&value.every(b=>b?.type==='text'&&typeof b.text==='string'))return value.map(b=>b.text).join('\n')
+    return undefined
+  }
+  if(typeof value!=='object'||value.isError===true||value.kind==='error'||value.error)return undefined
+  for(const k of ['content','message','value','result','output','text']){
+    const candidate=planningObservationText(value[k],depth+1)
+    if(typeof candidate==='string'&&candidate.trim()&&!/^\s*Error:/i.test(candidate))return candidate
+  }
+  return undefined
+}
 export function rememberPlanningRead(entries,name,args,value){
-  if(!['read','glob','grep'].includes(name))return
-  // Native DSH versions may return text blocks rather than a string.
-  // Retain only complete successful text; never truncate a source excerpt.
-  const blocks=Array.isArray(value)?value:Array.isArray(value?.content)?value.content:null
-  if(blocks&&blocks.every(b=>b?.type==='text'&&typeof b.text==='string'))value=blocks.map(b=>b.text).join('\n')
-  if(typeof value!=='string'||!value.trim()||value.length>10000||/^\s*Error:/i.test(value))return
+  if(!['read','glob','grep'].includes(name))return false
+  value=planningObservationText(value)
+  if(typeof value!=='string'||!value.trim()||value.length>10000||/^\s*Error:/i.test(value))return false
   const key=planningReadKey(name,args)
-  if(entries.some(e=>e.key===key)||entries.length>=20)return
+  if(entries.some(e=>e.key===key))return true
   const item={key,name,args:{...args},value}
-  if(JSON.stringify([...entries,item]).length>28000)return
-  entries.push(item)
+  // Keep the actual read evidence first; broad grep/glob results must not
+  // crowd out the project files the architect inspected.
+  const next=[...entries,item]
+  while(next.length>20||JSON.stringify(next).length>28000){
+    const index=next.findIndex(e=>e!==item&&e.name!=='read')
+    if(index<0){if(name!=='read')return false;next.shift()}
+    else next.splice(index,1)
+  }
+  if(!next.includes(item))return false
+  entries.splice(0,entries.length,...next)
+  return true
 }
 export function cleanPlanningContext(raw){
   if(!raw||!Array.isArray(raw.tasks))return raw

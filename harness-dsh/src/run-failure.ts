@@ -8,6 +8,8 @@ export function windowsProcessFailure(reason){
 export function failureClass(reason) {
   const text=String(reason).replace(/^(?:PlanScopeError|PlanValidationError): /,'Error: ')
   // These are trusted host summaries, not guesses based on examples.
+  if(/^(?:Error: )?Plan review protocol failed:/i.test(text))return 'plan-review-protocol-failed'
+  if(/^(?:Error: )?Plan review blocked:/i.test(text))return 'plan-review-blocked'
   if(/^(?:Error: )?Planning self-check failed:/i.test(text))return 'planning-self-check-failed'
   if(/^(?:Error: )?Testing self-check failed:/i.test(text))return 'testing-self-check-failed'
   if(/^(?:Error: )?Scaffold check compile_failure:/i.test(text))return 'csharp-compilation-failed'

@@ -1,4 +1,5 @@
-import {planCoverageSchema,requirementTrace} from './requirement-trace.ts'
+import {planCoverageSchema,requirementTrace,compactPlanReviewSchema,acceptCompactPlanReview} from './requirement-trace.ts'
+import {compactPlanSchema,planConfirmationSchema} from './compact-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from './plan-validator.ts'
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
@@ -361,7 +362,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,planCoverageSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
+  for(const [name,schema] of Object.entries({planSchema,compactPlanSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -1120,7 +1121,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const defects=new Set(),maxPlanCorrections=1
       for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
         planningMetrics.activations++
-        const planned=await child('planning',null,{request,...(correction?{correction}:{})},planSchema)
+        const planned=await child('planning',null,{request,...(correction?{correction}:{})},host.compactPlanning?planConfirmationSchema:planSchema)
         plan=undefined
         let origin='formal'
         try{
@@ -1137,8 +1138,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(host.requirementAudit){
             origin='semantic'
             planningMetrics.auditAttempts++
-            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},planCoverageSchema)
-            plan=freeze(requirementTrace(request,plan,audit.structured))
+            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},host.compactPlanning?compactPlanReviewSchema:planCoverageSchema)
+            plan=freeze(host.compactPlanning?acceptCompactPlanReview(plan,audit.structured):requirementTrace(request,plan,audit.structured))
             progress('planning',null,'Requirement trace verified')
           }
         }catch(error){
@@ -1152,7 +1153,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
           if(origin==='formal'&&host.validateDraft||attempt===maxPlanCorrections||defects.has(defect))throw error
           defects.add(defect);planningMetrics.corrections++
-          correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:plan??planned.structured.tasks,instruction:'Repair only identified defects and dependent fields. Preserve every valid requirement, criterion, file scope and verified project fact. Return the complete compact corrected plan; no prose or repeated discovery. If a requirement is genuinely ambiguous, ask a concrete question.'}
+          correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:planned.authorDraft?.tasks??plan??planned.structured.tasks,instruction:'Repair only identified architecture/requirement defects and dependent fields. Keep valid scope and expectations. task-N means the Nth delivery task. Validate the corrected compact candidate; return only the new planId. Do not repeat discovery. Ask only genuinely unresolved questions.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))
           continue
         }
