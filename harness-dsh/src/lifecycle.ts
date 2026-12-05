@@ -575,6 +575,16 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
+    // Trust the actual controlled check, not a child summary. In particular,
+    // a blocked quality repair must not relabel absent TRX or a production
+    // compilation failure as an assertion-quality failure.
+    if(role==='testing'&&state&&result.structured.verdict!=='pass'){
+      const receipt=state.lastTestingCheck
+      if(receipt?.outcome==='unverified'||receipt?.classifier==='compile_failure'){
+        state.lastTestingFailure={...receipt,source:'Testing'}
+        throw Error('Testing check '+(receipt.classifier??'infra_failure')+': '+String(receipt.summary??'controlled check unavailable').slice(0,3000))
+      }
+    }
     return result
   }
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
@@ -1234,7 +1244,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const status=signal.aborted?'cancelled':'blocked',failedStage=stage
     if(activeState)host.recoveryPolicy?.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
     progress(status,null,String(error))
-    return {status,failedStage,reason:String(error),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error)}:{}),...(activeState?.lastGreenFailure?{lastFailure:activeState.lastGreenFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
+    return {status,failedStage,reason:String(error),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error)}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
   }
 }
 
