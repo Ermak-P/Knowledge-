@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
-import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported } from '../src/engineering.ts'
+import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools, restrictFrozenProposalTools } from '../src/engineering.ts'
+import { planAuditEvidence } from '../src/planning-boundary.ts'
 import { mockLibraries } from './mock-libraries.ts'
 import {compactFixture} from './compact-plan-fixture.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
@@ -98,7 +99,12 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         structured={verdict:'pass',detail:'tests inspected',expectedFailures:[]}
       }else if(planAudit){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
-        assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
+        assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),false)
+        assert.equal(deny(child,'grep',{pattern:'value',path:'Src'}),false)
+        assert.equal(deny(child,'glob',{pattern:'*.txt',path:'Src'}),false)
+        assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
+        assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
+        assert.equal(deny(child,'harness_validate_plan',{}),true)
         structured={verdict:'pass',findings:[]}
         assert.equal(deny(child,'structured_output',{verdict:'pass',findings:[],requirements:[]}),true,'old response format must be corrected by Verification')
         assert.equal(deny(child,'structured_output',{verdict:'pass',findings:[{detail:'uncovered behavior'}]}),true,'pass cannot contain a finding')
@@ -604,4 +610,39 @@ test('Testing receives only executable build/test IDs without losing semantic re
   assert.deepEqual(view.nonExecutableCriteria.map(c=>c.id),['review','file'])
   assert.deepEqual(view.requirements,task.requirements)
   assert.equal(task.criteria.length,4)
+})
+
+
+test('plan audit visibility and guard allow only source discovery and disposition; frozen proposal remains output-only',()=>{
+  const globals=['read','grep','glob','read_image','write','edit','bash','pwsh','harness_run_check','harness_validate_plan','mcp__knowledge__knowledge_context','mcp__knowledge__knowledge_capabilities']
+  const make=()=>{
+    let visible=[...globals,'structured_output']
+    const agent={ctx:{tools:{restrict({allow}){visible=[...globals.filter(n=>allow.includes(n)),'structured_output']}}}}
+    return {agent,ctx:{tools:{definitions:()=>visible.map(name=>({name}))}},names:()=>visible}
+  }
+  const audit=make()
+  restrictPlanAuditTools(audit.ctx,audit.agent)
+  assert.deepEqual(audit.names(),['read','grep','glob','structured_output'])
+  for(const name of [...globals,'structured_output','unknown_tool'])assert.equal(planAuditToolAllowed(name),audit.names().includes(name))
+  const frozen=make()
+  restrictFrozenProposalTools(frozen.ctx,frozen.agent)
+  assert.deepEqual(frozen.names(),['structured_output'])
+  const leaked=make()
+  leaked.ctx.tools.definitions=()=>[...leaked.names(),'local_mutation'].map(name=>({name}))
+  assert.throws(()=>restrictPlanAuditTools(leaked.ctx,leaked.agent),/unexpected tools/)
+})
+
+test('plan audit retains all kinds of successful discovery with arguments and bounded excerpts',()=>{
+  const rows=[...Array.from({length:15},(_,i)=>({name:'read',args:{file_path:'File'+i+'.cs',offset:1},value:'x'.repeat(1800)})),{name:'glob',args:{pattern:'*.csproj',path:'Src'},value:'App.csproj'},{name:'grep',args:{pattern:'class Program',path:'Src'},value:'Program.cs:1:public class Program'}]
+  const evidence=planAuditEvidence(rows)
+  assert.equal(evidence.length,12)
+  assert.deepEqual(evidence.find(r=>r.tool==='glob').args,{pattern:'*.csproj',path:'Src'})
+  assert.equal(evidence.find(r=>r.tool==='grep').excerpt,'Program.cs:1:public class Program')
+  assert.equal(evidence[0].excerpt.length,1200)
+  assert.equal(evidence[0].truncated,true)
+  assert.equal(evidence.find(r=>r.tool==='glob').truncated,false)
+  assert.equal(evidence.filter(r=>r.tool==='read').length,10)
+  assert.match(rolePrompt('planning'),/overrides existing code conventions/)
+  assert.match(rolePrompt('verification','plan-coverage'),/overriding existing conventions/)
+  assert.ok(rolePrompt('planning').length<1600)
 })

@@ -247,3 +247,14 @@ export function rememberPlanningSessionReads(entries,events){
   }
   return [...new Set(paths)]
 }
+
+
+// Share bounded observed evidence from all three discovery tools. Reserve
+// room per tool so file reads do not crowd out searches or project inventory.
+export function planAuditEvidence(entries){
+  const valid=(Array.isArray(entries)?entries:[]).filter(r=>['read','grep','glob'].includes(r?.name)&&typeof r.value==='string'&&r.value.trim()&&r.args&&typeof r.args==='object'&&!Array.isArray(r.args)&&JSON.stringify(r.args).length<=1000)
+  const selected=new Set()
+  for(const name of ['read','grep','glob'])for(const row of valid.filter(r=>r.name===name).slice(0,4))selected.add(row)
+  for(const row of valid){if(selected.size>=12)break;selected.add(row)}
+  return valid.filter(row=>selected.has(row)).map(({name,args,value})=>({tool:name,args:{...args},excerpt:value.slice(0,1200),truncated:value.length>1200}))
+}
