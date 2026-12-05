@@ -9,18 +9,23 @@ export const maxPlanChecks=maxPlanCorrections+1
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value
 export const authorDigest=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 export function createPlanSelfCheck(){
-  let checks=0,rejected=0,denied=0,receipt=null,lastDiagnostics=[]
+  let checks=0,rejected=0,denied=0,receipt=null,lastDiagnostics=[],checking=false
   return {
     async validate(raw,validate){
+      if(checking)return {valid:false,diagnostics:[{code:'PLAN_SELF_CHECK_RUNNING',reason:'Wait for the current validation; submit one complete candidate at a time.'}],remainingChecks:maxPlanChecks-checks}
       if(checks>=maxPlanChecks)return {valid:false,exhausted:true,diagnostics:[{code:'PLAN_SELF_CHECK_LIMIT',reason:'Initial validation plus 10 correction attempts exhausted. '+JSON.stringify(lastDiagnostics).slice(0,5000)}]}
-      receipt=null;checks++
-      const result=await validate(raw)
-      lastDiagnostics=result.diagnostics??[]
-      if(result.valid)receipt=authorDigest(raw)
-      else rejected++
-      return {...result,exhausted:!result.valid&&checks===maxPlanChecks,remainingChecks:maxPlanChecks-checks}
+      receipt=null;checks++;checking=true
+      const digest=authorDigest(raw)
+      try{
+        const result=await validate(raw)
+        lastDiagnostics=result.diagnostics??[]
+        if(result.valid)receipt=digest
+        else rejected++
+        return {...result,exhausted:!result.valid&&checks===maxPlanChecks,remainingChecks:maxPlanChecks-checks}
+      }finally{checking=false}
     },
     issue(raw){
+      if(checking)return 'Planning self-check is still running; wait for its result.'
       if(!receipt)return 'Planning must first obtain valid:true from harness_validate_plan for this complete plan.'
       if(authorDigest(raw)!==receipt)return 'Plan differs from the successfully self-validated version. Validate the changed complete plan again.'
       return null
@@ -57,7 +62,7 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
     if(mismatch)return mismatch.reason
   }
   if(task.tdd&&!baselineCompileRepair&&!required.some(c=>c.kind==='test'))return 'TDD requires a controlled test receipt'
-  const issues=quality()
+  const issues=baselineCompileRepair?[]:quality()
   if(issues.length)return 'Fix test quality findings before claiming pass: '+JSON.stringify(issues.slice(0,8)).slice(0,3000)
   if(required.length){
     const snapshot=fresh()

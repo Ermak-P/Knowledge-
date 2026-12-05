@@ -100,11 +100,14 @@ const knowledgeTool=n=>typeof n==='string'&&n.startsWith('mcp__knowledge__')
 export function knowledgeTimeout(result){return result?.isError===true&&/timeout|timed out/i.test([result.error?.info?.code,result.error?.message,...(result.content??[]).filter(b=>b.type==='text').map(b=>b.text)].join(' ').slice(0,3000))}
 const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob. Do not retry Knowledge or guess repository facts.'
 function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP read timed out. ':'')+knowledgeUnavailable;return {isError:true,error:{message,info:{name:'HarnessKnowledgeUnavailable',code:'HARNESS_KNOWLEDGE_UNAVAILABLE'}},content:[{type:'text',text:'Error: '+message}]}}
-// Scoped self-checks are advisory; only Host settles RED/GREEN and freezes inputs.
+// Testing author checks are mandatory; only independent Host verification settles RED/GREEN and freezes inputs.
 export const canCheck=a=>!!a?.state&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED-contract',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&a.mode==='refactor')
 // Count requests, including cache hits; mandatory host checks are independent.
 export function reserveCodingCheck(assignment,kind){
-  if(assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=(assignment.mode==='scaffold'?2:8)||kind==='test'&&assignment.testCalls>=4)return false
+  const checks=assignment.role==='testing'&&assignment.state?assignment.state.task.criteria.filter(c=>['build','test'].includes(c.kind)):[]
+  const totalLimit=assignment.mode==='scaffold'?2:Math.max(8,checks.length*4)
+  const testLimit=Math.max(4,checks.filter(c=>c.kind==='test').length*4)
+  if(assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=totalLimit||kind==='test'&&assignment.testCalls>=testLimit)return false
   assignment.checkCalls++;if(kind==='test')assignment.testCalls++
   return true
 }
@@ -164,7 +167,7 @@ function diagnostic(value,sourceHints=[]){
 const roleInstructions=Object.freeze({
   "planning": "Plan only; no mutations. You are the architect. Use the original request, actual repository conventions and targeted local reads (no bare wildcard glob). Choose the smallest architecture: exact forward-slash repo-relative paths in separate sibling directories, not nested; accessible API for direct cross-assembly tests; legal entry point where needed; existing framework and observable input/output/error contract. C# changes need build and test criteria; TDD needs one test criterion and executable seams for behavior. Do not plan unrequested changes to solution/control files or refactoring. Keep codingFiles/testFiles disjoint; use unique criteria IDs; testApi uses one bare member per row. Separate WHAT from HOW: declare requirements with unique IDs, exact quotes from the user request, description, and behavior/structural kind. Link each check via covers IDs. File criteria prove existence only. A single test criterion may cover all behavioral requirements; never invent review criteria simply to satisfy TDD. Before returning, independently check completeness, architecture, actual repository facts, testable API and each requirement/check link. Keep the plan compact. REQUIRED: call harness_validate_plan with your complete final candidate. Correct all diagnostics in this same activation and validate again (initial attempt plus up to 10 corrections). Only after valid:true return the exact same plan through structured_output. Check architecture and requirement coverage yourself; independent review remains separate. Keep context factual and short; do not repeat the plan in context. No build or code edits. On correction reuse supplied facts and check the entire plan. Ask only material unresolved questions.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
-  "testing": "Independently assess coverage of the acceptance criteria. Before pass, run every assigned build and test check yourself after the final edit; for non-TDD all must pass. Read relevant production and test sources and write only assigned testFiles before Freeze. Use the existing test framework. Cover observable required behavior, including relevant boundary and error cases; do not manufacture failures or add unrequested requirements.",
+  "testing": "Independently assess coverage of the acceptance criteria. Before pass, run every assigned build and test check yourself after the final edit; for non-TDD all must pass. Correct your own test defects in this activation. Only report rework for a grounded production failure outside Testing authority. Read relevant production and test sources and write only assigned testFiles before Freeze. Use the existing test framework. Cover observable required behavior, including relevant boundary and error cases; do not manufacture failures or add unrequested requirements.",
   "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Cite observed paths, return every expected criterion ID once, and give a consistent aggregate verdict. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
   "reviewing": "Read every changed planned file and the actual diff. Review the original request, requirements, implementation, tests and trusted results for omissions, incorrect behavior, regressions, API/architecture defects and scope violations. Do not add unstated requirements or change frozen tests. Return pass with no issues, or concrete issues assigned to task IDs. Do not edit."
 })
@@ -374,6 +377,7 @@ export function mountEngineering(ctx,config,libs,xml){
       if(current&&exec.name!=='harness_run'&&(pendingPlans.has(sessionId(exec.agent))||directChangeRequest(current.request))){hideRootAgentTools(exec.agent);return deny('Call harness_run now; Planning owns repository discovery. Do not repeat discovery in Main.')}
     }
     if(a?.role==='planning'&&exec.name==='structured_output'){
+      if(!a.authorPlan)return deny('Planning self-check receipt store unavailable')
       if(a.authorPlan){
         const issue=a.authorPlan.issue(exec.arguments)
         a.run.planValidationCalls++

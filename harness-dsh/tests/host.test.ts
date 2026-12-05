@@ -97,7 +97,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         for(const p of ['Src/value.txt','Tests/probe.txt'])emit(exec(child,'read',{file_path:p}),files.read(p))
         structured={verdict:'pass',detail:'reviewed',issues:[]}
       }else throw Error('unexpected role')
-      if(role==='planning'){assert.equal(deny(child,'structured_output',structured),true);const call=exec(child,'harness_validate_plan',structured);const value=await tools.get(call.name).execute(call.arguments,call);assert.equal(JSON.parse(value).valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',structured),false)}
+      if(role==='planning'){assert.equal(deny(child,'structured_output',structured),true);const call=exec(child,'harness_validate_plan',structured);const value=await tools.get(call.name).execute(call.arguments,call);assert.equal(JSON.parse(value).valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',structured),false);assert.equal(deny(child,'structured_output',{tasks:structured.tasks.map(t=>({...t,objective:'changed after validation'}))}),true)}
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }

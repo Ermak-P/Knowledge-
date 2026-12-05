@@ -60,3 +60,24 @@ test('baseline compile repair does not claim RED; non-TDD tests require GREEN',(
  assert.equal(testingSelfCheckIssue({...o,task:{...task,tdd:false},receipts,output:{verdict:'pass',expectedFailures:[]}}),null)
  assert.match(testingSelfCheckIssue({...o,task:{...task,tdd:false}}),/must execute and pass/)
 })
+
+test('concurrent or unfinished validation never authorizes output',async()=>{
+  const gate=createPlanSelfCheck()
+  await gate.validate(plan,valid)
+  let finish
+  const pending=gate.validate(plan,()=>new Promise(resolve=>{finish=resolve}))
+  assert.match(gate.issue(plan),/still running/)
+  assert.equal((await gate.validate(plan,valid)).valid,false)
+  assert.equal(gate.stats().checks,2)
+  finish({valid:true,diagnostics:[]})
+  assert.equal((await pending).valid,true)
+  assert.equal(gate.issue(plan),null)
+})
+test('real FluentAssertions diagnostic is valid RED, a test-owned stub is not',()=>{
+ const o=options()
+ const assertion={...failed,message:'Expected result to be 5, but found 0.',stackTrace:'   at FluentAssertions.Execution.AssertionScope.FailWith(String message)\n   at Checks.StoreTests.Saves() in C:/repo/Tests/StoreTests.cs:line 8'}
+ const receipts=new Map([['build',build],['test',{...red,results:[assertion],failures:[assertion]}]])
+ assert.equal(testingSelfCheckIssue({...o,receipts}),null)
+ const wrong={...failed,stackTrace:'   at Checks.StoreTests.Saves() in C:/repo/Tests/StoreTests.cs:line 8'}
+ assert.match(testingSelfCheckIssue({...o,receipts:new Map([['build',build],['test',{...red,results:[wrong],failures:[wrong]}]])}),/not-implemented-outside-production/)
+})

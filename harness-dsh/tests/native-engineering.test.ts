@@ -309,7 +309,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.equal(readFileSync(join(root,source),'utf8'),good,'defective RED must not authorize Coding')
   }else if(limit||refusal||unavailable||replaced){
     assert.equal(outcome.status,'blocked')
-    assert.match(outcome.reason,limit?/repair limit reached/:replaced?/failed to capture/:unavailable?/unverified/:/review blocked/)
+    assert.match(outcome.reason,limit?/repair limit reached/:replaced?/failed to capture/:unavailable?/unverified|infrastructure unavailable|Testing check/i:/review blocked/)
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed')
@@ -333,7 +333,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }
   assert.equal(script.steps.length,0)
   for(const names of childTools)for(const name of ['bash','pwsh','shell','apply_patch'])assert.ok(!names.includes(name),'managed role must not advertise '+name)
-  for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced?[childTools.at(-1)]:[])]){
+  for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced&&!wrongOracle?[childTools.at(-1)]:[])]){
     assert.ok(names.includes('structured_output'),'read-only child retains structured output')
     assert.ok(names.includes('read'),'read-only child must retain native read')
     for(const name of ['write','edit','bash','pwsh','harness_run'])assert.ok(!names.includes(name),'read-only child must not advertise '+name)
