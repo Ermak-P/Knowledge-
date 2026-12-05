@@ -438,7 +438,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     if(a?.role==='testing'&&a.state?.architecturePending&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass')return deny('Register the Testing execution scope before returning pass.')
     if(a?.registeringTesting&&['write','edit',commandTool,'structured_output',testingScopeTool].includes(exec.name))return deny('Wait for the Testing scope and baseline result.')
-    if(a?.role==='testing'&&a.state?.registrationBaseline&&!a.state.registrationBaseline.comparable&&!a.baselineCompileRepair&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass')return deny('Baseline unavailable. Return blocked with the observed diagnostic; do not write.')
+    if(a?.role==='testing'&&!testingScopeReady(a)&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass')return deny('Baseline unavailable. Return blocked with the observed diagnostic; do not write.')
     if(a?.state?.task.sharedFiles?.length&&['coding','testing'].includes(a.role)&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'){
       try{a.run.assertShared();checkMembership(a.state.task,a.role)}catch(error){return deny(String(error))}
     }

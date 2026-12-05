@@ -50,8 +50,8 @@ class Script extends LlmAdapter {
     this.requests++
     this.inspectRequest?.(options)
     if(!this.supportsReasoning)assert.equal(options.reasoningEffort,undefined,'undeclared effort must not be sent to local routes')
-    const preparing=JSON.stringify(options.messages).includes('READ-ONLY TEST PREPARATION.')
-    const step=preparing?output(testingFixture(this.preparationQueue.shift())):this.steps.shift()
+    const registering=options.tools?.some(tool=>tool.name==='harness_register_testing_scope')
+    const step=registering?['harness_register_testing_scope',testingFixture(this.preparationQueue.shift())]:this.steps.shift()
     if(step?.[0]==='harness_validate_plan'&&step[2])this.preparationQueue=step[2].tasks.filter(t=>t.tdd||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))||t.testFiles?.length)
     if(!step)throw Error('Unexpected generation after scripted turn')
     const [name,args]=step
@@ -362,7 +362,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }
   if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
   // Independent Test Review is a separate read-only Verification activation.
-  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable?2:wrongOracle?4:recovery?6:tdd?7:dotnet?7:repair?5:two||repeatedErrors?4:3)
+  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable?2:wrongOracle?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
@@ -459,8 +459,12 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
   ])
   ctx.llm.registerAdapter(['script'],script)
-  const results=[]
-  ctx.on('tools/result',(exec,result)=>{if(exec.name==='harness_run')results.push(result)})
+  const results=[],registrations=[],testChecks=[]
+  ctx.on('tools/result',(exec,result)=>{
+    if(exec.name==='harness_run')results.push(result)
+    if(exec.name==='harness_register_testing_scope')registrations.push({id:String(exec.agent.id),result})
+    if(exec.name==='harness_run_check'&&exec.arguments?.criterion_id==='test')testChecks.push(String(exec.agent.id))
+  })
   await ctx.plugin(Loader)
   await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
@@ -471,6 +475,9 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.equal(results[0].isError,false,JSON.stringify(results[0]))
   const result=JSON.parse(results[0].value)
   assert.equal(result.status,'completed',JSON.stringify(result))
+  assert.equal(registrations.length,1)
+  assert.equal(registrations[0].result.isError,false)
+  assert.ok(testChecks.includes(registrations[0].id),'same Testing activation registers scope and runs RED')
   assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)

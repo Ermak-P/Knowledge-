@@ -65,12 +65,22 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         emit(exec(child,'edit',{file_path:'Src/value.txt'}),'edited')
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),false)
         structured={verdict:'pass',detail:'coded'}
-      }else if(role==='testing'&&spec.prompt[0].text.includes('READ-ONLY TEST PREPARATION.')){
-        assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
-        assert.equal(deny(child,'harness_run_check',{criterion_id:'test'}),true)
-        structured={verdict:'pass',detail:'Selected probe',testFiles:['Tests/probe.txt'],testTarget:'',buildTargets:[]}
       }else if(role==='testing'){
         testingActivations++
+        if(testingActivations===1){
+          assert.match(spec.prompt[0].text,/FIRST register your own execution scope/)
+          assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
+          assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
+          assert.equal(deny(child,'structured_output',{verdict:'pass',detail:'not registered'}),true)
+          const invalid=exec(child,'harness_register_testing_scope',{verdict:'pass',detail:'Outside root',testFiles:['Src/value.txt'],testTarget:'',buildTargets:[]})
+          assert.equal(deny(child,invalid.name,invalid.arguments),false)
+          assert.equal(JSON.parse(await tools.get(invalid.name).execute(invalid.arguments,invalid)).valid,false)
+          assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
+          const call=exec(child,'harness_register_testing_scope',{verdict:'pass',detail:'Selected probe',testFiles:['Tests/probe.txt'],testTarget:'',buildTargets:[]})
+          const result=JSON.parse(await tools.get(call.name).execute(call.arguments,call))
+          assert.equal(result.valid,true,JSON.stringify(result));assert.equal(result.baseline.comparable,true)
+          assert.equal(deny(child,call.name,call.arguments),true,'accepted scope cannot be replaced')
+        }
         if(config.fixtureAgentStop&&testingActivations===1){
           files.write('Tests/probe.txt','partial test fixture');version++
           if(config.fixtureAgentStop==='agent-no-progress'){
@@ -81,7 +91,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
           }
           return {childId:child.id,result:Promise.resolve({stopReason:config.fixtureAgentStop==='max-tokens'?'max-tokens':'cancelled'}),async dispose(){disposed++;agents.delete(child.id)}}
         }
-        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,5);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
+        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,4);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),false)
         files.write('Tests/probe.txt','test fixture');version++
@@ -116,8 +126,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
-  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,testing,coding,testing,testing,verification,reviewing':'planning,verification,testing,coding,testing,verification,reviewing')
-  assert.equal(disposed,config.fixtureAgentStop?8:7);assert.equal(checks,0)
+  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,coding,testing,testing,verification,reviewing':'planning,verification,coding,testing,verification,reviewing')
+  assert.equal(disposed,config.fixtureAgentStop?7:6);assert.equal(checks,0)
   assert.equal(result.plan[0].requirements[0].quote,'Implement value')
   const shown=handoffJournal.snapshot().runs[0]
   assert.equal(shown.status,'completed')
@@ -294,7 +304,7 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
   mkdirSync(join(root,'IPM','Src'),{recursive:true})
-  writeFileSync(join(root,'IPM','Src','Ipm.sln'),'Microsoft Visual Studio Solution File')
+  writeFileSync(join(root,'IPM','Src','Ipm.sln'),'Microsoft Visual Studio Solution File, Format Version 12.00\nGlobal\nEndGlobal\n')
   const rootPlan={
     id:'calculator-console',objective:'Create Calculator with signed decimals, invalid input and four operations',requirements:[{id:'R1',quote:'Create a new C# console application named Calculator.',description:'Create calculator',kind:'structural'},{id:'R2',quote:'Support decimal and negative numbers and handle invalid input.',description:'Handle signed decimal and invalid input',kind:'behavior'}],
     codingFiles:['IPM\\Src\\Tools\\Calculator\\Calculator.csproj','IPM\\Src\\Tools\\Calculator\\Calculator.cs','IPM\\Src\\Tools\\Calculator\\Program.cs','IPM\\Src\\Ipm.sln'],
@@ -319,11 +329,11 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
       if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',findings:[]}}),async dispose(){}}
-      if(role==='testing'){
+      if(role==='coding'){
         assert.notEqual(mode,'always')
-        assert.match(spec.prompt[0].text,/READ-ONLY TEST PREPARATION/)
+        assert.match(spec.prompt[0].text,/SCAFFOLD ONLY/)
         assert.match(spec.prompt[0].text,/"tdd":true/)
-        return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'blocked',detail:'intentional preparation stop',testFiles:[],testTarget:'',buildTargets:[]}}),async dispose(){}}
+        return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'blocked',detail:'intentional scaffold stop'}}),async dispose(){}}
       }
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
@@ -348,11 +358,11 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
   const outcome=JSON.parse(await tools.get('harness_run').execute({},exec))
   if(mode!=='always'){
     assert.equal(outcome.status,'blocked',outcome.reason)
-    assert.match(outcome.reason,/intentional preparation stop/)
-    assert.deepEqual(roles,['planning','verification','testing'])
+    assert.match(outcome.reason,/intentional scaffold stop/)
+    assert.deepEqual(roles,['planning','verification','coding'])
     assert.equal(outcome.approvalCommand,undefined)
     assert.equal(outcome.plan[0].tdd,true)
-    assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File')
+    assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File, Format Version 12.00\nGlobal\nEndGlobal\n')
     return
   }
   assert.equal(outcome.status,'awaiting_plan_approval',outcome.reason)
@@ -369,7 +379,7 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
   assert(outcome.plan[0].codingFiles.every(p=>!p.includes('\\')))
   assert(outcome.plan[0].testFiles.every(p=>!p.includes('\\')))
   assert(outcome.plan[0].criteria.every(c=>!c.target.includes('\\')))
-  assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File')
+  assert.equal(readFileSync(join(root,'IPM','Src','Ipm.sln'),'utf8'),'Microsoft Visual Studio Solution File, Format Version 12.00\nGlobal\nEndGlobal\n')
 })
 
 
