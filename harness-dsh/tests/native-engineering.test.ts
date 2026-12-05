@@ -24,6 +24,7 @@ import { createWorkspaceFingerprint } from '../src/dotnet.ts'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { restrictReadOnlyTools } from '../src/engineering.ts'
+import {compactFixture} from './compact-plan-fixture.ts'
 
 const criterion={id:'file',desc:'The task creates value.txt',kind:'file',target:'value.txt'}
 const task={id:'value',objective:'Write value.txt',codingFiles:['value.txt'],testFiles:[],tdd:false,criteria:[criterion]}
@@ -43,7 +44,7 @@ function auditWitness(path,text,name,id,positive,negative){
 
 class Script extends LlmAdapter {
   requests=0
-  constructor(steps,supportsReasoning=true){super();this.steps=steps.flatMap(step=>step[0]==='structured_output'&&Array.isArray(step[1]?.tasks)?[['harness_validate_plan',step[1]],step]:[step]);this.supportsReasoning=supportsReasoning}
+  constructor(steps,supportsReasoning=true){super();this.steps=steps.flatMap(step=>step[0]==='structured_output'&&Array.isArray(step[1]?.tasks)?[['harness_validate_plan',compactFixture(step[1])],['structured_output',{planId:'p1'}]]:[step]);this.supportsReasoning=supportsReasoning}
   async resolveModel(provider,id){return {provider,id,name:id,...(this.supportsReasoning?{reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}:{})}}
   async *stream(options){
     this.requests++
@@ -185,7 +186,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     ...two?[codeFile('other.txt','second'),output(pass)]:[],
     readFile('value.txt'),
     ...two?[readFile('other.txt')]:[],
-    ...repair?[output({verdict:'rework',detail:'change the value',issues:[{taskId:'value',detail:'write the revised value'}]}),
+    ...repair?[output({verdict:'rework',detail:'change the value',issues:[{taskId:'task-1',detail:'write the revised value'}]}),
       readFile('value.txt'),codeFile('value.txt','repaired'),output(pass),readFile('value.txt')]:[],
     output({...pass,verdict:refusal?'blocked':'pass',issues:[]}),
   ]
@@ -313,8 +314,8 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed')
-    assert.deepEqual(outcome.tasks,tasks.map(task=>({...task,tdd,redVerified:tdd?true:null,verification:'pass',review:'pass'})))
-    assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map(task=>task.id))
+    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,verification:'pass',review:'pass'})))
+    assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
@@ -443,15 +444,15 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const read=file_path=>['read',{file_path}]
   const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{})} ))
   const script=new Script([
-    ['harness_run',{}],output({tasks:[bad]}),output({verdict:'rework',detail:'The proposed executable Main signature is invalid; separate the testable helper.',assessments:[]}),output({tasks:[plan]}),
-    output({verdict:'pass',detail:'Every requested operation and error has an observable criterion',assessments:requirements.map(row=>({taskId:'calculator',requirementId:row.id,verdict:'pass',detail:'Reviewed the existing requirement and its linked check'}))}),
+    ['harness_run',{}],output({tasks:[bad]}),output({verdict:'rework',findings:[{taskId:'task-1',detail:'The proposed executable Main signature is invalid; separate the testable helper.'}]}),output({tasks:[plan]}),
+    output({verdict:'pass',findings:[]}),
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
     ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
     write(project,fixtureProject),write(testSource,tests),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...pass,expectedFailures,coverage:{...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}}),
     // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),output(pass),
-    read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
+    read(source),read(engine),read(testSource),output({...pass,criteria:plan.criteria.filter(c=>c.kind==='review').map((c,i)=>({id:i?'review-'+(i+1):'review',verdict:'pass',detail:'Inspected assigned fixture source',paths:[c.target]}))}),
     // Final Reviewing must inspect all changed planned files, including both new projects.
     read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
   ])
@@ -468,7 +469,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.equal(results[0].isError,false,JSON.stringify(results[0]))
   const result=JSON.parse(results[0].value)
   assert.equal(result.status,'completed',JSON.stringify(result))
-  assert.deepEqual(result.tasks,[{id:'calculator',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
+  assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
   assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl)

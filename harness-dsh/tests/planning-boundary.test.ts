@@ -135,3 +135,16 @@ test('framework selection uses only explicit structured facts',()=>{
   assert.equal(plannedFramework({objective:'Avoid NUnit; use existing test framework',testFramework:'xunit'}),'xunit')
   assert.equal(plannedFramework({objective:'NUnit is obsolete'}),null)
 })
+
+
+test('Planning retains nested successful native text results, not errors, and prioritizes actual source reads',()=>{
+  const entries=[]
+  for(let i=0;i<20;i++)rememberPlanningRead(entries,'glob',{pattern:'*.csproj',path:'area'+i},{isError:false,content:[{type:'text',text:'A.csproj'}]})
+  assert.equal(entries.length,20)
+  assert.equal(rememberPlanningRead(entries,'read',{file_path:'App.csproj'},{isError:false,value:{kind:'accept',payload:42},message:{content:[{type:'text',text:'<Project>net10.0</Project>'}]}}),true)
+  assert.equal(entries.length,20)
+  assert.equal(entries.at(-1).name,'read')
+  assert.equal(entries.at(-1).value,'<Project>net10.0</Project>')
+  assert.equal(rememberPlanningRead(entries,'read',{file_path:'Denied.cs'},{isError:true,content:[{type:'text',text:'secret error'}]}),false)
+  assert.equal(entries.some(x=>x.args.file_path==='Denied.cs'),false)
+})

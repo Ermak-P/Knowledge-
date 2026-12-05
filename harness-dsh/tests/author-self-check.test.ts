@@ -105,3 +105,31 @@ test('oversized narrative is rejected within Planning self-check rather than sil
  assert.match(gate.issue({tasks:[{id:'a',context:'x'.repeat(2001)}]}),/first obtain/)
  assert.equal((await gate.validate(plan,valid)).valid,true)
 })
+
+
+test('saved plan confirmation contains only current receipt ID; no regenerated JSON accepted',async()=>{
+  const gate=createPlanSelfCheck()
+  const draft={tasks:[{objective:'one'}]}
+  const validated={id:'task-1',objective:'one',criteria:[]}
+  assert.match(gate.confirmationIssue({planId:'p1'}),/First submit/)
+  const first=await gate.validate(draft,async()=>({valid:true,diagnostics:[],plan:[validated]}))
+  assert.equal(first.planId,'p1')
+  assert.equal(gate.confirmationIssue({planId:first.planId}),null)
+  assert.match(gate.confirmationIssue(draft),/Return only/)
+  assert.match(gate.confirmationIssue({planId:first.planId,tasks:[]}),/Return only/)
+  const copy=gate.confirmed({planId:first.planId})
+  copy.structured.tasks[0].objective='tampered'
+  assert.equal(gate.confirmed({planId:first.planId}).structured.tasks[0].objective,'one')
+  await gate.validate(draft,async()=>({valid:false,diagnostics:[{code:'bad'}]}))
+  assert.match(gate.confirmationIssue({planId:first.planId}),/First submit/)
+  const last=await gate.validate(draft,async()=>({valid:true,diagnostics:[],plan:[validated]}))
+  assert.equal(last.planId,'p3')
+  assert.match(gate.confirmationIssue({planId:first.planId}),/p3/)
+  assert.equal(gate.confirmed({planId:last.planId}).structured.tasks[0].id,'task-1')
+})
+test('clarification is saved and confirmed without repeating questions',async()=>{
+  const gate=createPlanSelfCheck()
+  const draft={tasks:[],questions:['Which interface?']}
+  const result=await gate.validate(draft,async()=>({valid:true,diagnostics:[],clarification:true}))
+  assert.deepEqual(gate.confirmed({planId:result.planId}).structured,draft)
+})

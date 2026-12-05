@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../src/dotnet.ts'
 import { mountEngineering, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported } from '../src/engineering.ts'
 import { mockLibraries } from './mock-libraries.ts'
+import {compactFixture} from './compact-plan-fixture.ts'
 import { handoffJournal } from '../src/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../src/agent-progress.ts'
 
@@ -63,7 +64,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
         emit(exec(child,'edit',{file_path:'Src/value.txt'}),'edited')
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),false)
-        const call=exec(child,'harness_run_check',{criterion_id:'exists'})
+        const call=exec(child,'harness_run_check',{criterion_id:'file'})
         emit(call,await tools.get(call.name).execute(call.arguments,call));checks++
         structured={verdict:'pass',detail:'coded'}
       }else if(role==='testing'){
@@ -86,18 +87,21 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       }else if(planAudit){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
-        structured={verdict:'pass',detail:'mapped request',requirements:[{quote:'Implement value',kind:'behavior',criteria:[{taskId:'one',criterionId:'semantic'}]}]}
+        structured={verdict:'pass',findings:[]}
+        assert.equal(deny(child,'structured_output',{verdict:'pass',findings:[],requirements:[]}),true,'old response format must be corrected by Verification')
+        assert.equal(deny(child,'structured_output',{verdict:'pass',findings:[{detail:'uncovered behavior'}]}),true,'pass cannot contain a finding')
+        assert.equal(deny(child,'structured_output',structured),false)
       }else if(role==='verification'){
-        assert.equal(deny(child,'harness_run_check',{criterion_id:'exists'}),true)
+        assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
         emit(exec(child,'read',{file_path:'Src/value.txt'}),files.read('Src/value.txt'))
-        structured={verdict:'pass',detail:'verified',criteria:[{id:'semantic',verdict:'pass',detail:'actual matches expected',paths:['Src/value.txt']}]}
+        structured={verdict:'pass',detail:'verified',criteria:[{id:'review',verdict:'pass',detail:'actual matches expected',paths:['Src/value.txt']}]}
       }else if(role==='reviewing'){
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         for(const p of ['Src/value.txt','Tests/probe.txt'])emit(exec(child,'read',{file_path:p}),files.read(p))
         structured={verdict:'pass',detail:'reviewed',issues:[]}
       }else throw Error('unexpected role')
-      if(role==='planning'){assert.equal(deny(child,'structured_output',structured),true);const call=exec(child,'harness_validate_plan',structured);const value=await tools.get(call.name).execute(call.arguments,call);assert.equal(JSON.parse(value).valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',structured),false);assert.equal(deny(child,'structured_output',{tasks:structured.tasks.map(t=>({...t,objective:'changed after validation'}))}),true)}
+      if(role==='planning'){const draft=compactFixture(structured);assert.equal(deny(child,'structured_output',{planId:'p1'}),true);const call=exec(child,'harness_validate_plan',draft);const value=await tools.get(call.name).execute(call.arguments,call);const accepted=JSON.parse(value);assert.equal(accepted.valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',draft),true);assert.equal(deny(child,'structured_output',{planId:'wrong'}),true);structured={planId:accepted.planId};assert.equal(deny(child,'structured_output',structured),false)}
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }
@@ -218,8 +222,8 @@ for(const protectedFile of [false,true])test('interactive pending plan is sessio
         assert.equal(denied,role!=='coding')
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
-      const structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',detail:'mapped request',requirements:[{quote:request,kind:'structural',criteria:[{taskId:'one',criterionId:'exists'}]}]}:{verdict:'blocked',detail:'intentional coding failure'}
-      if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:structured,signal:spec.signal,callId:'plan-check'};assert.equal(JSON.parse(await tools.get(call.name).execute(call.arguments,call)).valid,true)}
+      let structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',findings:[]}:{verdict:'blocked',detail:'intentional coding failure'}
+      if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:compactFixture(structured),signal:spec.signal,callId:'plan-check'};const accepted=JSON.parse(await tools.get(call.name).execute(call.arguments,call));assert.equal(accepted.valid,true);structured={planId:accepted.planId}}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:protectedFile?'auto':'always'},libs,()=>{throw Error('XML not needed')})
@@ -304,7 +308,7 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
-      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',detail:'mapped request',requirements:[{quote:'Create a new C# console application named Calculator.',kind:'structural',criteria:[{taskId:rootPlan.id,criterionId:'build'}]},{quote:'Support decimal and negative numbers and handle invalid input.',kind:'behavior',criteria:[{taskId:rootPlan.id,criterionId:'test'}]}]}}),async dispose(){}}
+      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',findings:[]}}),async dispose(){}}
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
@@ -313,12 +317,12 @@ test('Windows Calculator contradictory plan is corrected before approval',async 
       assert.match(prompt,/File criteria prove existence only/)
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}}
       agents.set(child.id,child)
-      const check=async plan=>JSON.parse(await tools.get('harness_validate_plan').execute({tasks:[plan]},{agent:child,name:'harness_validate_plan',arguments:{tasks:[plan]},signal:spec.signal,callId:'plan-check'}))
+      const check=async plan=>{const args=compactFixture({tasks:[plan]});return JSON.parse(await tools.get('harness_validate_plan').execute(args,{agent:child,name:'harness_validate_plan',arguments:args,signal:spec.signal,callId:'plan-check'}))}
       const proposed={...rootPlan,codingFiles:rootPlan.codingFiles.filter(p=>!p.endsWith('.sln')),criteria:rootPlan.criteria.map(c=>c.id==='registration'?{...c,target:'IPM/Src/Missing.sln'}:c)}
       const rejected=await check(proposed)
       assert.equal(rejected.valid,false);assert.match(JSON.stringify(rejected.diagnostics),/criterion target does not exist/)
       const accepted=await check(rootPlan);assert.equal(accepted.valid,true,JSON.stringify(accepted))
-      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{tasks:[rootPlan]}}),async dispose(){agents.delete(child.id)}}
+      return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{planId:accepted.planId}}),async dispose(){agents.delete(child.id)}}
 
     }}}
   mountEngineering(ctx,{workspace:root,planApproval:'auto'},libs,()=>{throw Error('XML not needed')})
@@ -366,7 +370,7 @@ test('engineering declares Cordis LLM service used for route capability resoluti
 
 test('every role has a real instruction string, including the wildcard guidance',()=>{
   for(const role of ['planning','coding','testing','verification','reviewing'])assert.doesNotMatch(rolePrompt(role),/^NaN|^undefined/)
-  assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/C# changes need build and test criteria/);assert.match(rolePrompt('planning'),/bare wildcard glob/)
+  assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/For C# include build and test checks/);assert.match(rolePrompt('planning'),/bare wildcard glob/)
   assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
 })
 
