@@ -1,6 +1,6 @@
 // Author-owned receipts; independent Host gates remain mandatory.
 import {createHash} from 'node:crypto'
-import {redExpectationError} from './reprolab/red-verifier.ts'
+import {redExpectationError,observedRedSelectors} from './reprolab/red-verifier.ts'
 import {redMismatch} from './tdd.ts'
 import {redCauseIssues} from './red-cause-policy.ts'
 import {authorCoverageIssue} from './test-review-policy.ts'
@@ -54,6 +54,32 @@ export function createPlanSelfCheck(){
     rejectOutput(){denied++;return denied>maxPlanCorrections},
     stats(){return {checks,rejected,denied,verified:!!receipt,remainingChecks:maxPlanChecks-checks,repeatedInvalid,lastDiagnostics}}
   }
+}
+
+// The host owns the internal RED handoff; the model never copies TRX names.
+export function testingHandoff({task,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts}){
+  if(output?.verdict!=='pass'||!task.tdd||baselineCompileRepair)return {structured:{...output,expectedFailures:[]}}
+  const checks=task.criteria.filter(c=>c.kind==='test')
+  if(!checks.length)return {reason:'TDD requires a controlled test receipt'}
+  let expected
+  for(const c of checks){
+    const run=receipts.get(c.id)
+    if(!run)return {reason:'Run harness_run_check for '+c.id+' (test) after the last edit.'}
+    const derived=observedRedSelectors(run,baselineFailures,recoveryFailures,baselineRows)
+    if(derived.reason)return derived
+    if(expected&&authorDigest(expected)!==authorDigest(derived.expectedFailures))return {reason:'RED test criteria disagree on the observed failure inventory'}
+    expected=derived.expectedFailures
+  }
+  return {structured:{...output,expectedFailures:expected}}
+}
+export function createAuthorOutputGuard({sameLimit=3,totalLimit=5}={}){
+  let total=0,revision,lastIssue,consecutive=0
+  return {reject(issue,currentRevision){
+    total++
+    if(revision===currentRevision&&lastIssue===issue)consecutive++
+    else{revision=currentRevision;lastIssue=issue;consecutive=1}
+    return {total,consecutive,exhausted:consecutive>=sameLimit||total>=totalLimit}
+  }}
 }
 
 export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[],readSource}){

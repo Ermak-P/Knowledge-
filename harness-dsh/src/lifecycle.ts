@@ -252,6 +252,18 @@ const verificationSchema = {
   "additionalProperties": false
 }
 
+// Model-facing author schema: semantic self-review and disposition only.
+export const authorTestingSchema={
+  type:'object',
+  properties:{
+    verdict:{type:'string',enum:['pass','rework','blocked']},
+    detail:{type:'string'},
+    compactCoverage:compactAuthorCoverageSchema
+  },
+  required:['verdict','detail'],
+  additionalProperties:false
+}
+// Legacy internal/mock and read-only selector-correction contract.
 const testingSchema = {
   "type": "object",
   "properties": {
@@ -364,7 +376,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
+  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)

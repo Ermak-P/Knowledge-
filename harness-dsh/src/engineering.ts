@@ -5,9 +5,9 @@ import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
-import { EvidenceBook, runEngineering, planSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
+import { EvidenceBook, runEngineering, planSchema, authorTestingSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
 import {validateFormalPlan} from './plan-validator.ts'
-import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue} from './author-self-check.ts'
+import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHandoff,createAuthorOutputGuard} from './author-self-check.ts'
 import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from './architecture-plan.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from './shared-solution.ts'
 import {planReviewProtocolIssue} from './requirement-trace.ts'
@@ -193,9 +193,9 @@ const codingModes=Object.freeze({
   "refactor": "REFACTOR ONLY. Improve a concrete duplication, complexity or reuse problem in assigned existing production files after trusted GREEN. Preserve public API, observable behavior and all frozen inputs. No new files, dependencies, project changes or tests. If no justified improvement, report a no-op. On regression repair only that regression; Host reruns checks."
 })
 const testingModes=Object.freeze({
-  "RED": "Own the RED phase, not production implementation. Use publicApiFacts, friendAssemblyCandidates and confirmed project conventions; ProjectReference does not grant internal access. If creating a project, write the assigned csproj first, then test sources. Use the confirmed framework, accessible APIs and approved test roots; do not nest a test project in production or change Compile globs. Cover every behavioral requirement, including observable input/output, error paths and relevant boundaries. Assert concrete values, exception types or observable effects with FluentAssertions; no exact error text unless required. Use the planned test seam or report the missing contract; never substitute source review for behavioral tests. Preserve valid baseline tests. Only build/test criteria are runnable. Before pass, run every assigned build and test criterion with harness_run_check after the last edit. Build must pass and tests must execute with only intended RED failures: production System.NotImplementedException or genuine FluentAssertions failures caused by missing/incorrect behavior. Repair test compilation, setup and assertion defects yourself in this activation; all other failures are defects or blockers, not RED. Return nonempty expectedFailures with exact runner names/counts, and compactCoverage from authorCoverageInventory: every T id in checkedTestIds and each requirement/review id with actual testIds and brief positive/negative behavior. Do not duplicate source anchors; independent Verification checks them. Never edit production.",
+  "RED": "Own the RED phase, not production implementation. Use publicApiFacts, friendAssemblyCandidates and confirmed project conventions; ProjectReference does not grant internal access. If creating a project, write the assigned csproj first, then test sources. Use the confirmed framework, accessible APIs and approved test roots; do not nest a test project in production or change Compile globs. Cover every behavioral requirement, including observable input/output, error paths and relevant boundaries. Assert concrete values, exception types or observable effects with FluentAssertions; no exact error text unless required. Use the planned test seam or report the missing contract; never substitute source review for behavioral tests. Preserve valid baseline tests. Only build/test criteria are runnable. Before pass, run every assigned build and test criterion with harness_run_check after the last edit. Build must pass and tests must execute with only intended RED failures: production System.NotImplementedException or genuine FluentAssertions failures caused by missing/incorrect behavior. Repair test compilation, setup and assertion defects yourself in this activation; all other failures are defects or blockers, not RED. Return verdict, brief detail and compactCoverage when required. Harness derives all failure identities/counts from the trusted test receipt. Never copy TRX names, expectedFailures or full coverage into your output. Independent Verification checks actual source coverage. Never edit production.",
   "RED-contract": "Read-only RED contract correction. Use exact observed test identities/counts and inspect assigned test sources. If selectorCorrection is supplied, independently confirm the proposed exact methods and counts and return them unchanged only if they match the intended failing cases. Never change source, omit tests, invent observations or claim RED.",
-  "RED-repair": "Scoped pre-RED test-source repair. Fix only the supplied compiler, quality, coverage or observed RED defects. Read affected files, apply one coherent edit per file, preserve every valid test, assertion and case. Bind to actual compiler/source facts; do not guess members or friend grants. If the defect is in production or the frozen contract, report it rather than changing scope. Never edit production or controls, skip tests, hide tests using conditional compilation, or force failures. REQUIRED before pass: run every assigned build/test check yourself after the last edit and repair all actual test defects within the allowed scope. Baseline compilation repair must demonstrate actual test execution; this does not qualify RED. Return exact expectedFailures and compactCoverage from executed results; Host independently verifies RED."
+  "RED-repair": "Scoped pre-RED test-source repair. Fix only the supplied compiler, quality, coverage or observed RED defects. Read affected files, apply one coherent edit per file, preserve every valid test, assertion and case. Bind to actual compiler/source facts; do not guess members or friend grants. If the defect is in production or the frozen contract, report it rather than changing scope. Never edit production or controls, skip tests, hide tests using conditional compilation, or force failures. REQUIRED before pass: run every assigned build/test check yourself after the last edit and repair all actual test defects within the allowed scope. Baseline compilation repair must demonstrate actual test execution; this does not qualify RED. Return verdict, brief detail and compactCoverage when required. Harness derives failure identities/counts from executed results; Host independently verifies RED."
 })
 const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include parameterized cases, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
 const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite exact sources and criterion IDs. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
@@ -374,7 +374,13 @@ export function mountEngineering(ctx,config,libs,xml){
   }
   const stopAuthor=(a,reason)=>{a.authorFailure=reason;a.stopAuthor(reason)}
   const authorCodingIssue=(a,output)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id)})
-  const authorTestingIssue=(a,output)=>testingSelfCheckIssue({task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>a.run.authorTestQuality?.(a.state)??[],readSource:path=>a.run.readAuthorSource(path)})
+  const authorTestingResult=(a,output)=>{
+    const options={task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks}
+    const derived=testingHandoff(options)
+    if(derived.reason)return derived
+    const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>a.run.authorTestQuality?.(a.state)??[],readSource:path=>a.run.readAuthorSource(path)})
+    return reason?{reason}:derived
+  }
   // DSH serial agent/created runs after scoped setup/structured output and
   // before first prompt assembly. Restrict only our reserved local children.
   // The execution guard below remains authoritative even for local tools.
@@ -451,8 +457,12 @@ export function mountEngineering(ctx,config,libs,xml){
       try{a.run.assertShared();checkMembership(a.state.task,a.role)}catch(error){return deny(String(error))}
     }
     if(a?.role==='testing'&&a.authorChecks&&exec.name==='structured_output'){
-      const issue=authorTestingIssue(a,exec.arguments)
-      if(issue)return deny('Testing self-check failed: '+issue+' Correct your tests/check results in this activation, or return blocked if the cause is outside your scope.')
+      const {reason:issue}=authorTestingResult(a,exec.arguments)
+      if(issue){
+        const rejection=a.authorOutputGuard.reject(issue,a.authorRevision)
+        if(rejection.exhausted)stopAuthor(a,'Testing self-check failed without progress ('+rejection.total+' rejected outputs): '+issue)
+        return deny('Testing self-check failed: '+issue+' Correct the diagnosed issue only; do not copy runner inventory or repeat unchanged checks. Return blocked if outside your scope.')
+      }
     }
     if(a?.role==='coding'&&a.authorChecks&&exec.name==='structured_output'){
       const issue=authorCodingIssue(a,exec.arguments)
@@ -668,7 +678,7 @@ export function mountEngineering(ctx,config,libs,xml){
       return {name:f.name,method:f.method,diagnosticId:diagnosticIds.get(key)}
     })
     const observed=testing?{
-      resultCount:rows.length,failureCount:failures.length,selectorGuidance:'Use a unique exact name or method without caseCount for a singleton; use fully qualified method and exact count only for parameterized/multiple rows. Correct selectors using this receipt without rerunning unchanged tests.',
+      resultCount:rows.length,failureCount:failures.length,selectorGuidance:'Harness records exact failure identities and counts automatically. Do not copy these into structured_output. Use authorCoverageInventory only for semantic coverage; fix actual test defects before pass.',
       results:rows.slice(0,256).map(({name,method,outcome})=>({name,method,outcome})),
       failures:compactFailures,diagnostics,
       truncated:rows.length>256||failures.length>256
@@ -1150,6 +1160,8 @@ export function mountEngineering(ctx,config,libs,xml){
         if(role==='testing'&&!['RED-contract',frozenProposalMode].includes(extra.mode)){
           a.authorChecks=new Map()
           a.authorRevision=0
+          a.authorOutputGuard=createAuthorOutputGuard()
+          a.stopAuthor=reason=>localAbort.abort(Error(reason))
           a.baselineCompileRepair=extra.baselineCompileRepair===true
           a.baselineFailures=extra.baseline?.failures??extra.baselineFailures??state?.registrationBaseline?.failures??[]
           a.recoveryFailures=extra.baseline?.recoveryFailures??extra.recoveryFailures??state?.registrationBaseline?.recoveryFailures??[]
@@ -1209,11 +1221,11 @@ export function mountEngineering(ctx,config,libs,xml){
           if(role==='testing'&&payload.task&&extra.mode!==frozenProposalMode)payload.task=testingTaskView(payload.task)
           const prompt=rolePrompt(role,extra.mode)
             +(canRegisterTesting(a)?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget, testFramework and affected production buildTargets from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable return blocked with its diagnostic so Harness can route baseline repair. Never regenerate the architecture.':'')
-            +(role==='testing'&&state?.task.tdd&&state.task.requirements?.some(r=>r.kind==='behavior')&&!extra.baselineCompileRepair&&!['RED-contract',frozenProposalMode].includes(extra.mode)?' Author self-review is mandatory: use authorCoverageInventory returned by the controlled test check. Return compactCoverage with checkedTestIds (all T ids) and criteria (each supplied id, actual testIds, brief positive and negative execution). Do not duplicate source anchors or runner inventory; independent Verification performs the detailed source audit. A NotImplementedException alone does not prove the test can reject incorrect behavior. Cover every requested scenario, including observable user interactions and errors. If a planned behavior cannot be tested with the scaffold/API, report the exact missing seam; do not omit it.':'')
+            +(role==='testing'&&state?.task.tdd&&state.task.requirements?.some(r=>r.kind==='behavior')&&!extra.baselineCompileRepair&&!['RED-contract',frozenProposalMode].includes(extra.mode)?' Author self-review is mandatory: use authorCoverageInventory returned by the controlled test check. Return compactCoverage with checkedTestIds (all T ids) and criteria (each supplied id, actual testIds, brief positive and negative execution). Return only compactCoverage, never coverage or expectedFailures. Independent Verification performs the detailed source audit. A NotImplementedException alone does not prove the test can reject incorrect behavior. Cover every requested scenario, including observable user interactions and errors. If a planned behavior cannot be tested with the scaffold/API, report the exact missing seam; do not omit it.':'')
             +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
             +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
             +evidenceInstructions+'\n'+JSON.stringify(payload)
-          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
+          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
           if(attemptSignal.aborted)cancel()
@@ -1229,7 +1241,17 @@ export function mountEngineering(ctx,config,libs,xml){
           if(a.sharedPending)throw Error('shared solution mutation not settled at handoff')
           if(a.state?.task.sharedFiles?.length&&['coding','testing'].includes(role)&&result.structured.verdict==='pass'){run.assertShared();checkMembership(state.task,role)}
           if(role==='testing'&&result.structured.verdict==='pass'&&(state?.architecturePending||!testingScopeReady(a)))throw Error('Testing passed without qualified scope and baseline')
-          if(a.authorChecks){const issue=role==='coding'?authorCodingIssue(a,result.structured):authorTestingIssue(a,result.structured);if(issue)throw Error((role==='coding'?'Coding':'Testing')+' self-check failed: '+issue)}
+          let trustedTesting
+          if(a.authorChecks){
+            if(role==='testing'){
+              const derived=authorTestingResult(a,result.structured)
+              if(derived.reason)throw Error('Testing self-check failed: '+derived.reason)
+              trustedTesting=derived.structured
+            }else{
+              const issue=authorCodingIssue(a,result.structured)
+              if(issue)throw Error('Coding self-check failed: '+issue)
+            }
+          }
           const after=readOnly?fresh([],taskId):null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
           if(readOnly)assertUnchanged(run,before,after,role)
@@ -1242,7 +1264,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
           handoffOutcome={status:result.structured.verdict??(extra.mode==='green-diagnosis'?(result.structured.classification==='production-defect'||result.structured.classification==='test-defect'?'rework':'blocked'):'completed'),detail:result.structured.detail??(a.auditPlan?(result.structured.verdict==='pass'?'Independent plan review passed':result.structured.findings.map(f=>f.detail).join('; ').slice(0,1200)):'Structured plan received')}
           if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
-          const structured=confirmed?confirmed.structured:result.structured
+          const structured=confirmed?confirmed.structured:trustedTesting??result.structured
           return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
           retainPlanningEvidence()

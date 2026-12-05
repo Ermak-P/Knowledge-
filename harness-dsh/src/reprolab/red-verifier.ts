@@ -1,6 +1,6 @@
 import type { ClassifierKind, ClassifierVerdict } from './types.ts'
 
-// Model-declared intent is necessary but never sufficient for a trusted RED.
+// Selectors describe observed RED identities, not predicted failure messages.
 export function redExpectationError(expected,baselineFailures=[],recoveryFailures=[]){
   if(!Array.isArray(expected)||expected.length===0)return 'expectedFailures must contain at least one genuinely failing test with its exact name'
   if(expected.length>256)return 'expectedFailures exceeds 256 entries'
@@ -83,6 +83,49 @@ export function proposeClassSelectorCorrection(expected,rows,failures){
   if(selected.size!==failed.size||[...failed.keys()].some(key=>!selected.has(key)))return null
   if(resolved.selected.some(({entry,indexes})=>!indexes.length||indexes.some(i=>rows[i].outcome!=='Failed'||!failed.has(redRowKey(rows[i])))))return null
   return {expectedFailures:next,replacements}
+}
+
+// Build the internal selector contract from complete trusted TRX evidence.
+// Exact display names are preferred; method counts are used only when every
+// case of that method failed and cannot be represented by unique names.
+export function observedRedSelectors(run,baselineFailures=[],recoveryFailures=[],baselineRows){
+  const fail=reason=>({reason}),rows=run?.results,failures=run?.failures
+  if(run?.classifier!=='test_failure'||run.outcome!=='fail'||!Array.isArray(rows)||!Array.isArray(failures)||!rows.length||!failures.length)return fail('RED selector inventory requires complete executed failing tests')
+  if(rows.some(row=>!['Passed','Failed'].includes(row.outcome)||typeof row.name!=='string'||!row.name.trim()||row.name.length>1000)||new Set(rows.map(redRowKey)).size!==rows.length)return fail('RED selector inventory has ambiguous, skipped or invalid executed rows')
+  const failed=rows.filter(row=>row.outcome==='Failed'),keys=new Set(failures.map(redRowKey))
+  if(keys.size!==failures.length||failed.length!==keys.size||failed.some(row=>!keys.has(redRowKey(row)))||Number.isInteger(run.failed)&&run.failed!==keys.size||Number.isInteger(run.skipped)&&run.skipped!==0||Number.isInteger(run.passed)&&run.passed!==rows.length-keys.size)return fail('RED selector inventory disagrees with runner failure counts')
+  const historicalKeys=new Set((baselineRows??[]).map(redRowKey))
+  const novel=failed.filter(row=>!(baselineRows?historicalKeys.has(redRowKey(row)):baselineFailures.includes(row.name)))
+  const selected=novel.length?novel:failed
+  const wanted=new Set(selected.map(redRowKey)),covered=new Set(),expected=[]
+  const singles=new Map(),methods=new Map()
+  for(const row of rows){
+    for(const name of new Set([row.name,row.method].filter(Boolean))){
+      if(!singles.has(name))singles.set(name,[])
+      singles.get(name).push(row)
+    }
+    if(row.method){if(!methods.has(row.method))methods.set(row.method,[]);methods.get(row.method).push(row)}
+  }
+  // Deal with ambiguous display names first so a method selector cannot
+  // overlap an already selected singleton.
+  for(const row of selected.filter(r=>singles.get(r.name)?.length!==1)){
+    if(covered.has(redRowKey(row)))continue
+    const method=row.method,group=methods.get(method)??[]
+    if(baselineFailures.length||typeof method!=='string'||!/^\w+(?:\.\w+)+$/.test(method)||!group.length||group.some(r=>!wanted.has(redRowKey(r))||covered.has(redRowKey(r))))return fail('RED selector inventory cannot uniquely represent observed test: '+row.name)
+    expected.push({name:method,caseCount:group.length})
+    for(const r of group)covered.add(redRowKey(r))
+  }
+  for(const row of selected){
+    const key=redRowKey(row)
+    if(!covered.has(key)){expected.push({name:row.name});covered.add(key)}
+  }
+  const invalid=redExpectationError(expected,baselineFailures,recoveryFailures)
+  if(invalid)return fail(invalid)
+  const resolved=resolveRedSelectors(expected,rows)
+  if(resolved.reason)return fail(resolved.reason)
+  const actual=new Set(resolved.selected.flatMap(({indexes})=>indexes.map(i=>redRowKey(rows[i]))))
+  if(actual.size!==wanted.size||[...wanted].some(k=>!actual.has(k)))return fail('RED selector inventory differs from actual failed cases')
+  return {expectedFailures:expected.sort((a,b)=>a.name.localeCompare(b.name))}
 }
 
 export interface RedVerificationFacts {

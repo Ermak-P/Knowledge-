@@ -487,7 +487,7 @@ test('agent token telemetry reports only settled provider usage and bounded proj
 test('Testing mode prompts remain separate and prompt useful writes before exhaustive design',()=>{
   const red=rolePrompt('testing','RED'),repair=rolePrompt('testing','RED-repair'),contract=rolePrompt('testing','RED-contract')
   assert.match(red,/write the assigned csproj first/)
-  assert.match(red,/nonempty expectedFailures/)
+  assert.match(red,/Harness derives all failure identities\/counts/)
   assert.match(repair,/preserve every valid test/)
   assert.doesNotMatch(repair,/write the assigned csproj first/)
   assert.match(contract,/Read-only/)

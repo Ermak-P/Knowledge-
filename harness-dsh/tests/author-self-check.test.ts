@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,maxPlanChecks} from '../src/author-self-check.ts'
+import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,maxPlanChecks,testingHandoff,createAuthorOutputGuard} from '../src/author-self-check.ts'
 const plan={tasks:[{id:'a',objective:'one'}]}
 const valid=async()=>({valid:true,diagnostics:[]})
 test('Planning receipt binds exact candidate, not object key order',async()=>{
@@ -174,4 +174,28 @@ test('Compact author coverage is tied to actual executed test IDs and all requir
   assert.match(check({...compactCoverage,criteria:compactCoverage.criteria.slice(0,1)}),/omitted, duplicated or invented/)
   assert.match(check({...compactCoverage,criteria:[compactCoverage.criteria[0],{...compactCoverage.criteria[1],testIds:[]}]}),/invalid behavioral witness/)
   assert.match(check({...compactCoverage,criteria:[compactCoverage.criteria[0],{...compactCoverage.criteria[1],negative:''}]}),/invalid behavioral witness/)
+})
+
+test('trusted Testing handoff derives exact NUnit case names; model cannot select failures',()=>{
+  const rows=[1,2,3].map(i=>({...failed,name:'Checks.StoreTests.Saves('+i+')'}))
+  const receipts=new Map([['build',build],['test',{...red,results:rows,failures:rows}]])
+  const args={...options(receipts),output:{verdict:'pass',detail:'verified',expectedFailures:[{name:'invented',caseCount:1}]}}
+  const handoff=testingHandoff(args)
+  assert.deepEqual(handoff.structured.expectedFailures,rows.map(row=>({name:row.name})))
+  assert.equal(testingSelfCheckIssue({...args,output:handoff.structured}),null)
+  assert.match(testingHandoff({...args,receipts:new Map([['build',build]])}).reason,/Run harness_run_check/)
+  for(const changed of [
+    {...red,results:rows,failures:rows.slice(1)},
+    {...red,results:[...rows,rows[0]],failures:rows},
+    {...red,results:[...rows,{...failed,name:'Skipped',outcome:'NotExecuted'}],failures:rows}
+  ])assert.ok(testingHandoff({...args,receipts:new Map([['build',build],['test',changed]])}).reason)
+})
+test('author output rejection budget bounds identical and changing reports',()=>{
+  const guard=createAuthorOutputGuard()
+  assert.equal(guard.reject('same',0).exhausted,false)
+  assert.equal(guard.reject('same',0).exhausted,false)
+  assert.equal(guard.reject('same',0).exhausted,true)
+  const changing=createAuthorOutputGuard()
+  for(let i=0;i<4;i++)assert.equal(changing.reject('issue '+i,i).exhausted,false)
+  assert.equal(changing.reject('issue 5',5).exhausted,true)
 })
