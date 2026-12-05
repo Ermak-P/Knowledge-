@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {compactPlanSchema,planConfirmationSchema,expandCompactPlan} from '../src/compact-plan.ts'
+import {compactPlanSchema,planConfirmationSchema,expandCompactPlan,compactDiagnostics} from '../src/compact-plan.ts'
 import {validateFormalPlan} from '../src/plan-validator.ts'
 import {compactPlanReviewSchema,planReviewProtocolIssue,acceptCompactPlanReview} from '../src/requirement-trace.ts'
 import {PlanScopeError} from '../src/planning-boundary.ts'
@@ -77,4 +77,24 @@ test('questions and tasks are mutually exclusive, and no output is silently inve
  assert.equal(expandCompactPlan({tasks:[],questions:['Which endpoint?']}).valid,true)
  assert.equal(expandCompactPlan({...proposal,questions:['Which endpoint?']}).valid,false)
  assert.equal(expandCompactPlan({tasks:[]}).valid,false)
+})
+
+
+test('joined targets from the real failed planning shape have one actionable compact diagnostic each',()=>{
+ const draft=structuredClone(proposal)
+ draft.tasks[0].checks[0].target='App/App.csproj;Checks/Checks.csproj'
+ draft.tasks[0].checks[2].target='App/App.csproj;App/Service.cs'
+ const result=expandCompactPlan(draft)
+ assert.equal(result.valid,false)
+ assert.deepEqual(result.diagnostics.map(d=>[d.code,d.path]),[['PLAN_COMPACT_TARGET','tasks[0].checks[0].target'],['PLAN_COMPACT_TARGET','tasks[0].checks[2].target']])
+})
+test('formal diagnostics identify actual compact expectation rather than generated requirement IDs',()=>{
+ const draft=structuredClone(proposal)
+ draft.tasks[0].checks[1].expectations[1].quote='Invented requirement.'
+ const expanded=expandCompactPlan(draft)
+ const internal=validateFormalPlan(expanded.raw,{request,requireRequirements:true})
+ const result=compactDiagnostics(internal,expanded)
+ assert.equal(result.valid,false)
+ assert.equal(result.diagnostics[0].path,'tasks[0].checks[1].expectations[1].quote')
+ assert.match(result.diagnostics[0].reason,/checks\[1\]\.expectations\[1\]\.quote/)
 })

@@ -8,7 +8,7 @@ import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering, planSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
 import {validateFormalPlan} from './plan-validator.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue} from './author-self-check.ts'
-import {compactPlanSchema,expandCompactPlan} from './compact-plan.ts'
+import {compactPlanSchema,expandCompactPlan,compactDiagnostics} from './compact-plan.ts'
 import {planReviewProtocolIssue} from './requirement-trace.ts'
 import {authorCoverageInventory} from './test-review-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
@@ -168,7 +168,7 @@ function diagnostic(value,sourceHints=[]){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 const roleInstructions=Object.freeze({
-  "planning": "Plan only; no mutations. You are the architect. Investigate actual repository conventions and target framework using targeted reads (no bare wildcard glob). Design the smallest complete solution. Use exact forward-slash repo-relative paths; separate sibling project directories and disjoint codingFiles/testFiles. One delivery task includes its own Testing, Coding, verification and review; never make these separate tasks. Specify accessible test seams, legal entry points and observable input/output/error contract. For C# include build and test checks; TDD has exactly one test check. Inside checks put expectations with an exact distinct user quote and concrete expected behavior, including all error cases and actual user-facing interaction. Put structural expectations in build/file/review, behavior in test (or review for non-TDD). File criteria prove existence only. Technical checks can have empty expectations. Harness generates IDs and links; never write them. Use optional context only for essential architecture and observed repository facts. Self-review the entire request, feasibility of each seam and all observable outcomes. Submit the compact plan ONCE with harness_validate_plan. If invalid, correct diagnostics within this activation (initial plus 10 corrections). When valid:true, return ONLY the returned planId via structured_output, not the plan again. Do not repeat discovery or revalidate an accepted unchanged plan. No build or code edits. Ask only material unresolved questions.",
+  "planning": "Plan only; no mutations. You are the architect. Investigate actual repository conventions and target framework using targeted reads (no bare wildcard glob). Design the smallest complete solution. Use exact forward-slash repo-relative paths; separate sibling directories, not nested, and disjoint codingFiles/testFiles. One delivery task includes its own Testing, Coding, verification and review; never make these separate tasks. Specify an accessible API for direct cross-assembly tests or a process seam, legal entry points and observable input/output/error contract. For C# include build and test checks; TDD has exactly one test check. Each check targets one path; never concatenate paths. Inside checks put expectations with an exact distinct user quote and concrete expected behavior, including all error cases and actual user-facing interaction. Put structural expectations in build/file/review, behavior in test (or review for non-TDD). File criteria prove existence only. Technical checks can have empty expectations. Harness generates IDs and links; never write them. Use optional context only for essential architecture and observed repository facts. Self-review the entire request, feasibility of each seam and all observable outcomes. Submit the compact plan ONCE with harness_validate_plan. If invalid, correct diagnostics within this activation (initial plus 10 corrections). When valid:true, return ONLY the returned planId via structured_output, not the plan again. Do not repeat discovery or revalidate an accepted unchanged plan. No build or code edits. Ask only material unresolved questions.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
   "testing": "Independently assess coverage of the acceptance criteria. Before pass, run every assigned build and test check yourself after the final edit; for non-TDD all must pass. Correct your own test defects in this activation. Only report rework for a grounded production failure outside Testing authority. Read relevant production and test sources and write only assigned testFiles before Freeze. Use the existing test framework. Cover observable required behavior, including relevant boundary and error cases; do not manufacture failures or add unrequested requirements.",
   "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Cite observed paths, return every expected criterion ID once, and give a consistent aggregate verdict. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
@@ -396,7 +396,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     if(a?.role==='verification'&&a.mode==='plan-coverage'&&exec.name==='structured_output'){
       const issue=planReviewProtocolIssue(a.auditPlan,exec.arguments)
-      if(issue){a.auditProtocolRejects=(a.auditProtocolRejects??0)+1;if(a.auditProtocolRejects>=4)stopAuthor(a,'Plan review protocol failed: '+issue);return deny(issue+' Correct your review output only; the saved plan is unchanged.')}
+      if(issue){a.auditProtocolRejects=(a.auditProtocolRejects??0)+1;a.run.planReviewProtocolRejected=(a.run.planReviewProtocolRejected??0)+1;if(a.auditProtocolRejects>=4)stopAuthor(a,'Plan review protocol failed: '+issue);return deny(issue+' Correct your review output only; the saved plan is unchanged.')}
     }
     if(a?.role==='testing'&&a.authorChecks&&exec.name==='structured_output'){
       const issue=authorTestingIssue(a,exec.arguments)
@@ -461,7 +461,20 @@ export function mountEngineering(ctx,config,libs,xml){
       if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result)
     }
     if(exec.name==='read'&&!result.isError){
-      try{a.observed.add(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)))}catch{}
+      try{
+        const path=safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path));a.observed.add(path)
+        // Fallback only for the exact small, successful, whole-file read
+        // selected by Planning. Never perform additional discovery, guess an
+        // excerpt or retain a partial read as a complete one.
+        if(a.role==='planning'&&result.isError===false&&exec.arguments.offset===undefined&&exec.arguments.limit===undefined&&!a.planningReads.some(r=>r.key===planningReadKey('read',exec.arguments))&&/\.(csproj|props|targets|slnx|cs|json|config)$/i.test(path)){
+          const file=resolve(root,path),st=lstatSync(file)
+          if(st.isFile()&&st.nlink===1&&realpathSync.native(file)===file&&st.size<=10000){
+            const bytes=readFileSync(file)
+            const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes)
+            if(bytes.length===st.size&&!content.includes('\0'))rememberPlanningRead(a.planningReads,'read',exec.arguments,content)
+          }
+        }
+      }catch{}
     }
     if(exec.name!==commandTool||!a.state)return
     const key=exec.token??exec.callId
@@ -488,7 +501,8 @@ export function mountEngineering(ctx,config,libs,xml){
     a.run.planSelfChecks=(a.run.planSelfChecks??0)+1
     const result=await a.authorPlan.validate(args,async raw=>{
       const expanded=expandCompactPlan(raw,{requireRequirements:a.run.requireRequirements})
-      return expanded.valid?a.run.validateAuthorPlan(cleanPlanningContext(expanded.raw),a.authorSnapshot):expanded
+      if(!expanded.valid)return expanded
+      return compactDiagnostics(await a.run.validateAuthorPlan(cleanPlanningContext(expanded.raw),a.authorSnapshot),expanded)
     })
     if(!result.valid){
       a.run.planSelfCheckRejected=(a.run.planSelfCheckRejected??0)+1
@@ -1026,7 +1040,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(interrupted||recoverableAgentStop(result.stopReason)){const error=Error(role+' failed: '+(interrupted?'agent-no-progress: '+interrupted:result.stopReason));error.agentStop=interrupted?'agent-no-progress':result.stopReason;throw error}
           if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
-          if(a.auditPlan){const issue=planReviewProtocolIssue(a.auditPlan,result.structured);if(issue)throw Error('Plan review protocol failed: '+issue)}
+          if(a.auditPlan){const issue=planReviewProtocolIssue(a.auditPlan,result.structured);if(issue){run.planReviewProtocolRejected=(run.planReviewProtocolRejected??0)+1;throw Error('Plan review protocol failed: '+issue)}}
           if(a.authorChecks){const issue=authorTestingIssue(a,result.structured);if(issue)throw Error('Testing self-check failed: '+issue)}
           const after=readOnly?fresh([],taskId):null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
@@ -1038,7 +1052,7 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           if(extra.mode!==frozenProposalMode&&['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
           if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
-          handoffOutcome={status:result.structured.verdict??(extra.mode==='green-diagnosis'?(result.structured.classification==='production-defect'||result.structured.classification==='test-defect'?'rework':'blocked'):'completed'),detail:result.structured.detail??'Structured plan received'}
+          handoffOutcome={status:result.structured.verdict??(extra.mode==='green-diagnosis'?(result.structured.classification==='production-defect'||result.structured.classification==='test-defect'?'rework':'blocked'):'completed'),detail:result.structured.detail??(a.auditPlan?(result.structured.verdict==='pass'?'Independent plan review passed':result.structured.findings.map(f=>f.detail).join('; ').slice(0,1200)):'Structured plan received')}
           if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
           const structured=confirmed?confirmed.structured:result.structured
           return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
@@ -1079,7 +1093,7 @@ export function mountEngineering(ctx,config,libs,xml){
       blockedTurns.set(sid,seq)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.rollback?{rollback:result.rollback}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
-    displayResult={...displayResult,planningMetrics:{...result.planningMetrics,actualActivations:run.planningActivations??0,restarts:run.planningRestarts??0,selfChecks:run.planSelfChecks??0,rejectedSelfChecks:run.planSelfCheckRejected??0,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
+    displayResult={...displayResult,planningMetrics:{...result.planningMetrics,actualActivations:run.planningActivations??0,restarts:run.planningRestarts??0,selfChecks:run.planSelfChecks??0,rejectedSelfChecks:run.planSelfCheckRejected??0,reviewProtocolRejected:run.planReviewProtocolRejected??0,retainedDiscovery:run.planningReads?.length??0,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
     const recoverySummary=run.recovery.snapshot()
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
     displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),requirementAudit:config.requirementAudit!==false,testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:typeof exec.concludeTurn==='function'},hostSummary:formatHarnessSummary(displayResult)}

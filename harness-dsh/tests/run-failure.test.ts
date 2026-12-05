@@ -140,3 +140,10 @@ test('testing repair preserves trusted check classification',()=>{
   assert.equal(failureClass('Error: PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: duplicate'),'invalid-plan-scope')
   assert.equal(failureClass('Error: PLAN_COMPILE_INPUT_OVERLAP at App.csproj: Tests.cs'),'invalid-plan-scope')
 })
+
+
+test('review protocol defects are distinct from plan architecture defects',()=>{
+ assert.equal(failureClass('Plan review protocol failed: only verdict and findings'),'plan-review-protocol-failed')
+ assert.equal(failureClass('Plan review blocked: insufficient evidence'),'plan-review-blocked')
+ assert.equal(failureClass('PLAN_REQUIREMENTS_COVERAGE at tasks: missing parsing seam'),'invalid-plan-scope')
+})
