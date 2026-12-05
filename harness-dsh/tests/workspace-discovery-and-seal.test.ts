@@ -20,3 +20,15 @@ test('second independent seal reuses path encoding only on exact fresh membershi
  assert.equal(sealInventory(new Map([['A','H'],['B','H']]),old).reused,false)
  assert.equal(sealInventory(new Map([['C','?'],['B','H']]),old).reused,false)
 })
+
+test('production solution registration resolves conflicting sibling configurations only by verified matching project shape',()=>{
+ const a='{11111111-1111-1111-1111-111111111111}',b='{22222222-2222-2222-2222-222222222222}',type='{9A19103F-16F7-4668-BE54-9A1E7A4F7556}'
+ const sln=['Microsoft Visual Studio Solution File, Format Version 12.00','Project("'+type+'") = "Exe", "Tools\\Exe\\Exe.csproj", "'+a+'"','EndProject','Project("'+type+'") = "Lib", "Tools\\Lib\\Lib.csproj", "'+b+'"','EndProject','Global','\tGlobalSection(SolutionConfigurationPlatforms) = preSolution','\t\tDebug|Any CPU = Debug|Any CPU','\tEndGlobalSection','\tGlobalSection(ProjectConfigurationPlatforms) = postSolution','\t\t'+a+'.Debug|Any CPU.ActiveCfg = Debug|Any CPU','\t\t'+a+'.Debug|Any CPU.Build.0 = Debug|Any CPU','\t\t'+b+'.Debug|Any CPU.ActiveCfg = Debug|x64','\t\t'+b+'.Debug|Any CPU.Build.0 = Debug|x64','\tEndGlobalSection','EndGlobal',''].join('\r\n')
+ const xml=type=>'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>'+type+'</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
+ const path='Src/Tools/New/New.csproj',guid=()=> '33333333-3333-3333-3333-333333333333'
+ assert.equal(proposeSolutionRegistration('Src/App.sln',sln,path,xml('Exe'),guid),null)
+ const next=proposeSolutionRegistration('Src/App.sln',sln,path,xml('Exe'),guid,[],p=>xml(p.includes('/Exe/')?'Exe':'Library'))
+ assert.ok(next)
+ assert.equal(solutionRegistrationIssue('Src/App.sln',sln,next,[path]),null)
+ assert.equal(proposeSolutionRegistration('Src/App.sln',sln,path,xml('Exe'),guid,[],()=>xml('Exe')),null)
+})

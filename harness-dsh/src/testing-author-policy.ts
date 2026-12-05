@@ -2,11 +2,11 @@
 export const nunitAuthorGuidance=[
   'Use NUnit/FluentAssertions; confirmed versions. FluentAssertions only in actual tests. Helpers/setup/teardown throw System.Exception for infrastructure faults; return observations.' ,
   'NUnit [TestCase] cannot contain decimal literals (CS0182). Use typed TestCaseSource data or ordinary [Test]; preserve decimal semantics.',
-  'Resolve literal ProjectReference relative to the test csproj; verify target exists. Use public contracts, global:: for conflicts, explicit imports.',
+  'Verify ProjectReference relative to test csproj. Use public APIs, global:: for conflicts, required imports.',
   'Wrong: act.Should().Throw<Exception>(); right: act.Should().ThrowExactly<FormatException>() only if the contract requires that type. Otherwise assert the contract-defined error. A scaffold NotImplementedException must not satisfy a test. No invented types or exact messages.',
   'Wrong: output.Should().Contain("5"); parse the result, e.g. actual.Should().Be(5m). Wrong: output.Should().NotBeEmpty() for an error; assert required diagnostic or error signal, not prompts. Exact decimal/integer equality; justified floating tolerance.',
   'Exercise the required user-facing boundary. Pin/restore culture and Console streams; isolate shared state. For process tests use verified dotnet host/apphost, not Assembly.Location directly; drain both streams concurrently, enforce timeout, dispose/terminate safely.',
-  'Derive expected values independently from inputs, including signs/rounding. Trace correct/wrong executions. Redirected input is not echoed; prompts may share the result line. Assert extraction/value, not unchecked Single/First.'
+  'Compute expected values independently, including signs/rounding. Trace correct/wrong behavior. Input is not echoed; prompts may share result lines. Assert extracted values; avoid unchecked Single/First.'
 ].join('\n')
 export function testingQualityPreflight({role,baselineCompileRepair=false,inspect}){
   if(role!=='testing'||baselineCompileRepair)return null
