@@ -36,7 +36,8 @@ const dir=p=>p.split('/').slice(0,-1).join('/')
 const cs=p=>/\.csproj$/i.test(p)
 const sln=p=>/\.sln$/i.test(p)
 const control=p=>/(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
-export const requiresExecutableTests=t=>t.tdd||t.testRoots.length>0||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))
+export const requiresExecutableTests=t=>t.tdd||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))
+export const needsTestPreparation=t=>requiresExecutableTests(t)||t.testRoots.length>0
 function collector(){
   const diagnostics=[]
   const add=(code,path,detail)=>diagnostics.push({code,path,reason:code+' at '+path+': '+detail})
@@ -117,7 +118,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   let target=''
   if(proposal.testTarget!=='')target=paths([proposal.testTarget],field+'.testTarget',1)[0]??''
   if(required&&(!target||!cs(target)))add('TEST_TARGET',field+'.testTarget','select one exact .csproj for the controlled test runner')
-  if(!required&&(target||testFiles.length||buildTargets.length))add('TEST_SCOPE',field,'no executable test scope authorized')
+  if(!required&&(target||buildTargets.length))add('TEST_SCOPE',field,'no executable test scope authorized')
   if(target&&!task.testRoots.some(root=>beneath(target,root)))add('TEST_SCOPE',field+'.testTarget','target outside architect-approved test directories')
   for(const p of testFiles){
     if(!task.testRoots.some(root=>beneath(p,root))||control(p)||task.codingFiles.some(c=>key(c)===key(p))||task.sharedFiles.some(c=>key(c)===key(p)))add('TEST_SCOPE',field+'.testFiles','outside exact approved test scope: '+p)
@@ -126,6 +127,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   if(required&&(!['nunit','mstest','xunit'].includes(proposal.testFramework)))add('TEST_FRAMEWORK',field+'.testFramework','choose the repository-compatible test framework')
   const allowedBuilds=new Set([...productionTargets,...task.codingFiles.filter(cs),...task.sharedFiles,...task.codingFiles.filter(sln),...(target?[target]:[])].map(key))
   for(const p of buildTargets)if(!/\.(csproj|sln|slnx)$/i.test(p)||!allowedBuilds.has(key(p)))add('TEST_BUILD_TARGET',field+'.buildTargets','not an authorized build target: '+p)
+  if(required&&!productionTargets.length&&!task.codingFiles.some(cs))add('TEST_BUILD_TARGET',field+'.buildTargets','no affected production project is established by the approved architecture')
   if(required&&(!buildTargets.length||[...new Set([...productionTargets,...task.codingFiles.filter(cs)])].some(p=>!buildTargets.some(b=>key(p)===key(b)))))add('TEST_BUILD_TARGET',field+'.buildTargets','include every affected production .csproj as its own build check; a solution is not a substitute for a production scaffold build')
   if(required&&target&&!buildTargets.some(p=>key(p)===key(target)))add('TEST_BUILD_TARGET',field+'.buildTargets','include the selected test project build')
   if(task.tdd&&!testFiles.some(p=>/\.cs$/i.test(p)))add('TEST_SCOPE',field+'.testFiles','TDD requires exact assigned test source files')
@@ -142,6 +144,6 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   // Existence checks supplement the semantic contract and make non-code
   // delivery tasks verifiable even with the optional semantic audit disabled.
   if(!criteria.length)criteria.push({id:'file',kind:'file',target:primary,desc:'Required file exists'})
-  const {architectureOnly,testRoots,...rest}=task
-  return {valid:true,diagnostics,task:{...rest,testFiles,criteria,...(target?{testFramework:proposal.testFramework}:{}),refactor:false}}
+  const {architectureOnly,testRoots,requirements:declared,...rest}=task
+  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:proposal.testFramework}:{}),refactor:false}}
 }

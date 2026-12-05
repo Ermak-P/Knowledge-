@@ -1,5 +1,5 @@
 // Production composition. No mock fallback is imported by this module.
-import { createScaffoldTransaction, scaffoldRepairDecision } from './scaffold-transaction.ts'
+import { createScaffoldTransaction, scaffoldRepairDecision, expectedScaffoldBytes } from './scaffold-transaction.ts'
 import { evidenceBase, createCheckEvidence } from './check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -9,6 +9,7 @@ import { EvidenceBook, runEngineering, planSchema, deduplicateIdenticalTasks } f
 import {validateFormalPlan} from './plan-validator.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue} from './author-self-check.ts'
 import {architecturePlanSchema,validateArchitecture,materializeExecutionTask} from './architecture-plan.ts'
+import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from './shared-solution.ts'
 import {planReviewProtocolIssue} from './requirement-trace.ts'
 import {authorCoverageInventory} from './test-review-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
@@ -139,7 +140,7 @@ function userBasis(parent){
 // A later task must not edit an earlier task's frozen assigned or evaluated test inputs.
 export function frozenTestPath(states,path,caseInsensitive=process.platform==='win32'){
   const key=p=>caseInsensitive?p.toLowerCase():p
-  return [...states].some(state=>state.red?.valid&&[...state.task.testFiles,...(state.red.testProject?.inputs??[])].some(p=>key(p)===key(path)))
+  return [...states].some(state=>state.red?.valid&&[...state.task.testFiles,...(state.task.sharedFiles??[]),...(state.red.testProject?.inputs??[])].some(p=>key(p)===key(path)))
 }
 export function formatHarnessSummary(result){
   const lines=['Harness: '+String(result.status??'unknown')]
@@ -304,12 +305,14 @@ export function mountEngineering(ctx,config,libs,xml){
     run.abort.abort(error)
   }
   const checkWithRecoveryBudget=async(run,agent,state,criterion,signal,reuse=undefined)=>{
+    run.assertShared?.()
     const taskId=state?.task.id??'@root'
     const result=await runCheck(ctx,agent,root,criterion,()=>fresh([],taskId),s.compareFingerprints,xml,signal,timeoutMs,
       error=>failProcessCleanup(run,error),reuse,run.retainedEvidence?.capture,elapsed=>({
         signal:run.recovery.operationSignal(taskId,signal),timeoutMs:Math.min(timeoutMs,elapsed+run.recovery.boundedMs(taskId,timeoutMs))
       }))
     if(!signal.aborted&&!result.cleanupIncomplete)run.recovery.boundedMs(taskId,timeoutMs)
+    run.assertShared?.()
     return result
   }
   const allowedWrite=(a,agent,args)=>{
@@ -317,7 +320,11 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a.role==='testing'&&a.state.red?.valid||a.greenCheckRunning||a.greenCheckFailed)return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
-    if(frozenTestPath(a.run.book.tasks.values(),path))return false
+    if(frozenTestPath(a.run.book.tasks.values(),path)||isControlFile(path)&&[...a.run.book.tasks.values()].some(s=>s.red?.valid))return false
+    if(a.state.task.sharedFiles?.includes(path)){
+      if(!a.run.approvedControls.has(path)||a.role==='coding'&&a.state.task.tdd&&a.mode!=='scaffold'||a.role==='testing'&&!['RED','test and assess coverage'].includes(a.mode)||a.writablePaths&&!a.writablePaths.includes(path))return false
+      return registrationProjects(a.state.task,a.role).length>0
+    }
     const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.state.task.testFiles)
     if(isControlFile(path)&&!a.run.approvedControls.has(path))return false
     if(!paths.includes(path)||(a.role==='testing')!==isTestPath(path,a.run.testProjects))return false
@@ -328,6 +335,28 @@ export function mountEngineering(ctx,config,libs,xml){
       const stat=lstatSync(file)
       return stat.isFile()&&stat.nlink===1&&realpathSync.native(file)===file
     }catch(error){if(error.code==='ENOENT')return true;throw error}
+  }
+  const readShared=path=>{
+    const file=resolve(root,safePath(root,path)),st=lstatSync(file)
+    if(!st.isFile()||st.nlink!==1||realpathSync.native(file)!==file||st.size>2*1024*1024)throw Error('unsafe shared solution: '+path)
+    const bytes=readFileSync(file)
+    if(bytes.length!==st.size)throw Error('shared solution changed during read: '+path)
+    new TextDecoder('utf-8',{fatal:true}).decode(bytes)
+    return bytes
+  }
+  const sharedText=path=>new TextDecoder('utf-8',{fatal:true}).decode(readShared(path))
+  const checkMembership=(task,role)=>{
+    const missing=missingSolutionProjects(task,role,sharedText)
+    if(missing.length)throw Error('Complete assigned project registration: '+missing.map(x=>x.project+' -> '+x.solution+' ('+x.reason+')').join('; '))
+  }
+  const proposedSharedWrite=(a,path,exec)=>{
+    a.run.assertShared()
+    if(a.sharedPending)throw Error('wait for pending shared solution mutation')
+    const bytes=readShared(path),allowed=registrationProjects(a.state.task,a.role).filter(p=>{try{return safePath(root,p)===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}})
+    const expected=expectedScaffoldBytes({bytes},{name:exec.name,args:exec.arguments})
+    if(!expected.length)throw Error('cannot establish exact proposed shared solution edit; use an exact edit against existing text')
+    for(const candidate of expected){const issue=solutionRegistrationIssue(path,bytes.toString('utf8'),candidate.toString('utf8'),allowed);if(issue)throw Error(issue)}
+    return {key:exec.token??exec.callId,path,before:bytes,expected}
   }
   const stopAuthor=(a,reason)=>{a.authorFailure=reason;a.stopAuthor(reason)}
   const authorTestingIssue=(a,output)=>testingSelfCheckIssue({task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>a.run.authorTestQuality?.(a.state)??[],readSource:path=>a.run.readAuthorSource(path)})
@@ -348,6 +377,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!scoped(exec.agent))return undefined
     if(!own(exec.agent))return deny('unknown agent')
     if(a?.attemptSignal?.aborted)return deny('agent activation stopped')
+    if(a?.sharedPending&&['write','edit',commandTool,'structured_output'].includes(exec.name))return deny('wait for settled shared solution mutation')
     if((a?.mode===frozenProposalMode||a?.mode==='plan-coverage')&&!proposalToolAllowed(exec.name))return deny('read-only evidence assessment is structured-output only')
     if(a?.run.teardownFailed&&['write','edit',commandTool].includes(exec.name))return deny('process cleanup unconfirmed; workspace remains locked')
     if(isRoot(exec.agent)&&blockedThisTurn(exec.agent))return deny('FINAL RESPONSE ONLY. The Harness result is already authoritative. Do not read files, call tools, investigate, or ask questions in this turn. Report failedStage, failureClass and exact reason. Stop.')
@@ -399,6 +429,9 @@ export function mountEngineering(ctx,config,libs,xml){
       const issue=planReviewProtocolIssue(a.auditPlan,exec.arguments)
       if(issue){a.auditProtocolRejects=(a.auditProtocolRejects??0)+1;a.run.planReviewProtocolRejected=(a.run.planReviewProtocolRejected??0)+1;if(a.auditProtocolRejects>=4)stopAuthor(a,'Plan review protocol failed: '+issue);return deny(issue+' Correct your review output only; the saved plan is unchanged.')}
     }
+    if(a?.state?.task.sharedFiles?.length&&['coding','testing'].includes(a.role)&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'){
+      try{a.run.assertShared();checkMembership(a.state.task,a.role)}catch(error){return deny(String(error))}
+    }
     if(a?.role==='testing'&&a.authorChecks&&exec.name==='structured_output'){
       const issue=authorTestingIssue(a,exec.arguments)
       if(issue)return deny('Testing self-check failed: '+issue+' Correct your tests/check results in this activation, or return blocked if the cause is outside your scope.')
@@ -414,8 +447,11 @@ export function mountEngineering(ctx,config,libs,xml){
     if(exec.name===commandTool&&canCheck(a))return undefined
     if(a&&['write','edit'].includes(exec.name)){
       try{if(allowedWrite(a,exec.agent,exec.arguments)){
+        const path=safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path))
+        const pending=a.state.task.sharedFiles?.includes(path)?proposedSharedWrite(a,path,exec):null
         if(a.authorChecks){a.authorChecks.clear();a.authorRevision++}
-        if(a.mode==='scaffold')a.run.scaffoldTransactions.get(a.state)?.begin(safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path)),exec.token??exec.callId,{name:exec.name,args:exec.arguments})
+        if(a.mode==='scaffold')a.run.scaffoldTransactions.get(a.state)?.begin(path,exec.token??exec.callId,{name:exec.name,args:exec.arguments})
+        if(pending)a.sharedPending=pending
         return undefined
       }}catch(error){return deny(String(error).slice(0,500))}
     }
@@ -449,6 +485,14 @@ export function mountEngineering(ctx,config,libs,xml){
     if(!a)return
     a.toolResults++
     if(a.mode==='scaffold'&&['write','edit'].includes(exec.name))a.run.scaffoldTransactions.get(a.state)?.settle(exec.token??exec.callId,!result.isError)
+    if(a.sharedPending?.key===(exec.token??exec.callId)){
+      const pending=a.sharedPending;a.sharedPending=null
+      try{
+        const actual=readShared(pending.path)
+        if(!result.isError&&pending.expected.some(bytes=>bytes.equals(actual)))a.run.sharedSeals.set(pending.path,actual)
+        else if(!actual.equals(pending.before))throw Error('shared solution mutation differs from the exact authorized addition: '+pending.path)
+      }catch(error){a.run.abort.abort(error);a.authorFailure=String(error)}
+    }
     let identity
     if(result.isError||['read','glob','grep'].includes(exec.name))try{
       const args=JSON.stringify(exec.arguments??{}),value=JSON.stringify([result.value,result.error,result.content])
@@ -513,6 +557,9 @@ export function mountEngineering(ctx,config,libs,xml){
   ctx.effect(()=>ctx.tools.register(tool(commandTool,'Execute one frozen acceptance check for your assigned task. No arbitrary commands.',object({criterion_id:{type:'string'}},['criterion_id']),async(args,exec)=>{
     const a=assignment(exec.agent)
     if(!canCheck(a))throw Error('checks are not available in this role or phase; the trusted host executes mandatory checks')
+    a.run.assertShared?.()
+    if(a.sharedPending)throw Error('shared solution mutation not settled')
+    if(a.state.task.sharedFiles?.length)checkMembership(a.state.task,a.role)
     const c=a.state.task.criteria.find(x=>x.id===args.criterion_id&&x.kind!=='review')
     if(!c)throw Error('unknown deterministic criterion')
     if(a.role==='coding'&&a.mode==='scaffold'&&c.kind!=='build')throw Error('Scaffold may only run the controlled production build')
@@ -632,6 +679,11 @@ export function mountEngineering(ctx,config,libs,xml){
     hideRootAgentTools(parent)
     handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
+    run.sharedSeals=new Map()
+    run.assertShared=()=>{
+      lock.assertOwned()
+      for(const [path,expected] of run.sharedSeals)if(!expected.equals(readShared(path)))throw Error('shared solution changed outside a verified registration: '+path)
+    }
     const conventionFacts=new Map()
     const rememberConventions=paths=>{
       for(const p of paths){
@@ -693,7 +745,7 @@ export function mountEngineering(ctx,config,libs,xml){
       host.progress({phase:phase+'-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
-    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:redCauseIssues,compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects)})
+    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:redCauseIssues,verifyShared:()=>run.assertShared(),compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects)})
     run.repairHints=tdd.repairHints
     run.authorTestQuality=state=>tdd.quality(state)
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
@@ -775,6 +827,7 @@ export function mountEngineering(ctx,config,libs,xml){
       async acceptPlan(plan){
         if(plan.every(t=>t.architectureOnly===true))return
         run.testProjects.push(...plannedTestProjects(plan).filter(p=>!run.testProjects.includes(p)))
+        for(const path of new Set(plan.flatMap(t=>t.sharedFiles??[])))run.sharedSeals.set(path,readShared(path))
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles,t.sharedFiles??[]))))baseline.set(p,hashFiles(root,[p]))
       },
       async prepareExecutionTask(task,proposal,previous,architecture){
@@ -882,9 +935,11 @@ export function mountEngineering(ctx,config,libs,xml){
         const task=state.task
         if(!task.tdd)return []
         const needsProject=task.codingFiles.some(p=>/\.csproj$/i.test(p)&&!existsSync(resolve(root,p)))||task.criteria.some(c=>c.kind==='build'&&!existsSync(resolve(root,c.target)))
-        return task.codingFiles.filter(p=>isControlFile(p)||(needsProject&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)))
+        const registrations=[...new Set(missingSolutionProjects(task,'coding',sharedText).map(row=>row.solution))]
+        return [...task.codingFiles.filter(p=>isControlFile(p)||(needsProject&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p))),...registrations]
       },
       async scaffoldCheck(state,paths,checkSignal){
+        run.assertShared();checkMembership(state.task,'coding')
         // Build new production projects before spending LLM time on tests.
         const targets=[...new Set(paths.filter(p=>/\.csproj$/i.test(p)&&!isTestPath(p,run.testProjects)))]
         if(!targets.length)targets.push(...state.task.criteria.filter(c=>c.kind==='build'&&/\.csproj$/i.test(c.target)&&!isTestPath(c.target,run.testProjects)).map(c=>c.target))
@@ -906,6 +961,7 @@ export function mountEngineering(ctx,config,libs,xml){
         return {outcome:'pass'}
       },
       baseline:tdd.baseline,async red(state,base,expected,signal){
+        run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
         const firstCheck=retainedEvidence?.stats().checks
         const result=await tdd.red(state,base,expected,signal)
         if(retainedEvidence)try{retainedEvidence.contract({firstCheck,lastCheck:retainedEvidence.stats().checks,taskId:state.task.id,expected,baselineFailures:base.failures,baselineRows:base.baselineFailureRows??[],result})}catch(error){console.warn('[harness-dsh] RED replay contract retention failed: '+String(error).slice(0,500))}
@@ -928,6 +984,7 @@ export function mountEngineering(ctx,config,libs,xml){
         return result
       },
       async changes(){
+        run.assertShared()
         const paths=[...baseline.keys()].filter(p=>hashFiles(root,[p])!==baseline.get(p))
         let diff=''
         try{if(paths.length)diff=execFileSync('git',['diff','--no-ext-diff','HEAD','--',...paths],{cwd:root,timeout:30000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']}).toString('utf8').slice(0,16000)}catch{diff='Git diff unavailable; inspect all changed files directly.'}
@@ -1039,8 +1096,9 @@ export function mountEngineering(ctx,config,libs,xml){
             }:{}),
             ...(writablePaths?{writablePaths}:{}),
             ...(state?{
+              ...(state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Add only your assigned existing/just-created project registrations in these approved .sln files. Preserve all existing projects/configurations and lines; use existing solution folder and configuration mappings. You may add the project block and missing mapping lines in separate exact edits. Never change another role project. No shared edits after RED.'}}:{}),
               fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),
-              approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p))
+              approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p)||state.task.sharedFiles?.includes(p))
             }:{})
           }
           const prompt=rolePrompt(role,extra.mode)
@@ -1060,6 +1118,8 @@ export function mountEngineering(ctx,config,libs,xml){
           if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
           const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
           if(a.auditPlan){const issue=planReviewProtocolIssue(a.auditPlan,result.structured);if(issue){run.planReviewProtocolRejected=(run.planReviewProtocolRejected??0)+1;throw Error('Plan review protocol failed: '+issue)}}
+          if(a.sharedPending)throw Error('shared solution mutation not settled at handoff')
+          if(a.state?.task.sharedFiles?.length&&['coding','testing'].includes(role)&&result.structured.verdict==='pass'){run.assertShared();checkMembership(state.task,role)}
           if(a.authorChecks){const issue=authorTestingIssue(a,result.structured);if(issue)throw Error('Testing self-check failed: '+issue)}
           const after=readOnly?fresh([],taskId):null
           if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))

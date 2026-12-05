@@ -23,7 +23,7 @@ export function existingProbeDirectory(root,path){
 export function sandboxProbeDirectories(root,plan=[]){
   const directories=new Set([root])
   for(const task of plan){
-    const files=[...task.codingFiles,...task.testFiles,...task.criteria.filter(c=>c.kind==='build'||c.kind==='test').map(c=>c.target)]
+    const files=[...task.codingFiles,...task.testFiles,...(task.sharedFiles??[]),...task.criteria.filter(c=>c.kind==='build'||c.kind==='test').map(c=>c.target)]
     for(const file of files){
       const directory=existingProbeDirectory(root,dirname(resolve(root,file)))
       directories.add(directory)
