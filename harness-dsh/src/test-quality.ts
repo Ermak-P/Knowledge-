@@ -141,7 +141,7 @@ export function inspectTestSource(path,source,task){
   for(const outer of captureMethods.filter(m=>m.returnsText)){
     for(const inner of captureMethods){
       if(inner===outer||inner.returnsText)continue
-      const call=new RegExp('\\b'+inner.name+'\\s*\\([^;]*\\)\\s*;')
+      const call=new RegExp('(?<![\\w.])'+inner.name+'\\s*\\([^;]*\\)\\s*;')
       if(!call.test(outer.body))continue
       // The nested invocation replaces Console.Out and restores it before the
       // outer writer is read. Reject only the discarded inner capture idiom.
