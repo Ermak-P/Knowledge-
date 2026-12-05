@@ -1,3 +1,4 @@
+import {planCoverageSchema,requirementTrace} from './requirement-trace.ts'
 import {frozenProposalSchema,frozenProposalMode} from './repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { validateQuestions, normalizePlanPath, PlanScopeError, scaffoldTask, validateConsoleEntryPoints, validateTestableApiContracts, PlanValidationError, planningDiagnostic, uniqueCriterionIds, validateDirectTestApis, validateFrameworkContinuity, plannedFramework } from './planning-boundary.ts'
@@ -414,7 +415,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
+  for(const [name,schema] of Object.entries({planSchema,planCoverageSchema,resultSchema,verificationSchema,testingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -803,20 +804,21 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const scaffoldPaths=host.scaffoldPaths?.(s)??[]
         const apiRequirements=s.task.criteria.filter(c=>['review','file'].includes(c.kind)&&scaffoldPaths.includes(c.target))
         if(scaffoldPaths.length){
+          await host.beginScaffold?.(s,scaffoldPaths)
           let scaffoldRepair='Create only compile-ready project/API stubs and explicitly assigned approved controls. Build/test criteria describe future behavior, not scaffold completion. Do not implement behavior or create tests. Run the controlled production build and fix compilation errors before returning; do not satisfy final behavior criteria now.'
           let writable=scaffoldPaths,accessRepair=false
           for(let attempt=0;attempt<2;attempt++){
             const beforeRepair=attempt>0?(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)):undefined
             const friendsBefore=accessRepair?host.friendGrantDigest?.(s):undefined
             const scaffold=await child('coding',s,{task:scaffoldTask(s.task,writable),apiRequirements,mode:'scaffold',scaffoldRepair:attempt>0,writablePaths:writable,repair:scaffoldRepair},resultSchema)
-            if(scaffold.structured.verdict!=='pass')throw Error('TDD scaffold failed: '+scaffold.structured.detail)
+            if(scaffold.structured.verdict!=='pass')throw Error(s.lastScaffoldFailure?'Scaffold check '+s.lastScaffoldFailure.classifier+': '+s.lastScaffoldFailure.summary:'TDD scaffold failed: '+scaffold.structured.detail)
             if(friendsBefore!==undefined&&host.friendGrantDigest(s)!==friendsBefore)throw Error('scaffold API repair changed friend-assembly declarations')
             if(beforeRepair!==undefined&&beforeRepair===(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)))throw Error('scaffold compilation repair made no changes; compilation not repeated; '+scaffoldRepair)
             progress('scaffold-build',s.task)
             const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
             if(!built||built.outcome==='pass'){
               const issues=[...(host.scaffoldApiIssues?.(s)??[]),...(host.scaffoldStubIssues?.(s,scaffoldPaths)??[])]
-              if(!issues.length)break
+              if(!issues.length){await host.commitScaffold?.(s);break}
               progress('scaffold-api-validation',s.task,JSON.stringify(issues))
               const paths=[...new Set(issues.map(i=>i.path))]
               if(attempt!==0||issues.some(i=>!i.repairable)||paths.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('inaccessible scaffold test API: '+JSON.stringify(issues))
@@ -1182,10 +1184,16 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           validateConsoleEntryPoints(plan)
           validateTestableApiContracts(plan)
           await host.validate(plan)
+          if(host.requirementAudit){
+            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},planCoverageSchema)
+            plan=freeze(requirementTrace(request,plan,audit.structured))
+            progress('planning',null,'Requirement trace verified')
+          }
         }catch(error){
           if(!(error instanceof PlanScopeError))throw error
           check()
           const diagnostic=planningDiagnostic(error)
+          progress('planning',null,diagnostic.reason)
           const defect=JSON.stringify(diagnostic)
           if(attempt===maxPlanCorrections||defects.has(defect))throw error
           defects.add(defect)
@@ -1195,12 +1203,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify(diagnostic))
           continue
         }
+        await host.acceptPlan?.(plan)
         acceptedPlan=plan
         const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
         if(decision)return decision
         break
       }
-    }else {validateConsoleEntryPoints(plan);validateTestableApiContracts(plan);await host.validate(plan);acceptedPlan=plan}
+    }else {validateConsoleEntryPoints(plan);validateTestableApiContracts(plan);await host.validate(plan);await host.acceptPlan?.(plan);acceptedPlan=plan}
     if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
     const states=plan.map(t=>book.add(t,runId,sessionId,basis))
     for(const s of states)await execute(s,'')
@@ -1242,9 +1251,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     throw Error('final review repair limit reached')
   }catch(error){
     const status=signal.aborted?'cancelled':'blocked',failedStage=stage
+    let rollback
+    if(activeState&&host.rollbackScaffold)try{rollback=await host.rollbackScaffold(activeState)}catch(restoreError){rollback={status:'unavailable',reason:String(restoreError)}}
+    const scaffoldFailure=activeState?.lastScaffoldFailure
+    const reason=scaffoldFailure&&!String(error).includes(scaffoldFailure.summary)?'Scaffold check '+scaffoldFailure.classifier+': '+scaffoldFailure.summary+'; handoff: '+String(error):String(error)
     if(activeState)host.recoveryPolicy?.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
-    progress(status,null,String(error))
-    return {status,failedStage,reason:String(error),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error)}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
+    progress(status,null,reason)
+    return {status,failedStage,reason,...(rollback?{rollback}:{}),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error)}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure||scaffoldFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure??scaffoldFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
   }
 }
 

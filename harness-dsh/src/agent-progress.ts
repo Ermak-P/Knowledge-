@@ -2,7 +2,7 @@
 // A character budget avoids pretending that deltas are tokenizer tokens.
 export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
 export const defaultAgentTextLimit=131072
-export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24}={}){
+export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
   const counts=new Map()
@@ -39,6 +39,8 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       peakActionStreak=Math.max(peakActionStreak,actionStreak)
       if(key&&actionStreak>=(success?4:3))halt(success?'repeated identical read observation':'repeated identical tool failure')
       toolResults++;if(success)successfulTools++;else failedTools++;if(success&&['write','edit'].includes(name))writes++
+      if(failedTools>=failureLimit)halt('failed tool budget exceeded')
+      if(toolResults>=toolLimit)halt('tool call budget exceeded')
       // Reset only on completed tools; a stream of tool arguments is not progress.
       continuous=0;tail='';counts.clear()
     },

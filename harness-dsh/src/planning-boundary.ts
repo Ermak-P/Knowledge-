@@ -229,6 +229,7 @@ export function scaffoldTask(task,writablePaths){
 export function scaffoldDiscoveryDenial(name,args,writablePaths,normalize,testProjects=[]){
   if(name!=='glob'&&name!=='grep'&&name!=='read')return null
   const raw=name==='read'?args.file_path:args.path
+  if(typeof raw==='string'&&/(?:^|[\\/])(?:obj|bin)(?:[\\/]|$)/i.test(raw))return 'generated output is read-only Host diagnostics; do not inspect or edit build artifacts during scaffold'
   if(typeof raw==='string'&&/\.slnx?$/i.test(raw)){
     let path;try{path=normalize(raw)}catch{return null}
     if(!writablePaths.includes(path))return 'scaffold does not own this solution; reuse planning context and read the relevant project/props instead. Do not register projects or satisfy final solution criteria here.'
