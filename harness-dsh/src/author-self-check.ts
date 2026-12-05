@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto'
 import {redExpectationError} from './reprolab/red-verifier.ts'
 import {redMismatch} from './tdd.ts'
 import {redCauseIssues} from './red-cause-policy.ts'
+import {authorCoverageIssue} from './test-review-policy.ts'
 
 export const maxPlanCorrections=10
 export const maxPlanChecks=maxPlanCorrections+1
@@ -35,7 +36,7 @@ export function createPlanSelfCheck(){
   }
 }
 
-export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[]}){
+export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[],readSource}){
   if(output?.verdict!=='pass'||['RED-contract','frozen-test-proposal'].includes(mode))return null
   const required=task.criteria.filter(c=>['build','test'].includes(c.kind))
   for(const criterion of required){
@@ -60,6 +61,8 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
     if(causes.length)return 'Invalid RED causes: '+JSON.stringify(causes.map(({name,cause})=>({name,cause}))).slice(0,2500)
     const mismatch=redMismatch(output.expectedFailures,baselineFailures,run,baselineRows)
     if(mismatch)return mismatch.reason
+    const coverageIssue=authorCoverageIssue(task,run,output.coverage,readSource)
+    if(coverageIssue)return coverageIssue
   }
   if(task.tdd&&!baselineCompileRepair&&!required.some(c=>c.kind==='test'))return 'TDD requires a controlled test receipt'
   const issues=baselineCompileRepair?[]:quality()

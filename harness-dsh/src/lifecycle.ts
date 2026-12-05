@@ -253,6 +253,7 @@ const verificationSchema = {
 const testingSchema = {
   "type": "object",
   "properties": {
+    "coverage": coverageAuditSchema,
     "verdict": {
       "type": "string",
       "enum": [

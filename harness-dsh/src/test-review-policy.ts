@@ -178,3 +178,21 @@ export function validateCoverageAudit(task,input,review,readSource){
   const overall=d.tests.some(t=>t.verdict==='blocked')||d.criteria.some(c=>c.status==='blocked')?'blocked':d.tests.some(t=>t.verdict==='rework')||d.criteria.some(c=>c.status==='gap')?'rework':'pass'
   return overall===d.verdict?null:'RED coverage audit overall verdict contradicts its witnesses'
 }
+
+
+export function authorCoverageInventory(task,run){
+  if(!task.tdd||!task.requirements?.some(r=>r.kind==='behavior'))return null
+  if(!Array.isArray(run?.failures)||!run.failures.length)return null
+  // Use actual complete failed rows, never the model's expectedFailures.
+  const groups=run.failures.map(row=>({message:row.message,tests:[row]}))
+  return coverageAuditInput(task,{failureEvidence:{failed:run.failures.length,groups}})
+}
+export function authorCoverageIssue(task,run,coverage,readSource){
+  if(!task.tdd||!task.requirements?.some(r=>r.kind==='behavior'))return null
+  const input=authorCoverageInventory(task,run)
+  if(!input)return 'Complete executed RED coverage inventory unavailable'
+  if(!coverage)return 'Return coverage self-review using authorCoverageInventory from harness_run_check: every T id and requirement/review ID, concrete correct and violating behavior, and exact test source anchors.'
+  if(coverage.verdict!=='pass')return 'Fix the uncovered requirements or test oracle defects before claiming pass.'
+  if(typeof readSource!=='function')return 'Author coverage source verification unavailable'
+  return validateCoverageAudit(task,input,{structured:coverage,observedPaths:[...task.testFiles,...task.codingFiles]},readSource)
+}

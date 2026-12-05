@@ -30,6 +30,7 @@ export function requirementTrace(request,plan,audit){
     for(const [taskId,criterionIds] of perTask){
       const task=tasks.get(taskId),checks=task.criteria.filter(c=>criterionIds.includes(c.id))
       if(row.kind==='behavior'&&!checks.some(c=>c.kind==='test'||!task.tdd&&c.kind==='review'))fail('behavior requires an executable test check or non-TDD semantic review: '+row.quote)
+      if(row.kind==='structural'&&!checks.some(c=>['build','file','review'].includes(c.kind)))fail('structural requirement requires a relevant structural check: '+row.quote)
       if(declared){
         const candidates=task.requirements.filter(req=>req.quote===row.quote&&req.kind===row.kind)
         if(candidates.length!==1)fail('audit found a missing or ambiguous planned requirement: '+row.quote)

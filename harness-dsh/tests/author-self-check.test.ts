@@ -81,3 +81,17 @@ test('real FluentAssertions diagnostic is valid RED, a test-owned stub is not',(
  const wrong={...failed,stackTrace:'   at Checks.StoreTests.Saves() in C:/repo/Tests/StoreTests.cs:line 8'}
  assert.match(testingSelfCheckIssue({...o,receipts:new Map([['build',build],['test',{...red,results:[wrong],failures:[wrong]}]])}),/not-implemented-outside-production/)
 })
+
+
+test('Testing cannot claim pass while an explicit behavioral requirement lacks an executed witness',()=>{
+ const source='public void Saves() { result.Should().Be(5); }'
+ const explicit={...task,requirements:[{id:'R1',quote:'Save result.',description:'Save result',kind:'behavior'},{id:'R2',quote:'Report errors.',description:'Report errors',kind:'behavior'}],criteria:[task.criteria[0],{...task.criteria[1],covers:['R1','R2']}]}
+ const o={...options(),task:explicit,readSource:()=>source}
+ assert.match(testingSelfCheckIssue(o),/coverage self-review/)
+ const coverage={verdict:'pass',detail:'checked',tests:[{id:'T1',verdict:'pass',positive:'correct result 5',negative:'incorrect result 4 fails',anchors:[{path:'Tests/StoreTests.cs',line:1,excerpt:source}]}],criteria:[{id:'req:R1',status:'covered',testIds:['T1'],detail:'checks result'}]}
+ assert.match(testingSelfCheckIssue({...o,output:{...output,coverage}}),/omitted/)
+ const full={...coverage,criteria:[...coverage.criteria,{id:'req:R2',status:'gap',testIds:[],detail:'no error test'}],verdict:'rework'}
+ assert.match(testingSelfCheckIssue({...o,output:{...output,coverage:full}}),/uncovered/)
+ const wrongAnchor={...coverage,tests:[{...coverage.tests[0],anchors:[{path:'Tests/StoreTests.cs',line:1,excerpt:'nonexistent method'}]}],criteria:[...coverage.criteria,{id:'req:R2',status:'covered',testIds:['T1'],detail:'claimed witness'}]}
+ assert.match(testingSelfCheckIssue({...o,output:{...output,coverage:wrongAnchor}}),/does not match/)
+})
