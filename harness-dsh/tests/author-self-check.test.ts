@@ -122,7 +122,7 @@ test('saved plan confirmation contains only current receipt ID; no regenerated J
   assert.equal(gate.confirmed({planId:first.planId}).structured.tasks[0].objective,'one')
   await gate.validate(draft,async()=>({valid:false,diagnostics:[{code:'bad'}]}))
   assert.match(gate.confirmationIssue({planId:first.planId}),/First submit/)
-  const last=await gate.validate(draft,async()=>({valid:true,diagnostics:[],plan:[validated]}))
+  const last=await gate.validate({tasks:[{objective:'corrected'}]},async()=>({valid:true,diagnostics:[],plan:[validated]}))
   assert.equal(last.planId,'p3')
   assert.match(gate.confirmationIssue({planId:first.planId}),/p3/)
   assert.equal(gate.confirmed({planId:last.planId}).structured.tasks[0].id,'task-1')

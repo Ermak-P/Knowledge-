@@ -24,6 +24,6 @@ test('Coding and Testing register their separate projects sequentially in the sa
  assert.equal(missingSolutionProjects(task,'testing',()=>appDone)[0].reason,'project entry missing')
 })
 test('shared registration cannot add other role project, remove or rewrite existing solution data',()=>{
- for(const [from,to,allowed] of [[before,bothDone,[prod]],[appDone,bothDone,[prod]],[before,appDone.replace('Existing\\\\Existing.csproj','Removed\\\\Removed.csproj'),[prod]],[appDone,bothDone.replace(config(existing),''),[testProject]],[before,addBlock(appDone,'Calculator','Tools\\Calculator\\Calculator.csproj',tests),[prod]]])
+ for(const [from,to,allowed] of [[before,bothDone,[prod]],[appDone,bothDone,[prod]],[before,appDone.replace('Existing\\Existing.csproj','Removed\\Removed.csproj'),[prod]],[appDone,bothDone.replace(config(existing),''),[testProject]],[before,addBlock(appDone,'Calculator','Tools\\Calculator\\Calculator.csproj',tests),[prod]]])
  assert.notEqual(solutionRegistrationIssue(solution,from,to,allowed),null)
 })
