@@ -48,3 +48,24 @@ test('large coding writes have separate budgets and repeated source is not a pla
   assert.match(stops[0],/size limit/)
   m.dispose()
 })
+
+test('active structured output survives multiple inactivity windows; silence still stops it',()=>{
+  let now=0,seq=0
+  const timers=new Map(),stops=[]
+  const m=createAgentProgress('testing',r=>stops.push(r),{
+    argumentTimeoutMs:60,clock:()=>now,
+    schedule:(fn,delay)=>{const id=++seq;timers.set(id,{fn,due:now+delay});return id},
+    unschedule:id=>timers.delete(id)
+  })
+  const advance=ms=>{now+=ms;for(const [id,t] of [...timers])if(t.due<=now){timers.delete(id);t.fn()}}
+  const delta=argumentsDelta=>m.frame({type:'chunk',chunk:{type:'tool-call-delta',index:0,name:'structured_output',argumentsDelta}})
+  delta('{"detail":"')
+  for(let i=0;i<6;i++){advance(30);delta(String(i))}
+  assert.deepEqual(stops,[])
+  assert.equal(m.stats().peakArgumentMs,180)
+  assert.equal(timers.size,1)
+  advance(59);assert.deepEqual(stops,[])
+  advance(1);assert.match(stops[0],/inactivity timeout/)
+  assert.equal(timers.size,0)
+  m.dispose()
+})
