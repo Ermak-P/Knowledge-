@@ -1199,7 +1199,8 @@ export function mountEngineering(ctx,config,libs,xml){
             finally{permit.active=false}
             guard()
             if(tested.structured.verdict!=='pass'||hashFiles(root,paths)===beforeAttempt||hashFiles(root,paths)===beforeHash)throw Error('Testing did not complete a changed, passing test repair: '+tested.structured.detail)
-            const current=await checkRaw(state,state.task.criteria.find(c=>c.kind==='test'),checkSignal)
+            const current=tested.authorTestRun
+            if(!tested.producer?.agentId||!tested.producer.sessionId||!current)throw Error('Missing trusted Testing execution receipt')
             guard()
             const inventoryIssue=repairedInventoryIssue(failedGreen.run,current,redRowKey)
             if(inventoryIssue)throw Error(inventoryIssue)
@@ -1207,7 +1208,7 @@ export function mountEngineering(ctx,config,libs,xml){
             if(!snapshot?.available||s.compareFingerprints(snapshot,fresh([],state.task.id))!=='same')throw Error('Test repair execution evidence stale')
             const reviewed=await spawn('verification',{task:state.task,mode:liveTestReviewMode,originalTestSources:originals,diagnosis:diagnosis.structured,actualGreenFailures:evidence,actualResults:current.results,repairPaths:paths,...(correction?{reviewCorrection:correction}:{})},compactReviewSchema)
             guard()
-            if(!reviewed.producer?.agentId||reviewed.producer.agentId===tested.producer?.agentId||reviewed.producer.agentId===diagnosis.producer.agentId||s.compareFingerprints(snapshot,reviewed.fingerprint)!=='same'||s.compareFingerprints(snapshot,fresh([],state.task.id))!=='same')throw Error('Independent repair review missing or stale')
+            if(!reviewed.producer?.agentId||!reviewed.producer.sessionId||reviewed.producer.agentId===tested.producer.agentId||reviewed.producer.sessionId===tested.producer.sessionId||reviewed.producer.agentId===diagnosis.producer.agentId||reviewed.producer.sessionId===diagnosis.producer.sessionId||s.compareFingerprints(snapshot,reviewed.fingerprint)!=='same'||s.compareFingerprints(snapshot,fresh([],state.task.id))!=='same')throw Error('Independent repair review missing or stale')
             if(reviewed.structured.verdict!=='pass'){
               host.settleReview(reviewed,reviewed.structured.verdict,reviewed.structured.detail)
               if(reviewed.structured.verdict!=='rework'||attempt===1)throw Error('Independent test repair review rejected: '+reviewed.structured.detail)
@@ -1216,6 +1217,7 @@ export function mountEngineering(ctx,config,libs,xml){
             const issues=tdd.quality(state)
             if(issues.length)throw Error('Repaired test quality rejected: '+JSON.stringify(issues.slice(0,8)))
             const nextRed=tdd.reviewedRepairContract(state,red,paths,failedGreen,current,reviewed)
+            host.progress({phase:'green-after-test-repair',taskId:state.task.id,detail:'Fresh independent GREEN on reviewed test inputs'})
             await run.book.invalidateAfterTestRepair()
             run.checkReceipts.clear()
             const verified=await greenCheck(state,nextRed,checkSignal,checkRaw)
@@ -1531,7 +1533,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(handoffOutcome.status==='validating')handoffOutcome.detail='Agent response received; host acceptance pending. '+handoffOutcome.detail
           if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
           const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
-          return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
+          return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),...(liveRepairAuthorized(a)&&structured.verdict==='pass'?{authorTestRun:a.authorChecks.get(state.task.criteria.find(c=>c.kind==='test')?.id)}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
           retainPlanningEvidence()
           if(a.authorFailure&&!childSignal.aborted)error=Error(a.authorFailure)

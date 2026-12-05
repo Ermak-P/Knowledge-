@@ -113,6 +113,14 @@ async function lifecycleCases(core,check){
       requirementAudit:!!opts.requirementAudit,
       independentGreenDiagnosis:!!opts.independentDiagnosis,
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
+      ...(opts.reviewedRepair?{recoverReviewedTests:async(state,g,evidence,review,spawn,signal)=>{
+        calls.push('reviewed-repair:'+state.task.id)
+        const original=state.red
+        check.equal(review.structured.classification,'test-defect')
+        if(opts.reviewedRepair==='reject')throw Error('Independent test repair review rejected')
+        f.edit();await f.book.invalidateAfterTestRepair();await f.capture(state,'pass',{role:'host',value:{classifier:'test_pass'}})
+        return {red:{...original,reviewedTestRepair:{testPatchHash:'b'.repeat(64),paths:state.task.testFiles,redReplayed:false,negativeControlsExecuted:false}},green:{status:opts.reviewedRepair==='bad-green'?'fail':'pass',run:{classifier:'test_pass',fingerprint:f.fingerprint()}}}
+      }}:{}),
       ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
       coverageReview:()=>!!opts.coverage,
       ...(opts.advisoryQuality?{qualityAdvisories:()=>opts.advisoryQuality}:{}),
@@ -813,6 +821,17 @@ async function lifecycleCases(core,check){
     const good=make({maxTaskRecoveryAttempts:3}),r=await good.execute();check.equal(r.status,'completed',r.reason);check.equal(good.codingCalls.length,2);check.equal(good.recoveryPolicy.snapshot()[0].attempts,3)
     check.equal(good.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')
     const bounded=make({maxTaskRecoveryAttempts:2}),blocked=await bounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/recovery attempt budget exhausted/);check.equal(bounded.codingCalls.length,1)
+  })
+  await run('reviewed live recovery continues without another Coding activation and does not claim replayed RED',async()=>{
+    for(const mode of ['success','reject','bad-green']){
+      const task=fixture(core).task('a','test',true);let x
+      x=scenario({tasks:[task],independentDiagnosis:'test-defect',reviewedRepair:mode,recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
+      const r=await x.execute()
+      check.equal(x.codingCalls.length,1,r.reason)
+      check.equal(x.calls.filter(c=>c==='reviewed-repair:a').length,1)
+      if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(r.tasks[0].reviewedTestRepair.redReplayed,false);check.equal(r.tasks[0].reviewedTestRepair.negativeControlsExecuted,false)}
+      else {check.equal(r.status,'blocked',r.reason);check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)}
+    }
   })
   await run('qualified test repair continues original task only after fresh live GREEN and exact host receipt',async()=>{
     for(const mode of ['success','forged','inventory','fresh-fail']){
