@@ -25,7 +25,7 @@ export const testingPreparationSchema=object({
   testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots.'},
   testTarget:{type:'string',description:'Exact .csproj selected for dotnet test. Empty only for work without executable tests.'},
   buildTargets:{...strings,description:'Exact .csproj or solution paths for controlled dotnet build. Include affected production .csproj files. A separate test project build is optional because controlled dotnet test builds it; a solution can be an additional final check.'},
-  testFramework:list(['nunit','mstest','xunit'])
+  testFramework:list(['nunit'])
 },['verdict','detail','testFiles','testTarget','buildTargets'])
 const isObject=x=>!!x&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>isObject(x)&&Object.keys(x).every(k=>keys.includes(k))
@@ -136,7 +136,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
     if(target&&!beneath(p,dir(target)))add('TEST_SCOPE',field+'.testFiles','test file must belong to the selected project directory: '+p)
     if(cs(p)&&key(p)!==key(target))add('TEST_TARGET',field+'.testFiles','only the selected test project may be created or changed: '+p)
   }
-  if(required&&(!['nunit','mstest','xunit'].includes(proposal.testFramework)))add('TEST_FRAMEWORK',field+'.testFramework','choose the repository-compatible test framework')
+  if(required&&proposal.testFramework!=='nunit')add('TEST_FRAMEWORK',field+'.testFramework','NUnit is the only supported authoring framework. Select nunit; do not migrate an existing incompatible project without authorization.')
   const allowedBuilds=new Set([...productionTargets,...task.codingFiles.filter(cs),...task.sharedFiles,...task.codingFiles.filter(sln),...(target?[target]:[])].map(key))
   for(const p of buildTargets)if(!/\.(csproj|sln|slnx)$/i.test(p)||!allowedBuilds.has(key(p)))add('TEST_BUILD_TARGET',field+'.buildTargets','not an authorized build target: '+p)
   if(required&&!productionTargets.length&&!task.codingFiles.some(cs))add('TEST_BUILD_TARGET',field+'.buildTargets','no affected production project is established by the approved architecture')

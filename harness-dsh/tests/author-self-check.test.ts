@@ -83,19 +83,13 @@ test('real FluentAssertions diagnostic is valid RED, a test-owned stub is not',(
 })
 
 
-test('Testing cannot claim pass while an explicit behavioral requirement lacks an executed witness',()=>{
- const source='public void Saves() { result.Should().Be(5); }'
+test('Testing handoff is receipt-based; independent Verification owns semantic coverage',()=>{
  const explicit={...task,requirements:[{id:'R1',quote:'Save result.',description:'Save result',kind:'behavior'},{id:'R2',quote:'Report errors.',description:'Report errors',kind:'behavior'}],criteria:[task.criteria[0],{...task.criteria[1],covers:['R1','R2']}]}
- const o={...options(),task:explicit,readSource:()=>source}
- assert.match(testingSelfCheckIssue(o),/coverage self-review/)
- const coverage={verdict:'pass',detail:'checked',tests:[{id:'T1',verdict:'pass',positive:'correct result 5',negative:'incorrect result 4 fails',anchors:[{path:'Tests/StoreTests.cs',line:1,excerpt:source}]}],criteria:[{id:'req:R1',status:'covered',testIds:['T1'],detail:'checks result'}]}
- assert.match(testingSelfCheckIssue({...o,output:{...output,coverage}}),/omitted/)
- const full={...coverage,criteria:[...coverage.criteria,{id:'req:R2',status:'gap',testIds:[],detail:'no error test'}],verdict:'rework'}
- assert.match(testingSelfCheckIssue({...o,output:{...output,coverage:full}}),/uncovered/)
- const wrongAnchor={...coverage,tests:[{...coverage.tests[0],anchors:[{path:'Tests/StoreTests.cs',line:1,excerpt:'nonexistent method'}]}],criteria:[...coverage.criteria,{id:'req:R2',status:'covered',testIds:['T1'],detail:'claimed witness'}]}
- assert.match(testingSelfCheckIssue({...o,output:{...output,coverage:wrongAnchor}}),/does not match/)
+ const o={...options(),task:explicit,output:{verdict:'pass',detail:'Tests prepared and verified.'}}
+ const derived=testingHandoff(o)
+ assert.equal(testingSelfCheckIssue({...o,output:derived.structured}),null)
+ assert.match(testingSelfCheckIssue({...o,output:derived.structured,quality:()=>[{kind:'broad-exception'}]}),/quality findings/)
 })
-
 
 test('oversized narrative is rejected within Planning self-check rather than silently truncated',async()=>{
  const gate=createPlanSelfCheck()
@@ -161,21 +155,6 @@ test('Coding cannot claim GREEN before its own current successful build and test
   receipts.clear()
   assert.match(codingSelfCheckIssue(input),/Run harness_run_check/)
 })
-test('Compact author coverage is tied to actual executed test IDs and all requirements',()=>{
-  const explicit={...task,requirements:[{id:'R1',quote:'Save result.',description:'Save result',kind:'behavior'},{id:'R2',quote:'Report errors.',description:'Report errors',kind:'behavior'}],criteria:[task.criteria[0],{...task.criteria[1],covers:['R1','R2']}]}
-  const o={...options(),task:explicit}
-  const witness={testIds:['T1'],positive:'Correct result is observed',negative:'An incorrect result fails the equality assertion'}
-  const compactCoverage={checkedTestIds:['T1'],criteria:[{id:'req:R1',...witness},{id:'req:R2',...witness}]}
-  const check=coverage=>testingSelfCheckIssue({...o,output:{...output,compactCoverage:coverage}})
-  // The author maps observed identities; the independent semantic gate still
-  // must reject an incorrect assertion about what the test actually covers.
-  assert.equal(check(compactCoverage),null)
-  assert.match(check({...compactCoverage,checkedTestIds:['T2']}),/omitted, duplicated or invented/)
-  assert.match(check({...compactCoverage,criteria:compactCoverage.criteria.slice(0,1)}),/omitted, duplicated or invented/)
-  assert.match(check({...compactCoverage,criteria:[compactCoverage.criteria[0],{...compactCoverage.criteria[1],testIds:[]}]}),/invalid behavioral witness/)
-  assert.match(check({...compactCoverage,criteria:[compactCoverage.criteria[0],{...compactCoverage.criteria[1],negative:''}]}),/invalid behavioral witness/)
-})
-
 test('trusted Testing handoff derives exact NUnit case names; model cannot select failures',()=>{
   const rows=[1,2,3].map(i=>({...failed,name:'Checks.StoreTests.Saves('+i+')'}))
   const receipts=new Map([['build',build],['test',{...red,results:rows,failures:rows}]])

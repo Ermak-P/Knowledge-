@@ -252,13 +252,12 @@ const verificationSchema = {
   "additionalProperties": false
 }
 
-// Model-facing author schema: semantic self-review and disposition only.
+// Model-facing author schema: disposition only; independent Verification owns coverage evidence.
 export const authorTestingSchema={
   type:'object',
   properties:{
     verdict:{type:'string',enum:['pass','rework','blocked']},
-    detail:{type:'string'},
-    compactCoverage:compactAuthorCoverageSchema
+    detail:{type:'string'}
   },
   required:['verdict','detail'],
   additionalProperties:false

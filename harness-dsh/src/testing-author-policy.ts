@@ -1,0 +1,21 @@
+// Author guidance and early deterministic feedback. No extra agent invocation.
+export const nunitAuthorGuidance=[
+  'Use NUnit and FluentAssertions; use repository-confirmed package versions.',
+  'NUnit [TestCase] cannot contain decimal literals (CS0182). Use typed TestCaseSource data or ordinary [Test]; preserve decimal semantics.',
+  'ProjectReference does not expose internal members. Use accessible contracts, global:: for namespace/type conflicts, explicit required imports.',
+  'Wrong: act.Should().Throw<Exception>(); assert the contract-specific exception or observable error instead. A scaffold NotImplementedException must not satisfy a test. Do not invent exception types or exact message text.',
+  'Wrong: output.Should().Contain("5"); parse the intended result and compare its value. Wrong: output.Should().NotBeEmpty() for an error; assert the required diagnostic or error signal, not prompts. Exact decimal/integer equality; justified floating tolerance.',
+  'Exercise the required user-facing boundary. Pin/restore culture and Console streams; isolate shared state. For process tests use verified dotnet host/apphost, not Assembly.Location directly; drain both streams concurrently, enforce timeout, dispose/terminate safely.',
+  'For each behavior mentally execute a correct implementation and a concrete violating implementation (constant return, ignored input, wrong result, missing error/side effect). Correct must pass; wrong must fail. Check each parameter case and independent expected values; no extra report.'
+].join('\n')
+export function testingQualityPreflight({role,baselineCompileRepair=false,inspect}){
+  if(role!=='testing'||baselineCompileRepair)return null
+  const issues=inspect()??[]
+  if(!issues.length)return null
+  return {outcome:'not-run',classifier:'test_quality_failure',qualityIssues:issues.slice(0,16),omitted:Math.max(0,issues.length-16),nextAction:'Fix listed test-source defects in this activation; rerun the same assigned check. No build or test was executed. Preserve scenarios and requirements.'}
+}
+export function testingCompilationObservation(value){
+  if(value?.classifier==='compile_failure')return false
+  if(['test_pass','test_failure'].includes(value?.classifier)&&Array.isArray(value.results)&&value.results.length)return true
+  return null
+}

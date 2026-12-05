@@ -488,7 +488,7 @@ test('Testing mode prompts remain separate and prompt useful writes before exhau
   const red=rolePrompt('testing','RED'),repair=rolePrompt('testing','RED-repair'),contract=rolePrompt('testing','RED-contract')
   assert.match(red,/write the assigned csproj first/)
   assert.match(red,/Harness derives all failure identities\/counts/)
-  assert.match(repair,/preserve every valid test/)
+  assert.match(repair,/preserve every valid test/i)
   assert.doesNotMatch(repair,/write the assigned csproj first/)
   assert.match(contract,/Read-only/)
   assert.doesNotMatch(contract,/write the assigned csproj first/)
@@ -515,7 +515,7 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
 test('all role prompts are bounded and independent of the Calculator example',()=>{
   for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
     const prompt=rolePrompt(role,mode)
-    assert.ok(prompt.length<2600,role+'/'+mode+' '+prompt.length)
+    assert.ok(prompt.length<(role==='testing'?3300:2600),role+'/'+mode+' '+prompt.length)
     assert.doesNotMatch(prompt,/Calculator|TextReader|AllowLeadingSign/)
   }
 })

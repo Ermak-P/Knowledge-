@@ -3,7 +3,7 @@ import {test} from 'node:test'
 import {architecturePlanSchema,validateArchitecture,materializeExecutionTask,needsTestPreparation,selectTdd,provisionalProductionTask} from '../src/architecture-plan.ts'
 const request='Create a calculator. Accept invalid input safely. Read two numbers.'
 const architecture={objective:'Implement calculator',codingFiles:['App/App.csproj','App/Program.cs'],testRoots:['Tests'],sharedFiles:['Ipm.sln'],requirements:[{quote:'Create a calculator.',expected:'Create console application',kind:'structural'},{quote:'Accept invalid input safely.',expected:'Show useful error',kind:'behavior'},{quote:'Read two numbers.',expected:'Read and use both inputs',kind:'behavior'}]}
-const prepare={verdict:'pass',detail:'Use existing convention',testFiles:['Tests/Unit/Unit.csproj','Tests/Unit/CalculatorTests.cs'],testTarget:'Tests/Unit/Unit.csproj',buildTargets:['App/App.csproj'],testFramework:'mstest'}
+const prepare={verdict:'pass',detail:'Use existing convention',testFiles:['Tests/Unit/Unit.csproj','Tests/Unit/CalculatorTests.cs'],testTarget:'Tests/Unit/Unit.csproj',buildTargets:['App/App.csproj'],testFramework:'nunit'}
 const validate=(task=architecture)=>validateArchitecture({tasks:[task]},{request})
 test('Planning owns only architecture; persisted plan is immutable and idempotently validated',()=>{
  const result=validate();assert.equal(result.valid,true,JSON.stringify(result))
@@ -20,13 +20,13 @@ test('Testing selects actual project and framework; host binds behavior to execu
  assert.equal(result.task.architectureOnly,undefined)
  assert.deepEqual(result.task.criteria.map(c=>[c.id,c.kind,c.target,c.covers??[]]),[
  ['build','build','App/App.csproj',[]],['test','test','Tests/Unit/Unit.csproj',['R2','R3']],['review','review','App/App.csproj',['R1']]])
- assert.equal(result.task.testFramework,'mstest')
+ assert.equal(result.task.testFramework,'nunit')
  assert.deepEqual(result.task.sharedFiles,['Ipm.sln'])
  assert.deepEqual(result.task.requirements,task.requirements)
 })
 test('Testing cannot select C# file as test target, unrelated build, outside-root or production writes',()=>{
  const task=validate().plan[0]
- for(const override of [{testTarget:'Tests/Unit/CalculatorTests.cs'},{testFiles:['App/Program.cs']},{testFiles:['Tests/Other/Other.cs']},{testTarget:'Other/Other.csproj'},{buildTargets:['Ipm.sln']},{buildTargets:['App/App.csproj','Other/Other.csproj']},{testFramework:'invented'},{testFiles:['Tests/Unit/Directory.Build.props']}])
+ for(const override of [{testTarget:'Tests/Unit/CalculatorTests.cs'},{testFiles:['App/Program.cs']},{testFiles:['Tests/Other/Other.cs']},{testTarget:'Other/Other.csproj'},{buildTargets:['Ipm.sln']},{buildTargets:['App/App.csproj','Other/Other.csproj']},{testFramework:'invented'},{testFramework:'mstest'},{testFramework:'xunit'},{testFiles:['Tests/Unit/Directory.Build.props']}])
  assert.equal(materializeExecutionTask(task,{...prepare,...override}).valid,false,JSON.stringify(override))
 })
 test('repeated compatible quotes combine observable requirements without duplicated criterion links',()=>{

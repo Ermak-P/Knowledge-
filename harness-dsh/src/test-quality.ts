@@ -150,6 +150,20 @@ export function inspectTestSource(path,source,task){
         add({index:outer.index},'shadowed-console-capture','Nested console helper redirects Console.Out to a different writer and discards it. Use one shared writer or return the inner captured output; verify the actual application output.')
     }
   }
+  // Mask literal contents before checking attribute arguments.
+  const masked=code.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,m=>m.replace(/[^\r\n]/g,' '))
+  for(const m of masked.matchAll(/\[\s*(?:(?:global::)?NUnit\.Framework\.)?TestCase(?:Attribute)?\s*\(([^)\]]*)\)\s*\]/g)){
+    if(/(?:^|[^\w.])(?:\d[\d_]*(?:\.[\d_]*)?|\.[\d_]+)(?:[eE][+-]?[\d_]+)?[mM]\b/.test(m[1]))
+      add(m,'nunit-decimal-attribute','Decimal literals are invalid C# attribute arguments (CS0182). Preserve exact decimal inputs/expected values in TestCaseSource or ordinary Test methods.')
+  }
+  for(const m of code.matchAll(/\b(?:var|string)\s+(\w+)\s*=\s*typeof\s*\([^;]+?\)\s*\.Assembly\.Location\s*;/g)){
+    const tail=code.slice(m.index+m[0].length)
+    const use=new RegExp('\\bFileName\\s*=\\s*'+m[1]+'\\s*[,;}]').exec(tail)
+    if(use&&!new RegExp('\\b'+m[1]+'\\s*=(?!=)').test(tail.slice(0,use.index)))
+      add({index:m.index+m[0].length+use.index},'managed-assembly-process','Assembly.Location is a managed assembly path, not a verified executable. Use the planned test seam or verified dotnet host/apphost and runtime files.')
+  }
+  for(const m of code.matchAll(/^\s*(\w+)\.WaitForExit\s*\(\s*[\d_]+\s*\)\s*;\s*(?:return\s+)?(?:\(\s*)?\1\.ExitCode\b/gm))
+    add(m,'ignored-process-timeout','WaitForExit(timeout) can return false. Check the result, terminate/dispose on timeout, read ExitCode only after confirmed exit; drain both redirected streams concurrently.')
   for(const m of code.matchAll(/\b(?:Throw(?:Async|Exactly|ExactlyAsync)?|Throws(?:Async|Any|AnyAsync)?)\s*<\s*(?:global::)?(?:System\.)?Exception\s*>/g))
     add(m,'broad-exception','Assert the specific documented exception or observable error, not Exception; a NotImplementedException scaffold must not satisfy the assertion.')
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Be\s*\(\s*(-?\d+\.\d{1,12}[dDfF]?)\s*[,)]/g))
@@ -166,6 +180,13 @@ export function inspectTestSource(path,source,task){
       !!id&&new RegExp('\\b(?:string|String|System\\.String)\\s+'+id+'\\s*(?:=|;)').test(prefix)||
       !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)(?:\\s*\\.Split\\s*\\([^;]*\\)\\s*\\.(?:Last|First)(?:OrDefault)?\\s*\\([^;]*\\))?\\s*;').test(prefix)
     if(knownString)add(m,'numeric-substring','Verify an entire result line using string.Split and collection membership, or parse and compare the numeric result; substring matching can accept a larger value.')
+  }
+  const stringHelpers=[...code.matchAll(/\b(?:private|internal|public)\s+static\s+(?:string|System\.String)\s+(\w+)\s*\(/g)].map(m=>m[1])
+  for(const m of code.matchAll(/\b(\w+)\s*\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*(\w+|"[-+]?\d+(?:[.,]\d+)?")\s*[,)]/g)){
+    const prefix=localPrefix(m.index)
+    const actual=stringHelpers.some(name=>new RegExp('\\bvar\\s+'+m[1]+'\\s*=\\s*'+name+'\\s*\\(').test(prefix))
+    const numeric=m[2].startsWith('"')||new RegExp('\\bvar\\s+'+m[2]+'\\s*=\\s*\\([\\d\\s.mMdDfF+*/()-]+\\)\\.ToString\\s*\\(').test(prefix)
+    if(actual&&numeric)add(m,'numeric-substring','A string-returning helper must be checked for the actual numeric result, not a substring. Parse and compare the required value.')
   }
   // Parameterized numeric oracles are not string membership checks. Recognize
   // the typed numeric parameter and a known string or textual result tuple;
@@ -297,6 +318,13 @@ export function inspectTestSource(path,source,task){
       const exitAssert=new RegExp('\\bAssert\\s*\\.\\s*(?:AreNotEqual|NotEqual)\\s*\\(\\s*0\\s*,\\s*'+exit+'\\b|\\b'+exit+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*NotBe\\s*\\(\\s*0\\b').test(scenarioBody)
       const outputAssertion=output!=='_'&&(meaningful(output)||new RegExp('\\bCollectionAssert\\s*\\.\\s*Contains\\s*\\(\\s*'+output+'\\s*,\\s*(?:"[^"]*[A-Za-z\\u00C0-\\uFFFF][^"]*"|[A-Za-z_]\\w*)').test(scenarioBody))
       if(exitAssert&&!outputAssertion)add({index:start+m.index},'exit-code-only-error','Assert the actual diagnostic content as well as the failure exit code. Captured output must not be discarded or checked only for nonemptiness.')
+    }
+    if(/\b(?:void|Task)\s+\w*(?:PrintsError|WritesError|DisplaysError|ReportsError|ErrorMessage)\w*\s*\(/i.test(scenarioBody)){
+      const weakOutputs=[...scenarioBody.matchAll(/\b(\w+\.(?:StandardOutput|StandardError))\s*\.\s*Should\s*\(\s*\)\s*\.\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace)\s*\(/g)]
+      for(const m of weakOutputs){
+        const receiver=m[1].split('.')[0]
+        if(!meaningful(receiver+'.StandardOutput')&&!meaningful(receiver+'.StandardError'))add({index:start+m.index},'missing-observable-error','Nonempty output accepts prompts without the requested error. Assert the actual error content or contract-defined error signal, not arbitrary exact wording.')
+      }
     }
     const weak=/\bAssert\s*\.\s*IsNotNull\s*\(\s*(\w+\.Error)\s*[,)]/.exec(scenarioBody)
     if(weak&&!meaningful(weak[1])&&!new RegExp('(?:Assert\\s*\\.\\s*IsFalse\\s*\\(\\s*|Assert\\s*\\.\\s*IsTrue\\s*\\(\\s*!)string\\.IsNullOrWhiteSpace\\s*\\(\\s*'+weak[1].replace('.','\\.'),'i').test(scenarioBody))

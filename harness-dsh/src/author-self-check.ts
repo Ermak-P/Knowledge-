@@ -3,7 +3,6 @@ import {createHash} from 'node:crypto'
 import {redExpectationError,observedRedSelectors} from './reprolab/red-verifier.ts'
 import {redMismatch} from './tdd.ts'
 import {redCauseIssues} from './red-cause-policy.ts'
-import {authorCoverageIssue} from './test-review-policy.ts'
 
 export const maxPlanCorrections=10
 export const maxPlanChecks=maxPlanCorrections+1
@@ -79,12 +78,14 @@ export function createAuthorOutputGuard({sameLimit=3,totalLimit=5}={}){
     if(revision===currentRevision&&lastIssue===issue)consecutive++
     else{revision=currentRevision;lastIssue=issue;consecutive=1}
     return {total,consecutive,exhausted:consecutive>=sameLimit||total>=totalLimit}
-  }}
+  },stats(){return {total,consecutive}}}
 }
 
 export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,baselineFailures=[],recoveryFailures=[],baselineRows,output,receipts,compare,fresh,quality=()=>[],readSource}){
   if(output?.verdict!=='pass'||['RED-contract','frozen-test-proposal'].includes(mode))return null
   const required=task.criteria.filter(c=>['build','test'].includes(c.kind))
+  const issues=baselineCompileRepair?[]:quality()
+  if(issues.length)return 'Fix test quality findings before claiming pass: '+JSON.stringify(issues.slice(0,8)).slice(0,3000)
   for(const criterion of required){
     const run=receipts.get(criterion.id)
     if(!run)return 'Run harness_run_check for '+criterion.id+' ('+criterion.kind+') after the last edit.'
@@ -107,12 +108,8 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
     if(causes.length)return 'Invalid RED causes: '+JSON.stringify(causes.map(({name,cause})=>({name,cause}))).slice(0,2500)
     const mismatch=redMismatch(output.expectedFailures,baselineFailures,run,baselineRows)
     if(mismatch)return mismatch.reason
-    const coverageIssue=authorCoverageIssue(task,run,output.coverage,readSource,output.compactCoverage)
-    if(coverageIssue)return coverageIssue
   }
   if(task.tdd&&!baselineCompileRepair&&!required.some(c=>c.kind==='test'))return 'TDD requires a controlled test receipt'
-  const issues=baselineCompileRepair?[]:quality()
-  if(issues.length)return 'Fix test quality findings before claiming pass: '+JSON.stringify(issues.slice(0,8)).slice(0,3000)
   if(required.length){
     const snapshot=fresh()
     if(!snapshot?.available||!snapshot.tree)return 'Current test inputs could not be verified'
