@@ -122,6 +122,6 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
 
 /** Coding must obtain its own successful receipts on the final implementation.
  * This is not a substitute for the host's independent frozen-input GREEN gate. */
-export function codingSelfCheckIssue({task,output,receipts,compare,fresh}){
-  return testingSelfCheckIssue({task:{...task,tdd:false},mode:'implementation',output,receipts,compare,fresh})
+export function codingSelfCheckIssue({task,output,receipts,compare,fresh,deferCurrentWorkspaceCheck=false}){
+  return testingSelfCheckIssue({task:{...task,tdd:false},mode:'implementation',output,receipts,compare,fresh,deferCurrentWorkspaceCheck})
 }

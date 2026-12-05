@@ -93,3 +93,39 @@ export function existingTestFactTargets(plan,knownProjects){
 export function verifiedTestIdentity(fact){
   return fact?.source==='msbuild-evaluation'&&Array.isArray(fact.variants)&&fact.variants.length>0&&fact.variants.every(v=>v.isTestProject===true)
 }
+
+
+// Only unconditional, literal ProjectReference paths. MSBuild evaluates
+// properties, imports, conditions, globs and external references itself.
+export function literalProjectReferences(project,source){
+  if(typeof source!=='string'||source.length>2*1024*1024)return []
+  const xml=source.replace(/<!--[\s\S]*?-->/g,m=>m.replace(/[^\r\n]/g,' '))
+  if(/<\s*(?:Choose|Target)\b|\bCondition\s*=/i.test(xml))return []
+  const refs=[]
+  for(const m of xml.matchAll(/<ProjectReference\b[^>]*\bInclude\s*=\s*(["'])([^"']+)\1[^>]*>/gi)){
+    const value=m[2]
+    if(!/\.csproj$/i.test(value)||/^[\\/]|[:$@%*?;&<>\0\r\n]/.test(value))continue
+    const parts=project.split('/').slice(0,-1)
+    let escaped=false
+    for(const item of value.replaceAll('\\','/').split('/')){
+      if(!item||item==='.')continue
+      if(item==='..'){if(!parts.length){escaped=true;break}parts.pop()}else parts.push(item)
+    }
+    if(!escaped)refs.push({include:value,target:parts.join('/'),line:xml.slice(0,m.index).split('\n').length})
+  }
+  return refs
+}
+export function relativeProjectReference(project,target){
+  const from=project.split('/').slice(0,-1),to=target.split('/')
+  while(from.length&&to.length&&from[0].toLowerCase()===to[0].toLowerCase()){from.shift();to.shift()}
+  return [...from.map(()=> '..'),...to].join('\\')
+}
+export function projectReferenceIssues(project,source,exists,knownTargets=[]){
+  const issues=[]
+  for(const ref of literalProjectReferences(project,source)){
+    if(exists(ref.target))continue
+    const matches=[...new Set(knownTargets)].filter(p=>p.split('/').at(-1).toLowerCase()===ref.target.split('/').at(-1).toLowerCase()&&exists(p))
+    issues.push({path:project,line:ref.line,kind:'missing-project-reference',detail:'ProjectReference '+ref.include+' resolves to missing '+ref.target+(matches.length===1?'; verified candidate Include="'+relativeProjectReference(project,matches[0])+'"':'')+'. Correct the reference before compiling; do not change C# namespaces to compensate.'})
+  }
+  return issues
+}

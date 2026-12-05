@@ -135,7 +135,7 @@ export function missingSolutionProjects(task,role,read){
 
 // Derive only additive registrations from verified sibling project conventions.
 // Never guess a solution folder, project type or configuration mapping.
-export function proposeSolutionRegistration(solution,text,project,projectText,newGuid){
+export function proposeSolutionRegistration(solution,text,project,projectText,newGuid,preferredPeers=[]){
   try{
     if(typeof projectText!=='string'||!/<Project\s+[^>]*\bSdk\s*=/i.test(projectText)||/<(?:Platforms|Configurations|ProjectGuid)\b/i.test(projectText))return null
     if(!/\.csproj$/i.test(project)||/["\r\n\0]/.test(project))return null
@@ -144,7 +144,8 @@ export function proposeSolutionRegistration(solution,text,project,projectText,ne
     const parent=p=>key(p.split('/').slice(0,-2).join('/')),isTest=p=>/Tests\.csproj$/i.test(p)
     const siblings=projects.filter(p=>p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)&&parent(p.path)===parent(project))
     const sameRole=siblings.filter(p=>isTest(p.path)===isTest(project))
-    const peers=sameRole.length?sameRole:siblings
+    const referenced=siblings.filter(p=>preferredPeers.includes(p.path))
+    const peers=sameRole.length?sameRole:referenced.length===1?referenced:siblings
     if(!peers.length||!old.configurations.size)return null
     const config=old.sections.get('ProjectConfigurationPlatforms'),nested=old.sections.get('NestedProjects')
     if(!config)return null

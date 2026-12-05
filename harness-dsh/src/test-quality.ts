@@ -181,7 +181,7 @@ export function inspectTestSource(path,source,task){
     const knownString=/\.ToString\s*\(\s*\)\s*$/.test(receiver)||/^"(?:\\.|[^"\\])*"$/.test(receiver)||
       !!id&&new RegExp('\\b(?:string|String|System\\.String)\\s+'+id+'\\s*(?:=|;)').test(prefix)||
       !!id&&new RegExp('\\bvar\\s+'+id+'\\s*=\\s*[^;\\r\\n]+\\.ToString\\s*\\(\\s*\\)(?:\\s*\\.Split\\s*\\([^;]*\\)\\s*\\.(?:Last|First)(?:OrDefault)?\\s*\\([^;]*\\))?\\s*;').test(prefix)
-    if(knownString)add(m,'numeric-substring','Verify an entire result line using string.Split and collection membership, or parse and compare the numeric result; substring matching can accept a larger value.')
+    if(knownString)add(m,'numeric-substring','Extract the contract-defined numeric result (including prompt-prefixed output when allowed) and compare its value; substring matching can accept a larger value.')
   }
   const stringHelpers=[...code.matchAll(/\b(?:private|internal|public)\s+static\s+(?:string|System\.String)\s+(\w+)\s*\(/g)].map(m=>m[1])
   for(const m of code.matchAll(/\b(\w+)\s*\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*(\w+|"[-+]?\d+(?:[.,]\d+)?")\s*[,)]/g)){
@@ -189,6 +189,14 @@ export function inspectTestSource(path,source,task){
     const actual=stringHelpers.some(name=>new RegExp('\\bvar\\s+'+m[1]+'\\s*=\\s*'+name+'\\s*\\(').test(prefix))
     const numeric=m[2].startsWith('"')||new RegExp('\\bvar\\s+'+m[2]+'\\s*=\\s*\\([\\d\\s.mMdDfF+*/()-]+\\)\\.ToString\\s*\\(').test(prefix)
     if(actual&&numeric)add(m,'numeric-substring','A string-returning helper must be checked for the actual numeric result, not a substring. Parse and compare the required value.')
+  }
+  // A capture/parse chain that treats every whole line as a number, then
+  // calls Single/First, assumes a result-only line and throws on valid
+  // prompt-prefixed output. Do not apply to explicit line-format contracts.
+  const lineContract=[task?.objective??'',...(task?.requirements??[]).map(r=>r.description??r.expected??''),task?.context??''].join('\n')
+  if(!/\b(?:result|numeric (?:value|output))\b[^.\n]{0,60}\b(?:on (?:its )?own line|on a separate line|standalone line|line by itself)\b/i.test(lineContract)){
+    for(const m of code.matchAll(/\b\w+\s*\.\s*ToString\s*\(\s*\)\s*\.\s*Split\s*\([^;]{1,1800}?\b(?:decimal|double|float|int|long|Decimal|Double|Int32|Int64)\s*\.\s*TryParse\s*\([^;]{1,1200}?\.\s*(?:Single|First)\s*\(/g))
+      add(m,'overconstrained-console-parser','A whole-line numeric parser followed by unchecked Single/First can reject correct output when prompts and the result share a line. Redirected input is not echoed. Respect all contract-permitted output formats, identify the intended result (not any numeric token), assert extraction and compare exact value.')
   }
   // Parameterized numeric oracles are not string membership checks. Recognize
   // the typed numeric parameter and a known string or textual result tuple;

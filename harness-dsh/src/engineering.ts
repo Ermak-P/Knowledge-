@@ -30,7 +30,7 @@ import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
 import { createAgentProgress, roleOutputLimits, defaultAgentTextLimit, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
-import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity } from './project-facts.ts'
+import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity, literalProjectReferences, projectReferenceIssues } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -129,9 +129,10 @@ export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecture
 // Count requests, including cache hits; mandatory host checks are independent.
 export function reserveCodingCheck(assignment,kind){
   const checks=['coding','testing'].includes(assignment.role)&&assignment.state?assignment.state.task.criteria.filter(c=>['build','test'].includes(c.kind)):[]
-  const totalLimit=assignment.mode==='scaffold'?2:assignment.role==='testing'?Math.max(24,checks.length*8):Math.max(8,checks.length*4)
-  const testLimit=assignment.role==='testing'?12:Math.max(4,checks.filter(c=>c.kind==='test').length*4)
-  if(assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=totalLimit||kind==='test'&&assignment.testCalls>=testLimit)return false
+  const adaptive=assignment.role==='testing'||assignment.role==='coding'&&['implementation','repair'].includes(assignment.mode)
+  const totalLimit=assignment.mode==='scaffold'?2:adaptive?Math.max(24,checks.length*8):Math.max(8,checks.length*4)
+  const testLimit=adaptive?12:Math.max(4,checks.filter(c=>c.kind==='test').length*4)
+  if(assignment.codingProgressStopped||assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=totalLimit||kind==='test'&&assignment.testCalls>=testLimit)return false
   assignment.checkCalls++;if(kind==='test')assignment.testCalls++
   return true
 }
@@ -207,7 +208,7 @@ const testingModes=Object.freeze({
   "RED-contract": "Read-only RED contract correction. Use exact observed test identities/counts and inspect assigned test sources. If selectorCorrection is supplied, independently confirm the proposed exact methods and counts and return them unchanged only if they match the intended failing cases. Never change source, omit tests, invent observations or claim RED.",
   "RED-repair": "Fix only supplied compiler, quality, coverage or observed RED defects in assigned tests. Apply coherent edits; preserve every valid test, assertion and case. Use actual API/compiler facts. No production/control edits, skipped cases or forced failures. Run every assigned build/test check after final edits; repair all actual defects in this activation. Baseline compilation repair requires actual test execution, not RED. Return only verdict and brief detail via structured_output; report exact out-of-scope blocker."
 })
-const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include every parameterized case in each inventory group, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. A group passes only if every actual case has a correct oracle. For user-facing/console requirements require a test that actually exercises the user-facing boundary and asserts the requested observable result; internal engine tests alone do not cover that boundary. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
+const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include every parameterized case in each inventory group, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. A group passes only if every actual case has a correct oracle. Explicitly trace captured console text: redirected input is not echoed, Write does not terminate a line, prompts can precede a result on the same line. Reject parser assumptions or unguarded Single/First that reject valid output unless the contract requires that format. For user-facing/console requirements require a test that actually exercises the user-facing boundary and asserts the requested observable result; internal engine tests alone do not cover that boundary. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
 const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite actual source locations using the requested schema. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
 const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return the complete replacement via structured_output, echo scope.path, scope.criterionIds and scope.testIdentities, describe predicted expectedRed and expectedGreen. Otherwise return blocked and empty replacement. Only structured_output is allowed."
 export function rolePrompt(role,mode){
@@ -382,6 +383,11 @@ export function mountEngineering(ctx,config,libs,xml){
     for(const candidate of expected){const issue=solutionRegistrationIssue(path,bytes.toString('utf8'),candidate.toString('utf8'),allowed);if(issue)throw Error(issue)}
     return {key:exec.token??exec.callId,path,before:bytes,expected}
   }
+  const referenceIssues=a=>a.state.task.testFiles.filter(p=>/\.csproj$/i.test(p)).flatMap(p=>{
+    if(!existsSync(resolve(root,p)))return []
+    const exists=target=>{try{return safePath(root,target)===target&&existsSync(resolve(root,target))&&lstatSync(resolve(root,target)).isFile()}catch{return false}}
+    return projectReferenceIssues(p,sharedText(p),exists,a.state.task.codingFiles.filter(x=>/\.csproj$/i.test(x)))
+  })
   const autoRegisterShared=(a,agent)=>{
     if(!a.state?.task.sharedFiles?.length||!['scaffold','RED','test and assess coverage'].includes(a.mode))return
     a.run.assertShared()
@@ -391,7 +397,8 @@ export function mountEngineering(ctx,config,libs,xml){
       let projectText;try{projectText=readShared(project).toString('utf8')}catch{continue}
       const before=readShared(solution)
       if(!a.run.sharedSeals.get(solution)?.equals(before))throw Error('shared solution registration preimage changed')
-      const next=proposeSolutionRegistration(solution,before.toString('utf8'),project,projectText,randomUUID)
+      const preferred=literalProjectReferences(project,projectText).map(r=>r.target).filter(p=>a.state.task.codingFiles.includes(p)&&existsSync(resolve(root,p)))
+      const next=proposeSolutionRegistration(solution,before.toString('utf8'),project,projectText,randomUUID,preferred)
       if(!next)continue // ambiguous conventions: retain existing exact-edit route
       const mutation={name:'write',args:{content:next}},after=Buffer.from(next,'utf8')
       const sharedIssue=solutionRegistrationIssue(solution,before.toString('utf8'),next,[project])
@@ -434,7 +441,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const rejection=a.reviewOutputGuard.reject(issue,a.observed.size)
     if(rejection.exhausted)stopAuthor(a,'Review output failed without progress ('+rejection.total+' rejected outputs): '+issue)
   }
-  const authorCodingIssue=(a,output)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id)})
+  const authorCodingIssue=(a,output,deferCurrentWorkspaceCheck=false)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),deferCurrentWorkspaceCheck})
   const authorTestingResult=(a,output,deferCurrentWorkspaceCheck=false)=>{
     const options={task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks}
     if(output?.verdict==='pass'){
@@ -536,7 +543,7 @@ export function mountEngineering(ctx,config,libs,xml){
       }
     }
     if(a?.role==='coding'&&a.authorChecks&&exec.name==='structured_output'){
-      const issue=authorCodingIssue(a,exec.arguments)
+      const issue=authorCodingIssue(a,exec.arguments,true)
       if(issue)return deny('Coding self-check failed: '+issue+' Correct implementation and run your assigned build and tests in this activation, or return a grounded blocker.')
     }
     if((a&&exec.name==='structured_output')||readTools.has(exec.name)||discoveryTools.has(exec.name)||trustedReads.has(exec.name))return undefined
@@ -544,6 +551,7 @@ export function mountEngineering(ctx,config,libs,xml){
       if(exec.name==='harness_run'){let current;try{current=userBasis(exec.agent)}catch{};if(current&&seenTurns.get(sessionId(exec.agent))===current.seq)return deny('Harness already returned a result for this user turn. Respond without additional tool calls.')}
       return undefined
     }
+    if(a?.codingProgressStopped&&['write','edit',commandTool].includes(exec.name))return deny('Coding has repeated an unchanged or identical failure. Return rework with the observed defect; Harness will independently diagnose GREEN.')
     if(a?.greenCheckFailed&&['write','edit',commandTool].includes(exec.name))return deny('check infrastructure or evidence failed; return blocked to Harness before further changes')
     if(a?.greenCheckRunning&&['write','edit',commandTool].includes(exec.name))return deny('controlled check in progress; wait for the result before another mutation or check')
     if(exec.name===planTool&&a?.role==='planning')return undefined
@@ -704,6 +712,15 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a.role==='testing'&&a.state.red?.valid)throw Error('frozen tests are not writable or author-checkable')
     const signal=AbortSignal.any([exec.signal,a.run.signal,a.attemptSignal])
     if(signal.aborted)throw Error('check cancelled')
+    if(a.role==='testing'){
+      const issues=referenceIssues(a)
+      if(issues.length){
+        a.authorChecks?.delete(c.id);a.testingMetrics.qualityBlocks++
+        const rejected=a.qualityPreflightGuard.reject(JSON.stringify(issues),a.authorRevision)
+        if(rejected.exhausted)stopAuthor(a,'Testing repeated invalid ProjectReference: '+JSON.stringify(issues).slice(0,2000))
+        return JSON.stringify({outcome:'not-run',classifier:'test_quality_failure',qualityIssues:issues,nextAction:'Fix the project reference before build or test.'})
+      }
+    }
     autoRegisterShared(a,exec.agent)
     if(a.state.task.sharedFiles?.length)checkMembership(a.state.task,a.role)
     if(a.role==='testing'){
@@ -724,6 +741,11 @@ export function mountEngineering(ctx,config,libs,xml){
         if(repeated.exhausted)stopAuthor(a,'Testing repeated unchanged or previously rejected source states')
         return JSON.stringify(repeated)
       }
+    }
+    const codingDigest=a.codingCheckProgress?hashFiles(root,[...a.state.task.codingFiles,...a.state.task.testFiles,...(a.state.task.sharedFiles??[])]):null
+    if(codingDigest){
+      const repeated=a.codingCheckProgress.before(c.id,codingDigest,a.authorChecks.has(c.id))
+      if(repeated){if(repeated.exhausted)a.codingProgressStopped=true;return JSON.stringify({...repeated,nextAction:repeated.exhausted?'Return rework; Harness will independently diagnose the last failed GREEN.':'Repair the actual defect or return the result; no repeat build/test.'})}
     }
     if(!reserveCodingCheck(a,c.kind))return JSON.stringify({outcome:'not-run',reason:'Role check budget exhausted; return a grounded blocker or rework, never pass without the required current receipts'})
     if(a.mode==='scaffold'){
@@ -754,6 +776,11 @@ export function mountEngineering(ctx,config,libs,xml){
         }
         if(value.reused)a.testingMetrics.reusedChecks++
         a.state.lastTestingCheck={kind:c.kind,classifier:value.classifier??(c.kind==='build'&&value.outcome==='fail'?'compile_failure':undefined),outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis}
+      }
+      if(codingDigest){
+        const causes=(value.failures??[]).map(f=>({name:f.name,cause:'green-failure:'+String(f.message??'').slice(0,1000)}))
+        const stalled=a.codingCheckProgress.after(c.id,codingDigest,value,causes,false)
+        if(stalled){a.codingProgressStopped=true;a.run.failedCodingChecks.add(a.state)}
       }
       if(guardedTddTest){
         if(value.outcome==='pass')a.run.failedCodingChecks.delete(a.state)
@@ -1307,6 +1334,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(role==='coding'&&state?.task.tdd&&['implementation','repair'].includes(extra.mode)){
           a.authorChecks=new Map()
           a.authorRevision=0
+          a.codingCheckProgress=createTestingCheckProgress()
         }
         assignments.set(id,a) // reserve before the native child can issue a tool call
         const reviewBudget=outputLimits[role]
@@ -1350,7 +1378,7 @@ export function mountEngineering(ctx,config,libs,xml){
             }:{}),
             ...(writablePaths?{writablePaths}:{}),
             ...(state?{
-              ...(state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Create the assigned project first; Harness auto-registers at the first controlled check if existing sibling conventions are unambiguous. Only if it reports missing/ambiguous registration, use exact additive edits to the approved .sln; preserve all existing entries, folders and mappings. No shared edits after RED.'}}:{}),
+              ...(state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Create assigned projects and test/source files, then call the controlled check BEFORE reading or editing .sln. Harness attempts automatic registration first. Only if it reports missing/ambiguous registration, use exact additive edits to the approved .sln; preserve all existing entries, folders and mappings. No shared edits after RED.'}}:{}),
               fileStatus:Object.fromEntries([...state.task.codingFiles,...state.task.testFiles].map(p=>[p,existsSync(resolve(root,p))?'exists':'missing'])),
               approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p)||state.task.sharedFiles?.includes(p))
             }:{})
