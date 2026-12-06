@@ -44,7 +44,7 @@ export function createGuardedToolRegistry({guard=()=>undefined,around=(_call,nex
           return {isError:false,value,content:[{type:'text',text:rendered}]}
         })
         if(!result||typeof result.isError!=='boolean')throw Error('invalid normalized tool result')
-      }catch(error){result=errorResult(error)}
+      }catch(error){if(error?.cleanupUnconfirmed)throw error;result=errorResult(error)}
       try{await observe(call,result)}catch(error){const failure=Error('Harness tool result observer failed: '+String(error));failure.cleanupUnconfirmed=true;throw failure}
       return result
     }finally{

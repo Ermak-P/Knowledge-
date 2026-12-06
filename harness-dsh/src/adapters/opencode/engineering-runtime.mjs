@@ -27,10 +27,10 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
   let active=null,closed=false,guard,around,observe,authorizeWrite,created,sessionEvent,sessionDisposed,frame,disposePromise,eventTask,eventFailure
   const eventController=new AbortController()
   const owns=a=>!!a&&agents.get(a.id)===a&&!a.closed
-  const visible=(a,n)=>owns(a)&&!a.terminal&&!a.receipt&&a.allowed.has(n)&&(!active||!a.root||n==='harness_run')
+  const visible=(a,n)=>owns(a)&&!a.fatal&&!a.signal.aborted&&!a.terminal&&!a.receipt&&a.allowed.has(n)&&(!active||!a.root||n==='harness_run')
   const registry=createGuardedToolRegistry({
     visible,guard:c=>guard(c),around:(c,next)=>around(c,next),observe:(c,r)=>observe(c,r),
-    authorize:c=>{if(closed||eventFailure||!owns(c.agent)||c.agent.signal.aborted)throw Error('unowned or stopped activation')}
+    authorize:c=>{if(closed||eventFailure||!owns(c.agent)||c.agent.fatal||c.agent.signal.aborted)throw Error('unowned or stopped activation')}
   })
   for(const definition of makeWorkspaceTools(root,(a,args)=>authorizeWrite(a,args)))registry.register(definition)
   function matchLocation(info){
@@ -39,8 +39,8 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
   }
   async function subject(id,allowRoot=true){
     if(typeof id!=='string')throw Error('missing OpenCode session identity')
-    const existing=native.get(id)
     const info=await ctx.session.get({sessionID:id})
+    const existing=native.get(id)
     if(info?.id!==id)throw Error('session identity mismatch')
     if(existing){if(!owns(existing)||!matchLocation(info)||(existing.root?!!info.parentID:info.parentID!==existing.info.parentID))throw Error('owned session identity or location changed');return existing}
     if(!matchLocation(info))return null
@@ -50,7 +50,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
   }
   async function refresh(a){
     const messages=await ctx.session.context({sessionID:a.nativeID})
-    const events=projectSessionEvents(messages)
+    const events=projectSessionEvents(messages,a.turnOrdinals??=new Map())
     const turn=events.findLast(e=>e.type==='turn/start')?.data?.turn
     if(a.root&&turn&&turn!==a.turn){if(a.controller.signal.aborted){a.controller=new AbortController();a.signal=a.controller.signal}a.turn=turn;sessionEvent({id:a.id},{type:'turn/start'})}
     a.events=events
@@ -81,8 +81,13 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
         try{
           const r=await registry.dispatch(call)
           if(r.isError)throw Error(r.error?.message??'Harness tool failed')
+          signal.throwIfAborted()
+          if(!a.root)a.receipts.push({name:physicalName(d.name),input:structuredClone(input)})
           if(d.name==='structured_output')a.receipt=structuredClone(input)
           return {content:r.value}
+        }catch(error){
+          if(error?.cleanupUnconfirmed){a.fatal=String(error);if(a.root)a.controller.abort(error);else if(active)void active.cancel().catch(()=>{})}
+          throw error
         }finally{clearInterval(timer)}
       }
     }
@@ -110,6 +115,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
         await ctx.session.wait({sessionID:child.id})
       })()
     }
+    state.cancel=cancel
     const onAbort=()=>{void cancel().catch(()=>{})}
     const disposeChild=()=>disposeChildPromise??=(async()=>{
       try{
@@ -119,6 +125,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
         unregister?.()
         if(agent){agent.closed=true;native.delete(agent.nativeID);agents.delete(agent.id)}
         request.signal.removeEventListener('abort',onAbort)
+        if(agent?.fatal)throw cleanupError(agent.fatal)
         active=null
       }catch(e){throw cleanupError(e)}
     })()
@@ -128,10 +135,10 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       const info=await ctx.session.get({sessionID:request.parent.nativeID})
       if(info?.id!==request.parent.nativeID||info.parentID||!matchLocation(info))throw Error('parent session identity changed')
       const candidate=await ctx.session.create({parentID:info.id,title:request.label})
-      if(typeof candidate?.id!=='string'||candidate.id===info.id||native.has(candidate.id))throw Error('invalid child session identity')
+      if(typeof candidate?.id!=='string'||candidate.id===info.id||native.has(candidate.id)){state.unconfirmed=true;throw cleanupError('invalid child session identity')}
       if(candidate.parentID!==info.id||!matchLocation(candidate)){state.unconfirmed=true;throw cleanupError('child creation did not prove ownership')}
       child=candidate
-      agent={id:request.childId,nativeID:child.id,root:false,info:child,request,allowed:new Set(),events:[],signal:request.signal}
+      agent={id:request.childId,nativeID:child.id,root:false,info:child,request,allowed:new Set(),events:[],receipts:[],signal:request.signal}
       agents.set(agent.id,agent);native.set(agent.nativeID,agent)
       const def={name:'structured_output',description:'Submit the exact schema result once and stop.',parameters:schema,execute:async()=> 'Structured result accepted. Stop.'}
       unregister=registry.register(def,{when:({agent:a})=>a===agent})
@@ -152,7 +159,8 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
           const messages=await refresh(agent)
           await registry.settle(agent)
           if(state.cancelled||request.signal.aborted)return {stopReason:'cancelled'}
-          return inspectOpenCodeResult(messages,agent.receipt,[...agent.allowed].map(physicalName))
+          if(agent.fatal)throw cleanupError(agent.fatal)
+          return inspectOpenCodeResult(messages,agent.receipt,[...agent.allowed].map(physicalName),agent.receipts)
         }catch(error){return {stopReason:request.signal.aborted?'cancelled':'error',detail:String(error)}}
       })()
       return {childId:agent.id,sessionID:child.id,result,dispose:disposeChild}

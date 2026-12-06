@@ -8,14 +8,17 @@ export function textContent(value){
   if(Array.isArray(value)&&value.every(p=>p?.type==='text'&&typeof p.text==='string'))return value.map(p=>p.text).join('\n')
   return undefined
 }
-export function projectSessionEvents(messages){
+export function projectSessionEvents(messages,turnOrdinals=new Map()){
   if(!Array.isArray(messages))throw Error('OpenCode transcript unavailable')
   const events=[];let turn=null,seq=0
   const add=(type,data)=>events.push({type,seq:++seq,data})
   for(const m of messages){
     if(m?.type==='user'){
       if(typeof m.id!=='string'||typeof m.text!=='string')throw Error('unrecognized user transcript')
-      turn=m.id;add('turn/start',{turn})
+      turn=m.id
+      if(!turnOrdinals.has(turn))turnOrdinals.set(turn,turnOrdinals.size+1)
+      seq=turnOrdinals.get(turn)*1000000
+      add('turn/start',{turn})
       add('user/message',{turn,source:{kind:'user'},content:[{type:'text',text:m.text}]})
     }else if(m?.type==='assistant'&&turn){
       const tokens=m.tokens
