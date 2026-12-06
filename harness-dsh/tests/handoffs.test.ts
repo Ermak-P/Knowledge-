@@ -110,3 +110,25 @@ test('compiler repair handoff receives only trusted matching host outcome',()=>{
   assert.equal(j.snapshot().runs[0].steps[0].status,'rework')
   assert.equal(j.verifyCompileRepair('r','repair','t',{status:'pass',detail:'late duplicate'}),false)
 })
+
+
+test('handoff panel localizes known role, stage, phase and result names without changing journal keys',async()=>{
+  const {mountHandoffPanel}=await import('../src/handoff-client.js')
+  const source=mountHandoffPanel.toString()
+  const block=source.slice(source.indexOf('    const labels='),source.indexOf('    let open='))
+  const m=Function(block+'\nreturn {labels,stageLabels,phases,states,phaseLabel,taskLabel,runLabel,label}')()
+  for(const dict of [m.labels,m.stageLabels,m.phases,m.states]){
+    for(const text of Object.values(dict)){
+      assert.match(text,/[А-Яа-яЁё]/)
+      assert.doesNotMatch(text,/\b(?:RED|GREEN|Scaffold|Planning|Coding|Testing|Verification|Reviewing|pass)\b/)
+    }
+  }
+  assert.equal(m.label({role:'coding',stage:handoffStage('coding',{mode:'scaffold'})}),'Подготовка каркаса')
+  assert.equal(m.label({role:'testing',stage:handoffStage('testing',{mode:'RED'})}),'Написание тестов и проверка ожидаемых падений')
+  assert.match(m.phaseLabel('red-verification'),/до реализации/)
+  assert.match(m.phaseLabel('green-verification'),/после реализации/)
+  assert.equal(m.taskLabel('task-1'),'Задача 1')
+  assert.equal(m.runLabel('blocked'),'Harness: Заблокировано')
+  assert.equal(m.states.pass,'Проверка пройдена')
+  assert.doesNotThrow(()=>Function('return ('+source+')'))
+})
