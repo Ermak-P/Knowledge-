@@ -1,0 +1,31 @@
+name: Harness universal qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [DshOpencode]
+    paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: harness-dsh
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --offline --no-audit --no-fund
+      - run: npm run test:universal
+      - run: npm run test:universal:boundaries
+      - run: npm run test:universal:parity
+      - run: npm test
+      - run: npm run test:mutation:safety
+      - run: npm run test:native
+      - run: npm run test:library
+      - run: npm run release:core -- "$env:RUNNER_TEMP"
+      - run: npm run release:opencode -- "$env:RUNNER_TEMP"
