@@ -42,7 +42,9 @@
     "test:recovery": "node --experimental-strip-types --test tests/recovery-policy.test.ts",
     "test:recovery-fsm": "node --experimental-strip-types --test tests/recovery-fsm.test.ts",
     "test:universal": "node --test tests/opencode-session-result.test.mjs tests/opencode-agent-host.test.mjs",
-    "test:universal:boundaries": "node scripts/check-universal-boundaries.mjs"
+    "test:universal:boundaries": "node scripts/check-universal-boundaries.mjs",
+    "release:opencode": "node scripts/release-common.mjs opencode",
+    "release:core": "node scripts/release-common.mjs core"
   },
   "devDependencies": {
     "@deepseek-ai/cordis-plugin-loader": "^1.2.0-alpha.1",
