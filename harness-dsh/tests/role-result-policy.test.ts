@@ -36,7 +36,7 @@ test('only duplicate, unambiguous test ownership is normalized',()=>{
 })
 test('role-local checks are enabled without giving Planning, review or frozen proposal access',()=>{
   for(const [role,mode] of [['coding','scaffold'],['coding','implementation'],['coding','repair'],['testing','RED'],['testing','RED-repair']])assert.equal(canCheck({role,mode,state:{}}),true)
-  for(const [role,mode] of [['planning'],['verification'],['reviewing'],['testing','RED-contract'],['coding','refactor']])assert.equal(canCheck({role,mode,state:{}}),false)
+  for(const [role,mode] of [['planning'],['verification'],['reviewing'],['testing','RED-contract'],['coding','refactor'],['refactoring','refactor']])assert.equal(canCheck({role,mode,state:{}}),false)
   assert.match(rolePrompt('planning'),/harness_validate_plan/)
   assert.match(rolePrompt('coding','scaffold'),/harness_run_check/)
   assert.match(rolePrompt('testing','RED'),/FluentAssertions/)

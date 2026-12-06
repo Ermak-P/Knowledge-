@@ -547,7 +547,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='coding'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
+    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='refactoring'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
@@ -1133,11 +1133,16 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]
-          const trigger=s.task.refactor?'planned improvement':null
-          if(trigger&&!paths.length)progress('refactor-skipped',s.task,'No eligible existing production C# sources.')
-          if(trigger&&paths.length){
+          const trigger='mandatory post-GREEN assessment'
+          if(!paths.length)progress('refactor-skipped',s.task,'No eligible existing production C# sources.')
+          if(paths.length){
             if(!host.runRefactor)throw Error('trusted refactor guard unavailable')
             s.refactored=true;progress('refactor',s.task,trigger)
+            let lastRefactor
+            const activateRefactor=async(extra)=>{
+              lastRefactor=await child('refactoring',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true,...extra},resultSchema)
+              return lastRefactor
+            }
             const recovery={
               verify:async()=>{
                 s.greenPassed=false;book.beginAttempt(s)
@@ -1151,18 +1156,23 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               },
               repair:async(evidence)=>{
                 progress('refactor-repair',s.task,JSON.stringify(evidence))
-                return child('coding',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true,repairEvidence:evidence,repair:'Repair only the verified regression introduced by refactoring. Preserve frozen tests, API and behavior; no further cleanup.'},resultSchema)
+                settleReview(lastRefactor,'rework','Post-refactor GREEN failed: '+evidence.reason)
+                return activateRefactor({repairEvidence:evidence,repair:'Repair only the verified regression introduced by refactoring. Preserve frozen tests, API and behavior; no further cleanup.'})
               }
             }
-            const refined=await host.runRefactor(s,s.red,paths,greenSnapshot,()=>child('coding',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true},resultSchema),signal,recovery)
+            const refined=await host.runRefactor(s,s.red,paths,greenSnapshot,()=>activateRefactor({}),signal,recovery)
             check()
             if(refined.verifiedGreen){
               if(refined.verifiedGreen.status!=='pass')throw Error('refactor transaction returned unverified GREEN')
               s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=refined.verifiedGreen.run?.fingerprint
-              if(refined.rolledBack)progress('refactor-rollback',s.task,'Restored checkpoint and verified GREEN again.')
+              if(refined.rolledBack){
+                settleReview(lastRefactor,'rejected','Refactoring rolled back; original GREEN independently restored.')
+                s.refactorOutcome='rolled-back';progress('refactor-rollback',s.task,'Restored checkpoint and verified GREEN again.')
+              }else{settleReview(lastRefactor,'pass','Refactoring accepted after independent GREEN.');s.refactorOutcome='changed'}
             }else if(refined.result?.structured?.verdict!=='pass')throw Error('refactor blocked: '+String(refined.result?.structured?.detail??'no successful verdict'))
             else if(!refined.changed){
-              progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
+              settleReview(lastRefactor,'pass','No justified changes; current GREEN retained. '+String(refined.result.structured.detail??''))
+              s.refactorOutcome='no-change';progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
             }else{
               // Invalidate all earlier receipts, including build/semantic checks.
               // Only post-refactor GREEN and subsequent verification can accept.
@@ -1171,6 +1181,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               const after=await host.green(s,s.red,signal)
               if(after.status!=='pass'){rememberGreen(s,after);progress('refactor-verification',s.task);throw Error('refactor verification failed: '+after.reason)}
               s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=after.run?.fingerprint
+              settleReview(lastRefactor,'pass','Refactoring accepted after independent GREEN.');s.refactorOutcome='changed'
             }
           }
         }
@@ -1295,7 +1306,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
         settleReview(reviewed,'pass',r.detail)
-        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid&&!s.red?.reviewedTestRepair:null,...(s.red?.reviewedTestRepair?{reviewedTestRepair:{paths:s.red.reviewedTestRepair.paths,redReplayed:false,negativeControlsExecuted:false,verification:'pass'}}:{}),verification:'pass',review:'pass'}))}
+        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid&&!s.red?.reviewedTestRepair:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),...(s.red?.reviewedTestRepair?{reviewedTestRepair:{paths:s.red.reviewedTestRepair.paths,redReplayed:false,negativeControlsExecuted:false,verification:'pass'}}:{}),verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}
       const affected=new Map()

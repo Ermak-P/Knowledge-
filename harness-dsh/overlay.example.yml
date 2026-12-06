@@ -38,13 +38,14 @@
         # off requests off only if the route advertises it; otherwise inherit.
         subagentReasoningEffort: 'off'
         # Optional overrides; these are the current defaults (tokens per model response).
-        # roleOutputLimits: {planning: 32768, coding: 32768, testing: 16384, verification: 16384, reviewing: 16384}
+        # roleOutputLimits: {planning: 32768, coding: 32768, testing: 16384, refactoring: 16384, verification: 16384, reviewing: 16384}
         # Continuous text/reasoning watchdog uses characters, not tokens.
         # agentTextLimit: 131072
         presets:
           planning: standard
           coding: standard
           testing: standard
+          refactoring: standard
           verification: standard
           reviewing: standard
         # Optional Knowledge reads have a short deadline; one timeout disables Knowledge for that engineering run.

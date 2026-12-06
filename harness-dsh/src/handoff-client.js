@@ -19,7 +19,7 @@ export function mountHandoffPanel(options){
       </style><button class="launch" type="button">⇄ Передача работы</button><section class="panel" role="dialog" aria-modal="true" aria-label="Передача работы между агентами" hidden><header><h2>Передача работы</h2><select aria-label="Запуск Harness"></select><button class="close" type="button" aria-label="Закрыть">Закрыть</button></header><div class="meta"><div id="connection">Подключение…</div><div id="status" class="state"></div><div id="workspace"></div><div id="phase"></div></div><div class="content"><div class="route"></div><div id="history"></div></div><div class="note">Кубики сгруппированы по задачам; номера сохраняют фактический порядок запуска. Общие этапы вынесены отдельно. Ниже — полная хронология. Агенты выполняют свои проверки через инструменты Harness. Harness независимо принимает результат. Ожидаемые падения до реализации подтверждают, что тесты обнаруживают отсутствующее поведение.</div></section>`
     const $=s=>shadow.querySelector(s),panel=$('.panel'),launch=$('.launch'),select=$('select')
     // Keep localized display names separate from stable journal identifiers.
-    const labels={main:'Координатор',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',verification:'Проверяющий',reviewing:'Рецензент'}
+    const labels={main:'Координатор',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',refactoring:'Специалист по рефакторингу',verification:'Проверяющий',reviewing:'Рецензент'}
     const stageLabels={
       planning:'Планирование','plan-correction':'Исправление плана','plan-coverage-review':'Проверка плана',
       scaffold:'Подготовка каркаса','scaffold-repair':'Исправление каркаса',implementation:'Реализация','coding-repair':'Исправление реализации',

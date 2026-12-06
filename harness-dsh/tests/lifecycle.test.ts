@@ -160,7 +160,7 @@ async function lifecycleCases(core,check){
         }
         if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.requirementAudit(counts.get(key),extra)}
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
-        if(role==='coding'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
+        if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
           const paths=[...s.task.testFiles,...s.task.codingFiles]
@@ -613,20 +613,22 @@ async function lifecycleCases(core,check){
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
   })
-  await run('optional TDD refactor is bounded and repeats GREEN',async()=>{
+  await run('dedicated TDD refactor is bounded and repeats GREEN',async()=>{
     const f=fixture(core),x=scenario({tasks:[{...f.task('a','test',true),refactor:true}]})
     check.equal((await x.execute()).status,'completed')
-    check.equal(x.counts.get('coding:a'),2)
+    check.equal(x.counts.get('coding:a'),1)
+    check.equal(x.counts.get('refactoring:a'),1)
     check.equal(x.calls.filter(c=>c==='green:a').length,2)
   })
-  await run('multiple production sources do not trigger unrequested refactor',async()=>{
+  await run('single and multiple eligible production sources always trigger independent refactor regardless of plan flag',async()=>{
     const f=fixture(core),task=f.task('a','test',true),multi={...task,codingFiles:['a.cs','Helper.cs','App.csproj']}
-    for(const [tasks,expected] of [[[task],0],[[multi],0],[[{...multi,tdd:false,testFiles:[]}],0]]){
+    for(const [tasks,expected] of [[[task],1],[[{...multi,refactor:false}],1],[[{...multi,tdd:false,testFiles:[]}],0]]){
       const x=scenario({tasks,autoRefactor:true,trackCoding:true,captureGreen:true,exposeSnapshot:true})
       check.equal((await x.execute()).status,'completed')
       const activations=x.codingCalls.filter(c=>c.mode==='refactor');check.equal(activations.length,expected)
       if(expected){
-        check.deepEqual(activations[0].writablePaths,['a.cs','Helper.cs'])
+        check.deepEqual(activations[0].writablePaths,tasks[0].codingFiles.filter(p=>/\.cs$/i.test(p)))
+        check.equal(x.counts.get('refactoring:a'),1)
         check.equal(x.calls.filter(c=>c==='green:a').length,2)
         check.ok(x.calls.indexOf('green:a')<x.calls.indexOf('refactor-guard:a'))
         check.ok(x.calls.lastIndexOf('green:a')<x.calls.indexOf('reviewing:root'))
@@ -661,11 +663,12 @@ async function lifecycleCases(core,check){
     check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
     check.equal(x.counts.get('reviewing:root'),2)
   })
-  await run('third implementation attempt does not trigger unrequested refactor',async()=>{
+  await run('third implementation attempt still triggers mandatory independent refactor',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const x=scenario({tasks,autoRefactor:true,trackCoding:true,greenResult:state=>state.attempts<3?{status:'fail',reason:'failed attempt '+state.attempts,failure:{signature:'failure-'+state.attempts}}:{status:'pass',reason:'green'}})
     check.equal((await x.execute()).status,'completed')
-    check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,0)
+    check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
+    check.equal(x.counts.get('refactoring:a'),1)
   })
   await run('independent test coverage repair precedes frozen RED',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]

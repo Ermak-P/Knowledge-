@@ -11,7 +11,7 @@ export const architecturePlanSchema=object({
     codingFiles:strings,
     testRoots:{...strings,description:'Repository-relative directories in which Testing may select and create test files. No filenames or commands required. Empty for work not requiring executable tests.'},
     sharedFiles:{...strings,description:'Existing .sln files where the agents must register their own projects. Other build/config changes have one explicit owner and must be inside the validated plan.'},
-    refactor:bool,
+    refactor:{...bool,description:'Legacy compatibility hint; ignored by the host. Eligible TDD tasks always receive a post-GREEN refactoring assessment.'},
     context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},

@@ -2,6 +2,7 @@
 export function handoffStage(role,extra={}){
   const mode=extra.mode
   if(role==='planning')return extra.correction?'plan-correction':'planning'
+  if(role==='refactoring')return extra.repairEvidence?'refactor-repair':'refactor'
   if(role==='coding')return mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):mode==='repair'?'coding-repair':'implementation'
   if(role==='testing'){
     if(mode==='frozen-test-proposal')return 'frozen-test-proposal'
@@ -32,7 +33,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
     enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false,repairAttempt=null,diagnosticCodes=[]}){
       const r=runs.get(id);if(!r)return
       const previous=r.steps.at(-1)
-      if(taskId&&['coding','testing'].includes(role))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==taskId)
+      if(taskId&&['coding','testing','refactoring'].includes(role))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==taskId)
       const group=stage==='coverage-review-correction'?'coverage-review':stage==='green-diagnosis-correction'?'green-diagnosis':stage==='verification-correction'?'verification':stage
       let counts=stageCounts.get(r);if(!counts){counts=new Map();stageCounts.set(r,counts)}
       const key=JSON.stringify([taskId,attempt,group]),stageAttempt=(counts.get(key)??0)+1;counts.set(key,stageAttempt)

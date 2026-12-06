@@ -1,6 +1,6 @@
 // Live DSH assistant-stream frames are presentation data, not evidence.
 // A character budget avoids pretending that deltas are tokenizer tokens.
-export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
+export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,refactoring:16384,verification:16384,reviewing:16384})
 export const defaultAgentTextLimit=131072
 export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
@@ -31,7 +31,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
     let value=argumentsByCall.get(key)
     if(!value){
       const name=String(c.name??c.toolName??'')
-      const writing=['write','edit'].includes(name)||(!name&&['coding','testing'].includes(role))
+      const writing=['write','edit'].includes(name)||(!name&&['coding','testing','refactoring'].includes(role))
       const planning=role==='planning'||name==='harness_validate_plan'
       const limit=planning?planArgumentLimit:writing?writeArgumentLimit:argumentLimit
       const timeout=writing&&!planning?writeArgumentTimeoutMs:argumentTimeoutMs

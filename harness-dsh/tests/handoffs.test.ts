@@ -79,7 +79,7 @@ test('awaiting user decisions are not misreported as blocked',()=>{
 
 test('handoff purpose distinguishes repeated role activations and retains failed host phase',()=>{
   const j=createHandoffJournal();j.start({runId:'r',sessionId:'lead',workspace:'repo'})
-  const activations=[['coding',{mode:'scaffold'}],['testing',{mode:'RED'}],['testing',{mode:'RED-repair',qualityIssues:[{}]}],['testing',{mode:'RED-repair',compileRepair:{errors:[{code:'CS0115'}]}}],['verification',{mode:'test-coverage'}],['coding',{mode:'refactor',repairEvidence:{}}]]
+  const activations=[['coding',{mode:'scaffold'}],['testing',{mode:'RED'}],['testing',{mode:'RED-repair',qualityIssues:[{}]}],['testing',{mode:'RED-repair',compileRepair:{errors:[{code:'CS0115'}]}}],['verification',{mode:'test-coverage'}],['refactoring',{mode:'refactor',repairEvidence:{}}]]
   for(const [i,[role,extra]] of activations.entries()){
     j.enter('r',{agentId:'a'+i,role,stage:handoffStage(role,extra),taskId:'calculator',attempt:1})
     j.leave('r','a'+i,{status:'pass'})

@@ -163,6 +163,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     readFile(testFile),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
     readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,readFileSync(join(root,testFile),'utf8'),'AddsTwoNumbers','T1','Correct sum satisfies equality','Wrong sum fails equality')],criteria:[]}),
     readFile(source),codeFile(source,good),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
+    readFile(source),output({...pass,detail:'No justified refactoring change'}),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:wrongOracle?[
     readFile(testFile),codeFile(testFile,updatedTest),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.',expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
@@ -246,7 +247,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,requirementAudit:false,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,testQualityMode:advisory?'advisory':'blocking',concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,requirementAudit:false,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,testQualityMode:advisory?'advisory':'blocking',concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
@@ -466,7 +467,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     if(exec.name==='harness_run_check'&&exec.arguments?.criterion_id==='test')testChecks.push(String(exec.agent.id))
   })
   await ctx.plugin(Loader)
-  await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null}}})
+  await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   const parent=await harness.create('calculator-qualification-root',{provider:'script',model:'script'},{cwd:root})
   parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'Create a console calculator with +, -, *, / and error messages for bad input, unsupported operator and division by zero.'}]}))

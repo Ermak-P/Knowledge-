@@ -17,7 +17,7 @@ Alternative D: import the public verification library primitives, without activa
 - `src/tdd.ts` and `src/reprolab/`: TDD controller and reused MIT pure RED/GREEN/regression functions. No worktrees.
 - `src/handoff-state.ts`, `src/handoffs.ts` and `src/handoff-client.js`: bounded passive handoff journal and optional Desktop/Web graph on the existing DSH listener. No extra runtime dependencies, build step or model calls.
 
-Planning -> for each task (optional Testing/RED -> Coding -> Testing if applicable -> GREEN if TDD -> optional Refactoring -> GREEN again if changed -> Verification/Task Gate) -> final revalidation -> independent Reviewing -> complete or targeted repair. Deterministic missing/stale checks run through the native shell service without extra model requests. Already-current canonical tool evidence is reused. Semantic ACs require a fresh independent verifier that actually read the cited target. Reviewing reads changed planned files and receives the original request, plan, and a bounded real Git diff. Only the host sets COMPLETED. Missing evidence, unavailable freshness, cancellation, infrastructure problems or exhausted repair attempts never become success. The default repair budget is three Coding attempts per task; at most one explicitly requested TDD refactor (followed by GREEN) per task.
+Planning -> for each task (optional Testing/RED -> Coding -> Testing if applicable -> GREEN if TDD -> independent Refactoring assessment (eligible TDD) -> GREEN again if changed -> Verification/Task Gate) -> final revalidation -> independent Reviewing -> complete or targeted repair. Deterministic missing/stale checks run through the native shell service without extra model requests. Already-current canonical tool evidence is reused. Semantic ACs require a fresh independent verifier that actually read the cited target. Reviewing reads changed planned files and receives the original request, plan, and a bounded real Git diff. Only the host sets COMPLETED. Missing evidence, unavailable freshness, cancellation, infrastructure problems or exhausted repair attempts never become success. The default repair budget is three Coding attempts per task; at most one explicitly requested TDD refactor (followed by GREEN) per task.
 
 The library contract identity uses the parent session as source basis; task/run identity and actual producer agent/session are recorded separately. Native tool results and direct trusted host checks are distinguished. The host assigns fresh reserved child ids before activation; model arguments cannot assign themselves a role or task. Capture uses the final immutable native tools/result event, not model summaries. No independent Goal lifecycle or permit replay is introduced. Evidence is intentionally in-memory for a live run; native sessions retain their own tool history, but interrupted Harness runs are not resumed automatically.
 
@@ -365,32 +365,27 @@ for the activation settings, offline Windows qualification, and the interrupted
 publication recovery procedure.
 
 
-### Conditional post-GREEN refactoring
+### Mandatory post-GREEN refactoring assessment
 
-The host may schedule one additional Coding activation per TDD task after a
-current, trusted GREEN: when Planning marks a concrete improvement with
-`refactor: true`, when the task has at least two eligible production C# files,
-or after two implementation repairs (third attempt). No extra planning/model
-call is used for this decision. The flag is a request to consider the stage,
-not a switch that disables the host's automatic criteria when false. Tasks
-without trusted RED/GREEN or eligible existing sources skip this optional stage.
+Every TDD task with eligible existing production C# sources receives one fresh
+Refactoring activation after independently verified GREEN. Planning's legacy
+`refactor` flag is accepted for compatibility but does not control this stage.
+Tasks without trusted RED/GREEN or eligible sources do not acquire refactoring
+write permissions. A no-op is acceptable: the role must inspect every assigned
+source and identify a concrete benefit before making changes.
 
-The same Coding agent receives a restricted refactor-only prompt and exact
-existing C# production paths; no project/control files, tests, new/deleted
-sources, changed friend grants, arbitrary shell or diagnostic checks are allowed.
-The host validates the current GREEN fingerprint, the frozen TDD contract, and
-a pre/post workspace seal outside the exact allowed paths. An unchanged
-refactor avoids a redundant GREEN execution, but does not bypass the final live
-gate. After changes, old check receipts and task evidence are invalidated,
-GREEN is repeated, and missing deterministic/semantic verification is refreshed
-before independent Reviewing. A failed, cancelled, or unverified refactor blocks
-completion; there is no automatic rollback of user changes and no automatic
-retry of a stopped refactor agent. The final reviewer checks the public API and
-behavior; passing tests alone cannot establish semantic equivalence.
-
-The automatic source-count and repair-count signals are conservative heuristics
-rather than a Roslyn-based refactoring analyzer. No new dependency or agent role
-is introduced. Native Windows and real DSH acceptance must still be run.
+Refactoring uses the existing transactional guard. It may edit only inspected,
+existing production C# files within the active host permit; tests, controls,
+shared solution files, unrelated paths, new files, arbitrary shell and agent-
+executed checks remain forbidden. The host validates current GREEN, frozen
+tests and the outside-scope workspace seal. An unchanged assessment avoids
+redundant GREEN but does not bypass the final gate. After changes, stale
+receipts are invalidated, GREEN is repeated and final verification refreshed.
+A scoped verified regression may receive bounded repair; safe rollback restores
+the checkpoint and requires fresh GREEN. Unsafe cancellation or scope drift
+blocks acceptance rather than overwriting external edits. The final reviewer
+still checks behavior and API compatibility. No new dependencies.
+Native Windows and real DSH acceptance must still be run.
 
 
 ### Requirement coverage and scaffold failure recovery

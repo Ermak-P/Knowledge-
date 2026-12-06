@@ -424,6 +424,9 @@ test('Coding prompts distinguish scaffold, implementation, repair and refactor',
   assert.match(implementation,/IMPLEMENTATION PHASE/);assert.doesNotMatch(implementation,/SCAFFOLD ONLY|do not implement requested behavior/)
   assert.match(repair,/REPAIR PHASE/);assert.match(repair,/repairEvidence/);assert.doesNotMatch(repair,/SCAFFOLD ONLY/)
   assert.match(rolePrompt('coding','refactor'),/REFACTOR ONLY/)
+  assert.match(rolePrompt('refactoring','refactor'),/REFACTOR ONLY/)
+  assert.match(rolePrompt('refactoring','refactor'),/no-op explanation/)
+  assert.throws(()=>rolePrompt('refactoring','implementation'),/invalid Harness role instructions/)
   assert.throws(()=>rolePrompt('coding','unknown'),/invalid Harness role instructions/)
 })
 
@@ -523,7 +526,7 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
   assert.match(scaffold,/No test edits/)
 })
 test('all role prompts are bounded and independent of the Calculator example',()=>{
-  for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
+  for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['refactoring','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
     const prompt=rolePrompt(role,mode)
     assert.ok(prompt.length<2600,role+'/'+mode+' '+prompt.length)
     assert.doesNotMatch(prompt,/Calculator|TextReader|AllowLeadingSign/)
