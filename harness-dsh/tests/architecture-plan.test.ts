@@ -13,7 +13,7 @@ test('Planning owns only architecture; persisted plan is immutable and idempoten
  assert.deepEqual(validateArchitecture({tasks:result.plan},{request,internal:true}).plan,result.plan)
  for(const extra of [{tdd:false},{tdd:true},{checks:[]},{criteria:[]},{testFramework:'mstest'},{testTarget:'Tests.csproj'},{testFiles:[]}])assert.equal(validate({...architecture,...extra}).valid,false)
 })
-test('Testing selects actual project and framework; host binds behavior to executable tests and structural result to review',()=>{
+test('Testing selects actual project; Host defaults to NUnit; host binds behavior to executable tests and structural result to review',()=>{
  const task=validate().plan[0];assert.equal(needsTestPreparation(task),true)
  const result=materializeExecutionTask(task,prepare)
  assert.equal(result.valid,true,JSON.stringify(result))
@@ -101,4 +101,11 @@ test('host includes new test project but does not automatically authorize existi
  const existing=materializeExecutionTask(task,proposal)
  assert.equal(existing.valid,true);assert.ok(!existing.task.testFiles.includes(prepare.testTarget))
  assert.equal(materializeExecutionTask(task,{...proposal,testTarget:'Outside/Other.csproj'},{isNewTestTarget:()=>true}).valid,false)
+})
+
+test('omitted framework defaults to NUnit but explicit incompatible choices remain rejected',()=>{
+ const task=validate().plan[0],{testFramework,...proposal}=prepare
+ const result=materializeExecutionTask(task,proposal)
+ assert.equal(result.valid,true,JSON.stringify(result));assert.equal(result.task.testFramework,'nunit')
+ for(const value of ['xunit','mstest','',null])assert.equal(materializeExecutionTask(task,{...proposal,testFramework:value}).valid,false)
 })

@@ -25,7 +25,7 @@ export const testingPreparationSchema=object({
   testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots. A host-confirmed new testTarget is included automatically; list an existing project only if it needs an authorized edit.'},
   testTarget:{type:'string',description:'Exact .csproj selected for dotnet test. Empty only for work without executable tests.'},
   buildTargets:{...strings,description:'Exact .csproj or solution paths for controlled dotnet build. Include affected production .csproj files. A separate test project build is optional because controlled dotnet test builds it; a solution can be an additional final check.'},
-  testFramework:list(['nunit'])
+  testFramework:{...list(['nunit']),description:'Legacy optional field; host defaults to NUnit and verifies existing project compatibility.'}
 },['verdict','detail','testFiles','testTarget','buildTargets'])
 const isObject=x=>!!x&&typeof x==='object'&&!Array.isArray(x)
 const exact=(x,keys)=>isObject(x)&&Object.keys(x).every(k=>keys.includes(k))
@@ -139,7 +139,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
     if(target&&!beneath(p,dir(target)))add('TEST_SCOPE',field+'.testFiles','test file must belong to the selected project directory: '+p)
     if(cs(p)&&key(p)!==key(target))add('TEST_TARGET',field+'.testFiles','only the selected test project may be created or changed: '+p)
   }
-  if(required&&proposal.testFramework!=='nunit')add('TEST_FRAMEWORK',field+'.testFramework','NUnit is the only supported authoring framework. Select nunit; do not migrate an existing incompatible project without authorization.')
+  if(required&&proposal.testFramework!==undefined&&proposal.testFramework!=='nunit')add('TEST_FRAMEWORK',field+'.testFramework','NUnit is the only supported authoring framework. Select nunit; do not migrate an existing incompatible project without authorization.')
   const allowedBuilds=new Set([...productionTargets,...task.codingFiles.filter(cs),...task.sharedFiles,...task.codingFiles.filter(sln),...(target?[target]:[])].map(key))
   for(const p of buildTargets)if(!/\.(csproj|sln|slnx)$/i.test(p)||!allowedBuilds.has(key(p)))add('TEST_BUILD_TARGET',field+'.buildTargets','not an authorized build target: '+p)
   if(required&&!productionTargets.length&&!task.codingFiles.some(cs))add('TEST_BUILD_TARGET',field+'.buildTargets','no affected production project is established by the approved architecture')
@@ -159,7 +159,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   // delivery tasks verifiable even with the optional semantic audit disabled.
   if(!criteria.length)criteria.push({id:'file',kind:'file',target:primary,desc:'Required file exists'})
   const {architectureOnly,testRoots,requirements:declared,...rest}=task
-  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:proposal.testFramework}:{}),refactor:task.refactor??false}}
+  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:'nunit'}:{}),refactor:task.refactor??false}}
 }
 
 
