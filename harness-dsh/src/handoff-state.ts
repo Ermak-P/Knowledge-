@@ -23,15 +23,16 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
     get revision(){return revision},
     start({runId,sessionId,workspace}){
       const now=clock()
-      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',taskId:null,detail:'',steps:[],totalSteps:0,truncated:false}
+      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],steps:[],totalSteps:0,truncated:false}
       runs.set(runId,r)
       revision++
       while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
     },
-    phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase))r.lastWorkPhase=r.phase;r.taskId=p.taskId??null;r.detail=text(p.detail);changed(r)},
+    phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase)){r.lastWorkPhase=r.phase;r.lastWorkTaskId=p.taskId??null}r.taskId=p.taskId??null;if(r.taskId&&r.phase==='accepted'&&!r.acceptedTaskIds.includes(r.taskId))r.acceptedTaskIds.push(r.taskId);if(r.taskId&&['repair','repair-attempt','green-failure','frozen-test-recovery'].includes(r.phase))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==r.taskId);r.detail=text(p.detail);changed(r)},
     enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false,repairAttempt=null,diagnosticCodes=[]}){
       const r=runs.get(id);if(!r)return
       const previous=r.steps.at(-1)
+      if(taskId&&['coding','testing'].includes(role))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==taskId)
       const group=stage==='coverage-review-correction'?'coverage-review':stage==='green-diagnosis-correction'?'green-diagnosis':stage==='verification-correction'?'verification':stage
       let counts=stageCounts.get(r);if(!counts){counts=new Map();stageCounts.set(r,counts)}
       const key=JSON.stringify([taskId,attempt,group]),stageAttempt=(counts.get(key)??0)+1;counts.set(key,stageAttempt)
