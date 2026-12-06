@@ -28,6 +28,7 @@ import {validateAnalyzerPath} from './semantic-build.ts'
 import {validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
+import {redEvidenceView,readRedDiagnostic} from './red-evidence.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, rememberPlanningSessionReads, cleanPlanningContext, planAuditEvidence } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
@@ -43,6 +44,8 @@ const readTools=new Set(['read','read_image','glob','grep'])
 const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
 const roles=['planning','coding','testing','refactoring','verification','reviewing']
 const commandTool='harness_run_check'
+const redDiagnosticTool='harness_read_red_diagnostic'
+const canReadRedDiagnostic=a=>a?.role==='verification'&&a.mode==='test-coverage'&&a.redDiagnostics instanceof Map&&a.redDiagnostics.size>0
 // Expose only actual commands as Testing's executable criteria; the full
 // internal contract remains unchanged for the independent host gates.
 export function testingTaskView(task){
@@ -55,7 +58,7 @@ export const testingScopeTool='harness_register_testing_scope'
 export const canRegisterTesting=a=>a?.role==='testing'&&!!a.state?.architecturePending&&['RED','test and assess coverage'].includes(a.mode)
 export const testingScopeReady=a=>!a?.state?.registrationRequired||!!a.state.registrationBaseline&&(a.state.registrationBaseline.comparable||a.baselineCompileRepair===true)
 const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)
-export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n)))}
+export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowRedDiagnostic=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n))||(allowRedDiagnostic&&n===redDiagnosticTool))}
 // Use the actual child view, not the global catalogue. Preset contributions
 // are inherited by the child, while structured_output is registered locally.
 // DSH scope-local tools are not masked by inherited restrictions. Fail
@@ -65,9 +68,9 @@ export function restrictFrozenProposalTools(ctx,agent){
   const names=ctx.tools.definitions(agent).map(t=>t.name)
   if(names.length!==1||!proposalToolAllowed(names[0]))throw Error('frozen proposal agent exposes unexpected tools')
 }
-export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null){
+export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
   const before=ctx.tools.definitions(agent)
-  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope).filter(n=>(!focused||['read','write','edit',commandTool].includes(n))&&(!allowedNames||allowedNames(n)))
+  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic).filter(n=>(!focused||['read','write','edit',commandTool].includes(n))&&(!allowedNames||allowedNames(n)))
   const scope=agent.ctx.tools
   try{scope.restrict({allow})}catch(error){
     if(!String(error).includes('tools.restrict() names unknown global tool'))throw error
@@ -83,7 +86,7 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
   for(const name of [...allow,...before.filter(t=>t.name==='structured_output').map(t=>t.name)]){
     if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
   }
-  for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),...(allowPlan?[]:[planTool]),...(allowTestingScope?[]:[testingScopeTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
+  for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),...(allowPlan?[]:[planTool]),...(allowTestingScope?[]:[testingScopeTool]),...(allowRedDiagnostic?[]:[redDiagnosticTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
   if(localOnly&&[...after].some(name=>name.startsWith('mcp__')||trustedReads.has(name)||discoveryTools.has(name)))throw Error('planning correction exposes a scope-local external discovery tool')
 }
 // Plan audit is read-only, not a frozen replacement proposal. Use the
@@ -482,7 +485,7 @@ export function mountEngineering(ctx,config,libs,xml){
       restrictFrozenProposalTools(ctx,agent)
     }else if(a.mode==='plan-coverage'){
       restrictPlanAuditTools(ctx,agent)
-    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a))
+    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a),null,canReadRedDiagnostic(a))
     a.visibilityRestricted=true
   })
   ctx.effect(()=>ctx.tools.guard(exec=>{
@@ -587,6 +590,7 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a?.greenCheckRunning&&['write','edit',commandTool].includes(exec.name))return deny('controlled check in progress; wait for the result before another mutation or check')
     if(exec.name===planTool&&a?.role==='planning')return undefined
     if(exec.name===testingScopeTool&&canRegisterTesting(a))return undefined
+    if(exec.name===redDiagnosticTool)return canReadRedDiagnostic(a)?undefined:deny('RED diagnostic is scoped to the active independent test review')
     if(exec.name===commandTool&&canCheck(a))return undefined
     if(a&&['write','edit'].includes(exec.name)){
       try{if(allowedWrite(a,exec.agent,exec.arguments)){
@@ -698,6 +702,13 @@ export function mountEngineering(ctx,config,libs,xml){
     if(a.state.red&&criterion?.kind==='test')return
     void a.run.book.capture({taskId:a.state.task.id,role:a.role,agentId:String(exec.agent.id),sessionId:sessionId(exec.agent)},{callId:String(exec.callId),name:exec.name,arguments:exec.arguments,isError:result.isError,value:value?resultForCapture(value):undefined}).catch(error=>{a.state.captureOverflow=true;console.warn('[harness-dsh] capture error',String(error))})
   })
+  ctx.effect(()=>ctx.tools.register(tool(redDiagnosticTool,'Read the original runner message and stack trace for one failed RED case by its F id, only when needed. Read-only; no repository access.',object({id:{type:'string'}},['id']),async(args,exec)=>{
+    const a=assignment(exec.agent)
+    if(!canReadRedDiagnostic(a)||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('RED diagnostic unavailable outside active review')
+    const row=readRedDiagnostic(a.redDiagnostics,args.id)
+    if(!row)throw Error('Unknown RED failure id: '+String(args.id).slice(0,40))
+    return JSON.stringify(row)
+  }),{when:({agent})=>canReadRedDiagnostic(assignment(agent))}))
   ctx.effect(()=>ctx.tools.register(tool(planTool,'Validate and save one compact architecture plan. On success return only planId via structured_output; no write permission is granted.',architecturePlanSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
     if(a?.role!=='planning'||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('plan validation is Planning-only')
@@ -1005,7 +1016,8 @@ export function mountEngineering(ctx,config,libs,xml){
       host.progress({phase:phase+'-verification',taskId:state.task.id,detail:compiled.summary})
       return compiled
     }:undefined
-    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:(rows,task)=>redCauseIssues(rows,task,path=>run.readAuthorSource(path)),verifyShared:()=>run.assertShared(),compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects)})
+    const redDiagnostics=new WeakMap()
+    const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{testQualityMode,redCausePolicy:(rows,task)=>redCauseIssues(rows,task,path=>run.readAuthorSource(path)),verifyShared:()=>run.assertShared(),compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects),retainRedDiagnostics:(state,evidence,raw)=>redDiagnostics.set(state,{evidence,raw})})
     run.repairHints=tdd.repairHints
     run.authorTestQuality=state=>tdd.quality(state)
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
@@ -1342,7 +1354,9 @@ export function mountEngineering(ctx,config,libs,xml){
       baseline:tdd.baseline,async red(state,base,expected,signal){
         run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
         const firstCheck=retainedEvidence?.stats().checks
+        redDiagnostics.delete(state)
         const result=await tdd.red(state,base,expected,signal)
+        if(!result.valid){redDiagnostics.delete(state);handoffJournal.diagnostic(run.id,{kind:'host-phase',taskId:state.task.id,phase:'red-verification',detail:result.reason})}
         if(retainedEvidence)try{retainedEvidence.contract({firstCheck,lastCheck:retainedEvidence.stats().checks,taskId:state.task.id,expected,baselineFailures:base.failures,baselineRows:base.baselineFailureRows??[],result})}catch(error){console.warn('[harness-dsh] RED replay contract retention failed: '+String(error).slice(0,500))}
         return result
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,compileRepairSuggestions:tdd.compileRepairSuggestions,
@@ -1445,6 +1459,10 @@ export function mountEngineering(ctx,config,libs,xml){
           a.authorSnapshot=before
           a.stopAuthor=reason=>localAbort.abort(Error(reason))
         }
+        if(role==='verification'&&extra.mode==='test-coverage'&&state){
+          const retained=redDiagnostics.get(state)
+          if(retained&&retained.evidence===extra.actualRedFailures)a.redDiagnostics=retained.raw
+        }
         a.reviewKind=compactReviewKind(role,extra.mode)
         a.compactDiagnosis=role==='verification'&&extra.compactDiagnosis===true
         if(role==='refactoring'||a.reviewKind||a.compactDiagnosis||role==='testing'&&extra.mode===frozenProposalMode){
@@ -1493,6 +1511,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
           const payload=extra.mode===frozenProposalMode?extra:{
             ...extra,request,workspace:root,
+            ...(a.redDiagnostics?{actualRedFailures:redEvidenceView(extra.actualRedFailures)}:{}),
             ...(['coding','testing'].includes(role)?{
               referencePaths,confirmedProjectConventions:conventions,
               ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project)||state?.architecturePending?.testRoots.some(p=>f.project.startsWith(p+'/')))}:{}),
@@ -1523,6 +1542,7 @@ export function mountEngineering(ctx,config,libs,xml){
             +(role==='testing'&&a.authorChecks?' Self-review all required behavior and each parameter case. Fix defects before handoff. Return only verdict and brief detail; no coverage table or runner inventory.':'')
             +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
             +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
+            +(a.redDiagnostics?' Actual RED groups retain every failed case. identityRef indexes the shared identity table. Production/test locations are observed stack locations, not a model diagnosis. If needed, call harness_read_red_diagnostic with a case F id to inspect its original runner stack. Do not request all stacks routinely.':'')
             +evidenceInstructions+'\n'+JSON.stringify(payload)
           promptChars=prompt.length
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:a.reviewKind==='final'?compactFinalReviewSchema:a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})

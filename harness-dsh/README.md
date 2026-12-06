@@ -440,3 +440,7 @@ There is no separate preparation child. Harness derives production-only provisio
 ### Failure diagnostics in the handoff panel
 
 The observer now displays a terminal host diagnostic report and per-agent failure details, including bounded controlled-check results, validation errors, tool failures and recovery history. Red cubes link to their recorded diagnostics. Raw tool arguments and full model reasoning are not collected. Expected RED observations are not a final failure verdict. The view is read-only, local to the existing capability-protected observer, and in-memory; it is not a persistent log archive. Unclassified causes are explicitly reported as unknown.
+
+### Compact RED diagnostics
+
+The host checks full available runner rows, exact identities, and failure causes before accepting RED. The review prompt carries grouped messages, exception headers, assigned source locations and all failed case identities, but not repeated stack traces. The active independent RED reviewer can read one original runner diagnostic by its F id using `harness_read_red_diagnostic`; data is retained in memory for the current task's latest RED only. Full TRX retention remains available through `checkEvidenceDirectory`. Runner-truncated diagnostics remain invalid, and no acceptance or permission checks are relaxed. Separate test-method inventory and model context limits still apply.

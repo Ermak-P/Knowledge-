@@ -1276,10 +1276,10 @@ test('RED actual causes are grouped with all identities, not model-predicted str
   const rows=[{name:'A',message:'NotImplementedException'},{name:'B',message:'Assertion failed'},{name:'C',message:'NotImplementedException'}]
   const evidence=redFailureEvidence(rows)
   assert.equal(evidence.failed,3)
-  assert.deepEqual(evidence.groups,[{message:'NotImplementedException',tests:[{name:'A'},{name:'C'}]},{message:'Assertion failed',tests:[{name:'B'}]}])
+  assert.deepEqual(evidence.groups,[{message:'NotImplementedException',tests:[{id:'F1',name:'A'},{id:'F3',name:'C'}]},{message:'Assertion failed',tests:[{id:'F2',name:'B'}]}])
   assert.equal(redFailureEvidence([{name:'A',message:''}]),null)
   assert.equal(redFailureEvidence([rows[0],rows[0]]),null)
-  assert.equal(redFailureEvidence([{name:'A',message:'x'.repeat(64001)}]),null)
+  assert.equal(redFailureEvidence([{name:'A',message:'x'.repeat(64001),diagnosticTruncated:true}]),null)
 })
 
 test('fingerprint diagnostics distinguish test content, file inventory and native metadata changes',()=>{
