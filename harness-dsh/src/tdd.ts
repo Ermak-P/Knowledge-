@@ -337,7 +337,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         const inventory=next.baselineInventory??[]
         const transitions=reviewableRedTransitions(guard.inventory,inventory,guard.sources,readSource)
         const issue=resumedInventoryIssue(guard.inventory,inventory,transitions.map(row=>row.key))
-        if(issue||!next.comparable||!next.recoveryFailures?.length||outside(next.baselineTestProject)!==guard.outsideHash||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('Resumed test requalification failed: '+(issue??'missing fresh RED or unchanged production evidence'))
+        if(issue||!next.comparable||!next.recoveryFailures?.length||!sameProject(base.baselineTestProject,next.baselineTestProject)||outside(next.baselineTestProject)!==guard.outsideHash||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('Resumed test requalification failed: '+(issue??'missing fresh RED or unchanged production evidence'))
         if(transitions.length>64)throw Error('Resumed test contract transition review exceeds bounded inventory')
         s.resumedTestReview={originalSources:guard.sources.filter(row=>readSource(row.path)!==row.source),originalCaseCount:guard.inventory.length,currentCaseCount:inventory.length,transitions}
         // Requalification is provisional. Independent RED review must accept

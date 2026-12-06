@@ -91,9 +91,14 @@ export function testingRoleRetry(error,role,mode,retry,limit,alreadyUsed,unsafe)
 
 // Bounded conservative method extraction: no overloaded, nested, partial or
 // preprocessor-dependent declaration guesses. Unknown syntax fails closed.
-function testMethodBody(source,name){
+function testMethodBody(source,name,qualifiedMethod){
   if(typeof source!=='string'||source.length>131072||source.includes('"""')||/^\s*#/m.test(source))return null
   const masked=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.replace(/[^\r\n]/g,' '))
+  const namespaces=[...masked.matchAll(/\bnamespace\s+([\w.]+)\s*[;{]/g)]
+  const types=[...masked.matchAll(/\b(?:(?:public|internal|private|protected|sealed|static|abstract)\s+)*class\s+([A-Za-z_]\w*)\b/g)]
+  if(namespaces.length>1||types.length!==1||/\bpartial\s+class\b/.test(masked))return null
+  const owner=(namespaces[0]?namespaces[0][1]+'.':'')+types[0][1]
+  if(qualifiedMethod!==owner+'.'+name)return null
   const declarations=[...masked.matchAll(new RegExp('\\b(?:public|private|internal|protected)\\s+(?:(?:static|async|virtual|override|sealed)\\s+)*(?:void|Task|ValueTask|[\\w.]+)\\s+'+name+'\\s*\\([^{};]*?\\)\\s*\\{','g'))]
   if(declarations.length!==1)return null
   const start=declarations[0].index+declarations[0][0].length-1
@@ -109,7 +114,7 @@ export function reviewableRedTransitions(original,current,sources,readSource){
     const method=identity?.[4],name=typeof method==='string'?method.split('.').at(-1):null
     if(!name||!/^[A-Za-z_]\w*$/.test(name))continue
     const matches=sources.flatMap(({path,source})=>{
-      const before=testMethodBody(source,name),after=testMethodBody(readSource(path),name)
+      const before=testMethodBody(source,name,method),after=testMethodBody(readSource(path),name,method)
       return before!==null&&after!==null?[{path,before,after}]:[]
     })
     if(matches.length!==1||matches[0].before===matches[0].after)continue

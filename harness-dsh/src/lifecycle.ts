@@ -960,6 +960,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             const repaired=await repairTests({qualityIssues:quality,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
             if(repaired.structured.verdict!=='pass')throw Error('RED test quality failed: '+repaired.structured.detail)
             if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
+            if(s.registrationRequired)s.registrationBaseline=baseline
             expectedAfterScaffold=repaired.structured.expectedFailures
             continue
           }

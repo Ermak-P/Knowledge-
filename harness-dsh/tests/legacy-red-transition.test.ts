@@ -5,7 +5,7 @@ const key=name=>JSON.stringify(['source','storage','adapter','net10.0','Calc.Tes
 const old=[{key:key('Registered'),outcome:'Passed'},{key:key('Other'),outcome:'Passed'}]
 const next=[{key:key('Registered'),outcome:'Failed'},old[1]]
 const path='Tests/RegistryTests.cs'
-const source="public void Registered() { symbols.Should().Contain('+'); }\npublic void Other() { Assert.That(true); }"
+const source="namespace Calc; public class Tests { public void Registered() { symbols.Should().Contain('+'); }\npublic void Other() { Assert.That(true); } }"
 const edited=source.replace("Contain('+')","Contain('%')")
 test('changed legacy case is provisional and bound to unique assigned method',()=>{
  const transitions=reviewableRedTransitions(old,next,[{path,source}],()=>edited)
@@ -20,6 +20,7 @@ test('unchanged, ambiguous and unrelated methods cannot authorize transitions',(
   assert.deepEqual(result,[])
  }
  assert.deepEqual(reviewableRedTransitions(old,next,[{path,source}],()=>source.replace('true','false')),[])
+ assert.deepEqual(reviewableRedTransitions(old,next,[{path,source:source.replace('class Tests','class Unrelated')}],()=>edited.replace('class Tests','class Unrelated')),[])
 })
 test('compact prompt retains authoritative scope and requirements without raw rows',()=>{
  const payload={task:{requirements:[{quote:'Add modulo'}],testFiles:[path]},request:'Add modulo',baseline:{comparable:true,failures:['Registered'],recoveryFailures:[{message:'stack'}]},baselineFailureRows:[{message:'stack'}],publicApiFacts:[{}],confirmedProjectConventions:[{}],referencePaths:['a','a'],extensionFindings:[{path}]}
