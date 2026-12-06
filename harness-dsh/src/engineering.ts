@@ -628,6 +628,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const a=assignment(exec.agent)
     if(!a)return
     a.toolResults++
+    if(result.isError)handoffJournal.diagnostic(a.run.id,{kind:'tool-error',agentId:exec.agent.id,taskId:a.state?.task.id,tool:exec.name,code:result.error?.info?.code,detail:result.error?.message??result.content?.find(x=>x.type==='text')?.text??'Tool returned an error'})
     // Native schema rejection can occur before the Harness self-check guard.
     if(a.reviewOutputGuard&&exec.name==='structured_output'&&result.isError&&!a.authorFailure){
       const issue=String(result.error?.info?.code??result.error?.message??result.content?.find(x=>x.type==='text')?.text??'invalid structured output').slice(0,1000)
@@ -706,6 +707,7 @@ export function mountEngineering(ctx,config,libs,xml){
       return a.run.validateArchitecture(raw,false)
     })
     if(!result.valid){
+      handoffJournal.diagnostic(a.run.id,{kind:'validation',agentId:exec.agent.id,tool:planTool,diagnostics:result.diagnostics,detail:'Plan rejected; remaining checks: '+result.remainingChecks})
       a.run.planSelfCheckRejected=(a.run.planSelfCheckRejected??0)+1
       for(const row of result.diagnostics??[])a.run.planValidationCodes[row.code]=(a.run.planValidationCodes[row.code]??0)+1
     }
@@ -722,6 +724,7 @@ export function mountEngineering(ctx,config,libs,xml){
       pending=a.run.registerTesting(a.state,args,signal)
       a.run.checks.add(pending)
       const result=await pending
+      if(!result.valid)handoffJournal.diagnostic(a.run.id,{kind:'validation',agentId:exec.agent.id,taskId:a.state.task.id,tool:testingScopeTool,diagnostics:result.diagnostics,detail:'Testing scope rejected'})
       if(result.valid){
         a.authorChecks.clear();a.authorRevision++
         a.baselineFailures=result.baseline?.failures??[]
@@ -798,6 +801,7 @@ export function mountEngineering(ctx,config,libs,xml){
       pending=scaffold?a.run.scaffoldSelfCheck(a.state,signal):checkWithRecoveryBudget(a.run,exec.agent,a.state,c,signal,reuse)
       a.run.checks.add(pending)
       value=await pending
+      if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(a.run.id,{kind:'check',agentId:exec.agent.id,taskId:a.state.task.id,phase:a.mode,criterion:c.id,check:value,detail:'Agent-controlled check; not a final acceptance verdict'})
       if(a.role==='testing'){
         const causes=c.kind==='test'?(value.failures??[]).map(f=>({name:f.name,cause:redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))})):[]
         const stalled=a.testingCheckProgress.after(c.id,testingDigest,value,causes,a.state.task.tdd&&!a.baselineCompileRepair&&!liveRepairAuthorized(a))
@@ -889,10 +893,14 @@ export function mountEngineering(ctx,config,libs,xml){
     const requireApproval=approval==='always'||(approval==='on-request'&&(pending?.requireApproval||pending?.kind==='approval'||/^PLAN APPROVAL:/i.test(request)||/approve|approval|утвержд|согласован|покажи.*план/i.test(request)))
     seenTurns.set(sid,seq)
     const runId=randomUUID()
+    handoffJournal.start({runId,sessionId:sessionId(parent),workspace:root})
     let lock
     try{lock=acquireWorkspaceLock(root)}catch(error){
       blockedTurns.set(sid,seq);maskTerminalRoot(parent)
-      return JSON.stringify(blockedResult(runId,'workspace-lock',error))
+      const result=blockedResult(runId,'workspace-lock',error)
+      handoffJournal.phase(runId,{phase:'workspace-lock',detail:result.reason})
+      handoffJournal.finish(runId,'blocked',result.reason,result)
+      return JSON.stringify(result)
     }
     if(pending)pendingPlans.delete(sid) // consume the old token before any new work
     let run,displayResult
@@ -906,7 +914,7 @@ export function mountEngineering(ctx,config,libs,xml){
     const unfinished=tddStore?.pendingRepairs(root)[0]
     if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),scaffoldTransactions:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',planValidationCalls:0,planValidationRejected:0,planValidationCodes:Object.create(null),book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:[])}
-    const recoveryRuntime={signal,onEvent:event=>console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}))}
+    const recoveryRuntime={signal,onEvent:event=>{console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
     run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})
     run.recovery.bindRuntime(recoveryRuntime)
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget,taskId)=>{
@@ -925,7 +933,6 @@ export function mountEngineering(ctx,config,libs,xml){
     runs.set(run.id,run)
     if(retainedEvidence)log(run,{phase:'check-evidence-directory',detail:retainedEvidence.directory})
     hideRootAgentTools(parent)
-    handoffJournal.start({runId:run.id,sessionId:sessionId(parent),workspace:root})
     const baseline=new Map()
     run.sharedSeals=new Map()
     run.assertShared=()=>{
@@ -950,8 +957,13 @@ export function mountEngineering(ctx,config,libs,xml){
     run.phase='sandbox-preflight'
     const preflight=await probeNativeSandbox(ctx,parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const checkRaw=(state,c,checkSignal)=>checkWithRecoveryBudget(run,parent,state,c,checkSignal)
-    const checkCurrent=(state,c,checkSignal)=>checkWithRecoveryBudget(run,parent,state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
+    const observedHostCheck=async(state,c,checkSignal,reuse)=>{
+      const value=await checkWithRecoveryBudget(run,parent,state,c,checkSignal,reuse)
+      if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(run.id,{kind:'check',taskId:state.task.id,phase:run.phase,criterion:c.id,check:value,detail:'Host-controlled check; RED may be expected before implementation'})
+      return value
+    }
+    const checkRaw=(state,c,checkSignal)=>observedHostCheck(state,c,checkSignal)
+    const checkCurrent=(state,c,checkSignal)=>observedHostCheck(state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
     // Optional until Windows qualification. Evaluate at most two relevant
     // existing projects, never the whole solution or a guessed new path.
     run.discoveredFacts=approved?[...(pending.discoveredFacts??[])]:[]
@@ -1006,6 +1018,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(hints.length)g.failure={...g.failure,sourceHints:hints}
       }
       if(g.failure)console.log('[harness-dsh-green-failure] '+JSON.stringify({runId:run.id,taskId:state.task.id,...g.failure}))
+      if(g.status!=='pass')handoffJournal.diagnostic(run.id,{kind:'green-verdict',taskId:state.task.id,phase:run.phase,status:g.status,detail:g.reason,check:g.failure??g.run})
       return g
     }
     const host={
@@ -1049,7 +1062,7 @@ export function mountEngineering(ctx,config,libs,xml){
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       requirementAudit:config.requirementAudit!==false,
       recoveryPolicy:run.recovery,
-      progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);log(run,p)},
+      progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);if(p.detail&&/repair|failure|blocked|correction|diagnos|rollback|rejected|validation|no-change/i.test(p.phase))handoffJournal.diagnostic(run.id,{kind:'host-phase',...p});log(run,p)},
       async planningDecision(raw,plan,plannedFingerprint){
         if(signal.aborted)throw Error('cancelled')
         const questions=raw.questions??[]
@@ -1396,6 +1409,7 @@ export function mountEngineering(ctx,config,libs,xml){
               if(error.readOnlySnapshot&&error.planningReads){run.planningReads=error.planningReads;run.planningSnapshot=error.readOnlySnapshot;run.planningReferences=[...new Set([...(run.planningReferences??[]),...(error.planningReferences??[])])].slice(0,16)}
             }
             const diagnostic=String(error.message??error.agentStop).slice(0,1200)
+            handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:state?.task.id,role,phase:'agent-recovery',detail:diagnostic})
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
             extra={...extra,agentRecovery:{reason:error.agentStop,diagnostic,instruction:'Previous activation stopped without a validated result. Address the specific diagnostic. Read a useful source range rather than walking single lines. Omitted discovery observations may be read again when necessary. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
@@ -1641,7 +1655,7 @@ export function mountEngineering(ctx,config,libs,xml){
       displayResult={...displayResult,hostSummary:formatHarnessSummary(displayResult)}
       return JSON.stringify(displayResult)
     }finally{
-      if(!run){lock.release();maskTerminalRoot(parent)}
+      if(!run){try{lock.release()}finally{handoffJournal.finish(runId,displayResult?.status??'blocked',displayResult?.reason??'Initialization did not complete',displayResult);maskTerminalRoot(parent)}}
       else{
         let cleaned=false
         try{
@@ -1652,7 +1666,9 @@ export function mountEngineering(ctx,config,libs,xml){
           cleaned=true
         }finally{
           if(!cleaned){pendingPlans.delete(sid);blockedTurns.set(sid,seq)}
-          handoffJournal.finish(run.id,run.teardownFailed?'blocked':cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked',run.teardownReason??(cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete'))
+          const terminalStatus=run.teardownFailed?'blocked':cleaned&&displayResult?displayResult.status:run.signal.aborted?'cancelled':'blocked'
+          const terminalReason=run.teardownReason??(cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete')
+          handoffJournal.finish(run.id,terminalStatus,terminalReason,cleaned?displayResult:{failureClass:'cleanup-unconfirmed',failedStage:run.phase,recovery:run.recovery.snapshot()})
           runs.delete(run.id);maskTerminalRoot(parent)
           console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',...fingerprintDiagnostic(run)}))
         }

@@ -1,3 +1,5 @@
+import {diagnosticText,diagnosticEvent,terminalDiagnostic} from './handoff-diagnostics.ts'
+
 // Host-derived activation purpose; permission roles remain unchanged.
 export function handoffStage(role,extra={}){
   const mode=extra.mode
@@ -15,21 +17,29 @@ export function handoffStage(role,extra={}){
 }
 
 // Passive, bounded host facts. No model calls, workspace writes or task authority.
-export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={}){
+export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,clock=Date.now}={}){
   const runs=new Map(),stageCounts=new WeakMap()
   let revision=0
-  const text=(v,n=800)=>typeof v==='string'?v.slice(0,n):''
+  const text=(v,n=4000)=>diagnosticText(v,n)
   const changed=r=>{r.updatedAt=clock();r.revision++;revision++}
   return {
     get revision(){return revision},
     start({runId,sessionId,workspace}){
       const now=clock()
-      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],steps:[],totalSteps:0,truncated:false}
+      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],steps:[],totalSteps:0,truncated:false,diagnostics:[],omittedDiagnostics:0}
       runs.set(runId,r)
       revision++
       while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
     },
     phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase)){r.lastWorkPhase=r.phase;r.lastWorkTaskId=p.taskId??null}r.taskId=p.taskId??null;if(r.taskId&&r.phase==='accepted'&&!r.acceptedTaskIds.includes(r.taskId))r.acceptedTaskIds.push(r.taskId);if(r.taskId&&['repair','repair-attempt','green-failure','frozen-test-recovery'].includes(r.phase))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==r.taskId);r.detail=text(p.detail);changed(r)},
+    diagnostic(id,v){
+      const r=runs.get(id);if(!r)return
+      const event=diagnosticEvent(v),last=r.diagnostics.at(-1)
+      if(last&&JSON.stringify(last.event)===JSON.stringify(event)){last.count++;last.lastAt=clock();changed(r);return}
+      r.diagnostics.push({at:clock(),lastAt:clock(),count:1,event})
+      if(r.diagnostics.length>maxDiagnostics){r.diagnostics.shift();r.omittedDiagnostics++}
+      changed(r)
+    },
     enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false,repairAttempt=null,diagnosticCodes=[]}){
       const r=runs.get(id);if(!r)return
       const previous=r.steps.at(-1)
@@ -56,9 +66,10 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,clock=Date.now}={})
       if(!s||s.taskId!==taskId||s.endedAt===null||s.status!=='completed'||!['baseline-compile-repair','red-compile-repair'].includes(s.stage)||!['pass','rework'].includes(status))return false
       s.status=status;s.detail=text(detail);changed(r);return true
     },
-    finish(id,status,detail=''){
+    finish(id,status,detail='',result){
       const r=runs.get(id);if(!r)return
-      r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail)
+      r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail,8000)
+      if(['blocked','cancelled'].includes(r.status))r.failure=terminalDiagnostic(result,detail,r.status)
       for(const s of r.steps)if(s.endedAt===null){s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
       for(const s of r.steps)if(s.status==='validating'){s.status=r.status==='cancelled'?'cancelled':'rejected';s.detail=text(detail||'Host did not accept the result')}
       r.endedAt=clock();changed(r)

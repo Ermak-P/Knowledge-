@@ -173,3 +173,21 @@ test('journal records accepted tasks and keeps terminal failure task context',()
   j.finish('r','blocked')
   assert.equal(j.snapshot().runs[0].lastWorkTaskId,'task-1')
 })
+
+
+test('diagnostics preserve exact runner errors, separate agent events and terminal recovery, and bound history',()=>{
+ const j=createHandoffJournal({maxDiagnostics:2});j.start({runId:'r',sessionId:'root',workspace:'repo'})
+ j.enter('r',{agentId:'a',role:'testing',taskId:'task-1'})
+ j.diagnostic('r',{kind:'tool-error',agentId:'a',tool:'read',detail:'first'})
+ j.diagnostic('r',{kind:'validation',agentId:'a',diagnostics:[{code:'PLAN_TEST_TARGET',path:'Tests/A.csproj',reason:'missing'}]})
+ const check={kind:'test',classifier:'test_failure',outcome:'fail',failed:1,passed:4,failures:[{name:'A.Test',message:'expected 5 but got 50'}]}
+ j.diagnostic('r',{kind:'check',agentId:'a',check});j.diagnostic('r',{kind:'check',agentId:'a',check})
+ j.leave('r','a',{status:'blocked',detail:'could not finish'})
+ j.finish('r','blocked','recovery budget exhausted',{failureClass:'recovery-budget-exhausted',failedStage:'testing',lastFailure:check,recovery:[{taskId:'task-1',attempts:3,restarts:1,history:[{kind:'test_failure',errors:1,progress:'no-progress'}]}]})
+ const r=j.snapshot().runs[0];assert.equal(r.omittedDiagnostics,1);assert.equal(r.diagnostics.length,2);assert.equal(r.diagnostics[1].count,2);assert.equal(r.diagnostics[1].event.agentId,'a');assert.equal(r.failure.lastFailure.failures[0].message,'expected 5 but got 50');assert.equal(r.failure.recovery[0].attempts,3);assert.equal(r.failure.failureClass,'recovery-budget-exhausted')
+})
+test('expected RED observation is not a terminal failure; secrets and long values are bounded',()=>{
+ const j=createHandoffJournal();j.start({runId:'r',sessionId:'root',workspace:'repo'})
+ j.diagnostic('r',{kind:'check',phase:'RED',check:{outcome:'fail',classifier:'test_failure',failed:1,failures:[{name:'A',message:'password=abc123 '+ 'x'.repeat(5000)}]}})
+ j.finish('r','completed','');const r=j.snapshot().runs[0];assert.equal(r.failure,undefined);assert.equal(r.status,'completed');assert.equal(r.diagnostics[0].event.check.failures[0].message.includes('abc123'),false);assert.ok(r.diagnostics[0].event.check.failures[0].message.length<2100)
+})
