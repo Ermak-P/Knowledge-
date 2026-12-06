@@ -274,9 +274,29 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const run=await check(s,testCriterion(s),signal)
       const failures=run.failures??[],baselineTestHash=testDigest(s,run.testProject)
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
-      const recoveryEvidence=recovery?{recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
+      const extensionPaths=s.extensionRepairPaths??[]
+      const extensionGuard=recovery&&extensionPaths.length?{paths:[...extensionPaths],outsideHash:hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(run.testProject?.inputs??[])].filter(p=>!extensionPaths.includes(p)))}:undefined
+      const recoveryEvidence=recovery?{...(extensionGuard?{extensionGuard}:{}),recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
       const compileErrors=!signal.aborted&&run.classifier==='compile_failure'&&run.fingerprint?.available&&run.fingerprint.tree&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))?scopedCompileRepair(run.compileErrors,s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))):[]
       return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+    },
+    expandTestingBaseline(s,base,nextTask,signal){
+      const additions=nextTask.testFiles.filter(p=>!s.task.testFiles.includes(p))
+      if(signal.aborted||!base.comparable||s.red?.valid||!additions.length||additions.some(p=>!base.baselineTestProject?.inputs?.includes(p))||compare(base.productionFingerprint,production(s))!=='same')throw Error('Testing expansion cannot preserve original production baseline or evaluated test inventory')
+      const next={...s,task:nextTask},productionFingerprint=production(next)
+      if(!productionFingerprint?.available||!productionFingerprint.tree||compare(base.productionFingerprint,production(s))!=='same')throw Error('Testing expansion source seal unavailable')
+      return {...base,productionFingerprint}
+    },
+    async repairMissingScaffold(s,base,route,repair,signal){
+      const paths=route.paths??[],same=(a,b)=>a?.available&&a.tree&&b?.available&&b.tree&&compare(a,b)==='same'
+      if(signal.aborted||s.red?.valid||!paths.length||route.owner!=='coding'||paths.some(p=>!s.task.codingFiles.includes(p)||!/\.cs$/i.test(p)||isTestPath(p,testProjects)||existsSync(resolve(root,p))||gitContainsPath(root,p))||!same(base.productionFingerprint,production(s)))throw Error('Missing scaffold repair cannot preserve original baseline')
+      const outside=()=>fingerprint(paths.map(p=>'./'+p)),before=outside(),testHash=testDigest(s,base.baselineTestProject),friends=friendGrantDigest(s)
+      if(!before?.available||!before.tree)throw Error('Missing scaffold outside scope seal unavailable')
+      await repair()
+      if(signal.aborted||paths.some(p=>!existsSync(resolve(root,p)))||testDigest(s,base.baselineTestProject)!==testHash||friendGrantDigest(s)!==friends||!same(before,outside()))throw Error('Missing scaffold repair modified unrelated or test inputs')
+      const productionFingerprint=production(s)
+      if(!productionFingerprint?.available||!productionFingerprint.tree)throw Error('Missing scaffold production seal unavailable')
+      return {...base,productionFingerprint}
     },
     async repairTests(s,repair,signal,requestedPaths){
       const eligible=s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))
@@ -288,6 +308,13 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const result=await repair()
       if(signal.aborted||compare(before,outside())!=='same')throw Error('inputs outside assigned test-source repair changed')
       return result
+    },
+    async rebaselineExtensionRecovery(s,base,signal){
+      if(!base.extensionGuard||!base.recoveryFailures?.length||testDigest(s,base.baselineTestProject)===base.baselineTestHash)return base
+      const {paths,outsideHash}=base.extensionGuard
+      const unchanged=hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(base.baselineTestProject?.inputs??[])].filter(p=>!paths.includes(p)))===outsideHash
+      if(!unchanged)return base // Ordinary recovery remains strict for unrelated test edits.
+      return this.rebaselineAfterQualityRepair(s,base,signal)
     },
     async rebaselineAfterQualityRepair(s,base,signal){
       if(!base.recoveryFailures?.length||testDigest(s,base.baselineTestProject)===base.baselineTestHash)return base

@@ -29,6 +29,8 @@ import {validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
 import {redEvidenceView,readRedDiagnostic} from './red-evidence.ts'
+import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue} from './pre-red-coordination.ts'
+import {extensionTestFindings,extensionContract} from './extension-quality.ts'
 import {isResumeRequest,recoverOriginalRequest,existingTestSourceHints,createScopeRejectionTracker} from './resume-contract.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, rememberPlanningSessionReads, cleanPlanningContext, planAuditEvidence } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
@@ -57,6 +59,7 @@ export function testingTaskView(task){
 const planTool='harness_validate_plan'
 export const testingScopeTool='harness_register_testing_scope'
 export const canRegisterTesting=a=>a?.role==='testing'&&!!a.state?.architecturePending&&['RED','test and assess coverage'].includes(a.mode)
+const canExpandTesting=a=>a?.role==='testing'&&a.mode==='RED'&&a.state?.registrationRequired&&!a.state.architecturePending&&!a.state.red?.valid&&a.state.registrationBaseline?.comparable===true&&!a.registeringTesting&&!a.greenCheckRunning&&!a.state.testingScopeExpanded
 export const testingScopeReady=a=>!a?.state?.registrationRequired||!!a.state.registrationBaseline&&(a.state.registrationBaseline.comparable||a.baselineCompileRepair===true)
 const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)
 export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowRedDiagnostic=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n))||(allowRedDiagnostic&&n===redDiagnosticTool))}
@@ -588,10 +591,10 @@ export function mountEngineering(ctx,config,libs,xml){
       return undefined
     }
     if(a?.codingProgressStopped&&['write','edit',commandTool].includes(exec.name))return deny('Coding has repeated an unchanged or identical failure. Return rework with the observed defect; Harness will independently diagnose GREEN.')
-    if(a?.greenCheckFailed&&['write','edit',commandTool].includes(exec.name))return deny('check infrastructure or evidence failed; return blocked to Harness before further changes')
+    if(a?.greenCheckFailed&&['write','edit',commandTool].includes(exec.name))return deny(a.state?.pendingScaffoldRepair?'Missing planned production type; return blocked for Scaffold repair. Do not retry edits/checks.':'check infrastructure or evidence failed; return blocked to Harness before further changes')
     if(a?.greenCheckRunning&&['write','edit',commandTool].includes(exec.name))return deny('controlled check in progress; wait for the result before another mutation or check')
     if(exec.name===planTool&&a?.role==='planning')return undefined
-    if(exec.name===testingScopeTool&&canRegisterTesting(a))return undefined
+    if(exec.name===testingScopeTool&&(canRegisterTesting(a)||canExpandTesting(a)))return undefined
     if(exec.name===redDiagnosticTool)return canReadRedDiagnostic(a)?undefined:deny('RED diagnostic is scoped to the active independent test review')
     if(exec.name===commandTool&&canCheck(a))return undefined
     if(a&&['write','edit'].includes(exec.name)){
@@ -604,6 +607,16 @@ export function mountEngineering(ctx,config,libs,xml){
         if(pending)a.sharedPending=pending
         return undefined
       }}catch(error){return deny(String(error).slice(0,500))}
+    }
+    if(a?.role==='testing'&&['write','edit'].includes(exec.name)){
+      let path;try{path=safePath(root,resolve(cwdOf(exec.agent),exec.arguments?.file_path))}catch{}
+      if(path&&a.state?.task.codingFiles.includes(path)){
+        a.productionWriteDenials=(a.productionWriteDenials??0)+1
+        const reason='Testing cannot write production: '+path+'. Run the controlled test check and report missing API via blocked; Harness routes proven missing types to Scaffold. Never retry this write.'
+        if(a.productionWriteDenials>=3)stopAuthor(a,'Testing repeated forbidden production writes: '+path)
+        return deny(reason)
+      }
+      if(path&&!a.state?.task.testFiles.includes(path))return deny('Test source not assigned: '+path+'. Before RED, use harness_register_testing_scope with the current project/build targets and complete test file list plus a host-confirmed conflicting source. Do not write outside scope.')
     }
     return deny('operation is outside the assigned role or frozen task scope: '+exec.name)
   }))
@@ -734,12 +747,13 @@ export function mountEngineering(ctx,config,libs,xml){
   }),{when:({agent})=>assignment(agent)?.role==='planning'}))
   ctx.effect(()=>ctx.tools.register(tool(testingScopeTool,'Select exact test files, project/framework and controlled build targets. Harness qualifies scope and obtains the pre-edit baseline; only then may this same Testing activation write or run checks.',testingPreparationSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
-    if(!canRegisterTesting(a)||a.registeringTesting||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('Testing scope registration is unavailable')
+    if(!(canRegisterTesting(a)||canExpandTesting(a))||a.registeringTesting||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('Testing scope registration is unavailable')
+    const expanding=!a.state.architecturePending
     const signal=AbortSignal.any([exec.signal,a.attemptSignal,a.run.signal])
     a.registeringTesting=true
     let pending
     try{
-      pending=a.run.registerTesting(a.state,args,signal)
+      pending=expanding?a.run.expandTesting(a.state,args,signal):a.run.registerTesting(a.state,args,signal)
       a.run.checks.add(pending)
       const result=await pending
       if(!result.valid){
@@ -758,7 +772,7 @@ export function mountEngineering(ctx,config,libs,xml){
       }
       return JSON.stringify(result.valid?{...result,task:testingTaskView(result.task)}:result)
     }finally{if(pending)a.run.checks.delete(pending);a.registeringTesting=false}
-  }),{when:({agent})=>canRegisterTesting(assignment(agent))}))
+  }),{when:({agent})=>canRegisterTesting(assignment(agent))||canExpandTesting(assignment(agent))}))
   ctx.effect(()=>ctx.tools.register(tool(commandTool,'Execute one frozen acceptance check for your assigned task. No arbitrary commands.',object({criterion_id:{type:'string'}},['criterion_id']),async(args,exec)=>{
     const a=assignment(exec.agent)
     if(!canCheck(a))throw Error('checks are not available in this role or phase; the trusted host executes mandatory checks')
@@ -828,6 +842,8 @@ export function mountEngineering(ctx,config,libs,xml){
       value=await pending
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(a.run.id,{kind:'check',agentId:exec.agent.id,taskId:a.state.task.id,phase:a.mode,criterion:c.id,check:value,detail:'Agent-controlled check; not a final acceptance verdict'})
       if(a.role==='testing'){
+        const route=value.classifier==='compile_failure'&&!a.state.red?.valid?a.run.missingScaffoldRoute?.(a.state,value.compileErrors):null
+        if(route){a.state.pendingScaffoldRepair={...route,errors:value.compileErrors};a.greenCheckFailed=true;handoffJournal.diagnostic(a.run.id,{kind:'validation',taskId:a.state.task.id,phase:'testing',detail:route.reason});return JSON.stringify({outcome:'fail',classifier:'compile_failure',compileErrors:value.compileErrors,handoffRequired:true,nextAction:'Missing approved production type; return blocked immediately. Harness will route to Scaffold. Do not edit production or change tests to evade the missing type.'})}
         const causes=c.kind==='test'?(value.failures??[]).map(f=>({name:f.name,cause:redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))})):[]
         const stalled=a.testingCheckProgress.after(c.id,testingDigest,value,causes,a.state.task.tdd&&!a.baselineCompileRepair&&!liveRepairAuthorized(a))
         if(stalled)stopAuthor(a,stalled)
@@ -971,6 +987,9 @@ export function mountEngineering(ctx,config,libs,xml){
       if(!task?.testRoots?.length)return []
       testSourceInventory??=gitFiles(root)
       return existingTestSourceHints(task,run.projectPaths,testSourceInventory,p=>{try{const path=resolve(root,p);return safePath(root,path)===p&&lstatSync(path).isFile()&&lstatSync(path).nlink===1}catch{return false}})
+    }
+    const extensionFindings=(task,path)=>{
+      try{return extensionTestFindings(host.readReviewSource(path),task).map(({index,...finding})=>finding)}catch{return []}
     }
     const conventionFacts=new Map()
     const rememberConventions=paths=>{
@@ -1172,6 +1191,8 @@ export function mountEngineering(ctx,config,libs,xml){
         // All normal ownership, project-layout, evaluated-identity and preflight gates still run.
         const matched=hints.find(x=>x.project===proposal?.testTarget)
         if(resumed&&matched&&Array.isArray(proposal.testFiles)&&!proposal.testFiles.length)proposal={...proposal,testFiles:matched.sources}
+        const augmented=conflictScope(task,proposal,hints,path=>extensionFindings(task,path))
+        proposal=augmented.proposal
         const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.requirementAudit,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
         if(!selected.valid)return selected
         const candidate=[...previous,selected.task]
@@ -1185,7 +1206,7 @@ export function mountEngineering(ctx,config,libs,xml){
           if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}
         }
         const checked=await host.validateDraft({tasks:candidate},snapshot,true)
-        return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[]}:checked
+        return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[],extensionFindings:augmented.findings}:checked
       },
       async beginArchitectureExecution(architecture){
         const snapshot=run.approvedArchitectureSnapshot??run.planningSnapshot
@@ -1243,7 +1264,23 @@ export function mountEngineering(ctx,config,libs,xml){
       // With explicit requirement contracts, prose-derived lexical hints
       // cannot block a plan or authorize widening an API.
       scaffoldApiIssues:state=>[...(state.task.architectureOnly||state.architecturePending||state.task.requirements?tdd.declaredApiIssues(state):tdd.apiIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
-      scaffoldStubIssues:tdd.scaffoldStubIssues,
+      scaffoldStubIssues(state,paths){
+        const missing=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&!existsSync(resolve(root,p))).map(path=>({path,kind:'missing-scaffold-file',reason:'Assigned new scaffold source was not created',repairable:/\.cs$/i.test(path)}))
+        return [...missing,...tdd.scaffoldStubIssues(state,paths)]
+      },
+      missingScaffoldRoute(state,errors){return missingScaffoldTypeRoute(state.task,errors,(path,line)=>{try{return host.readReviewSource(path).split(/\r?\n/)[line-1]}catch{return ''}},path=>!existsSync(resolve(root,path))&&!gitContainsPath(root,path))},
+      async repairMissingScaffold(state,base,route,action,checkSignal){
+        return tdd.repairMissingScaffold(state,base,route,async()=>{
+          state.newScaffoldPaths=[...new Set([...(state.newScaffoldPaths??[]),...route.paths])]
+          await host.beginScaffold(state,route.paths)
+          await action()
+          const built=await host.scaffoldCheck(state,route.paths,checkSignal)
+          if(built.outcome!=='pass')throw Error('Missing scaffold repair build failed: '+built.summary)
+          const issues=[...host.scaffoldApiIssues(state),...host.scaffoldStubIssues(state,route.paths)]
+          if(issues.length)throw Error('Missing scaffold repair API invalid: '+JSON.stringify(issues))
+          await host.commitScaffold(state)
+        },checkSignal)
+      },
       apiContractIssues:state=>[...(state.task.requirements?tdd.declaredApiIssues(state):tdd.modifierIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
       apiAdvisories:state=>tdd.modifierIssues(state),
       friendGrantDigest:tdd.friendGrantDigest,
@@ -1370,9 +1407,10 @@ export function mountEngineering(ctx,config,libs,xml){
       scaffoldPaths(state){
         const task=state.task
         if(!task.tdd)return []
-        const needsProject=task.codingFiles.some(p=>/\.csproj$/i.test(p)&&!existsSync(resolve(root,p)))||task.criteria.some(c=>c.kind==='build'&&!existsSync(resolve(root,c.target)))
+        const missing=missingScaffoldPaths(task,p=>existsSync(resolve(root,p)),p=>gitContainsPath(root,p))
         const registrations=[...new Set(missingSolutionProjects(task,'coding',sharedText).map(row=>row.solution))]
-        return [...task.codingFiles.filter(p=>isControlFile(p)||(needsProject&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p))),...registrations]
+        state.newScaffoldPaths=missing
+        return [...new Set([...task.codingFiles.filter(p=>isControlFile(p)),...missing,...registrations])]
       },
       async scaffoldCheck(state,paths,checkSignal){
         run.assertShared();checkMembership(state.task,'coding')
@@ -1405,7 +1443,7 @@ export function mountEngineering(ctx,config,libs,xml){
         if(retainedEvidence)try{retainedEvidence.contract({firstCheck,lastCheck:retainedEvidence.stats().checks,taskId:state.task.id,expected,baselineFailures:base.failures,baselineRows:base.baselineFailureRows??[],result})}catch(error){console.warn('[harness-dsh] RED replay contract retention failed: '+String(error).slice(0,500))}
         return result
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,compileRepairSuggestions:tdd.compileRepairSuggestions,
-      testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
+      testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(...args)=>tdd.rebaselineAfterQualityRepair(...args),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
       invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},
@@ -1456,6 +1494,7 @@ export function mountEngineering(ctx,config,libs,xml){
             if(!childSignal.aborted)run.recovery.boundedMs(taskId,timeoutMs)
             return result
           }catch(error){
+            if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}
             if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
             if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
             await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
@@ -1493,7 +1532,7 @@ export function mountEngineering(ctx,config,libs,xml){
         let interrupted=null,usage=null,subject=null
         const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit,...(role==='planning'?{toolLimit:80,failureLimit:16}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
         const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
-        if(role==='testing'&&state)state.lastTestingCheck=undefined
+        if(role==='testing'&&state){state.lastTestingCheck=undefined;state.pendingScaffoldRepair=undefined}
         const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
         if(extra.mode===liveTestRepairMode){
           a.liveRepair=run.liveTestRepair
@@ -1564,7 +1603,7 @@ export function mountEngineering(ctx,config,libs,xml){
               ...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
             }:{}),
             ...(extra.mode==='plan-coverage'?{discoveredFacts:run.discoveredFacts,planningEvidence:planAuditEvidence(run.planningReads??[])}:{}),
-            ...(canRegisterTesting(a)?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64),existingTestSources:existingTestHints(state.architecturePending)}:{}),
+            ...(canRegisterTesting(a)?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64),existingTestSources:existingTestHints(state.architecturePending),existingTestConflicts:existingTestHints(state.architecturePending).flatMap(h=>h.sources.flatMap(path=>extensionFindings(state.architecturePending,path).map(f=>({path,...f}))))}:{}),
             ...(role==='testing'&&extra.registerTesting&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
             ...(role==='planning'?{
               ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
@@ -1584,7 +1623,7 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           if(role==='testing'&&payload.task&&extra.mode!==frozenProposalMode)payload.task=testingTaskView(payload.task)
           const prompt=rolePrompt(role,extra.mode)
-            +(canRegisterTesting(a)?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget and affected production buildTargets (Harness supplies NUnit and includes a verified new test project automatically). Reuse existingTestSources when relevant; do not invent or recreate projects from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable return blocked with its diagnostic so Harness can route baseline repair. Never regenerate the architecture.':'')
+            +(canRegisterTesting(a)?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget and affected production buildTargets (Harness supplies NUnit and includes a verified new test project automatically). Reuse existingTestSources when relevant. Host adds confirmed conflicting legacy test sources and returns extensionFindings; fix them without removing cases. If an additional host-confirmed conflict is found, request a scope expansion with the same project and build targets before RED. Do not invent or recreate projects from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable or a check reports handoffRequired for a missing planned production type, return blocked immediately with its diagnostic so Harness can route repair. Never attempt production writes. Never regenerate the architecture.':'')
             +(role==='testing'&&a.authorChecks?' Self-review all required behavior and each parameter case. Fix defects before handoff. Return only verdict and brief detail; no coverage table or runner inventory.':'')
             +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
             +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
@@ -1659,6 +1698,28 @@ export function mountEngineering(ctx,config,libs,xml){
         }
       }
     }
+    run.missingScaffoldRoute=(state,errors)=>host.missingScaffoldRoute(state,errors)
+    run.expandTesting=async(state,proposal,checkSignal)=>{
+      const architecture=state.registeredArchitecture,base=state.registrationBaseline
+      if(!architecture||!base?.comparable||state.red?.valid||state.testingScopeExpanded||checkSignal.aborted)throw Error('Testing expansion unavailable')
+      const findings=conflictScope(architecture,proposal,existingTestHints(architecture),path=>extensionFindings(architecture,path)).findings
+      const issue=scopeExpansionIssue(state.task,proposal,findings.map(f=>f.path))
+      if(issue)return {valid:false,diagnostics:[{code:'TEST_SCOPE_EXPANSION',reason:issue}]}
+      const snapshot=fresh([],state.task.id)
+      const previous=[...run.book.tasks.values()].filter(s=>s!==state&&!s.architecturePending&&s.attempts>0).map(s=>s.task)
+      const selected=await host.prepareExecutionTask(architecture,proposal,previous,run.architectureTasks,snapshot)
+      if(!selected.valid)return selected
+      if(state.task.testFiles.some(p=>!selected.task.testFiles.includes(p))||JSON.stringify(state.task.criteria)!==JSON.stringify(selected.task.criteria))throw Error('Testing expansion changed frozen criteria or removed scope')
+      await host.preflightPlan([selected.task]);assertUnchanged(run,snapshot,fresh([],state.task.id),'Testing scope expansion qualification')
+      const additions=selected.task.testFiles.filter(p=>!state.task.testFiles.includes(p))
+      if(additions.some(p=>!findings.some(f=>f.path===p)))throw Error('unverified scope addition')
+      const nextBase=tdd.expandTestingBaseline(state,base,selected.task,checkSignal)
+      await host.acceptPlan([selected.task]);state.architecturePending=architecture
+      await run.book.qualify(state,selected.task,run.id,sessionId(parent),basis)
+      state.registrationBaseline=nextBase;state.testingScopeExpanded=true;state.extensionRepairPaths=[...new Set([...(state.extensionRepairPaths??[]),...additions])]
+      run.checkReceipts.delete(state)
+      return {valid:true,task:state.task,baseline:nextBase,extensionFindings:findings,note:'Expanded only confirmed conflicting test sources. Preserve all prior cases; rerun build and tests.'}
+    }
     run.registerTesting=async(state,proposal,checkSignal)=>{
       const architecture=state.architecturePending
       if(!architecture||state.red||checkSignal.aborted)throw Error('invalid Testing scope transition')
@@ -1678,11 +1739,13 @@ export function mountEngineering(ctx,config,libs,xml){
       if(checkSignal.aborted)throw Error('Testing scope registration cancelled')
       await host.acceptPlan([selected.task])
       await run.book.qualify(state,selected.task,run.id,sessionId(parent),basis)
+      state.registeredArchitecture=architecture
+      state.extensionRepairPaths=[...new Set((selected.extensionFindings??[]).map(f=>f.path))]
       run.checkReceipts.delete(state)
       state.registrationBaseline=state.task.tdd?await host.baseline(state,checkSignal):{comparable:true}
       if(checkSignal.aborted)throw Error('Testing baseline cancelled')
       const base=state.registrationBaseline
-      return {valid:true,task:state.task,baseline:{comparable:base.comparable,newProject:base.newProject===true,failures:base.failures??[],recoveryFailures:base.recoveryFailures??[],baselineFailureRows:base.baselineFailureRows,reason:base.reason,compileErrors:base.compileErrors,compileRoute:base.compileRoute},sharedRegistration:{files:state.task.sharedFiles??[],projects:registrationProjects(state.task,'testing')},note:base.comparable?'Scope registered. Continue with tests in this activation.':'Baseline unavailable; return blocked for independent repair routing.'}
+      return {valid:true,task:state.task,extensionFindings:selected.extensionFindings??[],baseline:{comparable:base.comparable,newProject:base.newProject===true,failures:base.failures??[],recoveryFailures:base.recoveryFailures??[],baselineFailureRows:base.baselineFailureRows,reason:base.reason,compileErrors:base.compileErrors,compileRoute:base.compileRoute},sharedRegistration:{files:state.task.sharedFiles??[],projects:registrationProjects(state.task,'testing')},note:base.comparable?'Scope registered. Continue with tests in this activation.':'Baseline unavailable; return blocked for independent repair routing.'}
     }
     run.requireRequirements=host.requirementAudit
     run.validateArchitecture=(raw,internal)=>{

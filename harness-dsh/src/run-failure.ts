@@ -8,6 +8,7 @@ export function windowsProcessFailure(reason){
 export function failureClass(reason) {
   const text=String(reason).replace(/^(?:PlanScopeError|PlanValidationError): /,'Error: ')
   // These are trusted host summaries, not guesses based on examples.
+  if(/^(?:Error: )?Testing repeated forbidden production writes:/i.test(text))return 'testing-production-write-no-progress'
   if(/^(?:Error: )?Testing scope registration failed without progress:/i.test(text))return 'testing-scope-no-progress'
   if(/^(?:Error: )?Testing preparation (?:failed|blocked):/i.test(text))return 'testing-preparation-failed'
   if(/^(?:Error: )?Plan review protocol failed:/i.test(text))return 'plan-review-protocol-failed'

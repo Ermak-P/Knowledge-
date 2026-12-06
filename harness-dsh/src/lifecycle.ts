@@ -556,7 +556,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // compilation failure as an assertion-quality failure.
     if(role==='testing'&&state){
       const receipt=state.lastTestingCheck
-      if(receipt?.outcome==='unverified'&&receipt.classifier!=='compile_failure'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass'){
+      if(!state.pendingScaffoldRepair&&(receipt?.outcome==='unverified'&&receipt.classifier!=='compile_failure'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass')){
         state.lastTestingFailure={...receipt,source:'Testing'}
         throw Error('Testing check '+(receipt.classifier??'infra_failure')+': '+String(receipt.summary??'controlled check unavailable').slice(0,3000))
       }
@@ -835,6 +835,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             scaffoldRepair='Fix only the reported C# compilation defects in these exact assigned source files; keep requested behavior unimplemented. CS5001 with related CS0028 means restore a legal static Main and keep injected I/O in a separate testable method. Do not change project files or invent API requirements. '+JSON.stringify(built.compileErrors)
           }
         }
+        const recoverMissingScaffold=async(base,route)=>{
+          if(s.missingScaffoldRecoveryUsed||!host.repairMissingScaffold||!route?.paths?.length)throw Error('Missing production scaffold repair not eligible: '+(route?.reason??'no trusted route'))
+          s.missingScaffoldRecoveryUsed=true
+          progress('scaffold-repair',s.task,route.reason)
+          const repaired=await host.repairMissingScaffold(s,base,route,async()=>{
+            const result=await child('coding',s,{task:scaffoldTask(s.task,route.paths),mode:'scaffold',scaffoldRepair:true,writablePaths:route.paths,repair:'Create ONLY the confirmed missing planned public type declarations and behavior-free NotImplementedException stubs. Preserve existing code, tests and API contracts. Do not register/implement requested behavior yet. '+JSON.stringify(route.errors??[])},resultSchema)
+            if(result.structured.verdict!=='pass')throw Error('Missing production scaffold repair failed: '+result.structured.detail)
+          },signal)
+          s.pendingScaffoldRepair=undefined
+          const next=base.comparable?repaired:await host.baseline(s,signal)
+          if(s.registrationRequired)s.registrationBaseline=next
+          return next
+        }
         let initialTesting=null,baseline
         if(s.architecturePending){
           // Testing registers its execution scope and obtains a host baseline
@@ -842,7 +855,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           initialTesting=await child('testing',s,{...taskPrompt(s),mode:'RED',registerTesting:true},testingSchema)
           baseline=s.registrationBaseline
           if(s.architecturePending||!baseline)throw Error('Testing did not register a qualified execution contract: '+initialTesting.structured.detail)
-          if(baseline.comparable&&initialTesting.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
+          const missingRoute=s.pendingScaffoldRepair??(!baseline.comparable?host.missingScaffoldRoute?.(s,baseline.compileErrors):null)
+          if(missingRoute){baseline=await recoverMissingScaffold(baseline,missingRoute);initialTesting=null}
+          if(baseline.comparable&&initialTesting&&initialTesting.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
+          if(initialTesting&&baseline.comparable&&host.rebaselineExtensionRecovery)baseline=await host.rebaselineExtensionRecovery(s,baseline,signal)
           if(!baseline.comparable)initialTesting=null // existing baseline repair route below
         }else{
           progress('tdd-baseline',s.task)
@@ -920,7 +936,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           expectedAfterScaffold=undefined
           if(!expected){
             const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
+            if(s.pendingScaffoldRepair){baseline=await recoverMissingScaffold(s.registrationBaseline??baseline,s.pendingScaffoldRepair);continue}
             if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
+            baseline=s.registrationBaseline??baseline
+            if(host.rebaselineExtensionRecovery)baseline=await host.rebaselineExtensionRecovery(s,baseline,signal)
             expected=tested.structured.expectedFailures
           }
           const quality=host.testQuality?.(s)??[]
@@ -1048,6 +1067,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           // A missing member in a test can be a missing scaffold API, not a bad assertion.
           // Only a genuinely new test project with source files scaffolded in this run
           // is eligible. Never rebase an existing regression baseline.
+          const missingRoute=host.missingScaffoldRoute?.(s,red.compileErrors)
+          if(missingRoute){baseline=await recoverMissingScaffold(baseline,{...missingRoute,errors:red.compileErrors});continue}
           if(red.compileRoute?.owner==='blocked')throw Error('inaccessible scaffold test API: '+red.compileRoute.reason+'; '+red.reason)
           const sourcePaths=scaffoldPaths.filter(p=>/\.cs$/i.test(p)&&red.compileRoute?.paths?.includes(p))
           const owner=red.compileRoute?.owner??'testing'
