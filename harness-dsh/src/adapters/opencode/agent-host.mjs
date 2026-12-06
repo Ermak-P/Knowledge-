@@ -1,4 +1,4 @@
-import {assertStructuredValue} from '../../contracts/structured-result.mjs'
+import {assertStructuredValue,assertStructuredSchema} from '../../contracts/structured-result.mjs'
 import {inspectOpenCodeResult} from './session-result.mjs'
 
 // OpenCode V2 session transport. Deliberately restricted to schema-only
@@ -16,15 +16,18 @@ export function createOpenCodeAgentHost(ctx) {
       if(request.allowedTools?.some(n=>n!=='structured_output')) throw Error('OpenCode production tool bridge not qualified')
       request.signal.throwIfAborted()
       const schema=structuredClone(request.outputSchema)
+      assertStructuredSchema(schema)
       const state={sessionID:null,receipt:null,closed:false,cancelled:false,registrations:[]}
       active=state
       const own=id=>typeof id==='string'&&id===state.sessionID
-      let cancelPromise,disposePromise
+      let admission,cancelPromise,disposePromise
       const cancel=()=>{
         state.cancelled=true
         if(!state.sessionID) return Promise.resolve()
         if(!cancelPromise)cancelPromise=(async()=>{
           await ctx.session.interrupt({sessionID:state.sessionID,resume:false})
+          // Admission can race with an interrupt. Settle admission and interrupt again.
+          if(admission){await admission.catch(()=>{});await ctx.session.interrupt({sessionID:state.sessionID,resume:false})}
           await ctx.session.wait({sessionID:state.sessionID})
         })()
         return cancelPromise
@@ -63,6 +66,7 @@ export function createOpenCodeAgentHost(ctx) {
           })
         }))
         state.registrations.push(await ctx.tool.hook('execute.before',event=>{
+          if(typeof event.sessionID!=='string')throw Error('tool event has no session identity')
           if(!own(event.sessionID)){
             if(event.tool==='structured_output')throw Error('structured output is scoped to its owned child')
             return
@@ -70,6 +74,7 @@ export function createOpenCodeAgentHost(ctx) {
           if(state.closed||state.cancelled||state.receipt||event.tool!=='structured_output')throw Error('tool denied by Harness activation scope')
         }))
         state.registrations.push(await ctx.session.hook('context',event=>{
+          if(typeof event.sessionID!=='string')throw Error('context has no session identity')
           for(const key of Object.keys(event.tools??{})){
             if(own(event.sessionID)?key!=='structured_output'||state.closed||state.cancelled||!!state.receipt:key==='structured_output')delete event.tools[key]
           }
@@ -81,11 +86,18 @@ export function createOpenCodeAgentHost(ctx) {
         request.signal.throwIfAborted()
         const result=(async()=>{
           try{
-            await ctx.session.prompt({sessionID:state.sessionID,text:request.prompt})
+            admission=Promise.resolve().then(()=>{
+              request.signal.throwIfAborted()
+              if(state.closed||state.cancelled)throw Error('activation cancelled')
+              return ctx.session.prompt({sessionID:state.sessionID,text:request.prompt})
+            })
+            await admission
             if(request.signal.aborted){await cancel();return {stopReason:'cancelled'}}
             await ctx.session.wait({sessionID:state.sessionID})
             if(state.cancelled||request.signal.aborted)return {stopReason:'cancelled'}
-            return inspectOpenCodeResult(await ctx.session.context({sessionID:state.sessionID}),state.receipt)
+            const messages=await ctx.session.context({sessionID:state.sessionID})
+            if(state.cancelled||request.signal.aborted)return {stopReason:'cancelled'}
+            return inspectOpenCodeResult(messages,state.receipt)
           }catch(error){
             return {stopReason:request.signal.aborted?'cancelled':'error',detail:String(error)}
           }

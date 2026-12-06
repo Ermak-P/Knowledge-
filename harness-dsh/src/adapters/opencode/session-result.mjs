@@ -16,6 +16,7 @@ export function inspectOpenCodeResult(messages,receipt) {
     for(const part of m.content){
       if(part?.type!=='tool') continue
       if(accepted) return blocked('tool activity after result')
+      if(part.name!=='structured_output') return blocked('unexpected tool in schema-only activation')
       if(part.name==='structured_output'&&part.state?.status==='completed'){
         submissions++
         if(canonicalJson(part.state.input)!==canonicalJson(receipt)) return blocked('result receipt mismatch')

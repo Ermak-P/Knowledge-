@@ -3,6 +3,10 @@
 export interface AgentRequest {
   childId: string
   parent: unknown
+  parentSessionID?: string
+  agentID?: string
+  model?: string
+  allowedTools?: readonly string[]
   cwd: string
   label: string
   role: string
@@ -16,9 +20,11 @@ export interface AgentRequest {
 export interface AgentResult {
   stopReason: string
   structured?: unknown
+  detail?: string
 }
 export interface AgentActivation {
   childId: string
+  sessionID?: string
   result: Promise<AgentResult>
   dispose(): Promise<void>
 }

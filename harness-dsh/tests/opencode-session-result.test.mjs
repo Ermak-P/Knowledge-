@@ -21,3 +21,10 @@ test('provider error and false succeeded are rejected',()=>{
 test('tool activity after a submitted result is rejected',()=>{
   assert.equal(inspectOpenCodeResult([...msg.slice(0,-1),{type:'assistant',content:[{type:'tool',name:'bash',state:{status:'completed'}}]},msg.at(-1)],good).stopReason,'error')
 })
+test('unsupported nested schemas are rejected even when not visited',()=>{
+  assert.throws(()=>assertStructuredValue({type:'object',properties:{unused:{pattern:'x'}}},{}))
+  assert.throws(()=>assertStructuredValue({oneOf:[{type:'string'},{pattern:'x'}]},'ok'))
+})
+test('unexpected tool before receipt is rejected',()=>{
+  assert.equal(inspectOpenCodeResult([msg[0],{type:'assistant',content:[{type:'tool',name:'bash',state:{status:'completed'}}]},...msg.slice(1)],good).stopReason,'error')
+})
