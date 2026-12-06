@@ -4,10 +4,10 @@ import {createOpenCodeEngineeringRuntime} from '../src/adapters/opencode/enginee
 import {realpathSync} from 'node:fs'
 
 const schema={type:'object',properties:{value:{type:'string'}},required:['value'],additionalProperties:false}
-function fakeOpenCode(root){
+export function fakeOpenCode(root,script){
   const info={id:'root',projectID:'p',location:{directory:root}}
   const sessions=new Map([['root',info]])
-  const transcripts=new Map([['root',[{type:'user',id:'u',text:'task'}]]])
+  const transcripts=new Map([['root',[{type:'user',id:'u',text:'Implement value'}]]])
   const tools=new Map(),hooks=new Map()
   let counter=0,mode='normal',removed=0
   const bind=(name,fn)=>{hooks.set(name,fn);return {dispose:async()=>hooks.delete(name)}}
@@ -16,13 +16,20 @@ function fakeOpenCode(root){
     permission:{hook:async(n,f)=>bind('permission:'+n,f)},
     event:{subscribe:async function*({signal}){if(!signal.aborted)await new Promise(r=>signal.addEventListener('abort',r,{once:true}))}},
     session:{hook:async(n,f)=>bind('session:'+n,f),get:async({sessionID})=>sessions.get(sessionID),
-      create:async({parentID})=>{const id='child'+(++counter);const c={...info,id,parentID};sessions.set(id,c);return c},
+      create:async({parentID,title})=>{const id='child'+(++counter);const c={...info,id,parentID,title};sessions.set(id,c);return c},
       context:async({sessionID})=>transcripts.get(sessionID),wait:async()=>{},interrupt:async()=>{},
       remove:async({sessionID})=>{removed++;sessions.delete(sessionID)},
       prompt:async({sessionID,text})=>{
         const event={sessionID,tools:Object.fromEntries([...tools.keys(), 'bash'].map(n=>[n,{}])),system:[],options:{}}
         await hooks.get('session:context')(event)
         assert.equal('bash' in event.tools,false)
+        if(script){
+          const parts=[];const signal=new AbortController().signal
+          const execute=async(name,input)=>{await hooks.get('tool:execute.before')({sessionID,tool:name});const r=await tools.get(name).execute(input,{sessionID,signal});parts.push({type:'tool',id:'t'+parts.length,name,state:{status:'completed',input,content:r.content}});return r.content}
+          const structured=await script({sessionID,role:sessions.get(sessionID).title.split(' ').at(-1),text,execute,tools:event.tools})
+          await execute('structured_output',structured)
+          transcripts.set(sessionID,[{type:'user',id:'child-user',text},{type:'assistant',content:parts},{type:'idle',outcome:'succeeded'}]);return
+        }
         const input={value:'done'},signal=new AbortController().signal
         await hooks.get('tool:execute.before')({sessionID,tool:'structured_output'})
         const r=await tools.get('structured_output').execute(input,{sessionID,signal})
