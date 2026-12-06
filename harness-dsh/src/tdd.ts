@@ -13,7 +13,7 @@ import {verifyObservedInputs} from './observed-input-seal.ts'
 import {compilerDependencyDrift} from './compiler-provenance.ts'
 import {repairedInventoryIssue} from './live-test-repair.ts'
 import {buildRedEvidence,validateRedRows} from './red-evidence.ts'
-import {resumedInventoryIssue} from './pre-red-coordination.ts'
+import {resumedInventoryIssue,reviewableRedTransitions} from './pre-red-coordination.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -267,6 +267,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       return {...historical,reviewedTestRepair:{testPatchHash,paths:[...new Set([...(prior?.paths??[]),...paths])],originalCheckpointHash:prior?.originalCheckpointHash??checkpoint?.checkpointHash??null,redReplayed:false,negativeControlsExecuted:false,reviewer:review.producer.agentId,reviewDetail:review.structured.detail,previousTestPatchHash:prior?.testPatchHash??red.testPatchHash}}
     },
     productionBaselineCurrent(s,base){return !!base?.productionFingerprint?.available&&compare(base.productionFingerprint,production(s))==='same'},
+    correctedRedSelectors(base,expected){
+      const rows=base.baselineFailureRows??[],inventory=base.baselineInventory??[]
+      if(!base.resumeAuthorGuard||!rows.length||!inventory.length)return expected
+      return rows.map(row=>({name:row.name})).sort((a,b)=>a.name.localeCompare(b.name))
+    },
     async baseline(s,signal){
       const target=testCriterion(s).target
       // A genuinely new, declared test project has no historical tests. Do
@@ -319,7 +324,10 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       return result
     },
     async rebaselineExtensionRecovery(s,base,signal){
-      if(base.resumeAuthorGuard&&testDigest(s,base.baselineTestProject)!==base.baselineTestHash){
+      if(!base.resumeAuthorGuard&&!base.extensionGuard)return base
+      const currentTestHash=testDigest(s,base.baselineTestProject)
+      if(currentTestHash===base.baselineTestHash)return base
+      if(base.resumeAuthorGuard){
         const guard=base.resumeAuthorGuard,paths=guard.sources.map(row=>row.path)
         const outside=project=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(project?.inputs??[])].filter(p=>!paths.includes(p)))
         if(signal.aborted||!this.productionBaselineCurrent(s,base)||outside(base.baselineTestProject)!==guard.outsideHash||hash(testCriterion(s))!==base.baselineCommandHash)throw Error('Resumed Testing changed inputs outside qualified test authoring scope')
@@ -327,12 +335,16 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         let next
         try{next=await this.baseline(s,signal)}finally{s.resumeAuthorRefresh=false}
         const inventory=next.baselineInventory??[]
-        const issue=resumedInventoryIssue(guard.inventory,inventory)
+        const transitions=reviewableRedTransitions(guard.inventory,inventory,guard.sources,readSource)
+        const issue=resumedInventoryIssue(guard.inventory,inventory,transitions.map(row=>row.key))
         if(issue||!next.comparable||!next.recoveryFailures?.length||outside(next.baselineTestProject)!==guard.outsideHash||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('Resumed test requalification failed: '+(issue??'missing fresh RED or unchanged production evidence'))
-        s.resumedTestReview={originalSources:guard.sources.filter(row=>readSource(row.path)!==row.source),originalCaseCount:guard.inventory.length,currentCaseCount:inventory.length}
+        if(transitions.length>64)throw Error('Resumed test contract transition review exceeds bounded inventory')
+        s.resumedTestReview={originalSources:guard.sources.filter(row=>readSource(row.path)!==row.source),originalCaseCount:guard.inventory.length,currentCaseCount:inventory.length,transitions}
+        // Requalification is provisional. Independent RED review must accept
+        // the current source and every changed expectation before Coding.
         return {...next,resumeAuthorGuard:guard}
       }
-      if(!base.extensionGuard||!base.recoveryFailures?.length||testDigest(s,base.baselineTestProject)===base.baselineTestHash)return base
+      if(!base.extensionGuard||!base.recoveryFailures?.length)return base
       const {paths,outsideHash}=base.extensionGuard
       const unchanged=hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(base.baselineTestProject?.inputs??[])].filter(p=>!paths.includes(p)))===outsideHash
       if(!unchanged)return base // Ordinary recovery remains strict for unrelated test edits.

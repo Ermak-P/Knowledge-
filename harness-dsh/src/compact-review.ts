@@ -21,7 +21,8 @@ export function compactReviewIssue(kind,extra,output,observedPaths){
   }
   if(output.verdict==='blocked')return null
   const required=kind==='coverage'?[...(extra.task?.testFiles??[]).filter(p=>/\.cs$/i.test(p)),...(extra.productionReviewPaths??(extra.task?.codingFiles??[]).filter(p=>/\.cs$/i.test(p)))]:kind==='semantic'?(extra.task?.criteria??[]).filter(c=>c.kind==='review').map(c=>c.target):kind==='final'&&output.verdict==='pass'?(extra.changes?.paths??[]):[]
-  const missing=[...new Set(required)].filter(p=>!observedPaths?.includes(p))
+  const transitionPaths=kind==='coverage'?(extra.resumedTestReview?.transitions??[]).map(t=>t.path):[]
+  const missing=[...new Set([...required,...transitionPaths])].filter(p=>!observedPaths?.includes(p))
   if(missing.length)return 'Read missing assigned evidence before returning '+output.verdict+': '+JSON.stringify(missing).slice(0,3000)
   return null
 }

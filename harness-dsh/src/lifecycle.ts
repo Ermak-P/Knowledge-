@@ -985,9 +985,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             // Review only a runnable RED suite. Coding is still blocked until
             // coverage has been independently accepted and the suite frozen.
             if(host.qualityAdvisories&&s.task.testFiles.some(p=>/\.cs$/i.test(p))&&(!host.coverageReview?.(s)||typeof host.readReviewSource!=='function'||typeof host.checkTdd!=='function'))throw Error('advisory test quality requires independent source-grounded RED review')
+            if(s.resumedTestReview?.transitions?.length&&(!host.coverageReview?.(s)||typeof host.readReviewSource!=='function'||!host.checkTdd))throw Error('Changed legacy RED expectations require independent source-grounded coverage review')
             if(host.coverageReview?.(s)){
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
-              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null]):undefined
+              const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null,s.resumedTestReview??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
                 if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
@@ -1017,7 +1018,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                 host.recordTestingAudit?.(s,{accepted:reviewed.structured.verdict==='pass',attempts:auditAttempts,verdict:reviewed.structured.verdict})
                 if(reviewed.structured.verdict!=='pass'){
                   if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
-                  coverageRepairUsed=true;preserveExpected(expected)
+                  coverageRepairUsed=true
+                  const requalifyChangedContract=!!baseline.resumeAuthorGuard&&!!s.resumedTestReview&&typeof host.correctedRedSelectors==='function'
+                  if(!requalifyChangedContract)preserveExpected(expected)
                   if(Array.isArray(red.redResults))preserveInventory(red.redResults.map(name=>({name})))
                   if(Array.isArray(red.redCaseInventory))requiredCaseInventory=[...red.redCaseInventory]
                   const coverageDetail=strict&&!host.compactReviews?JSON.stringify({summary:reviewed.structured.detail,tests:reviewed.structured.tests.filter(t=>t.verdict!=='pass'),criteria:reviewed.structured.criteria.filter(c=>['gap','blocked'].includes(c.status))}):reviewed.structured.detail
@@ -1025,7 +1028,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   const repaired=await repairTests({coverageIssues:coverageDetail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
                   if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
                   if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
-                  expectedAfterScaffold=repaired.structured.expectedFailures
+                  if(s.registrationRequired)s.registrationBaseline=baseline
+                  expectedAfterScaffold=requalifyChangedContract?host.correctedRedSelectors(baseline,repaired.structured.expectedFailures):repaired.structured.expectedFailures
+                  // All original executed identities remain mandatory; a
+                  // reviewed correction can make a prior failed case pass.
                   continue
                 }
                 coverageCheckedDigest=reviewKey

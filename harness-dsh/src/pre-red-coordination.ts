@@ -73,18 +73,56 @@ export function autoProjectReferenceIssue(fact,targets){
   if(fact?.source!=='msbuild-evaluation'||!fact.variants?.length||!fact.variants.every(v=>v.isTestProject===true&&v.testFrameworks?.length===1&&v.testFrameworks[0]==='nunit'&&targets.every(p=>v.references?.includes(p))))return 'Automatic selection requires evaluated NUnit identity and direct references to every affected production project.'
   return null
 }
-// Historical passing cases may never become failures. A test author may
-// fix a previously invalid oracle or add cases, but not remove old identities.
-export function resumedInventoryIssue(original,current){
+// Historical passing cases may become provisional RED only when a separate
+// source-grounded transition is explicitly approved for independent review.
+export function resumedInventoryIssue(original,current,reviewableKeys=[]){
   if(!Array.isArray(original)||!original.length||!Array.isArray(current)||!current.length)return 'missing trusted case inventory'
   const map=new Map(current.map(row=>[row.key,row.outcome]))
   if(map.size!==current.length||new Set(original.map(row=>row.key)).size!==original.length||current.some(row=>!['Passed','Failed'].includes(row.outcome))||original.some(row=>!['Passed','Failed'].includes(row.outcome)))return 'ambiguous or skipped case inventory'
   for(const row of original){
     if(!map.has(row.key))return 'previously executed case removed: '+row.key
-    if(row.outcome==='Passed'&&map.get(row.key)!=='Passed')return 'previously passing case regressed: '+row.key
+    if(row.outcome==='Passed'&&map.get(row.key)!=='Passed'&&!reviewableKeys.includes(row.key))return 'previously passing case regressed: '+row.key
   }
   return null
 }
 export function testingRoleRetry(error,role,mode,retry,limit,alreadyUsed,unsafe){
   return !unsafe&&!alreadyUsed&&role==='testing'&&mode==='RED'&&retry<Math.min(limit,1)&&/^Testing repeated forbidden production writes:/.test(String(error?.message??error))
+}
+
+// Bounded conservative method extraction: no overloaded, nested, partial or
+// preprocessor-dependent declaration guesses. Unknown syntax fails closed.
+function testMethodBody(source,name){
+  if(typeof source!=='string'||source.length>131072||source.includes('"""')||/^\s*#/m.test(source))return null
+  const masked=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.replace(/[^\r\n]/g,' '))
+  const declarations=[...masked.matchAll(new RegExp('\\b(?:public|private|internal|protected)\\s+(?:(?:static|async|virtual|override|sealed)\\s+)*(?:void|Task|ValueTask|[\\w.]+)\\s+'+name+'\\s*\\([^{};]*?\\)\\s*\\{','g'))]
+  if(declarations.length!==1)return null
+  const start=declarations[0].index+declarations[0][0].length-1
+  let depth=1,i=start+1
+  for(;i<masked.length&&depth;i++){if(masked[i]==='{')depth++;else if(masked[i]==='}')depth--}
+  return depth?null:source.slice(start,i)
+}
+export function reviewableRedTransitions(original,current,sources,readSource){
+  const currentMap=new Map(current.map(r=>[r.key,r.outcome])),out=[]
+  for(const row of original){
+    if(row.outcome!=='Passed'||currentMap.get(row.key)!=='Failed')continue
+    let identity;try{identity=JSON.parse(row.key)}catch{continue}
+    const method=identity?.[4],name=typeof method==='string'?method.split('.').at(-1):null
+    if(!name||!/^[A-Za-z_]\w*$/.test(name))continue
+    const matches=sources.flatMap(({path,source})=>{
+      const before=testMethodBody(source,name),after=testMethodBody(readSource(path),name)
+      return before!==null&&after!==null?[{path,before,after}]:[]
+    })
+    if(matches.length!==1||matches[0].before===matches[0].after)continue
+    out.push({key:row.key,method,path:matches[0].path,from:'Passed',to:'Failed'})
+  }
+  return out
+}
+// Keep immutable evidence in the host; avoid duplicating it in author prompts.
+export function compactRegisteredTestingPayload(payload){
+  const {baselineFailureRows,confirmedProjectConventions,referencePaths,publicApiFacts,friendAssemblyCandidates,discoveredFacts,registeredScope,...rest}=payload
+  // Requirements retain exact quotes; the full user request remains the
+  // source of truth for qualifications outside the summarized architecture.
+  const baseline=payload.baseline??{}
+  const {recoveryFailures,...brief}=baseline
+  return {...rest,registeredScope:true,baseline:{...brief,...(recoveryFailures?{recovery:true}:{}),failureCount:baseline.failures?.length??0},...(friendAssemblyCandidates?.length?{friendAssemblyCandidates}:{}),...(referencePaths?.length?{referencePaths:[...new Set(referencePaths)].slice(0,12)}:{})}
 }
