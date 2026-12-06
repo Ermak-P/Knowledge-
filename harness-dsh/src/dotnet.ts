@@ -20,7 +20,7 @@ import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAsse
 import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
 import {compilerComparison,sealCompilerObservation} from './compiler-provenance.ts'
 import { PlanScopeError } from './planning-boundary.ts'
-import { projectFactsFromEvaluation } from './project-facts.ts'
+import { projectFactsFromEvaluation,needsTestIdentityRestore,testIdentityDiagnostic } from './project-facts.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
@@ -708,16 +708,37 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       return {kind:reports.length?'evaluated-compile-inventory':'compile-inventory-unavailable',frameworks:reports,unavailable,omittedProjects:Math.max(0,targets.size-3)}
     }
     if(projectFacts){
-      let facts
-      try{
+      let facts,restoreAttempted=false
+      const evaluateFacts=async()=>{
         const {frameworks,docs}=await evaluateVariants(true)
         const known=new Set(gitFiles(root))
-        facts=projectFactsFromEvaluation(target,frameworks,docs,value=>{
+        return projectFactsFromEvaluation(target,frameworks,docs,value=>{
           if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
           const relativePath=safePath(root,value,'hash'),real=realpathSync.native(value)
           if(!known.has(relativePath)||safePath(root,real,'hash')!==relativePath||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
           return relativePath
         })
+      }
+      try{
+        facts=await evaluateFacts()
+        if(criterion.qualifyTestIdentity===true&&needsTestIdentityRestore(facts)){
+          restoreAttempted=true
+          const duration=remaining()
+          if(signal.aborted||duration<=0)throw Error('test project restore cancelled or timed out')
+          // A single supervised restore for the selected existing project only.
+          // Restore artifacts do not authorize any source/control changes.
+          const restoreCommand=windows?windowsDotnetCommand(quote,helper,controlDir,'restore',path,temp):'dotnet restore '+quote(path)+' --disable-build-servers'
+          const spec={...request,command:restoreCommand,timeoutMs:duration,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
+          const restored=windows?await executeWindowsJob(ctx.shell,spec,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(spec))).result()
+          diagnosticShell=restored
+          if(signal.aborted||restored.jobFailure||infrastructureFailure(restored)||restored.exitCode!==0||restored.stdout?.truncated||restored.stderr?.truncated){
+            discoverySettled=false
+            const codes=[...new Set((String(restored.stdout?.text??'')+' '+String(restored.stderr?.text??'')).match(/\b(?:NU|MSB|NETSDK)\d{3,5}\b/g)??[])].slice(0,12)
+            discoveryFailure='Test project restore failed; exit='+String(restored.exitCode)+'; SDK diagnostics='+codes.join(', ')
+            throw Error(discoveryFailure)
+          }
+          facts=await evaluateFacts()
+        }
       }catch(error){
         if(error instanceof WindowsJobCleanupError)throw error
         // MSBuild errors and invalid JSON can contain evaluated paths or secrets.
@@ -728,7 +749,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       if(!after?.available||!after.tree||compare(before,after)!=='same')return {...unknown('workspace changed or fingerprint unavailable during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
       if(discoveryFailure)return {...unknown(discoveryFailure),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
       diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+facts.variants.length+' framework(s)'
-      return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts}
+      return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts,restoreAttempted,identityDiagnostic:testIdentityDiagnostic(facts)}
     }
     const evaluateProject=async()=>{
       const {frameworks,docs}=await evaluateVariants()

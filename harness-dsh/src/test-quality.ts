@@ -6,6 +6,7 @@ import { safePath } from './dotnet.ts'
 import { plannedFramework } from './planning-boundary.ts'
 import {helperAssertionFindings} from './test-assertion-boundary.ts'
 import {capturedConsoleStrings,numericStringWriterAssertions} from './console-oracle.ts'
+import {extensionTestFindings} from './extension-quality.ts'
 
 function nonBinaryFraction(literal){
   const match=/^(-?\d+)\.(\d{1,12})[dDfF]?$/.exec(literal)
@@ -158,6 +159,7 @@ export function inspectTestSource(path,source,task){
   }).filter(Boolean)
   const issues=[],positions=[]
   const add=(match,kind,detail)=>{positions.push(match.index);issues.push({path,line:code.slice(0,match.index).split('\n').length,kind,detail})}
+  for(const finding of extensionTestFindings(source,task))add({index:finding.index},finding.kind,finding.detail)
   for(const finding of helperAssertionFindings(source))add({index:finding.index},finding.kind,finding.detail)
   for(const outer of captureMethods.filter(m=>m.returnsText)){
     for(const inner of captureMethods){

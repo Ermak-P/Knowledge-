@@ -90,6 +90,13 @@ export function existingTestFactTargets(plan,knownProjects){
   const known=new Set(knownProjects)
   return [...new Set(plan.flatMap(task=>[...task.criteria.filter(c=>c.kind==='test').map(c=>c.target),...task.testFiles.filter(p=>/\.csproj$/i.test(p))]).filter(p=>known.has(p)))].sort()
 }
+// A missing package-provided IsTestProject may be a pre-restore evaluation.
+export function needsTestIdentityRestore(fact){
+  return fact?.source==='msbuild-evaluation'&&Array.isArray(fact.variants)&&fact.variants.length>0&&!verifiedTestIdentity(fact)&&fact.variants.every(v=>v.packages?.some(p=>p.name.toLowerCase()==='microsoft.net.test.sdk')&&v.testFrameworks?.length===1)
+}
+export function testIdentityDiagnostic(fact){
+  return (fact?.variants??[]).map(v=>({framework:v.framework,isTestProject:v.isTestProject,testFrameworks:v.testFrameworks,hasTestSdk:!!v.packages?.some(p=>p.name.toLowerCase()==='microsoft.net.test.sdk')}))
+}
 export function verifiedTestIdentity(fact){
   return fact?.source==='msbuild-evaluation'&&Array.isArray(fact.variants)&&fact.variants.length>0&&fact.variants.every(v=>v.isTestProject===true)
 }

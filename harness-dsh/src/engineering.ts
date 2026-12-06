@@ -36,7 +36,7 @@ import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
 import { createAgentProgress, roleOutputLimits, defaultAgentTextLimit, agentUsage, recoverableAgentStop, projectConventionFacts, compactDiscoveryContext } from './agent-progress.ts'
-import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity, literalProjectReferences, projectReferenceIssues } from './project-facts.ts'
+import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity, testIdentityDiagnostic, literalProjectReferences, projectReferenceIssues } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -208,11 +208,11 @@ function diagnostic(value,sourceHints=[],includeFailure=true){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(includeFailure&&kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 const roleInstructions=Object.freeze({
-  "planning": "Plan only; no mutations. Architect the smallest complete solution using observed repository facts. All new C# classes are public, including Program; this rule overrides existing code conventions. Preserve existing class visibility. For executables specify a legal entry point and accessible API for direct cross-assembly tests. Use exact repo-relative codingFiles and authorized testRoots directories (separate sibling directories, not nested). Testing chooses projects, files, framework, cases and execution. Put existing .sln registration in sharedFiles only; other controls have one owner. One delivery task includes all roles. Record each material requirement with exact user quote, observable expected result and kind. Keep context concise: architecture and signatures only, target 1200 characters, maximum 2000. No duplicate requirements, repository transcripts or test procedures. No criteria, checks, covers, framework selection, test commands or TDD field; Harness selects TDD. Do not decide whether refactoring is needed. Harness schedules independent post-GREEN refactoring assessment for eligible TDD tasks. Validate using harness_validate_plan; correct identified defects only. On valid:true return only planId. No build, edits or repeated discovery.",
+  "planning": "Plan only; no mutations. Architect the smallest complete solution using observed repository facts. All new C# classes are public, including Program; this rule overrides existing code conventions. Preserve existing class visibility. For executables specify a legal entry point and accessible API for direct cross-assembly tests. For an extension, preserve existing public behavior and isolate registration/new implementation from established parser/calculation code when required. Use exact repo-relative codingFiles and authorized testRoots directories (separate sibling directories, not nested). Testing chooses projects, files, framework, cases and execution. Put existing .sln registration in sharedFiles only; other controls have one owner. One delivery task includes all roles. Record each material requirement with exact user quote, observable expected result and kind. Keep context concise: architecture and signatures only, target 1200 characters, maximum 2000. No duplicate requirements, repository transcripts or test procedures. No criteria, checks, covers, framework selection, test commands or TDD field; Harness selects TDD. Do not decide whether refactoring is needed. Harness schedules independent post-GREEN refactoring assessment for eligible TDD tasks. Validate using harness_validate_plan; correct identified defects only. On valid:true return only planId. No build, edits or repeated discovery.",
   "coding": "Implement only requested behavior in assigned codingFiles. Read the relevant production and test sources; use the established project and framework. Preserve frozen tests, public contracts, build controls and unrelated changes. Implement the complete behavior, not just a stub. Return a factual verdict; do not claim tests passed without evidence.",
   "testing": "Independently assess coverage. Own assigned NUnit tests. New test classes are public. Design positive, negative and boundary cases from the contract. Write only assigned tests before Freeze. Run all build/test criteria after final edits; non-TDD must pass. Fix your own defects; report exact out-of-scope blockers. Return only verdict and brief detail via structured_output.",
   "verification": "Independently inspect the actual sources against the user request and semantic review criteria. Independently assess every supplied semantic criterion and read its actual target. Return only verdict and brief detail; describe concrete defects, not a per-criterion report. Never return build/test/file verdicts or execute deterministic checks. Do not edit.",
-  "reviewing": "Read every changed planned file and the actual diff. Review the original request, requirements, implementation, tests and trusted results for omissions, incorrect behavior, regressions, API/architecture defects and scope violations. Do not add unstated requirements or change frozen tests. Return only verdict and brief detail for pass/blocked. For rework describe concrete defects; use issues with task IDs only if multiple tasks need routing. Do not edit."
+  "reviewing": "Read every changed planned file and the actual diff. Review the original request, requirements, implementation, tests and trusted results for omissions, incorrect behavior, regressions, API/architecture defects and scope violations. Inspect unchanged critical parser/registry and legacy tests when needed to verify an explicit extension contract; do not approve a closed registry or hardcoded parser allowlist that violates it. Do not add unstated requirements or change frozen tests. Return only verdict and brief detail for pass/blocked. For rework describe concrete defects; use issues with task IDs only if multiple tasks need routing. Do not edit."
 })
 export const testAssertionGuidance="Use the selected framework and actual assertion overloads; make assertions non-vacuous and preserve test identities. "+nunitAuthorGuidance
 const codingModes=Object.freeze({
@@ -226,6 +226,7 @@ const testingModes=Object.freeze({
   "RED-contract": "Read-only RED contract correction. Use exact observed test identities/counts and inspect assigned test sources. If selectorCorrection is supplied, independently confirm the proposed exact methods and counts and return them unchanged only if they match the intended failing cases. Never change source, omit tests, invent observations or claim RED.",
   "RED-repair": "Fix only supplied compiler, quality, coverage or observed RED defects in assigned tests. Apply coherent edits; preserve every valid test, assertion and case. Use actual API/compiler facts. No production/control edits, skipped cases or forced failures. Run every assigned build/test check after final edits; repair all actual defects in this activation. Baseline compilation repair requires actual test execution, not RED. Return only verdict and brief detail via structured_output; report exact out-of-scope blocker."
 })
+const extensionReviewGuidance=" When the original contract requires extensibility, verify required registry membership and uniqueness, not exact total count or a closed set. Negative unsupported-operation cases must use symbols not planned for extension; when a new operation is explicitly requested, update conflicting legacy negative inputs before RED while retaining test method/case identities and negative coverage. Never weaken correct behavior assertions. Exercise a legal user-facing boundary, including console input/output when requested. "
 const coveragePrompt="TEST COVERAGE REVIEW BEFORE FREEZING RED. Read every assigned test source and relevant production API. Assess the original request, frozen criteria, actual RED identities/diagnostics and helper bodies. Establish for every failing case that the failure comes from missing/incorrect requested behavior, not setup, helper, oracle or infrastructure defects. Independently compute expected values and check that each requirement would fail under a concrete violating implementation and pass under a plausible correct one. Include every parameterized case in each inventory group, permitted representations, required interaction ordering, state, exceptions and side effects where relevant. A group passes only if every actual case has a correct oracle. Independently recompute literal expected values from inputs (including signs, units, rounding and boundaries), not from test names or the implementation. Trace both correct and violating executions; a numeric substring and prompt-only error output are inadequate. Explicitly trace captured console text: redirected input is not echoed, Write does not terminate a line, prompts can precede a result on the same line. Reject parser assumptions or unguarded Single/First that reject valid output unless the contract requires that format. For user-facing/console requirements require a test that actually exercises the user-facing boundary and asserts the requested observable result; internal engine tests alone do not cover that boundary. Compiler facts show binding, not correctness. Test quality advisories are lexical leads, not verdicts; verify them against actual sources. Reject vacuous assertions, unsupported requirements and invented evidence. Return rework for concrete defects, blocked for insufficient evidence. Do not edit or claim GREEN."
 const diagnosisPrompt="INDEPENDENT GREEN DIAGNOSIS. Read both actual frozen tests and relevant production sources. For every failed identity compare the observed TRX diagnostic to the original request and actual code; classify production-defect, test-defect, contract-defect, infrastructure or insufficient-evidence. Cite actual source locations using the requested schema. Distinguish observed and predicted values; no inference of stale binaries without evidence. Never edit. Mixed or unproven causes require insufficient-evidence."
 const frozenPrompt="READ-ONLY FROZEN TEST PROPOSAL. Use the supplied test, request, contract and independent diagnosis. Propose only the minimal justified replacement for scope.path, preserving cases, assertions and requirements. Return verdict, detail and the complete replacement. Correct supplied quality findings while preserving all scenarios. Do not invent RED/GREEN receipts; Host owns execution requirements. Otherwise return blocked and empty replacement. Only structured_output is allowed."
@@ -239,7 +240,7 @@ export function rolePrompt(role,mode){
     role==='testing'?(mode===undefined||mode==='test and assess coverage'?roleInstructions.testing:testingModes[mode]):
     roleInstructions[role]
   if(!roles.includes(role)||typeof instructions!=='string')throw Error('invalid Harness role instructions: '+role+'/'+mode)
-  return instructions+'\n'+(role==='testing'&&mode!=='RED-contract'?testAssertionGuidance+'\n':'')+conciseWork
+  return instructions+'\n'+(role==='testing'&&mode!=='RED-contract'?testAssertionGuidance+'\n':'')+(['testing','verification','reviewing','refactoring','planning'].includes(role)?extensionReviewGuidance+'\n':'')+conciseWork
 }
 
 export function mountEngineering(ctx,config,libs,xml){
@@ -1006,14 +1007,14 @@ export function mountEngineering(ctx,config,libs,xml){
         else if(snapshot.available&&snapshot.tree)run.discoverySnapshot=snapshot
         return snapshot
       }
-    const evaluateProjectFact=async(target,snapshot)=>{
+    const evaluateProjectFact=async(target,snapshot,qualifyTestIdentity=false)=>{
         if(signal.aborted||run.teardownFailed)throw Error('project facts cancelled or cleanup unconfirmed')
         const started=performance.now()
-        const result=await runCheck(ctx,parent,root,{kind:'project-facts',target},snapshot,s.compareFingerprints,xml,signal,Math.min(timeoutMs,30000),error=>failProcessCleanup(run,error))
-        log(run,{phase:'project-facts',detail:JSON.stringify({target,outcome:result.outcome,elapsedMs:Math.round(performance.now()-started),reason:result.outcome==='pass'?undefined:result.summary})})
+        const result=await runCheck(ctx,parent,root,{kind:'project-facts',target,qualifyTestIdentity},snapshot,s.compareFingerprints,xml,signal,Math.min(timeoutMs,qualifyTestIdentity?120000:30000),error=>failProcessCleanup(run,error))
+        log(run,{phase:'project-facts',detail:JSON.stringify({target,outcome:result.outcome,elapsedMs:Math.round(performance.now()-started),reason:result.outcome==='pass'?undefined:result.summary,restoreAttempted:result.restoreAttempted,identity:result.identityDiagnostic})})
         if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted||result.outcome!=='pass'&&result.advisoryFallbackSafe!==true)throw Error(result.summary)
         if(result.outcome==='pass'){
-          run.discoveredFacts.push(result.facts)
+          run.discoveredFacts=run.discoveredFacts.filter(f=>f.project!==target);run.discoveredFacts.push(result.facts)
           if(verifiedTestIdentity(result.facts)&&!run.testProjects.includes(target))run.testProjects.push(target)
         }
         return result
@@ -1056,7 +1057,7 @@ export function mountEngineering(ctx,config,libs,xml){
     }
     const host={
       preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
-      async validateDraft(raw,plannedFingerprint){
+      async validateDraft(raw,plannedFingerprint,qualifyTestIdentity=false){
         if(raw?.tasks?.length&&raw.tasks.every(t=>t.architectureOnly===true))return run.validateArchitecture(raw,true)
         const draft=run.validatePlanningDraft(raw,true)
         if(!draft.valid||draft.clarification)return draft
@@ -1073,12 +1074,12 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           for(const target of targets){
             let fact=run.discoveredFacts.find(f=>f.project===target)
-            if(!fact){
-              const result=await evaluateProjectFact(target,snapshot)
+            if(!fact||qualifyTestIdentity&&!verifiedTestIdentity(fact)){
+              const result=await evaluateProjectFact(target,snapshot,qualifyTestIdentity)
               if(result.outcome!=='pass')throw Error('MSBuild selected test project facts unavailable for '+target+': '+result.summary)
               fact=result.facts
             }
-            if(!verifiedTestIdentity(fact))diagnostics.push({code:'PLAN_TEST_PROJECT_IDENTITY',path:target,reason:'PLAN_TEST_PROJECT_IDENTITY at '+target+': evaluated MSBuild IsTestProject is not true for every target framework; select an actual test project'})
+            if(!verifiedTestIdentity(fact))diagnostics.push({code:'PLAN_TEST_PROJECT_IDENTITY',path:target,reason:'PLAN_TEST_PROJECT_IDENTITY at '+target+': evaluated MSBuild IsTestProject is not true for every target framework'+(qualifyTestIdentity?' after qualification (including restore when indicated)':'')+'; '+JSON.stringify(testIdentityDiagnostic(fact)).slice(0,2000)})
             else{
               const actual=[...new Set(fact.variants.flatMap(v=>v.testFrameworks??[]))]
               for(const task of draft.plan.filter(t=>t.criteria.some(c=>c.kind==='test'&&c.target===target)))if(task.testFramework&&(!fact.variants.every(v=>v.testFrameworks?.length===1&&v.testFrameworks[0]===task.testFramework)))diagnostics.push({code:'TEST_FRAMEWORK',path:target,reason:'Existing test project framework is '+(actual.join(', ')||'unverified')+'; current authoring requires '+task.testFramework+'. Preserve the existing project; do not migrate implicitly.'})
@@ -1171,7 +1172,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const colliding=run.projectPaths.filter(p=>p.toLowerCase()!==target.toLowerCase()).find(p=>{const other=dir(p);return !other||!selectedDir||other===selectedDir||other.startsWith(selectedDir+'/')||selectedDir.startsWith(other+'/')})
           if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}
         }
-        const checked=await host.validateDraft({tasks:candidate},snapshot)
+        const checked=await host.validateDraft({tasks:candidate},snapshot,true)
         return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[]}:checked
       },
       async beginArchitectureExecution(architecture){

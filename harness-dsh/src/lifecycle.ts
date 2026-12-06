@@ -1187,7 +1187,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
       }
       const gate=await verify(s,undefined,greenSnapshot)
-      if(gate.status==='pass'){host.recoveryPolicy?.verified(s.task.id);progress('accepted',s.task);return}
+      if(gate.status==='pass'){s.lastAcceptedSnapshot=gate.fingerprint;host.recoveryPolicy?.verified(s.task.id);progress('accepted',s.task);return}
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
     }
@@ -1287,6 +1287,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const s=states[i]
         activeState=s
         if(initial&&!refreshed&&initial[i].status==='pass')continue
+        // This is only scheduling the read-only final reviewer. A prior task
+        // pass cannot authorize completion; the fresh post-review gate below
+        // always verifies every receipt against current inputs.
+        if(round===0&&states.length===1&&s.lastAcceptedSnapshot?.available&&s.lastAcceptedSnapshot.tree){
+          await book.drain()
+          const advisory=await book.evaluateAt(s,s.lastAcceptedSnapshot)
+          if(advisory.status==='pass')continue
+        }
         const gate=await verify(s,initial&&!refreshed?initial[i]:undefined)
         refreshed=true
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))

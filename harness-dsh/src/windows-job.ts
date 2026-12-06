@@ -48,7 +48,7 @@ export function msbuildGraphArgs(quote,entry,output,assembly,binlog=undefined){
   return ['-nologo','-nodeReuse:false',binlog===undefined?'-t:Observe':'-t:ObserveGraphAndCompiler','-p:HarnessEntry='+entry,'-p:HarnessGraphOutput='+output,'-p:HarnessNativeTaskAssembly='+assembly,...compiler].map(quote).join(' ')
 }
 export function windowsDotnetCommand(quote,helper,controlDir,kind,target,resultsDir,framework=undefined,semanticBuild=false,noBuild=false,semanticHook=undefined,graphEntry=undefined,graphAssembly=undefined,compilerBinlog=undefined,projectFacts=false){
-  if(projectFacts&&(kind!=='msbuild'||graphEntry)||!['build','test','msbuild'].includes(kind)||semanticBuild&&kind!=='build'||noBuild&&kind!=='test'||semanticHook&&!semanticBuild||graphEntry&&(kind!=='msbuild'||!/[\\/]GraphProbe\.proj$/.test(target)))throw Error('unsupported Windows .NET command')
+  if(projectFacts&&(kind!=='msbuild'||graphEntry)||!['build','test','msbuild','restore'].includes(kind)||semanticBuild&&kind!=='build'||noBuild&&kind!=='test'||semanticHook&&!semanticBuild||graphEntry&&(kind!=='msbuild'||!/[\\/]GraphProbe\.proj$/.test(target)))throw Error('unsupported Windows .NET command')
   const controlArg=quote(controlDir).replaceAll('/','\\')
   // Diagnose only a supervisor infrastructure exit using the same native shell/token.
   // The healthy path has no probe or additional process. Never retry the supervisor.

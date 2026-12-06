@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls,existingTestFactTargets,verifiedTestIdentity} from '../src/project-facts.ts'
+import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls,existingTestFactTargets,verifiedTestIdentity,needsTestIdentityRestore,testIdentityDiagnostic} from '../src/project-facts.ts'
 
 test('project facts are bounded and use existing relevant projects only',()=>{
  const paths=['Src/Backend/Alpha.csproj','Src/Tools/Example/Example.csproj','Src/Tools/Example.Tests/Example.Tests.csproj']
@@ -46,4 +46,15 @@ test('only exact existing planned test projects are qualified; name is not proof
  assert.equal(verifiedTestIdentity({source:'msbuild-evaluation',variants:[{isTestProject:true},{isTestProject:true}]}),true)
  assert.equal(verifiedTestIdentity({source:'msbuild-evaluation',variants:[{isTestProject:true},{isTestProject:false}]}),false)
  assert.equal(verifiedTestIdentity({source:'guess',variants:[{isTestProject:true}]}),false)
+})
+
+test('pre-restore test SDK evidence permits a single qualification restore, not acceptance',()=>{
+ const variant={framework:'net10.0',isTestProject:false,packages:[{name:'Microsoft.NET.Test.Sdk'},{name:'NUnit'}],testFrameworks:['nunit']}
+ const fact={source:'msbuild-evaluation',variants:[variant]}
+ assert.equal(needsTestIdentityRestore(fact),true);assert.equal(verifiedTestIdentity(fact),false)
+ assert.deepEqual(testIdentityDiagnostic(fact),[{framework:'net10.0',isTestProject:false,testFrameworks:['nunit'],hasTestSdk:true}])
+ assert.equal(needsTestIdentityRestore({...fact,variants:[{...variant,packages:[]}]}),false)
+ assert.equal(needsTestIdentityRestore({...fact,variants:[variant,{...variant,testFrameworks:[]}]}),false)
+ const restored={...fact,variants:[{...variant,isTestProject:true}]}
+ assert.equal(needsTestIdentityRestore(restored),false);assert.equal(verifiedTestIdentity(restored),true)
 })
