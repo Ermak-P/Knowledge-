@@ -187,7 +187,7 @@ export function interruptedAgentError(result,events=[]){
   }
   if(['error','aborted'].includes(result.stopReason)){
     const reported=reason?.error
-    return {code:'unexpected-agent-termination',detail:reported?[reported.code,reported.message].filter(Boolean).join(': ').slice(0,800):'native activation returned '+result.stopReason}
+    return {code:'unexpected-agent-termination',detail:reported?[reported.code,reported.message].filter(Boolean).join(': ').slice(0,800):typeof result.detail==='string'&&result.detail?result.detail.slice(0,800):'native activation returned '+result.stopReason}
   }
   return null
 }

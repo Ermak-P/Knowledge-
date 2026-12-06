@@ -37,7 +37,7 @@ test('OpenCode full common workflow: six roles, real scoped filesystem, host acc
       const accepted=JSON.parse(await execute('harness_register_testing_scope',{verdict:'pass',detail:'Selected probe',testFiles:['Tests/probe.txt'],testTarget:'',buildTargets:[]}))
       assert.equal(accepted.valid,true,JSON.stringify(accepted))
       await execute('harness_write',{file_path:'Tests/probe.txt',content:'test fixture'});version++
-      return {verdict:'pass',detail:'tests inspected',expectedFailures:[]}
+      return {verdict:'pass',detail:'tests inspected'}
     }
     if(role==='verification'){await execute('harness_read',{file_path:'Src/value.txt'});return {verdict:'pass',detail:'verified'}}
     if(role==='reviewing'){for(const file_path of ['Src/value.txt','Tests/probe.txt'])await execute('harness_read',{file_path});return {verdict:'pass',detail:'reviewed'}}

@@ -19,13 +19,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
-      - run: npm ci --offline --no-audit --no-fund
-      - run: npm run test:universal
-      - run: npm run test:universal:boundaries
-      - run: npm run test:universal:parity
-      - run: npm test
-      - run: npm run test:mutation:safety
-      - run: npm run test:native
-      - run: npm run test:library
-      - run: npm run release:core -- "$env:RUNNER_TEMP"
-      - run: npm run release:opencode -- "$env:RUNNER_TEMP"
+      - name: Install offline
+        id: install
+        run: npm ci --offline --no-audit --no-fund
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:universal
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:universal:boundaries
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:universal:parity
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:mutation:safety
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:native
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:library
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run release:core -- "$env:RUNNER_TEMP"
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run release:opencode -- "$env:RUNNER_TEMP"
