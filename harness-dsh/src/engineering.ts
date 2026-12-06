@@ -1007,6 +1007,7 @@ export function mountEngineering(ctx,config,libs,xml){
         else if(snapshot.available&&snapshot.tree)run.discoverySnapshot=snapshot
         return snapshot
       }
+    const qualifiedProjectFacts=new Map()
     const evaluateProjectFact=async(target,snapshot,qualifyTestIdentity=false)=>{
         if(signal.aborted||run.teardownFailed)throw Error('project facts cancelled or cleanup unconfirmed')
         const started=performance.now()
@@ -1074,8 +1075,19 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           for(const target of targets){
             let fact=run.discoveredFacts.find(f=>f.project===target)
-            if(!fact||qualifyTestIdentity&&!verifiedTestIdentity(fact)){
-              const result=await evaluateProjectFact(target,snapshot,qualifyTestIdentity)
+            if(qualifyTestIdentity){
+              // Advisory facts may predate restore or a source change. Only a
+              // current qualification result may be reused, never a stale hint.
+              const current=snapshot(),saved=qualifiedProjectFacts.get(target)
+              if(saved&&s.compareFingerprints(saved.fingerprint,current)==='same')fact=saved.facts
+              else{
+                let initial=current
+                const result=await evaluateProjectFact(target,()=>{if(initial){const value=initial;initial=null;return value}return snapshot()},true)
+                if(result.outcome!=='pass')throw Error('MSBuild selected test project facts unavailable for '+target+': '+result.summary)
+                fact=result.facts;qualifiedProjectFacts.set(target,result)
+              }
+            }else if(!fact){
+              const result=await evaluateProjectFact(target,snapshot,false)
               if(result.outcome!=='pass')throw Error('MSBuild selected test project facts unavailable for '+target+': '+result.summary)
               fact=result.facts
             }

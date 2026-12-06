@@ -747,7 +747,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       const after=fresh()
       if(signal.aborted||remaining()<=0)return unknown('project facts cancelled or timed out')
       if(!after?.available||!after.tree||compare(before,after)!=='same')return {...unknown('workspace changed or fingerprint unavailable during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
-      if(discoveryFailure)return {...unknown(discoveryFailure),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
+      if(discoveryFailure)return {...unknown(discoveryFailure),restoreAttempted,...(facts?{identityDiagnostic:testIdentityDiagnostic(facts)}:{}),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
       diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+facts.variants.length+' framework(s)'
       return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts,restoreAttempted,identityDiagnostic:testIdentityDiagnostic(facts)}
     }

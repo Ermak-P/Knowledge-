@@ -161,3 +161,8 @@ test('native successful tool results restore planning evidence by call identity'
  assert.match(JSON.stringify(entries),/observed/)
  assert.doesNotMatch(JSON.stringify(entries),/not found/)
 })
+
+test('extension requests route directly to Harness without Main discovery',()=>{
+ for(const request of ['Extend the existing Calculator application by adding the modulo (%) operation.','Расширь калькулятор','Complete the implementation'])assert.equal(directChangeRequest(request),true)
+ for(const request of ['How can I extend the calculator?','Explain how to extend it'])assert.equal(directChangeRequest(request),false)
+})

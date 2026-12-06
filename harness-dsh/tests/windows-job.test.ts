@@ -116,3 +116,10 @@ test('MSBuild project discovery uses fixed evaluation-only args and no build tar
  assert.match(command,/-getItem:ProjectReference,PackageReference/)
  assert.throws(()=>msbuildEvaluationArgs(quote,'net10.0;evil',true))
 })
+
+ test('selected project restore uses supervised fixed command without test or build targets',()=>{
+ const quote=p=>'"'+p+'"'
+ const command=windowsDotnetCommand(quote,'C:/Plugin/job.exe','C:/temp/job','restore','C:/Repo name/A.Tests.csproj','C:/temp')
+ assert.match(command,/\$dshDotnet restore "C:\/Repo name\/A\.Tests\.csproj" --disable-build-servers/)
+ assert.doesNotMatch(command,/--logger trx|--no-build|-getProperty:/)
+})
