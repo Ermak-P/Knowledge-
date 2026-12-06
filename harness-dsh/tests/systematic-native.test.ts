@@ -1,11 +1,11 @@
 // Real native test execution, not a mock of the compiler, test runner or store.
-// Only disposable, known fixture repositories are used. No live repair publication.
+// Only disposable, known fixture repositories are used. Publication targets a fixture.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdtempSync,mkdirSync,realpathSync,readFileSync,writeFileSync,existsSync,rmSync,readdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join,relative,sep} from 'node:path'
+import {basename,dirname,join,relative,sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createHash,randomUUID} from 'node:crypto'
 import {Context} from '@deepseek-ai/cordis'
@@ -44,7 +44,7 @@ const testPath='ArithmeticTests/SystematicTests.cs',target='ArithmeticTests/Arit
 const criterion={id:'contract',kind:'test',target}
 const commandHash=sha(canonical(criterion))
 const resultInventory=(root,r)=>r.results.map(x=>JSON.stringify([relative(root,x.source).split(sep).join('/'),x.framework,x.adapter,x.method,x.name])).sort()
-const contract=(root,r)=>({testIdentities:resultInventory(root,r),expectedFailures:['SystematicQualification.ContractTests.Contract'],criterionIds:['contract'],commandHash})
+const failureInventory=(root,r)=>resultInventory(root,{results:r.failures})
 const actual=(r,kind)=>{
   assert.equal(r.classifier,kind,r.summary)
   assert.ok(r.fingerprint?.available&&r.fingerprint.tree,r.summary)
@@ -79,6 +79,14 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   mkdirSync(root);mkdirSync(stagingParent)
   let lock,cleanupConfirmed=true,publicationUncertain=false
   t.after(()=>{if(cleanupConfirmed&&!publicationUncertain){lock?.release();rmSync(base,{recursive:true,force:true})}else{stop.value=true;t.diagnostic((cleanupConfirmed?'Publication uncertain':'Cleanup unconfirmed')+'; retained fixture '+base)}})
+  const removeStage=dir=>{
+    if(!cleanupConfirmed)throw Error('native replay teardown is unconfirmed')
+    assert.equal(dir,realpathSync.native(dir))
+    assert.equal(dirname(dir),stagingParent)
+    assert.match(basename(dir),/^harness-red-/)
+    rmSync(dir,{recursive:true,force:true})
+    assert.equal(existsSync(dir),false,'isolated replay directory was not removed')
+  }
   copyOfflineDotnetFixture(root)
   let packages=[]
   if(nunitSettings){try{packages=initializeNunitFixture(root,nunitSettings)}catch(error){if(error.cleanupUnverified)cleanupConfirmed=false;throw error}}
@@ -114,6 +122,9 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
   // checked-in offline feed. It is not a qualification of arbitrary MSBuild.
   const baseline=await check(root,fresh)
   actual(baseline.result,'test_failure')
+  const expectedFailures=failureInventory(root,baseline.result)
+  assert.ok(expectedFailures.length&&expectedFailures.every(id=>JSON.parse(id)[3]==='SystematicQualification.ContractTests.Contract'))
+  const contract=(work,result)=>({testIdentities:resultInventory(work,result),expectedFailures,criterionIds:['contract'],commandHash})
   const oldContract=contract(root,baseline.result)
   const preRed=capture(root,fresh,'contract')
   const baselineState=snapshot(root,files)
@@ -132,7 +143,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     {id:'requirement',sha256:sha(s.requirement)},
     {id:'pre-red',sha256:preRed.checkpointHash}
   ]
-  const live=()=>({runId:s.id,taskId:'contract',testContractId:sha(canonical(oldContract)),checkpointId:preRed.checkpointHash,checkpointHash:preRed.checkpointHash,frozenTestHash:sha(readFileSync(join(root,testPath))),commandHash,workspaceFingerprint:fresh().tree,verifierIdentity:'fixture-independent-oracle',testingIdentity:'fixture-defective-test-author',codingIdentity:'fixture-correct-implementation-author',independentVerifier:true,criterionIds:['contract'],failedIdentities:contract(root,failedGreen.result).testIdentities.filter(id=>JSON.parse(id)[3]==='SystematicQualification.ContractTests.Contract'),testPaths:[testPath],productionPaths:[subject],evidenceArtifacts})
+  const live=()=>({runId:s.id,taskId:'contract',testContractId:sha(canonical(oldContract)),checkpointId:preRed.checkpointHash,checkpointHash:preRed.checkpointHash,frozenTestHash:sha(readFileSync(join(root,testPath))),commandHash,workspaceFingerprint:fresh().tree,verifierIdentity:'fixture-independent-oracle',testingIdentity:'fixture-defective-test-author',codingIdentity:'fixture-correct-implementation-author',independentVerifier:true,criterionIds:['contract'],failedIdentities:failureInventory(root,failedGreen.result),testPaths:[testPath],productionPaths:[subject],evidenceArtifacts})
   const proof=mintDefectProof(live(),{evidenceType:'requirement-contradiction',criterionIds:['contract'],testIdentities:live().failedIdentities,authorizedPaths:[testPath],justification:s.requirement},{proofId:randomUUID(),now:Date.now(),ttlMs:20*60*1000},sha)
   let control,candidate,controlFresh,candidateFresh,compilation,repeatRed,repeatGreen,negativeMs
   const receipt=(kind,key,evidence,extra)=>({kind,candidateHash:key,evidenceHash:sha(JSON.stringify(evidence)),verified:true,...extra})
@@ -142,6 +153,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     equalOutside(root,originalState)
     assert.equal(stalegreen.compareFingerprints(originalFingerprint,fresh()),'same')
     assert.equal(sha(readFileSync(join(control,testPath))),candidateHash())
+    assert.equal(verifyExternal(externalInputs),true,'external replay dependencies changed')
   }
   const adapter={
     qualified:true, // ONLY the known synthetic fixture closure.
@@ -173,12 +185,13 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     async red(_staging,key){
       repeatRed=await check(control,controlFresh,'test',{preparedCompilation:compilation.result})
       actual(repeatRed.result,'test_failure')
+      assert.match(repeatRed.result.failures[0].message,/NotImplementedException|method or operation is not implemented/i)
       const testPatchHash=hashFiles(control,[testPath,target,'Directory.Build.props','NuGet.Config','ArithmeticTests/packages.lock.json'])
       const verified=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:{kind:repeatRed.result.classifier,matchedTests:repeatRed.result.results.map(r=>r.name),summary:repeatRed.result.summary,fingerprint:sha(canonical(repeatRed.result.failures))}})
       assert.equal(verified.verdict,'valid_red')
       assert.equal(validateReplay(oldContract,contract(control,repeatRed.result)),null)
       assertScope()
-      return receipt('red',key,repeatRed.result,{status:'valid_red',checkpointHash:preRed.checkpointHash,contract:contract(control,repeatRed.result),testPatchHash,redFingerprint:verified.fingerprint})
+      return receipt('red',key,repeatRed.result,{status:'valid_red',checkpointHash:preRed.checkpointHash,contract:contract(control,repeatRed.result),testPatchHash,redFingerprint:verified.fingerprint,failedTestIdentities:failureInventory(control,repeatRed.result)})
     },
     async negative(_staging,key,issuedProof){
       const mutation=negativeControls[s.id]
@@ -197,9 +210,9 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
         assert.equal(sha(readFileSync(join(mutant,subject))),mutantHash)
         equalOutside(mutant,originalState,[subject,testPath])
         assertScope()
-        return receipt('negative',key,{result,mutantHash},{status:'valid_red',mutantHash,contract:contract(mutant,result),criterionIds:issuedProof.criterionIds,failedTestIdentities:resultInventory(mutant,{results:result.failures})})
+        return receipt('negative',key,{result,mutantHash},{status:'valid_red',mutantHash,contract:contract(mutant,result),criterionIds:issuedProof.criterionIds,failedTestIdentities:failureInventory(mutant,result)})
       }finally{
-        if(cleanupConfirmed)rmSync(mutant,{recursive:true,force:true})
+        removeStage(mutant)
       }
     },
     async review(_staging,key,{red,negative,green}){
@@ -249,7 +262,7 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
           return (await book.evaluate(state)).status==='pass'
         }})
     },
-    async dispose(){/* The test owns the disposable trees and cleans them in after(). */}
+    async dispose(){removeStage(control);removeStage(candidate)}
   }
   const prepared=await controlledTestRepair({adapter,store,proof,oldContract,live,hash:sha,signal:t.signal,defectSignature:sha(canonical([s.id,s.requirement])),mode:publish?'publish':'prepare-only'})
   if(prepared.manualRecovery)publicationUncertain=true
@@ -266,7 +279,14 @@ async function replayScenario(t,s,ctx,baseInputs,nunitSettings,helper,stop){
     assert.equal(sha(readFileSync(join(root,testPath))),prepared.candidateHash)
     if(retained)writeFileSync(join(retained.directory,'publication-receipt.json'),
       readFileSync(join(store.publicationDirectory(),sha(proof.proofId),'receipt.json')),{flag:'wx'})
-  }else assertScope()
+  }else equalOutside(root,originalState)
+  assert.deepEqual(readdirSync(stagingParent),[],'protocol left replay inputs behind')
+  if(s.property||s.id==='calculator'&&process.env.DSH_STRYKER_EXE){
+    candidate=store.materialize({checkpointHash:current.checkpointHash,workspace:root,stagingParent,verifyExternal,signal:t.signal}).staging
+    git(candidate,'init','-q')
+    writeFileSync(join(candidate,testPath),testSource(s,true))
+    candidateFresh=freshOf(candidate)
+  }
   if(s.id==='calculator'&&process.env.DSH_STRYKER_EXE){
     try{t.diagnostic(JSON.stringify(qualifyStryker({candidate,green:repeatGreen.result,scope:[subject],toolPath:process.env.DSH_STRYKER_EXE,diagnostic:m=>t.diagnostic(m)})))}catch(error){if(error.cleanupUnverified){cleanupConfirmed=false;throw error}t.diagnostic('Optional Stryker unverified: '+String(error))}
     equalOutside(root,originalState,publish?[testPath]:[])
@@ -304,7 +324,8 @@ test('systematic TDD: actual '+(nunit?'NUnit':'xUnit')+' DSH SDK/TRX replay for 
   const ctx=new Context()
   t.after(()=>ctx.fiber.dispose())
   await ctx.plugin(LocalSubprocess)
-  await ctx.plugin(process.platform==='win32'?LocalPowerShell:LocalBash)
+  if(process.platform==='win32')await ctx.plugin(LocalPowerShell,process.env.DSH_ACCEPTANCE_PWSH_PATH?{pwshPath:process.env.DSH_ACCEPTANCE_PWSH_PATH}:undefined)
+  else await ctx.plugin(LocalBash)
   const externalInputs=feedInputs(),nunitSettings=nunit?nunitOfflineSettings():undefined
   if(nunitSettings)t.diagnostic(JSON.stringify({nunitVersions:nunitSettings.versions}))
   const stop={value:false}

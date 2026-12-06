@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../src/systematic-tdd-policy.ts'
 import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput,validateCoverageAudit} from '../src/test-review-policy.ts'
-import {controlledTestRepair,consumePublishedRepair} from '../src/controlled-test-repair.ts'
+import {controlledTestRepair,consumePublishedRepair,diagnosedRepairPaths,repairedInventoryIssue} from '../src/controlled-test-repair.ts'
 // Explicit deterministic test double for the injected digest function.
 // The disk-store tests exercise real SHA-256.
 const h=s=>{let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619)>>>0;return n.toString(16).padStart(8,'0').repeat(8)}
@@ -83,22 +83,23 @@ test('optional mutation and property policies never substitute for trusted accep
 })
 function repairFixture(options={}){
   const calls=[],terminal=[]
+  const signal={aborted:false}
   let now=100
   const receipt=(kind,extra)=>({kind,verified:true,candidateHash:other,evidenceHash:hex,...extra})
   const adapter={qualified:true,
     stage:async()=>{calls.push('stage');if(options.stagingCrash)throw Error('materialization interrupted');return {isolated:true,checkpointHash:hex}},
     repair:async()=>{calls.push('repair');return {candidateHash:other,paths:options.badScope?task.codingFiles:task.testFiles}},
     analyze:async()=>{calls.push('analyze');return receipt('semantic',{status:'pass'})},
-    red:async()=>{calls.push('red');return receipt('red',{status:options.badRed?'valid_green':'valid_red',checkpointHash:hex,redFingerprint:other,testPatchHash:other,contract:options.drop?{...oldContract,testIdentities:[]}:oldContract})},
+    red:async()=>{calls.push('red');return receipt('red',{status:options.badRed?'valid_green':'valid_red',checkpointHash:hex,redFingerprint:other,testPatchHash:other,contract:options.drop?{...oldContract,testIdentities:[]}:oldContract,failedTestIdentities:options.wrongRedFailure?['unexpected failure']:oldContract.expectedFailures})},
     negative:async()=>{calls.push('negative');return receipt('negative',{status:options.survived?'valid_green':'valid_red',contract:oldContract,mutantHash:other,criterionIds:options.wrongRequirement?['other']:proof.criterionIds,failedTestIdentities:options.unrelatedFailure?['other']:proof.testIdentities,candidateHash:options.foreignCandidate?hex:other})},
-    review:async()=>{calls.push('review');return receipt('review',{status:'pass',redEvidenceHash:hex,negativeEvidenceHash:options.staleReview?other:hex,greenEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
+    review:async(_staging,_key,{red})=>{calls.push('review');if(options.rewriteRed)red.contract.expectedFailures.push('unverified case');return receipt('review',{status:'pass',redEvidenceHash:hex,negativeEvidenceHash:options.staleReview?other:hex,greenEvidenceHash:hex,independent:true,requirementsPreserved:true,assertionsPreserved:!options.weaken})},
     green:async()=>{calls.push('green');if(options.expire)now=1100;return receipt('green',{status:'valid_green',contract:oldContract})},
     publish:async(_staging,data)=>{calls.push('publish');if(options.crash)throw Error('uncertain commit');if(!options.unboundIntent)data.bindIntent(hex);return {committed:true,candidateHash:other,receiptsInvalidated:true,workspaceFingerprint:'published-tree',journal:'private-publication'}},
-    dispose:async()=>{calls.push('dispose');if(options.cleanupCrash)throw Error('cleanup interrupted')}
+    dispose:async()=>{calls.push('dispose');if(options.cleanupCrash)throw Error('cleanup interrupted');if(options.cancelOnDispose)signal.aborted=true;if(options.expireOnDispose)now=1100}
   }
   const phases=[]
   const store={reserve:()=>{calls.push('reserve');return {record:(phase,data)=>phases.push([phase,data.candidateHash]),finish:s=>terminal.push(s)}}}
-  return {calls,terminal,phases,run:()=>controlledTestRepair({adapter,store,proof,oldContract:options.foreignContract?{...oldContract,expectedFailures:['changed']}:oldContract,live:()=>live,hash:h,clock:()=>now,signal:{aborted:false},defectSignature:hex})}
+  return {calls,terminal,phases,run:()=>controlledTestRepair({adapter,store,proof,oldContract:options.foreignContract?{...oldContract,expectedFailures:['changed']}:oldContract,live:()=>live,hash:h,clock:()=>now,signal,defectSignature:hex})}
 }
 test('controlled test repair requires re-RED, targeted negative control, GREEN, and independent verification before publication',async()=>{
   const x=repairFixture()
@@ -113,7 +114,7 @@ test('a changed frozen contract cannot consume a repair reservation',async()=>{
   assert.deepEqual(x.calls,[])
 })
 test('unsafe changes, lost tests, invalid RED, weaker tests and expired evidence cannot publish',async()=>{
-  for(const options of [{badScope:true},{badRed:true},{drop:true},{weaken:true},{expire:true},{survived:true},{wrongRequirement:true},{unrelatedFailure:true},{foreignCandidate:true},{staleReview:true}]){
+  for(const options of [{badScope:true},{badRed:true},{drop:true},{wrongRedFailure:true},{weaken:true},{expire:true},{survived:true},{wrongRequirement:true},{unrelatedFailure:true},{foreignCandidate:true},{staleReview:true},{rewriteRed:true}]){
     const x=repairFixture(options);assert.equal((await x.run()).status,'blocked');assert.equal(x.calls.includes('publish'),false);assert.deepEqual(x.terminal,['rejected'])
   }
   assert.match(validateReplay(oldContract,{...oldContract,criterionIds:['changed']}),/criterionIds/)
@@ -127,7 +128,7 @@ test('a publisher cannot claim completion without binding the durable intent',as
   assert.equal(r.status,'blocked');assert.equal(r.manualRecovery,true);assert.deepEqual(x.terminal,[])
 })
 test('uncertain materialization or disposal keeps the repair reservation pending',async()=>{
-  for(const option of ['stagingCrash','cleanupCrash']){
+  for(const option of ['stagingCrash','cleanupCrash','cancelOnDispose','expireOnDispose']){
     const x=repairFixture({[option]:true}),r=await x.run()
     assert.equal(r.status,'blocked')
     assert.equal(r.manualRecovery,true)
@@ -203,13 +204,33 @@ test('live continuation consumes only the original completed protocol and exact 
     redResults:['T'],redExpected:['T'],redCaseInventory:['identity'],baseline:[],testProject:{targets:[],inputs:[]},newProject:true}
   const nextRed={...previousRed,checkpoint:{replayEligible:true,checkpointHash:other},testPatchHash:other,fingerprint:other,
     workspaceFingerprint:{available:true,tree:'red-control'},failureEvidence:{groups:[{message:'stub',tests:[{name:'T'}]}]},redDiagnostic:{classifier:'test_failure'}}
-  const args={runId:live.runId,taskId:live.taskId,previousRed,nextRed}
+  const args={runId:live.runId,taskId:live.taskId,previousRed,nextRed,paths:task.testFiles}
   assert.throws(()=>consumePublishedRepair({...published},args),/not issued/)
   assert.throws(()=>consumePublishedRepair(published,{...args,runId:'foreign'}),/different frozen contract/)
+  assert.throws(()=>consumePublishedRepair(published,{...args,paths:['Tests/Other.cs']}),/authorized test scope/)
   assert.throws(()=>consumePublishedRepair(published,{...args,nextRed:{...nextRed,redCaseInventory:['different']}}),/changed redCaseInventory/)
   assert.throws(()=>consumePublishedRepair(published,{...args,nextRed:{...nextRed,checkpoint:{...nextRed.checkpoint,replayEligible:false}}}),/checkpoint invalid/)
-  assert.deepEqual(consumePublishedRepair(published,args),{candidateHash:other,workspaceFingerprint:'published-tree',journal:'private-publication'})
+  assert.deepEqual(consumePublishedRepair(published,args),{candidateHash:other,workspaceFingerprint:'published-tree',journal:'private-publication',paths:task.testFiles})
   assert.throws(()=>consumePublishedRepair(published,args),/already consumed/)
+})
+
+test('test repair scope is bound to independently observed sources and every frozen task',()=>{
+  const state={red:{valid:true},task:{testFiles:['Tests.cs'],codingFiles:['App.cs']}}
+  const review={structured:{classification:'test-defect',paths:['Tests.cs','App.cs'],repairPaths:['Tests.cs']},producer:{agentId:'v',sessionId:'v'},observedPaths:['Tests.cs','App.cs']}
+  const otherTask={red:{valid:true,testProject:{inputs:['tests.cs']}},task:{testFiles:['Other.cs']}}
+  assert.deepEqual(diagnosedRepairPaths(state,[state],review,false),['Tests.cs'])
+  assert.deepEqual(diagnosedRepairPaths(state,[state,otherTask],review,true),[])
+  assert.deepEqual(diagnosedRepairPaths(state,[state],{...review,structured:{...review.structured,repairPaths:['App.cs']}},false),[])
+  assert.deepEqual(diagnosedRepairPaths(state,[state],{...review,observedPaths:['App.cs']},false),[])
+})
+
+test('fresh live GREEN preserves every previously executed test case',()=>{
+  const old={classifier:'test_failure',results:[{name:'a(1)',method:'a',outcome:'Failed'},{name:'a(2)',method:'a',outcome:'Passed'}]}
+  const good={classifier:'test_pass',outcome:'pass',failed:0,passed:2,results:old.results.map(r=>({...r,outcome:'Passed'})).reverse()}
+  assert.equal(repairedInventoryIssue(old,good),null)
+  assert.match(repairedInventoryIssue(old,{...good,results:[good.results[0]]}),/complete previous GREEN inventory/)
+  assert.match(repairedInventoryIssue(old,{...good,results:[good.results[0],{...good.results[1],name:'a(3)'}]}),/identities or case counts changed/)
+  assert.match(repairedInventoryIssue(old,{...good,results:[good.results[0],{...good.results[1],outcome:'NotExecuted'}]}),/pass every case/)
 })
 
 test('NUnit parameterized method metadata is grouped for semantic review without losing case identities',()=>{

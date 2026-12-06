@@ -25,6 +25,8 @@ export function failureClass(reason) {
   if(/^(?:Error: )?scaffold compilation repair made no changes/i.test(text))return 'scaffold-repair-no-progress'
   if(/^(?:Error: )?(?:planning|coding|testing|refactoring|verification|reviewing) failed: agent-no-progress/i.test(text))return 'agent-no-progress'
   if(/^(?:Error: )?(?:planning|coding|testing|refactoring|verification|reviewing) failed: max-tokens/i.test(text))return 'agent-output-limit'
+  if(/^(?:Error: )?(?:planning|coding|testing|refactoring|verification|reviewing) failed: invalid-structured-output/i.test(text))return 'invalid-structured-output'
+  if(/^(?:Error: )?(?:planning|coding|testing|refactoring|verification|reviewing) failed: unexpected-agent-termination/i.test(text))return 'unexpected-agent-termination'
   if(/^(?:Error: )?semantic verdict contract:/i.test(text))return 'invalid-semantic-verdict-contract'
   if(/^(?:Error: )?Coding made no changes; unchanged failing inputs/i.test(text))return 'coding-no-progress'
   if(/^(?:Error: )?repeated GREEN failure after repair:/i.test(text))return 'green-repeated-failure'

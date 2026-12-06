@@ -1,4 +1,56 @@
-# Fingerprint qualification (experimental Windows NTFS path)
+# Fingerprint qualification
+
+## Current implementation
+
+On Windows x64 with the offline v3 helper available, `auto` overlaps each Git-ignored input scan with the matching file inventory and metadata scan. For at least 1,000 paths on NTFS it uses handle-relative directory batching. Smaller workspaces and unsupported filesystems use a fresh per-path seal. Read-access failures are explicit, including when Git would trust an unchanged index entry. Directory batching still checks the full Git-selected inventory, real file identity and metadata, name aliases, and directory changes. All strategies retain two independent seals around Stalegreen's Git-content snapshot.
+
+Each seal now carries the Git index stage, mode, and blob IDs. A dirty working file can conceal a concurrent staged-blob change in the upstream content digest. The index seal catches that change with the same Git command already used to enumerate paths. The checked-in x64 helper requests read access when opening each file. Local v3 builds use MSVC with `cl.exe /std:c++17 /O2 /MT /EHsc workspace-seal-win.cpp /Fe:workspace-seal-win-x64-v3.exe /link /INCREMENTAL:NO /Brepro` in an x64 developer shell. Release installation already includes the compiled helper.
+
+### Exact baseline comparison
+
+Run in PowerShell 5.1 from `harness-dsh`. This extracts the exact baseline source into a separate directory using Git archive. Both versions use the same installed Stalegreen version, Git, Node, strategy, budget, instrumentation, and synthetic worktrees.
+
+```powershell
+$baseline = Join-Path $env:TEMP ('dsh-fingerprint-baseline-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $baseline
+$sourceArchive = Join-Path $baseline 'baseline.tar'
+git -C .. archive --format=tar --output=$sourceArchive 2445482936adb691be0848413e2a21d2489c7177 harness-dsh/src
+if ($LASTEXITCODE -ne 0) { throw 'Baseline archive failed' }
+tar.exe -xf $sourceArchive -C $baseline
+if ($LASTEXITCODE -ne 0) { throw 'Baseline extraction failed' }
+node scripts/benchmark-fingerprint-scale.mjs 100,1000,10000,40000 5 60000 auto --baseline (Join-Path $baseline 'harness-dsh')
+```
+
+Each scenario starts a new process and reports its first computation separately. First-run timings can still include warm filesystem cache effects. The five repeated samples report median, p95, minimum, and maximum. The output contains one JSON record per scenario and version, with actual Git command counts from Git Trace2, native and content timings, and a comparison against the baseline.
+
+### Windows measurements on 2026-12-06
+
+Windows 10.0.26300 x64, AMD Ryzen 7 4800H, 16 logical CPUs, Node 24.19.0, and Git 2.56.1.windows.2. The paired run completed all 96 computations with no unavailable results. Git Trace2 observed 768 commands, eight per computation across both versions. Times are in milliseconds. Repeated samples show median and minimum–maximum. Native and content phase columns show repeated-sample medians.
+
+| Tracked files | Tree | First, baseline → current | Baseline repeated | Current repeated | Native, baseline → current | Content, baseline → current | Median speedup |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | Clean | 1206 → 884 | 1239 (1129–1275) | 999 (944–1182) | 0 → 0 | 588 → 550 | 1.24× |
+| 100 | Modified | 1047 → 853 | 1056 (1038–1072) | 850 (828–874) | 0 → 0 | 499 → 505 | 1.24× |
+| 1,000 | Clean | 1193 → 908 | 1258 (1225–1298) | 941 (910–1100) | 193 → 173 | 531 → 507 | 1.34× |
+| 1,000 | Modified | 1449 → 2039 | 1395 (1278–1530) | 1117 (945–1312) | 212 → 187 | 614 → 638 | 1.25× |
+| 10,000 | Clean | 2633 → 1922 | 2544 (2148–3003) | 2117 (1820–2300) | 983 → 825 | 716 → 728 | 1.20× |
+| 10,000 | Modified | 2106 → 1831 | 2022 (1952–2162) | 1796 (1767–2436) | 838 → 747 | 555 → 631 | 1.13× |
+| 40,000 | Clean | 7629 → 27641 | 9832 (7876–14775) | 7984 (6690–8856) | 5040 → 3709 | 1158 → 1608 | 1.23× |
+| 40,000 | Modified | 10169 → 9679 | 12668 (11137–14955) | 8726 (7077–10286) | 5344 → 3641 | 1858 → 2466 | 1.45× |
+
+**PARTIAL.** The repeated samples improved by 1.13–1.45×, below the 5× target. At 40,000 files, both fresh metadata sweeps and ignored-input discovery still dominate. The overlapping hidden-workspace scan wall medians were 6172 ms clean and 6538 ms modified, including time spent on the matching native scan. Stalegreen added 1608 ms and 2466 ms medians for the content phase. The first 40,000-file clean computation varied considerably on this host. The installed Node version was below the package's supported engine range. Repeat on the target machine with a supported Node version.
+
+Real Git and Windows tests covered content changes, creation, deletion, rename, a staged blob change under fixed dirty bytes, an external edit during the fingerprint, restored modification times, ignored .NET inputs, junctions, hard links, Windows ACL read denial, and a one-millisecond budget. The Windows file-symlink test requires Developer Mode or elevation on this machine and was skipped. Real repository timing and any privileged file-symlink check remain local validation steps.
+
+### Read-only repository benchmark
+
+```powershell
+node scripts/benchmark-fingerprint.mjs 'C:\path\to\repository' 5 60000 auto
+```
+
+The benchmark opens the existing working tree where it stands. It disables optional Git index writes and filesystem-monitor hooks and writes temporary Git tracing outside the repository. The repository must be a Git root and the process must have read access to eligible files. The tool emits elapsed times and status without running commands from the repository or contacting remote services.
+
+## Historical implementation and results
 
 The original Node.js path performs an lstat and a native realpath for every Git-selected path twice per fingerprint. The experimental Windows x64 helper opens each existing path once, obtains file identity, volume, size, attributes, creation/write/change timestamps from that handle, checks the canonical path on the same handle, and parallelizes the independent file inspections. It retains the two Git path/hidden-input scans, the two metadata seals, and the upstream stalegreen fingerprint. No cache or watcher is introduced.
 

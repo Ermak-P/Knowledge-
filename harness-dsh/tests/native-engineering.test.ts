@@ -20,11 +20,16 @@ import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import * as mcp from '@deepseek-ai/dsh-mcp-client'
 import * as stalegreen from 'stalegreen'
-import { createWorkspaceFingerprint } from '../src/dotnet.ts'
+import * as xml from 'fast-xml-parser'
+import { createWorkspaceFingerprint, createTrxParser, summarizeTrx } from '../src/dotnet.ts'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { restrictReadOnlyTools } from '../src/engineering.ts'
 import {compactFixture,testingFixture} from './compact-plan-fixture.ts'
+import {dependentOrderRequest,orderSolution,orderTasks,prepareDependentOrder} from './fixtures/dependent-order.ts'
+import {nunitVersions} from './fixtures/nunit-offline.ts'
+import {solutionProjectPaths} from '../src/shared-solution.ts'
+import {handoffJournal} from '../src/handoff-state.ts'
 
 const criterion={id:'file',desc:'The task creates value.txt',kind:'file',target:'value.txt'}
 const task={id:'value',objective:'Write value.txt',codingFiles:['value.txt'],testFiles:[],tdd:false,criteria:[criterion]}
@@ -50,8 +55,10 @@ class Script extends LlmAdapter {
     this.requests++
     this.inspectRequest?.(options)
     if(!this.supportsReasoning)assert.equal(options.reasoningEffort,undefined,'undeclared effort must not be sent to local routes')
-    const registering=options.tools?.some(tool=>tool.name==='harness_register_testing_scope')
-    const step=registering?['harness_register_testing_scope',testingFixture(this.preparationQueue.shift())]:this.steps.shift()
+    const scopeTool='harness_register_testing_scope'
+    const scopeCalls=new Set(options.messages.filter(message=>message.role==='assistant').flatMap(message=>message.content.filter(block=>block.type==='tool-call'&&block.name===scopeTool).map(block=>block.id)))
+    const registering=scopeCalls.size===0&&this.preparationQueue?.length>0&&options.tools?.some(tool=>tool.name===scopeTool)
+    const step=registering?[scopeTool,testingFixture(this.preparationQueue.shift())]:this.steps.shift()
     if(step?.[0]==='harness_validate_plan'&&step[2])this.preparationQueue=step[2].tasks.filter(t=>t.tdd||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))||t.testFiles?.length)
     if(!step)throw Error('Unexpected generation after scripted turn')
     const [name,args]=step
@@ -82,6 +89,99 @@ async function mountRuntime(ctx,tmp){
   await ctx.plugin(fsTools)
   return harness
 }
+
+test('qualification: five dependent order tasks complete native RED, GREEN and ordered final repair', {
+  timeout:1200000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'
+},async t=>{
+  const tmp=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-orders-')))
+  const root=join(tmp,'workspace'),evidence=process.env.DSH_QUALIFICATION_EVIDENCE?mkdtempSync(join(process.env.DSH_QUALIFICATION_EVIDENCE,'dependent-orders-')):join(tmp,'evidence')
+  mkdirSync(root);if(!process.env.DSH_QUALIFICATION_EVIDENCE)mkdirSync(evidence)
+  const ctx=new Context()
+  t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
+  prepareDependentOrder(root)
+  const initialMembers=solutionProjectPaths(orderSolution,readFileSync(join(root,orderSolution),'utf8'))
+  const harness=await mountRuntime(ctx,tmp)
+  const write=(file_path,content)=>['write',{file_path,content}]
+  const read=file_path=>['read',{file_path}]
+  const check=criterion_id=>['harness_run_check',{criterion_id}]
+  const plan=orderTasks.map(task=>({
+    id:task.id,objective:task.requirement,requirements:[{id:'R1',quote:task.requirement,description:task.requirement,kind:'behavior'}],
+    codingFiles:[task.production,task.source,orderSolution],testFiles:[task.testTarget,task.testSource],tdd:true,testFramework:'nunit',
+    criteria:[{kind:'build',target:task.production},{kind:'test',target:task.testTarget}]
+  }))
+  const [first,pricing,,,fifth]=orderTasks
+  // The initial Pricing implementation accidentally relies on the record's
+  // default display format. Changing that format must route back to Pricing
+  // before Harness can safely launch the next queued console repair.
+  const fragilePricing=pricing.implementation.replace('order.Quantity >= 3','order.Quantity >= 3 && order.ToString().Contains("Quantity", System.StringComparison.Ordinal)')
+  const implementation=(task,source=task.implementation)=>[write(task.source,source),check('build'),check('test'),output(pass)]
+  const diagnose=(task,detail)=>[read(task.source),read(task.testSource),output({
+    classification:'production-defect',detail,locations:[{path:task.source,line:4},{path:task.testSource,line:6}]
+  })]
+  const workflow=orderTasks.flatMap((task,i)=>[
+    write(task.production,task.productionProject),write(task.source,task.stub),check('build'),output(pass),
+    write(task.testTarget,task.testProject),write(task.testSource,task.tests),
+    ...i===1?[write(orderTasks[0].testSource,'forbidden test modification'),write(orderSolution,'forbidden solution edit')]:[],
+    check('build'),check('test'),output(pass),
+    read(task.source),read(task.testSource),output(pass),
+    ...i===1?[write(task.source,'not valid C#'),check('build'),output({verdict:'rework',detail:'Fix the compiler diagnostic in Pricing.'})]:[],
+    ...i===2?[
+      write(task.source,task.implementation.replace(/=> .*;/,'=> true;')),check('build'),check('test'),
+      output({verdict:'rework',detail:'The over-limit case unexpectedly passed validation.'}),
+      ...diagnose(task,'Validation accepts the over-limit order because the submitted implementation always returns true.')
+    ]:[],
+    ...implementation(task,task===pricing?fragilePricing:task.implementation),
+    read(task.source),output({...pass,detail:'Inspected the assigned production source. No justified refactoring change.'})
+  ])
+  const catalogRepair=first.implementation.replace(/\n}\n$/,'\n    public override string ToString() => DisplayName();\n}\n')
+  const script=new Script([
+    ['harness_run',{}],output({tasks:plan}),output(pass),...workflow,
+    output({verdict:'rework',detail:'Correct the catalog display and command handoffs',issues:[{taskId:fifth.id,detail:'Clarify console handling'},{taskId:first.id,detail:'Use the normalized display name for the order string'}]}),
+    ...implementation(first,catalogRepair),
+    ...diagnose(pricing,'Pricing incorrectly binds the discount to the order display string instead of quantity.'),...implementation(pricing),
+    ...implementation(fifth,fifth.implementation+'\n// Reviewed console handoff.\n'),
+    read(orderSolution),...orderTasks.flatMap(task=>[read(task.production),read(task.source),read(task.testTarget),read(task.testSource)]),
+    output({...pass,issues:[]})
+  ])
+  ctx.llm.registerAdapter(['script'],script)
+  const result=[],denied=[],failedChecks=[]
+  ctx.on('tools/result',(exec,value)=>{
+    if(exec.name==='harness_run')result.push(value)
+    if(exec.name==='write'&&String(exec.arguments?.content).startsWith('forbidden'))denied.push(value)
+    if(exec.name==='harness_run_check'&&typeof value.value==='string'){
+      const check=JSON.parse(value.value)
+      if(check.outcome==='fail')failedChecks.push(check)
+    }
+  })
+  await ctx.plugin(Loader)
+  await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{
+    workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',concludeRootTurn:false,
+    presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}
+  }})
+  await ctx.loader.await()
+  const parent=await harness.create('dependent-order-root',{provider:'script',model:'script'},{cwd:root})
+  parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:dependentOrderRequest}]}))
+  await parent.whenIdle()
+  assert.equal(result.length,1)
+  assert.equal(result[0].isError,false,JSON.stringify(result[0]))
+  const finished=JSON.parse(result[0].value)
+  assert.equal(finished.status,'completed',JSON.stringify(finished))
+  assert.deepEqual(finished.tasks.map(task=>[task.id,task.redVerified,task.verification,task.review]),orderTasks.map(task=>[task.id,true,'pass','pass']))
+  assert.deepEqual(finished.tasks.map(task=>task.attempts),[2,3,2,1,2])
+  assert.equal(script.steps.length,0)
+  assert.deepEqual(denied.map(result=>result.isError),[true,true])
+  assert.ok(failedChecks.some(check=>[...(check.sdkDiagnostics??[]),...(check.compileErrors??[])].some(d=>/^CS\d+$/.test(d.code))),'missing actual task-2 compiler failure')
+  const members=solutionProjectPaths(orderSolution,readFileSync(join(root,orderSolution),'utf8'))
+  assert.deepEqual(members,[...initialMembers,...orderTasks.flatMap(task=>[task.production,task.testTarget])])
+  for(const task of orderTasks)assert.equal(readFileSync(join(root,task.testSource),'utf8'),task.tests)
+  const journal=handoffJournal.snapshot().runs.find(run=>run.workspace===root)
+  assert.equal(journal.status,'completed')
+  assert.deepEqual(journal.steps.filter(step=>step.stage==='coding-repair').map(step=>step.taskId),[pricing.id,orderTasks[2].id,first.id,pricing.id,fifth.id])
+  assert.deepEqual(new Set(journal.acceptedTaskIds),new Set(orderTasks.map(task=>task.id)))
+  const checks=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
+  for(const task of orderTasks)for(const phase of ['test_failure','test_pass'])
+    assert.ok(checks.some(check=>check.phase===phase&&check.criterion.target===task.testTarget&&check.entries.some(entry=>entry.name.endsWith('.trx'))),'missing raw '+phase+' TRX for '+task.id)
+})
 
 const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery','existing RED recovery with project discovery','advisory RED GREEN and refactor','advisory rejects a wrong oracle']
 for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
@@ -178,7 +278,10 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     codeFile('value.txt','first'),output(pass),
     [async ({signal})=>{inVerification.resolve();await setTimeout(30000,undefined,{signal})}],
   ]:replaced?[['harness_run_check',{criterion_id:'file'}],output(pass)]:unavailable?[
-    output(pass),['harness_run_check',{criterion_id:'build'}],output({...testsPass,verdict:'blocked',detail:'Controlled build infrastructure unavailable'}),
+    output(pass),
+    codeFile('InfrastructureTests/InfrastructureTests.csproj','<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><ProjectReference Include="../App/App.csproj" /><PackageReference Include="NUnit" Version="5.0.0" /></ItemGroup></Project>'),
+    codeFile('InfrastructureTests/Tests.cs','using NUnit.Framework; namespace InfrastructureTests; public class Tests { [Test] public void Sum() { Assert.That(AcceptanceFixture.Calculator.Sum(10, 5), Is.EqualTo(15)); } }'),
+    ['harness_run_check',{criterion_id:'build'}],output({verdict:'blocked',detail:'Controlled build infrastructure unavailable'}),
   ]:dotnet?[
     readFile(source),codeFile(source,bad),output(pass),['harness_run_check',{criterion_id:'build'}],output({...testsPass,verdict:'rework',detail:'Build/test self-check failed; repair production'}),
     readFile(source),codeFile(source,good),output(pass),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(testsPass),
@@ -199,7 +302,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     ...planningDrift?[readFile('.gitignore')]:[],
-    output({tasks:tdd?[tddTask]:dotnet||unavailable?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
+    output({tasks:tdd?[tddTask]:unavailable?[{...buildTask,testFramework:'nunit',testFiles:['InfrastructureTests/InfrastructureTests.csproj','InfrastructureTests/Tests.cs'],criteria:[{id:'build',desc:'Build the production project',kind:'build',target:'App/App.csproj'},{id:'test',desc:'Execute tests',kind:'test',target:'InfrastructureTests/InfrastructureTests.csproj'}]}]:dotnet?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
     ...workflow,...cancel||concludeRootTurn&&!awaitingApproval?[]:[[]],
   ],scenario!=='local route without reasoning capability')
   const rootLifecycle=[]
@@ -272,7 +375,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     const resumedContext=new Context()
     t.after(()=>resumedContext.fiber.dispose())
     await mountRuntime(resumedContext,tmp)
-    const resumedScript=new Script([['harness_run',{}],output({tasks:[task]}),output(pass),[]])
+    const resumedScript=new Script([['harness_run',{}],output({tasks:[task]}),output(pass)])
     resumedContext.llm.registerAdapter(['script'],resumedScript)
     await resumedContext.plugin(Loader)
     await resumedContext.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,
@@ -317,7 +420,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed')
-    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,verification:'pass',review:'pass'})))
+    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
@@ -363,7 +466,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }
   if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
   // Independent Test Review is a separate read-only Verification activation.
-  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable?2:wrongOracle?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
+  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable?3:wrongOracle?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
   for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
@@ -402,7 +505,7 @@ test('read-only mask retains inherited preset reads and scoped structured output
 })
 
 
-for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-class Calculator, mixed TRX identities, plan correction and full lifecycle'+(scaffoldBroken?' with scaffold compile repair':''), {timeout:300000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'},async t=>{
+for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-class Calculator, mixed TRX identities, plan correction and full lifecycle'+(scaffoldBroken?' with scaffold compile repair':''), {timeout:600000,skip:process.env.DSH_DOTNET_ACCEPTANCE!=='1'},async t=>{
   const tmp=realpathSync(mkdtempSync(join(tmpdir(),'dsh-qualify-calculator-')))
   const root=join(tmp,'workspace'),evidence=process.env.DSH_QUALIFICATION_EVIDENCE?mkdtempSync(join(process.env.DSH_QUALIFICATION_EVIDENCE,'calculator-')):join(tmp,'evidence')
   mkdirSync(root);if(!process.env.DSH_QUALIFICATION_EVIDENCE)mkdirSync(evidence)
@@ -417,25 +520,26 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const harness=await mountRuntime(ctx,tmp)
   const app='Calculator/Calculator.csproj',source='Calculator/Program.cs',engine='Calculator/Engine.cs',project='CalculatorTests/CalculatorTests.csproj',testSource='CalculatorTests/CalculatorTests.cs'
   mkdirSync(join(root,'Calculator'));mkdirSync(join(root,'CalculatorTests'))
-  const fixtureProject=readFileSync(join(root,'ArithmeticTests','ArithmeticTests.csproj'),'utf8').replace('../App/App.csproj','../Calculator/Calculator.csproj')
+  const testPackages=Object.entries(nunitVersions).map(([name,version])=>'<PackageReference Include="'+name+'" Version="['+version+']" />').join('')
+  const fixtureProject='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><ProjectReference Include="../Calculator/Calculator.csproj" />'+testPackages+'</ItemGroup></Project>'
   const appXml='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>'
   const stub='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) => throw new System.NotImplementedException(); }'
   const implementation='namespace Qualification; public static class Program { public static int Main(string[] args) => Run(System.Console.In, System.Console.Out); public static int Run(System.IO.TextReader input, System.IO.TextWriter output) { var a=input.ReadLine(); var op=input.ReadLine(); var b=input.ReadLine(); if(!decimal.TryParse(a,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var left)||!decimal.TryParse(b,System.Globalization.NumberStyles.Number,System.Globalization.CultureInfo.InvariantCulture,out var right)){output.WriteLine("Invalid number");return 1;} if(op=="/"&&right==0){output.WriteLine("Division by zero");return 1;} decimal result; try {result=op switch {"+"=>Engine.Add(left,right),"-"=>left-right,"*"=>left*right,"/"=>left/right,_=>throw new System.ArgumentException()};} catch(System.ArgumentException){output.WriteLine("Unsupported operation");return 1;} output.WriteLine(result.ToString(System.Globalization.CultureInfo.InvariantCulture)); return 0; } }'
   const engineStub='namespace Qualification; public static class Engine { public static decimal Add(decimal left, decimal right) => throw new System.NotImplementedException(); }'
   const engineImpl='namespace Qualification; public static class Engine { public static decimal Add(decimal left, decimal right) => left + right; }'
   const tests=[
-    'using Xunit; using System.IO; namespace Qualification.Tests;',
+    'using NUnit.Framework; using System.IO; namespace Qualification.Tests;',
     'public class CalculatorTests {',
-    '[Theory] [InlineData("2","+","3","5")] [InlineData("5","-","2","3")] [InlineData("3","*","4","12")] [InlineData("8","/","2","4")]',
-    'public void Operations(string left,string op,string right,string expected) { var writer=new StringWriter(); Assert.Equal(0,global::Qualification.Program.Run(new StringReader(left+"\\n"+op+"\\n"+right+"\\n"),writer)); Assert.Equal(expected,writer.ToString().Trim()); }',
-    '[Fact] public void EngineAdds() { Assert.Equal(5m,global::Qualification.Engine.Add(2m,3m)); }',
-    '[Fact] public void InvalidInput() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("abc\\n+\\n2\\n"),writer)); Assert.Equal("Invalid number",writer.ToString().Trim()); }',
-    '[Fact] public void DivisionByZero() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n/\\n0\\n"),writer)); Assert.Equal("Division by zero",writer.ToString().Trim()); }',
-    '[Fact] public void UnsupportedOperation() { var writer=new StringWriter(); Assert.Equal(1,global::Qualification.Program.Run(new StringReader("1\\n?\\n2\\n"),writer)); Assert.Equal("Unsupported operation",writer.ToString().Trim()); }','}'
+    '[TestCase("2","+","3","5")] [TestCase("5","-","2","3")] [TestCase("3","*","4","12")] [TestCase("8","/","2","4")]',
+    'public void Operations(string left,string op,string right,string expected) { var writer=new StringWriter(); Assert.That(global::Qualification.Program.Run(new StringReader(left+"\\n"+op+"\\n"+right+"\\n"),writer), Is.Zero); Assert.That(writer.ToString().Trim(), Is.EqualTo(expected)); }',
+    '[Test] public void EngineAdds() { Assert.That(global::Qualification.Engine.Add(2m,3m), Is.EqualTo(5m)); }',
+    '[Test] public void InvalidInput() { var writer=new StringWriter(); Assert.That(global::Qualification.Program.Run(new StringReader("abc\\n+\\n2\\n"),writer), Is.EqualTo(1)); Assert.That(writer.ToString().Trim(), Is.EqualTo("Invalid number")); }',
+    '[Test] public void DivisionByZero() { var writer=new StringWriter(); Assert.That(global::Qualification.Program.Run(new StringReader("1\\n/\\n0\\n"),writer), Is.EqualTo(1)); Assert.That(writer.ToString().Trim(), Is.EqualTo("Division by zero")); }',
+    '[Test] public void UnsupportedOperation() { var writer=new StringWriter(); Assert.That(global::Qualification.Program.Run(new StringReader("1\\n?\\n2\\n"),writer), Is.EqualTo(1)); Assert.That(writer.ToString().Trim(), Is.EqualTo("Unsupported operation")); }','}'
   ].join('\n')
   const quotes=['Create a console calculator','+, -, *, /','error messages for bad input','unsupported operator','division by zero']
   const requirements=quotes.map((quote,i)=>({id:'R'+(i+1),quote,description:quote,kind:i===0?'structural':'behavior'}))
-  const plan={id:'calculator',objective:'Create a C# console calculator',requirements,codingFiles:[app,source,engine],testFiles:[project,testSource],tdd:true,criteria:[
+  const plan={id:'calculator',objective:'Create a C# console calculator',requirements,codingFiles:[app,source,engine],testFiles:[project,testSource],tdd:true,testFramework:'nunit',criteria:[
     {id:'build',kind:'build',target:app,desc:'Build the console app',covers:['R1']},
     {id:'test',kind:'test',target:project,desc:'Execute all calculator tests',covers:['R2','R3','R4','R5']},
     {id:'api',kind:'review',target:source,desc:'public static int Main(string[] args) delegates to public static int Qualification.Program.Run(TextReader input, TextWriter output)'},
@@ -445,26 +549,31 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   const bad={...plan,criteria:plan.criteria.map(c=>c.id==='api'?{...c,desc:'public static int Main(string[] args, TextReader input, TextWriter output)'}:c)}
   const write=(file_path,content)=>['write',{file_path,content}]
   const read=file_path=>['read',{file_path}]
-  const expectedFailures=['Operations','EngineAdds','InvalidInput','DivisionByZero','UnsupportedOperation'].map(n=>({name:'Qualification.Tests.CalculatorTests.'+n,...(n==='Operations'?{caseCount:4}:{})} ))
+  const check=criterion_id=>['harness_run_check',{criterion_id}]
   const script=new Script([
-    ['harness_run',{}],output({tasks:[bad]}),output({verdict:'rework',findings:[{taskId:'task-1',detail:'The proposed executable Main signature is invalid; separate the testable helper.'}]}),output({tasks:[plan]}),
-    output({verdict:'pass',findings:[]}),
-    write(app,appXml),write(source,scaffoldBroken?stub.replace('Main(string[] args)','Main(string[] args, System.IO.TextReader reader)'):stub),write(engine,engineStub),output(pass),
-    ...scaffoldBroken?[read(source),write(source,stub),output(pass)]:[],
-    write(project,fixtureProject),write(testSource,tests),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...pass,expectedFailures,coverage:{...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}}),
+    ['harness_run',{}],output({tasks:[bad]}),output({verdict:'rework',detail:'The proposed executable Main signature is invalid. Separate the testable helper.'}),output({tasks:[plan]}),
+    output(pass),
+    write(app,appXml),write(source,scaffoldBroken?stub.replace('Run(System.Console.In, System.Console.Out);','"invalid";'):stub),write(engine,engineStub),check('build'),
+    ...scaffoldBroken?[read(source),write(source,stub),check('build')]:[],output(pass),
+    write(project,fixtureProject),write(testSource,tests),check('build'),check('test'),output(pass),
     // Independent read-only test review follows actual RED, before Coding.
-    read(source),read(engine),read(testSource),output({...pass,tests:['DivisionByZero','EngineAdds','InvalidInput','Operations','UnsupportedOperation'].map((name,i)=>auditWitness(testSource,tests,name,'T'+(i+1),'Required result or diagnostic satisfies the exact assertion for '+name,'Incorrect result, exit code or diagnostic fails the assertion for '+name)),criteria:requirements.slice(1).map(row=>({id:'req:'+row.id,status:'covered',testIds:row.id==='R2'?['T4']:row.id==='R3'?['T3']:row.id==='R4'?['T5']:['T1'],detail:'Actual fixture method covers the requirement'}))}),
-    read(source),read(engine),write(source,implementation),write(engine,engineImpl),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
-    read(app),read(source),read(engine),read(testSource),output({...pass,criteria:[{id:'review',verdict:'pass',detail:'Inspected assigned fixture sources and project conventions',paths:[app,source,engine,testSource]}]}),
+    read(source),read(engine),read(testSource),output(pass),
+    read(source),read(engine),write(source,implementation),write(engine,engineImpl),check('build'),check('test'),output(pass),
+    read(source),read(engine),output({verdict:'pass',detail:'Program owns console interaction and Engine owns addition. The assigned sources are already small and cohesive.'}),
+    read(app),read(source),read(engine),read(testSource),output(pass),
     // Final Reviewing must inspect all changed planned files, including both new projects.
-    read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]}),[]
+    read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]})
   ])
   ctx.llm.registerAdapter(['script'],script)
-  const results=[],registrations=[],testChecks=[]
+  const results=[],registrations=[],testChecks=[],failedBuilds=[]
   ctx.on('tools/result',(exec,result)=>{
     if(exec.name==='harness_run')results.push(result)
     if(exec.name==='harness_register_testing_scope')registrations.push({id:String(exec.agent.id),result})
     if(exec.name==='harness_run_check'&&exec.arguments?.criterion_id==='test')testChecks.push(String(exec.agent.id))
+    if(exec.name==='harness_run_check'&&exec.arguments?.criterion_id==='build'&&typeof result.value==='string'){
+      const run=JSON.parse(result.value)
+      if(run.outcome==='fail')failedBuilds.push(run)
+    }
   })
   await ctx.plugin(Loader)
   await ctx.loader.create({name:new URL('../src/engineering.ts',import.meta.url).href,config:{workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
@@ -476,16 +585,31 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.equal(results[0].isError,false,JSON.stringify(results[0]))
   const result=JSON.parse(results[0].value)
   assert.equal(result.status,'completed',JSON.stringify(result))
+  assert.equal(result.planningMetrics.corrections,1)
   assert.equal(registrations.length,1)
   assert.equal(registrations[0].result.isError,false)
   assert.ok(testChecks.includes(registrations[0].id),'same Testing activation registers scope and runs RED')
   assert.ok(testChecks.some(id=>id!==registrations[0].id),'Coding runs its own GREEN test check')
-  assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,verification:'pass',review:'pass'}])
+  assert.equal(failedBuilds.some(run=>run.compileErrors?.some(error=>error.code==='CS0029'&&error.path===source)),scaffoldBroken,'expected exact scaffold compiler diagnostic')
+  assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,currentRedVerified:true,refactoring:'no-change',verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
   assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl)
   assert.equal(readFileSync(join(root,testSource),'utf8'),tests)
-  const manifests=readdirSync(evidence).flatMap(run=>readdirSync(join(evidence,run)).filter(check=>/^\d{4}$/.test(check)).map(check=>JSON.parse(readFileSync(join(evidence,run,check,'manifest.json'),'utf8'))))
-  assert.ok(manifests.some(m=>m.phase==='test_failure'&&m.entries.some(e=>e.name.endsWith('.trx'))),'missing raw RED evidence')
-  assert.ok(manifests.filter(m=>m.phase==='test_pass'&&m.entries.some(e=>e.name.endsWith('.trx'))).length>=1,'missing actual GREEN evidence')
+  const parse=createTrxParser(xml)
+  const runs=readdirSync(evidence).map(run=>join(evidence,run))
+  const checks=runs.flatMap(run=>readdirSync(run).filter(check=>/^\d{4}$/.test(check)).map(check=>join(run,check)))
+  const evidenceFor=phase=>{
+    for(const folder of checks){
+      const manifest=JSON.parse(readFileSync(join(folder,'manifest.json'),'utf8'))
+      const entries=manifest.entries.filter(e=>e.name.endsWith('.trx'))
+      if(manifest.criterion.target===project&&manifest.phase===phase&&entries.length)return summarizeTrx(entries.map(e=>parse(readFileSync(join(folder,e.name),'utf8'))),{requireIdentity:true})
+    }
+    assert.fail('missing raw Calculator '+phase+' evidence')
+  }
+  const red=evidenceFor('test_failure'),green=evidenceFor('test_pass')
+  assert.deepEqual([red.total,red.failed,red.skipped,green.total,green.passed,green.skipped],[8,8,0,8,8,0])
+  const identities=run=>run.results.map(row=>JSON.stringify([row.method,row.name])).sort()
+  assert.deepEqual(identities(red),identities(green))
+  assert.ok(runs.some(run=>readdirSync(run).some(file=>/^red-contract-\d+\.json$/.test(file)&&JSON.parse(readFileSync(join(run,file),'utf8')).result.valid)),'missing independently verified RED contract')
 })

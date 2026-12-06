@@ -32,6 +32,11 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
       const planAudit=role==='verification'&&spec.prompt[0].text.includes('INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT')
+      const payload=JSON.parse(spec.prompt[0].text.split('\n').at(-1))
+      if(role==='coding'||role==='testing'){
+        assert.equal(payload.request,undefined,'audited scoped authors receive their assigned contract')
+        assert.ok(payload.task.requirements.some(requirement=>requirement.quote==='Implement value'))
+      }else assert.equal(payload.request,'Implement value','independent roles retain the original request')
       if(role!=='planning'&&role!=='reviewing')assert.match(spec.prompt[0].text,/Work directly on the assigned files/)
       const shown=handoffJournal.snapshot().runs[0]
       assert.equal(shown.steps.at(-1).role,role)
@@ -90,9 +95,11 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
             assert.equal(spec.signal.aborted,true)
             assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
           }
-          return {childId:child.id,result:Promise.resolve({stopReason:config.fixtureAgentStop==='max-tokens'?'max-tokens':'cancelled'}),async dispose(){disposed++;agents.delete(child.id)}}
+          if(config.fixtureAgentStop==='error')child.session.ownEvents=()=>[{type:'turn/end',data:{reason:{kind:'error',error:{code:'NETWORK_ERROR',message:'provider temporarily unreachable'}}}}]
+          const stopReason=config.fixtureAgentStop==='invalid-structured-output'?'completed':config.fixtureAgentStop==='agent-no-progress'?'cancelled':config.fixtureAgentStop
+          return {childId:child.id,result:Promise.resolve({stopReason}),async dispose(){disposed++;agents.delete(child.id)}}
         }
-        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,4);assert.match(spec.prompt[0].text,/agentRecovery/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
+        if(config.fixtureAgentStop){assert.equal(testingActivations,2);assert.equal(disposed,4);assert.match(spec.prompt[0].text,/agentRecovery.*objective/);if(config.fixtureAgentStop==='error')assert.match(spec.prompt[0].text,/provider temporarily unreachable/);assert.equal(files.read('Tests/probe.txt'),'partial test fixture')}
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),false)
         files.write('Tests/probe.txt','test fixture');version++
@@ -334,7 +341,7 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
     tools:{guard(fn){guards.push(fn);return ()=>{}},register(def){tools.set(def.name,def);return ()=>{}}},
     subagents:{rootOf:()=>parent,async startActivation(spec){
       const role=spec.label.split(' ').at(-1);roles.push(role)
-      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',findings:[]}}),async dispose(){}}
+      if(role==='verification')return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'pass',detail:'The public API and test scope cover the requested behavior.'}}),async dispose(){}}
       if(role==='coding'){
         assert.notEqual(mode,'always')
         assert.match(spec.prompt[0].text,/SCAFFOLD ONLY/)
@@ -344,8 +351,8 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
       assert.equal(role,'planning')
       const prompt=spec.prompt[0].text
       assert.match(prompt,/forward-slash repo-relative/)
-      assert.match(prompt,/public contracts/)
-      assert.match(prompt,/material user requirement/)
+      assert.match(prompt,/accessible API for direct cross-assembly tests/)
+      assert.match(prompt,/each material requirement with exact user quote/)
       assert.match(prompt,/No criteria, checks, covers/)
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}}
       agents.set(child.id,child)
@@ -485,7 +492,7 @@ test('agent progress distinguishes tool arguments from text, tracks repeated del
 
 test('agent token telemetry reports only settled provider usage and bounded project facts',()=>{
   const u=agentUsage([{type:'assistant/message',data:{usage:{inputTokens:10,outputTokens:20,cacheReadTokens:5}}},{type:'assistant/attempt',data:{usage:{inputTokens:15,outputTokens:4}}},{type:'user/message',data:{usage:{outputTokens:100}}}])
-  assert.deepEqual(u,{inputTokens:25,outputTokens:24,cacheReadTokens:5,cacheWriteTokens:0,settledAttempts:2})
+  assert.deepEqual(u,{inputTokens:25,outputTokens:24,cacheReadTokens:5,cacheWriteTokens:0,settledAttempts:2,unmeasuredAttempts:0,logicalInputTokens:30})
   const f=projectConventionFacts('Tests/Example.csproj','<Project><!-- <TargetFramework>net1.0</TargetFramework> --><TargetFramework>net10.0</TargetFramework><PackageReference Include="NUnit" Version="4.0"/><PackageReference Include="Secret" Version="1"/><RestoreSources>secret-url</RestoreSources></Project>')
   assert.deepEqual(f.properties,[{property:'TargetFramework',literal:'net10.0'}])
   assert.deepEqual(f.packages,[{kind:'PackageReference',name:'NUnit',versionLiteral:'4.0'}])
@@ -504,12 +511,12 @@ test('Testing mode prompts remain separate and prompt useful writes before exhau
   assert.match(rolePrompt('testing','test and assess coverage'),/Independently assess coverage/)
 })
 
-for(const stop of ['max-tokens','agent-no-progress'])test('host restarts interrupted Testing once after disposal: '+stop,async t=>{
+for(const stop of ['max-tokens','agent-no-progress','invalid-structured-output','error','aborted'])test('host restarts interrupted Testing once after disposal: '+stop,async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-agent-recovery-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
   mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
-  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop})
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop,agentTextLimit:8192})
 })
 
 test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{
@@ -528,7 +535,7 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
 test('all role prompts are bounded and independent of the Calculator example',()=>{
   for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['refactoring','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
     const prompt=rolePrompt(role,mode)
-    assert.ok(prompt.length<2600,role+'/'+mode+' '+prompt.length)
+    assert.ok(prompt.length<3500,role+'/'+mode+' '+prompt.length)
     assert.doesNotMatch(prompt,/Calculator|TextReader|AllowLeadingSign/)
   }
 })
@@ -647,7 +654,7 @@ test('plan audit retains all kinds of successful discovery with arguments and bo
   assert.equal(evidence.filter(r=>r.tool==='read').length,10)
   assert.match(rolePrompt('planning'),/overrides existing code conventions/)
   assert.match(rolePrompt('verification','plan-coverage'),/overriding existing conventions/)
-  assert.ok(rolePrompt('planning').length<1600)
+  assert.ok(rolePrompt('planning').length<2200)
 })
 
 

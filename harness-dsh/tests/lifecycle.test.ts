@@ -169,7 +169,7 @@ async function lifecycleCases(core,check){
             const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis,analysis={failureIds:extra.diagnosticInventory.map(r=>r.id),diagnostic:fault==='message'?'invented diagnostic':extra.diagnosticInventory[0].diagnostic,classification,criterionIds:[s.task.criteria[0].id],anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:classification==='test-defect'?s.task.testFiles[0]:'',detail:'Observed test and production source compared'}
             return {structured:{classification,detail:'Independent interpretation',analyses:[analysis]},observedPaths:paths,fingerprint:f.fingerprint()}
           }
-          return {structured:{classification:opts.independentDiagnosis,detail:'Independently checked actual failure against requirement',criterionIds:[s.task.criteria[0].id],testIdentities:extra.actualGreenFailures.failures.map(r=>r.identity),paths},observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint()}
+          return {structured:{classification:opts.independentDiagnosis,detail:'Independently checked actual failure against requirement',criterionIds:[s.task.criteria[0].id],testIdentities:extra.actualGreenFailures.failures.map(r=>r.identity),paths},observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
         }
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
@@ -227,10 +227,11 @@ async function lifecycleCases(core,check){
         calls.push('fresh-green-after-repair');check.equal(nextRed.testPatchHash,b)
         if(opts.qualifiedRepair==='fresh-fail')return {status:'fail',reason:'fresh test failed'}
         await f.capture(state,'pass',{role:'host',value:{classifier:'test_pass'}})
-        return {status:'pass',run:{classifier:'test_pass',fingerprint:f.fingerprint()}}
+        return {status:'pass',run:{classifier:'test_pass',outcome:'pass',fingerprint:f.fingerprint(),passed:1,failed:0,results:[{name:opts.qualifiedRepair==='live-inventory'?'Different case':'T',method:'T',source:'test.dll',framework:'net10.0',outcome:'Passed'}]}}
       }
-      host.recoverFrozenTest=async(state,g,e,review,propose,signal)=>{
+      host.recoverFrozenTest=async(state,g,e,review,propose,signal,authorizedPaths)=>{
         calls.push('qualified-repair')
+        check.deepEqual(authorizedPaths,state.task.testFiles)
         const ids=e.failures.map(x=>x.identity),criterionIds=[state.task.criteria[0].id]
         const contract={testIdentities:ids,expectedFailures:ids,criterionIds,commandHash:a}
         const live=()=>({runId:'r',taskId:state.task.id,testContractId:h(canonical(contract)),checkpointId:a,checkpointHash:a,frozenTestHash:a,commandHash:a,
@@ -239,7 +240,7 @@ async function lifecycleCases(core,check){
         const proof=mintDefectProof(live(),{evidenceType:'requirement-contradiction',criterionIds,testIdentities:ids,authorizedPaths:state.task.testFiles,justification:'synthetic test oracle defect'},{proofId:'fixture',now:100,ttlMs:1000},h)
         const receipt=(kind,extra)=>({kind,verified:true,candidateHash:b,evidenceHash:a,...extra})
         const adapter={qualified:true,stage:async()=>({isolated:true,checkpointHash:a}),repair:async()=>({candidateHash:b,paths:state.task.testFiles}),
-          analyze:async()=>receipt('semantic',{status:'pass'}),red:async()=>receipt('red',{status:'valid_red',checkpointHash:a,redFingerprint:b,testPatchHash:b,contract}),
+          analyze:async()=>receipt('semantic',{status:'pass'}),red:async()=>receipt('red',{status:'valid_red',checkpointHash:a,redFingerprint:b,testPatchHash:b,contract,failedTestIdentities:ids}),
           negative:async()=>receipt('negative',{status:'valid_red',contract,mutantHash:b,criterionIds,failedTestIdentities:ids}),green:async()=>receipt('green',{status:'valid_green',contract}),
           review:async()=>receipt('review',{status:'pass',redEvidenceHash:a,negativeEvidenceHash:a,greenEvidenceHash:a,independent:true,requirementsPreserved:true,assertionsPreserved:true}),
           publish:async(_staging,data)=>{data.bindIntent(b);f.edit();return {committed:true,candidateHash:b,receiptsInvalidated:true,workspaceFingerprint:f.fingerprint().tree,journal:'fixture-publication'}},dispose:async()=>{}}
@@ -391,13 +392,30 @@ async function lifecycleCases(core,check){
     const x=scenario({review:n=>n===1?{verdict:'rework',detail:'defect',issues:[{taskId:'b',detail:'fix issue'}]}:{verdict:'pass',detail:'ok',issues:[]}})
     check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('coding:b'),2);check.equal(x.counts.get('reviewing:root'),2)
   })
-  await run('three tasks repaired in approved dependency order despite reversed review findings',async()=>{
-    const f=fixture(core),tasks=[f.task('a'),f.task('b'),f.task('c')]
-    const x=scenario({tasks,review:n=>n===1?{verdict:'rework',detail:'two defects',issues:[{taskId:'c',detail:'fix consumer'},{taskId:'a',detail:'fix dependency'}]}:{verdict:'pass',detail:'ok',issues:[]}})
+  await run('five tasks refresh a regressed dependency before the next reversed review finding',async()=>{
+    const f=fixture(core),tasks=['a','b','c','d','e'].map(id=>f.task(id))
+    const x=scenario({
+      tasks,checkOutcome:s=>s.task.id==='b'&&x.counts.get('coding:a')===2&&x.counts.get('coding:b')===1?'fail':'pass',
+      review:n=>n===1?{verdict:'rework',detail:'two defects',issues:[{taskId:'e',detail:'fix consumer'},{taskId:'a',detail:'fix dependency'}]}:{verdict:'pass',detail:'ok',issues:[]}
+    })
     const result=await x.execute()
-    check.equal(result.status,'completed');check.equal(x.counts.get('coding:b'),1)
-    check.ok(x.calls.lastIndexOf('coding:a')<x.calls.lastIndexOf('coding:c'))
+    check.equal(result.status,'completed')
+    check.deepEqual(x.calls.filter(call=>call.startsWith('coding:')).slice(-3),['coding:a','coding:b','coding:e'])
+    for(const id of ['c','d'])check.equal(x.counts.get('coding:'+id),1)
     check.equal(x.counts.get('reviewing:root'),2)
+  })
+  await run('regression recovery exhausts its budget without activating a queued dependent repair',async()=>{
+    const f=fixture(core),tasks=['a','b','c','d','e'].map(id=>f.task(id))
+    const x=scenario({
+      tasks,recoveryLimits:{maxTaskRecoveryAttempts:1},
+      checkOutcome:s=>s.task.id==='b'&&x.counts.get('coding:a')===2?'fail':'pass',
+      review:()=>({verdict:'rework',detail:'two defects',issues:[{taskId:'e',detail:'fix consumer'},{taskId:'a',detail:'fix dependency'}]})
+    })
+    const result=await x.execute()
+    check.equal(result.status,'blocked');check.match(result.reason,/recovery .*budget exhausted: b/)
+    check.equal(x.counts.get('coding:b'),2)
+    for(const id of ['c','d','e'])check.equal(x.counts.get('coding:'+id),1)
+    check.equal(x.counts.get('reviewing:root'),1)
   })
   await run('cancellation interrupts before verification',async()=>{
     const x=scenario({cancel:true});check.equal((await x.execute()).status,'cancelled');check.equal(x.calls.filter(c=>c.startsWith('check:')).length,0)
@@ -833,24 +851,24 @@ async function lifecycleCases(core,check){
     check.equal(good.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')
     const bounded=make({maxTaskRecoveryAttempts:2}),blocked=await bounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/recovery attempt budget exhausted/);check.equal(bounded.codingCalls.length,1)
   })
-  await run('reviewed live recovery continues without another Coding activation and does not claim replayed RED',async()=>{
-    for(const mode of ['success','reject','bad-green']){
-      const task=fixture(core).task('a','test',true);let x
-      x=scenario({tasks:[task],independentDiagnosis:'test-defect',reviewedRepair:mode,recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
-      const r=await x.execute()
-      check.equal(x.codingCalls.length,1,r.reason)
-      check.equal(x.calls.filter(c=>c==='reviewed-repair:a').length,1)
-      if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(r.tasks[0].reviewedTestRepair.redReplayed,false);check.equal(r.tasks[0].reviewedTestRepair.negativeControlsExecuted,false)}
-      else {check.equal(r.status,'blocked',r.reason);check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)}
-    }
+  await run('a test defect without qualified re-RED blocks before live Testing writes',async()=>{
+    const task=fixture(core).task('a','test',true);let x
+    x=scenario({tasks:[task],independentDiagnosis:'test-defect',reviewedRepair:'success',recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
+    const r=await x.execute()
+    check.equal(r.status,'blocked',r.reason)
+    check.match(r.reason,/controlled test repair unavailable.*no executable RED checkpoint/)
+    check.equal(x.codingCalls.length,1)
+    check.equal(x.calls.filter(c=>c==='reviewed-repair:a').length,0)
+    check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)
   })
   await run('qualified test repair continues original task only after fresh live GREEN and exact host receipt',async()=>{
-    for(const mode of ['success','forged','inventory','fresh-fail']){
+    for(const mode of ['success','forged','inventory','fresh-fail','live-inventory']){
       const task=fixture(core).task('a','test',true);let x
-      x=scenario({tasks:[task],independentDiagnosis:'test-defect',qualifiedRepair:mode,recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
+      const failure={name:'T',method:'T',source:'test.dll',framework:'net10.0',outcome:'Failed',message:'wrong oracle'}
+      x=scenario({tasks:[task],independentDiagnosis:'test-defect',qualifiedRepair:mode,recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[failure],results:[failure]}})})
       const r=await x.execute();check.equal(x.codingCalls.length,1,r.reason)
-      if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'b'.repeat(64));check.equal(x.calls.filter(c=>c==='fresh-green-after-repair').length,1)}
-      else {check.equal(r.status,'blocked',r.reason);check.match(r.reason,mode==='forged'?/not issued/:mode==='inventory'?/changed redCaseInventory/:/fresh GREEN unverified/);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'a'.repeat(64))}
+      if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'b'.repeat(64));check.equal(x.calls.filter(c=>c==='fresh-green-after-repair').length,1);check.equal(r.tasks[0].currentRedVerified,true);check.deepEqual(r.tasks[0].reviewedTestRepair,{paths:['Tests/aTests.cs'],redReplayed:true,negativeControlsExecuted:true,verification:'pass'})}
+      else {check.equal(r.status,'blocked',r.reason);check.match(r.reason,mode==='forged'?/not issued/:mode==='inventory'?/changed redCaseInventory/:mode==='live-inventory'?/Test identities or case counts changed/:/fresh GREEN unverified/);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'a'.repeat(64))}
       check.equal(x.recoveryPolicy.snapshot()[0].recoveryPhase,mode==='success'?'completed':'blocked')
     }
   })
@@ -966,10 +984,11 @@ test('schema compatibility regression blocks before Planning and before source w
 })
 
 
-test('official DSH schema validator is invoked for all seven schemas and its rejection is authoritative',()=>{
+test('official DSH schema validator is invoked for each registered schema and its rejection is authoritative',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,10)
+  assert.equal(seen.length,19)
+  assert.equal(new Set(seen).size,seen.length)
   assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: planSchema:.*native unsupported keyword/)
 })
 

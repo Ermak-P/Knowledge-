@@ -1,10 +1,10 @@
 import {execFileSync,spawnSync} from 'node:child_process'
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir,cpus,totalmem,release,platform} from 'node:os'
-import {join} from 'node:path'
+import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import assert from 'node:assert/strict'
-const sizes=(process.argv[2]??'1000,10000,40000,100000').split(',').map(Number)
+const sizes=(process.argv[2]??'100,1000,10000,40000').split(',').map(Number)
 const iterations=Number(process.argv[3]??10),budget=Number(process.argv[4]??60000)
 assert(sizes.length&&sizes.every(n=>Number.isInteger(n)&&n>=1&&n<=100000))
 assert(Number.isInteger(iterations)&&iterations>=1&&iterations<=1000)
@@ -12,7 +12,11 @@ assert(Number.isInteger(budget)&&budget>=150&&budget<=60000)
 const strategies=(process.argv[5]??'auto').split(',')
 assert(strategies.every(x=>['auto','legacy','native','combined','parallel','directory'].includes(x)))
 const script=fileURLToPath(new URL('./benchmark-fingerprint.mjs',import.meta.url))
-console.log(JSON.stringify({node:process.version,os:platform(),release:release(),cpu:cpus()[0]?.model,logicalCpus:cpus().length,memoryBytes:totalmem(),sizes,iterations,budget,strategies}))
+const baselineOption=process.argv.indexOf('--baseline')
+if(baselineOption>=0)assert(process.argv[baselineOption+1]&&!process.argv[baselineOption+1].startsWith('--'),'--baseline requires a Harness directory')
+const baseline=baselineOption>=0?resolve(process.argv[baselineOption+1]):null
+const implementations=[{name:'current',path:fileURLToPath(new URL('..',import.meta.url))},...(baseline?[{name:'baseline',path:baseline}]:[])]
+console.log(JSON.stringify({node:process.version,os:platform(),release:release(),cpu:cpus()[0]?.model,logicalCpus:cpus().length,memoryBytes:totalmem(),sizes,iterations,budget,strategies,baseline}))
 let failed=false
 for(const n of sizes){
   const root=mkdtempSync(join(tmpdir(),'dsh-fingerprint-scale-'))
@@ -46,19 +50,24 @@ for(const n of sizes){
         writeFileSync(join(root,'untracked.cs'),'// synthetic untracked input\n')
       }
       const results={}
-      for(const strategy of strategies){
-        console.log(JSON.stringify({scenario,trackedFiles:n,strategy}))
-        const result=spawnSync(process.execPath,['--experimental-strip-types',script,root,String(iterations),String(budget),strategy],{encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true})
-        if(result.stdout)process.stdout.write(result.stdout)
+      // Use both versions against the same clean or dirty fixture. Alternate
+      // order so one version does not always see the first process/cache state.
+      const order=scenario==='clean'?[...implementations].reverse():implementations
+      for(const {name,path} of order)for(const strategy of strategies){
+        const result=spawnSync(process.execPath,['--experimental-strip-types',script,root,String(iterations),String(budget),strategy,path],{encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true})
         if(result.stderr)process.stderr.write(result.stderr)
-        if(result.error||result.status!==0){failed=true;continue}
-        results[strategy]=JSON.parse(result.stdout)
+        const measurement=result.stdout?JSON.parse(result.stdout):null
+        if(measurement)console.log(JSON.stringify({scenario,trackedFiles:n,version:name,...measurement}))
+        if(result.error||result.status!==0||!measurement){failed=true;continue}
+        results[name+':'+strategy]=measurement
       }
-      for(const candidate of ['native','combined','parallel','directory'].filter(x=>results.legacy&&results[x])){
-        const before=results.legacy,after=results[candidate]
+      const pairs=baseline?strategies.map(strategy=>['baseline:'+strategy,'current:'+strategy]):strategies.map(strategy=>['current:legacy','current:'+strategy]).filter(([before,after])=>before!==after)
+      for(const [beforeKey,afterKey] of pairs){
+        const before=results[beforeKey],after=results[afterKey]
+        if(!before||!after)continue
         const speedup=before.medianMs/after.medianMs
-        const comparison={candidate,scenario,trackedFiles:n,legacyMedianMs:before.medianMs,nativeMedianMs:after.medianMs,
-          legacyP95Ms:before.p95Ms,nativeP95Ms:after.p95Ms,speedup,
+        const comparison={before:beforeKey,after:afterKey,scenario,trackedFiles:n,beforeMedianMs:before.medianMs,afterMedianMs:after.medianMs,
+          beforeP95Ms:before.p95Ms,afterP95Ms:after.p95Ms,speedup,
           target5x:speedup>=5,targetMedian:after.medianMs<1000,targetP95:after.p95Ms<2000}
         console.log(JSON.stringify({comparison}))
         if(process.argv.includes('--require-speedup')&&n>=40000&&

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync, statSync, utimesSync, linkSync, realpathSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -15,6 +15,7 @@ import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrecti
 import { verifyGreen } from '../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../src/reprolab/regression-verifier.ts'
 import * as stalegreen from 'stalegreen'
+import { fingerprintedWorkspacePaths } from '../src/dotnet.ts'
 
 function mockTestBinary(root){
   const source=join(root,'Fixture.Tests.dll')
@@ -114,6 +115,11 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(initial.available,true,initial.reason)
   assert.equal(metrics.sealGitCommands,4)
   assert.equal(metrics.sealPathsInspected,6)
+  const paths=fingerprintedWorkspacePaths(initial)
+  assert.deepEqual(paths,['.gitignore','tracked.cs','untracked.cs'])
+  paths.pop()
+  assert.deepEqual(fingerprintedWorkspacePaths(initial),['.gitignore','tracked.cs','untracked.cs'])
+  assert.equal(fingerprintedWorkspacePaths({...initial}),undefined)
   writeFileSync(join(root,'hidden.cs'),'ignored')
   assert.equal(gitContainsPath(root,'hidden.cs'),false)
   assert.equal(fresh().available,false)
@@ -159,7 +165,7 @@ test('fingerprint resolves a root alias without allowing descendant path escapes
 })
 
 for(const strategy of ['native','combined','parallel','directory'])test(strategy+' NTFS seal rejects hidden changes, aliases, hardlink writes and concurrent edits', {
-  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
+  skip:process.platform!=='win32'||process.arch!=='x64'
 },t=>{
   const root=mkdtempSync(join(tmpdir(),'dsh native seal '));t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:3,retryDelay:50}))
   execFileSync('git',['init','-q'],{cwd:root})
@@ -193,15 +199,15 @@ for(const strategy of ['native','combined','parallel','directory'])test(strategy
 })
 
 test('directory batching preserves native handle metadata and rejects case and short-name aliases',{
-  skip:process.platform!=='win32'||process.arch!=='x64'||!existsSync(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
+  skip:process.platform!=='win32'||process.arch!=='x64'
 },t=>{
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh native differential ')));t.after(()=>rmSync(root,{recursive:true,force:true}))
   mkdirSync(join(root,'source folder'))
   const a=join(root,'source folder','Long filename.cs'),b=join(root,'source folder','hard.cs')
   writeFileSync(a,'initial');linkSync(a,b)
-  const helper=fileURLToPath(new URL('../src/native/workspace-seal-win-x64-v2.exe',import.meta.url))
+  const helper=fileURLToPath(new URL('../src/native/workspace-seal-win-x64-v3.exe',import.meta.url))
   const run=(paths,mode)=>spawnSync(helper,[root,...(mode?[mode]:[])],{input:Buffer.from(paths.join('\0')+'\0'),timeout:30000,windowsHide:true})
-  assert.equal(execFileSync(helper,['--version'],{encoding:'utf8',windowsHide:true}).trim(),'dsh-workspace-seal-v2')
+  assert.equal(execFileSync(helper,['--version'],{encoding:'utf8',windowsHide:true}).trim(),'dsh-workspace-seal-v3')
   const paths=['source folder/Long filename.cs','source folder/hard.cs','source folder/missing.cs']
   const native=run(paths,undefined),combined=run(paths,'combined'),directory=run(paths,'directory')
   assert.equal(native.status,0,String(native.stderr))
@@ -211,6 +217,30 @@ test('directory batching preserves native handle metadata and rejects case and s
   assert.deepEqual(directory.stdout,native.stdout)
   const alias=run(['source folder/LONG FILENAME.CS'],'directory')
   assert.notEqual(alias.status,0,'existing case alias must fail closed')
+})
+
+test('Windows workspace seals reject read-data denial on an otherwise unchanged tracked file',{
+  skip:process.platform!=='win32'||process.arch!=='x64'
+},t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh unreadable input '));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const path=join(root,'Denied.cs')
+  execFileSync('git',['init','-q'],{cwd:root,windowsHide:true})
+  writeFileSync(path,'class Denied {}')
+  execFileSync('git',['add','Denied.cs'],{cwd:root,windowsHide:true})
+  const sid=execFileSync('whoami.exe',['/user','/fo','csv','/nh'],{encoding:'utf8',windowsHide:true}).match(/\bS-1-[\d-]+\b/)?.[0]
+  assert(sid,'unable to identify the Windows test principal')
+  const acl=(operation,rights='')=>execFileSync('icacls.exe',[path,operation,'*'+sid+rights],{windowsHide:true})
+  acl('/deny',':(RD)')
+  try{
+    assert.throws(()=>readFileSync(path),/EACCES|EPERM/)
+    for(const strategy of ['legacy','native','directory']){
+      const result=createWorkspaceFingerprint(root,stalegreen,60000,undefined,{strategy})()
+      assert.equal(result.available,false,strategy+' accepted an unreadable file')
+      assert.match(result.reason,/EACCES|EPERM|open file.*Win32 5|relative open failed/)
+    }
+  }finally{
+    acl('/remove:d')
+  }
 })
 
 test('new project paths are allowed only when planned, and control files require exact approval',t=>{
@@ -817,8 +847,13 @@ test('archive missing Calculator.cs review target is rejected before scaffold wr
   assert.doesNotThrow(()=>validateTaskPaths(root,[{...task,codingFiles:[...task.codingFiles,helper]}],[]))
   assert.doesNotThrow(()=>validateTaskPaths(root,[{...task,criteria:task.criteria.map(c=>c.id==='api-review'?{...c,target:program}:c)}],[]))
   assert.throws(()=>validateTaskPaths(root,[task,{...task,id:'future',codingFiles:[helper],testFiles:[],criteria:[{kind:'build',target:app},{kind:'test',target:tests}]}],[]),/criterion target does not exist/)
-  const earlier={...task,id:'earlier',codingFiles:[app,helper],criteria:task.criteria.slice(0,2)}
-  assert.doesNotThrow(()=>validateTaskPaths(root,[earlier,task],[]))
+  const existingBuild='Baseline/Baseline.csproj',existingTests='Baseline.Tests/Baseline.Tests.csproj'
+  mkdirSync(join(root,'Baseline'))
+  mkdirSync(join(root,'Baseline.Tests'))
+  writeFileSync(join(root,existingBuild),'<Project/>')
+  writeFileSync(join(root,existingTests),'<Project/>')
+  const earlier={id:'earlier',codingFiles:[helper],testFiles:[],tdd:false,criteria:[{id:'build',kind:'build',target:existingBuild},{id:'test',kind:'test',target:existingTests}]}
+  assert.doesNotThrow(()=>validateTaskPaths(root,[earlier,task],[existingTests]))
   mkdirSync(join(root,'Calculator'))
   writeFileSync(join(root,helper),'public class Calculator {}')
   assert.doesNotThrow(()=>validateTaskPaths(root,[task],[]))
@@ -1001,6 +1036,12 @@ test('targeted test inventory equals the full Git inventory for tracked, deleted
   }
   const inventory=testInputFiles(root,['src/Other/ProjectTests.csproj'])
   assert.ok(inventory.includes('Tests/A.cs'));assert.ok(inventory.includes('src/FreshTests/New.cs'));assert.ok(inventory.includes('src/Other/New.data'));assert.ok(!inventory.includes('ignored/Tests/No.cs'))
+  for(const roots of [['src/Another'],['src/Ünit']]){
+    const beforeRegistration=testInputFiles(root,[],{roots}).sort()
+    assert.ok(beforeRegistration.includes(roots[0]+'/'+(roots[0]==='src/Another'?'Case.cs':'Check.cs')))
+    assert.deepEqual(testInputFiles(root,[roots[0]+'/PendingTests.csproj'],{roots}).sort(),beforeRegistration)
+    assert.deepEqual(beforeRegistration,testInputFiles(root,[],{roots,full:true}).sort())
+  }
 })
 
 
@@ -1047,6 +1088,78 @@ test('actual filesystem: evaluated MSBuild Compile inputs include linked files a
   assert.throws(()=>evaluatedTestProject(root,[frameworks[0]],[unknown]))
   const unrelated=doc(frameworks[0],'a.dll');unrelated.Properties.MSBuildProjectFullPath=join(root,'Shared','Assertions.cs')
   assert.throws(()=>evaluatedTestProject(root,[frameworks[0]],[unrelated],undefined,project),/another project/)
+})
+
+test('exact other-task RED inputs and sealed registrations preserve earlier RED',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-separated-red-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const write=(path,text)=>{
+    mkdirSync(join(root,...path.split('/').slice(0,-1)),{recursive:true})
+    writeFileSync(join(root,path),text)
+  }
+  const project='CatalogTests/CatalogTests.csproj',source='CatalogTests/Test.cs'
+  const linked='PricingTests/Shared.cs',later='PricingTests/PriceTests.cs',solution='Application.sln'
+  const control='Directory.Build.props',other='OtherTests/Unassigned.cs',app='Catalog/Order.cs'
+  const state={task:{codingFiles:[app],testFiles:[project,source],sharedFiles:[solution],criteria:[{kind:'test',target:project}]}}
+  const laterProject='PricingTests/PricingTests.csproj'
+  const laterState={task:{codingFiles:['Pricing/Price.cs'],testFiles:[laterProject,later],sharedFiles:[solution],criteria:[{kind:'test',target:laterProject}]}}
+  const row={name:'Case',method:'Fixture.Tests.Case',source:'/workspace/Tests.dll',framework:'net10.0',adapter:'executor://fixture',outcome:'Failed',message:'NotImplementedException'}
+  const testProject={targets:[{source:row.source,framework:row.framework}],inputs:[linked,source]}
+  const failure={classifier:'test_failure',results:[row],failures:[row],testProject}
+  const fingerprint=(ignore=[])=>({available:true,tree:hashFiles(root,gitFiles(root).filter(p=>!ignore.includes('./'+p)))})
+  const signal=new AbortController().signal
+  let approvedSolution='original solution'
+  write(solution,approvedSolution)
+  write(app,'stub')
+  write(linked,'linked assertions')
+  write(control,'<Project/>')
+  write(other,'unchanged tests outside the authorized task directories')
+  const controller=tddController(root,[project,laterProject],async s=>s===state?failure:{...failure,testProject:{...testProject,inputs:[later]}},fingerprint,(a,b)=>a.tree===b.tree?'same':'different',undefined,{
+    otherTasks:s=>[s===state?laterState:state],additiveSolutions:()=>[solution],
+    verifyShared:()=>assert.equal(readFileSync(join(root,solution),'utf8'),approvedSolution,'foreign solution edit')
+  })
+  const baseline=await controller.baseline(state,signal)
+  write(project,'<Project/>')
+  write(source,'// test')
+  const red=await controller.red(state,baseline,[{name:row.method}],signal)
+  assert.equal(red.valid,true,red.reason)
+  state.red=red
+  const laterBaseline=await controller.baseline(laterState,signal)
+  write(laterProject,'<Project/>')
+  write(later,'first test for the later task')
+  approvedSolution='verified additive registration'
+  write(solution,approvedSolution)
+  assert.equal(controller.checkTdd(state,red),false,'new test files need their own RED')
+  laterState.red=await controller.red(laterState,laterBaseline,[{name:row.method}],signal)
+  assert.equal(laterState.red.valid,true,laterState.red.reason)
+  assert.equal(controller.checkTdd(state,red),true)
+  write(later,'external edit to an assigned later test')
+  assert.equal(controller.checkTdd(state,red),false)
+  write(later,'first test for the later task')
+  const unknown='PricingTests/Unassigned.cs'
+  write(unknown,'unknown test file inside a later task directory')
+  assert.equal(controller.checkTdd(state,red),false)
+  rmSync(join(root,unknown))
+  write(linked,'changed linked assertion')
+  assert.equal(controller.checkTdd(state,red),false)
+  write(linked,'linked assertions')
+  write(other,'unexpected unrelated test edit')
+  assert.equal(controller.checkTdd(state,red),false)
+  write(other,'unchanged tests outside the authorized task directories')
+  write(control,'<Project><Import Project="other.targets" /></Project>')
+  assert.equal(controller.checkTdd(state,red),false)
+  write(control,'<Project/>')
+  write(later,'verified replacement test source')
+  assert.equal(controller.checkTdd(state,red),false)
+  assert.throws(()=>controller.recordRevalidatedRedInputs(laterState,laterState.red),/inventory changed/)
+  const repairedHash=hashFiles(root,testInputFiles(root,[project,laterProject]).filter(path=>path!==solution))
+  const replacement={...laterState.red,testPatchHash:repairedHash}
+  assert.equal(controller.recordRevalidatedRedInputs(laterState,replacement),true)
+  laterState.red=replacement
+  assert.equal(controller.checkTdd(state,red),true)
+  write(solution,'unexpected solution edit')
+  assert.throws(()=>controller.checkTdd(state,red),/foreign solution edit/)
 })
 
 test('frozen evaluated test inputs cannot be changed by Coding or substituted at GREEN',async t=>{
@@ -1582,6 +1695,78 @@ test('real Git fingerprints distinguish membership, file content and metadata ch
   assert.match(describeFingerprintDifference(tracked,touched),/content digest unchanged; .*metadata changed.*Calculator\.cs/)
   writeFileSync(source,'class DifferentCalculator {}')
   assert.match(describeFingerprintDifference(touched,fresh()),/content digest changed; .*metadata changed.*Calculator\.cs/)
+})
+
+test('actual Fingerprint distinguishes staged blobs even when dirty worktree bytes stay identical',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-index-fingerprint-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(args,input=undefined)=>execFileSync('git',args,{cwd:root,input,encoding:'utf8',windowsHide:true})
+  git(['init','-q'])
+  const source=join(root,'Example.cs')
+  writeFileSync(source,'first staged value')
+  git(['add','Example.cs'])
+  writeFileSync(source,'unchanged dirty worktree value')
+  const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
+  const before=fresh()
+  assert.equal(before.available,true,before.reason)
+  const blob=git(['hash-object','-w','--stdin'],'second staged value').trim()
+  const stage=()=>git(['update-index','--cacheinfo','100644,'+blob+',Example.cs'])
+  stage()
+  const after=fresh()
+  assert.equal(after.available,true,after.reason)
+  assert.notEqual(after.tree,before.tree)
+  assert.match(describeFingerprintDifference(before,after),/Git index changed.*Example\.cs/)
+  git(['add','Example.cs'])
+  const interrupted=createWorkspaceFingerprint(root,{
+    ...stalegreen,computeFingerprint(...args){const result=stalegreen.computeFingerprint(...args);stage();return result}
+  },60000)()
+  assert.equal(interrupted.available,false)
+  assert.match(interrupted.reason,/workspace changed during fingerprint: .*Git index changed/)
+})
+
+test('actual Fingerprint rejects concurrent external edits and tracks creation, rename and deletion',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-concurrent-input-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root,windowsHide:true})
+  const source=join(root,'Example.cs'),renamed=join(root,'Renamed.cs')
+  const scan=createWorkspaceFingerprint(root,stalegreen,60000)
+  const empty=scan()
+  writeFileSync(source,'before')
+  const created=scan()
+  assert.match(describeFingerprintDifference(empty,created),/added untracked: Example\.cs/)
+  renameSync(source,renamed)
+  const moved=scan()
+  assert.match(describeFingerprintDifference(created,moved),/removed untracked: Example\.cs; added untracked: Renamed\.cs/)
+  const conflict=createWorkspaceFingerprint(root,{
+    ...stalegreen,computeFingerprint(...args){
+      const result=stalegreen.computeFingerprint(...args)
+      execFileSync(process.execPath,['-e',"require('node:fs').writeFileSync(process.argv[1],'after!')",renamed],{windowsHide:true})
+      return result
+    }
+  },60000)()
+  assert.equal(conflict.available,false)
+  assert.match(conflict.reason,/workspace changed during fingerprint/)
+  rmSync(renamed)
+  assert.equal(scan().tree,empty.tree)
+  const short=createWorkspaceFingerprint(root,stalegreen,1)()
+  assert.equal(short.available,false)
+  assert.equal(short.retryableTimeout,true)
+})
+
+test('workspace Fingerprint rejects a working-tree file symlink',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-fingerprint-symlink-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root,windowsHide:true})
+  writeFileSync(join(root,'Target.cs'),'class Target {}')
+  try{
+    symlinkSync(join(root,'Target.cs'),join(root,'Alias.cs'),'file')
+  }catch(error){
+    if(process.platform==='win32'&&['EPERM','EACCES'].includes(error.code))return t.skip('creating file symlinks requires Developer Mode or elevation')
+    throw error
+  }
+  const result=createWorkspaceFingerprint(root,stalegreen,60000)()
+  assert.equal(result.available,false)
+  assert.match(result.reason,/not a regular in-tree file/)
 })
 
 

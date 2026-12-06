@@ -149,10 +149,10 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(!item||item.settled)throw Error('invalid or already settled recovery reservation')
     item.settled=true
     const s=item.s
-    // The current DSH session usage may report both message and attempt
-    // totals. Use the existing accounting, conservatively, until qualified.
-    if(usage&&usage.settledAttempts>0&&Number.isFinite(usage.inputTokens)&&usage.inputTokens>=0&&Number.isFinite(usage.outputTokens)&&usage.outputTokens>=0)s.tokens+=usage.inputTokens+usage.outputTokens
-    else if(usage!=='no-model')s.usageUnknown++
+    const input=usage?.logicalInputTokens??usage?.inputTokens
+    const measured=usage&&usage.settledAttempts>0&&Number.isSafeInteger(input)&&input>=0&&Number.isSafeInteger(usage.outputTokens)&&usage.outputTokens>=0
+    if(measured)s.tokens+=input+usage.outputTokens
+    if(usage!=='no-model'&&(!measured||usage.unmeasuredAttempts>0))s.usageUnknown++
     onEvent({event:'settled',...ticket,outcome,tokens:s.tokens,unknownUsage:s.usageUnknown})
   }
   function observeGreen(taskId,g,commandHash){

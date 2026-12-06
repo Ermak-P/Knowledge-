@@ -1,0 +1,75 @@
+# Local Harness qualification
+
+Use Windows x64 on local NTFS, Windows PowerShell 5.1, Git, .NET SDK 10.0.404, and the Node.js version pinned by `package.json` (Node 24.22.3 or a compatible 24.x release, or 26.13.1 and later). For live runs use your deployed DeepSeek Harness build with native PowerShell tools and the workspace-write sandbox. Configure the local llama.cpp endpoint and Qwen3.8 model in that profile. Record the same model, provider, sampling, reasoning, and cache settings for both revisions. Native testkit runs use scripted responses and can run without a model server.
+
+Start in `harness-dsh` in a checkout or extracted source release with the checked-in `vendor` directory. Install the locked packages from the bundled archives.
+
+```powershell
+npm ci --include=dev --offline --cache (Join-Path $env:TEMP ('dsh-npm-' + [guid]::NewGuid()))
+$q = '.\scripts\qualify-local.ps1'
+$out = Join-Path $env:TEMP ('dsh-qualification-' + [guid]::NewGuid())
+$null = New-Item -ItemType Directory $out
+& $q Environment -Destination (Join-Path $out 'environment.json') -DshVersion '<deployed DSH tag or commit>'
+```
+
+## Windows and real SDK checks
+
+```powershell
+$env:DSH_ACCEPTANCE_PWSH_PATH = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$env:DSH_DOTNET_ACCEPTANCE = '1'
+npm test
+npm run test:provider
+npm run test:acceptance
+npm run test:native
+npm run test:systematic-native
+npm run test:appcontainer-isolation
+```
+
+The suite includes host doubles, the native DSH engine and tool testkit, actual .NET build and test, and Windows process isolation checks. For a ZIP of the established systematic suites and native safety evidence, run `powershell.exe -NoProfile -File .\scripts\qualify-systematic-windows.ps1 -OutputParent $out`.
+
+## Live Calculator and Orders runs
+
+```powershell
+$calculator = & $q Prepare -Scenario Calculator -Path $out | ConvertFrom-Json
+$orders = & $q Prepare -Scenario Orders -Path $out | ConvertFrom-Json
+$calculator
+$orders
+```
+
+Each run gets a disposable Git repository, a local NuGet source, an overlay, an evidence directory, and one English assignment. Start the deployed DSH application with the generated overlay. With an upstream checkout, for example, run `pnpm dsh web --patch $calculator.overlay` from the DSH checkout. Set the active Windows shell executor to the same 5.1 executable as above. Open a new session rooted in the generated `workspace`. Submit the contents of `assignment.md` as the user message. Repeat with the Orders workspace and overlay.
+
+Save the original DSH session directories and Harness stdout. Record each terminal host status and inspect the task groups, role stages, independent RED/GREEN and gate results, and any repair. The Orders application lets the model choose its task decomposition. Use the scripted five-task case in `test:native` to force five distinct dependency stages and failures. A successful CLI run alone does not prove that DSH accepted every task or executed RED independently.
+
+After each completed session, supply the actual relative project paths. `Validate` builds the application, requires fresh test results with passing executed cases for every supplied project, and runs independent CLI input cases. Output goes outside the workspace. Project paths below are examples.
+
+```powershell
+& $q Validate -Scenario Calculator -Path $calculator.workspace -Destination $calculator.evidence `
+    -AppProject 'Calculator/Calculator.csproj' -TestProject @('Calculator.Tests/Calculator.Tests.csproj')
+& $q Validate -Scenario Orders -Path $orders.workspace -Destination $orders.evidence `
+    -AppProject 'Orders/Orders.csproj' -TestProject @('Orders.Tests/Orders.Tests.csproj')
+```
+
+## Fingerprint
+
+```powershell
+npm run benchmark:fingerprint:scale -- 100,1000,10000,40000 5 60000 auto
+& $q Fingerprint -Path 'C:\path\to\repository' -Iterations 5 -Strategy auto `
+    -Destination (Join-Path $out 'fingerprint.json')
+```
+
+Run the synthetic benchmark from each revision with identical arguments. The existing-repository benchmark is local and read-only. Its report and temporary Git traces live outside the measured repository. Keep the requested dirty or clean state stable during a benchmark. Record first-call times separately from repeated medians and use the same strategy when comparing versions.
+
+## Session comparison and archive
+
+Copy only the DSH session directories and Harness logs for the relevant runs into separate inputs, one directory per revision. Extract ZIP inputs before analyzing them. Capture complete session directories, including child sessions, and use equal numbers of runs with the same tasks, deployed DSH build, and model settings. Keep successful and blocked runs in the reported cohort, and inspect success rate and retries alongside tokens. Approval or clarification responses are intermediate states.
+
+```powershell
+$baseline = 'C:\qualification\2445482-sessions'
+$current = 'C:\qualification\current-sessions'
+& $q Analyze -Path $current -Destination (Join-Path $out 'current.json')
+& $q Compare -Baseline $baseline -Current $current -Destination (Join-Path $out 'comparison.json')
+$diagnostics = 'C:\qualification\diagnostics-to-share'
+& $q Archive -Path $diagnostics -Destination (Join-Path $out 'diagnostics.zip')
+```
+
+The analyzer handles DSH `session[.vN].jsonl` and `session[.vN].jsonl.zstd` generations plus Harness `.log` files. Session usage includes the root and archived descendants and excludes inherited seed history. Harness activation logs give role-level prompt and schema character counts, elapsed times, stop reasons and tool counts. DSH input, cache-read and cache-write counters are disjoint, so their sum is logical input. Durable and Harness log totals can overlap and are reported individually. Missing counters, mismatched run counts, or missing terminal outcomes leave the reduction unqualified. Inspect redacted local evidence before sharing. DSH archives can contain prompts, source excerpts, and workspace paths.

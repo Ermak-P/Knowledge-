@@ -4,7 +4,7 @@ import { redRowKey } from './reprolab/red-verifier.ts'
 // Trusted .NET verification. No agent-supplied shell fragments.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync, copyFileSync } from 'node:fs'
+import { constants as fsConstants, existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, openSync, closeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
@@ -64,13 +64,15 @@ export function isControlFile(p: string) {
 // Narrow Git's inventory before transferring thousands of irrelevant paths.
 // Preserve tracked/deleted and untracked nonignored paths, then apply the
 // original authoritative predicates. Fall back for unsupported pathspecs.
-export function testInputFiles(root,projects,{full=false}={}){
+export function testInputFiles(root,projects,{full=false,roots=[]}={}){
   const matchesTestPath=createTestPathMatcher(projects)
-  const filter=paths=>paths.filter(p=>matchesTestPath(p)||isControlFile(p))
+  const approvedRoots=roots.map(p=>p.toLowerCase()+'/')
+  const filter=paths=>paths.filter(p=>matchesTestPath(p)||isControlFile(p)||approvedRoots.some(dir=>p.toLowerCase().startsWith(dir)))
   const all=()=>filter(gitFiles(root))
-  if(full)return all()
+  if(full||roots.some(p=>!/^[\w. /-]+$/.test(p)))return all()
   const patterns=['test/**','tests/**','test.csproj','tests.csproj','.props','.targets','.runsettings','.sln','.slnx'].map(s=>':(glob,icase)**/*'+s)
     .concat(['Directory.Build.*','Directory.Packages.props','global.json','NuGet.Config','.gitignore','.gitattributes','.gitmodules'].map(s=>':(glob,icase)**/'+s))
+    .concat(roots.map(p=>':(glob,icase)'+p+'/**'))
   for(const project of projects){
     // Avoid assumptions about Unicode case folding or command-line limits.
     if(typeof project!=='string'||/[^\x20-\x7e]|\\/.test(project)||project.split('/').some(s=>!s||s==='.'||s==='..'))return all()
@@ -905,6 +907,11 @@ export function createTrxParser(xml) {
 // Retain only run-local, weakly referenced diagnostic data. Never serialize
 // per-file metadata into a public receipt or reuse it as acceptance evidence.
 const sealDetails=new WeakMap()
+// Reuse membership from the exact verified snapshot when capturing evidence.
+export function fingerprintedWorkspacePaths(snapshot){
+  return sealDetails.get(snapshot)?.seal.paths.slice()
+}
+const sealReadFlags=fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW??0)|(fsConstants.O_NONBLOCK??0)
 export function describeSealChanges(before,after,limit=5){
   if(!before||!after)return ''
   if(before.strategy!==after.strategy)return 'seal strategy changed'
@@ -928,7 +935,8 @@ export function describeSealChanges(before,after,limit=5){
       }else if(before.records[i]!==after.records[j])metadata='metadata changed'
       const previous=membership(before.membership?.[i]),current=membership(after.membership?.[j])
       const gitChange=previous&&current&&previous!==current?'Git membership changed ('+previous+' to '+current+')':null
-      if(gitChange||metadata)change=[gitChange,metadata].filter(Boolean).join(', ')+': '+a
+      const indexChange=!gitChange&&before.indexEntries?.get(a)!==after.indexEntries?.get(a)?'Git index changed':null
+      if(gitChange||indexChange||metadata)change=[gitChange,indexChange,metadata].filter(Boolean).join(', ')+': '+a
       i++;j++
     }
     if(change){count++;if(changes.length<limit)changes.push(change)}
@@ -975,7 +983,9 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     ...dotnetInputs.map(pattern=>':(glob,icase)**/'+pattern),
     ...generatedDirs.map(dir=>':(exclude,glob,icase)**/'+dir+'/**'),
   ]
-  const parallel=['parallel','directory'].includes(strategy)
+  const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64-v3.exe',import.meta.url))
+  const hasNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&existsSync(helper)
+  const parallel=['parallel','directory'].includes(strategy)||strategy==='auto'&&hasNative
   let hiddenWorker,control,output
   const hiddenStarted=performance.now()
   if(parallel){
@@ -1002,29 +1012,41 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   }
   try{
   const paths=new Map()
+  const indexEntries=new Map()
+  const indexHash=createHash('sha256').update('dsh-git-index-v1\0')
   const excluded=pathIgnorer(ignore)
-  for(const entry of git(['ls-files','-v','-z','--cached','--others','--exclude-standard'])){
-    const path=entry.slice(2)
-    if(excluded(path))continue
-    if(!['H','?'].includes(entry[0])||entry[1]!==' ')throw Error('unsupported Git index state: '+path)
-    paths.set(path,entry[0])
+  for(const entry of git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])){
+    if(entry.startsWith('? ')){
+      const path=entry.slice(2)
+      if(!excluded(path))paths.set(path,'?')
+      continue
+    }
+    const separator=entry.indexOf('\t')
+    const path=entry.slice(separator+1)
+    const index=entry.slice(0,separator)
+    if(separator<0||!/^H [0-7]{6} [a-f0-9]{40}(?:[a-f0-9]{24})? 0$/.test(index))throw Error('unsupported Git index state: '+path)
+    // Keep staging independent from worktree content. A dirty worktree can
+    // mask a staged change in Stalegreen's content digest.
+    indexEntries.set(path,index)
+    indexHash.update(entry+'\0')
+    if(!excluded(path))paths.set(path,'H')
   }
+  const indexDigest=indexHash.digest()
   if(!parallel){
     const hidden=git(hiddenArgs)
     if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
   }
   const inventory=sealInventory(paths,previous),sorted=inventory.paths,membership=inventory.membership
   if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
-  const helper=fileURLToPath(new URL('./native/workspace-seal-win-x64-v2.exe',import.meta.url))
-  const useNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&
-    (['native','combined','parallel','directory'].includes(strategy)||sorted.length>=1000)&&existsSync(helper)
-  if(['native','combined','parallel','directory'].includes(strategy)&&!useNative)throw Error('native workspace seal helper v2 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v2.exe')
+  const explicitNative=['native','combined','parallel','directory'].includes(strategy)
+  const useNative=hasNative&&(explicitNative||sorted.length>=1000)
+  if(explicitNative&&!useNative)throw Error('native workspace seal helper v3 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v3.exe')
   if(useNative){
     metrics.operation='native-seal'
-    metrics.sealStrategy=strategy==='auto'?'native':strategy
+    metrics.sealStrategy=strategy==='auto'?'directory':strategy
     const start=performance.now()
     const input=inventory.reused&&previous?.encodedPaths?previous.encodedPaths:Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
-    const mode=strategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
+    const mode=metrics.sealStrategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
     let result
     try{result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})}
     finally{metrics.sealNativeMs+=performance.now()-start}
@@ -1034,12 +1056,11 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     if(result.status===0){
       if(result.stdout.length!==sorted.length*64)throw Error('invalid native workspace seal response')
       metrics.sealPathsInspected+=sorted.length
-      metrics.sealStrategy=strategy==='auto'?'native':strategy
       finishHidden()
       checkBudget()
-      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,encodedPaths:input}
+      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,encodedPaths:input}
     }
-    if(result.status!==3||['native','combined','parallel','directory'].includes(strategy))throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
+    if(result.status!==3||explicitNative)throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
   metrics.sealStrategy='legacy'
   metrics.operation='legacy-seal'
@@ -1052,13 +1073,18 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     try{stat=lstatSync(file,{bigint:true})}catch(error){
       if(error.code!=='ENOENT')throw error
     }
-    if(stat&&(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path))throw Error('workspace input is not a regular in-tree file: '+path)
+    if(stat){
+      if(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path)throw Error('workspace input is not a regular in-tree file: '+path)
+      // Git may trust the index when a tracked file has not changed. Open
+      // the working input explicitly so unreadable inputs always fail closed.
+      closeSync(openSync(file,sealReadFlags))
+    }
     const record=JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])])
     records.push(record);hash.update(record)
   }
   finishHidden()
   checkBudget()
-  return {digest:hash.update('\0').update(membership).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership}
+  return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries}
   }finally{
     if(hiddenWorker){
       // An early failure in the native seal can race the worker's Git

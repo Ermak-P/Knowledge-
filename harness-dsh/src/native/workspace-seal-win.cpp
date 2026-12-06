@@ -28,6 +28,7 @@
 struct Handle {
   HANDLE value;
   explicit Handle(HANDLE h):value(h){}
+  Handle(Handle&& other) noexcept:value(other.value){other.value=INVALID_HANDLE_VALUE;}
   ~Handle(){if(value!=INVALID_HANDLE_VALUE)CloseHandle(value);}
   Handle(const Handle&)=delete;
   Handle& operator=(const Handle&)=delete;
@@ -68,8 +69,8 @@ static std::wstring child(const std::wstring& root,const std::string& path){
 static void fail(const char* what,DWORD e){
   throw std::runtime_error(std::string(what)+" (Win32 "+std::to_string(e)+")");
 }
-static Handle openPath(const std::wstring& path){
-  return Handle(CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,
+static Handle openPath(const std::wstring& path,DWORD access){
+  return Handle(CreateFileW(path.c_str(),access,
     FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
     FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
 }
@@ -96,7 +97,7 @@ static Record inspectHandle(HANDLE handle){
   Record result{};
   if(combined){
     // Large enough for the fixed part and maximum supported NTFS name.
-    alignas(8) std::array<unsigned char, 65536+128> buffer;
+    alignas(8) static thread_local std::array<unsigned char, 65536+128> buffer;
     IO_STATUS_BLOCK ios{};
     const auto status=queryFile(handle,&ios,buffer.data(),static_cast<ULONG>(buffer.size()),
       static_cast<FILE_INFORMATION_CLASS>(18));
@@ -143,7 +144,7 @@ static void requireCanonical(HANDLE handle,const std::wstring& expected){
 
 // Individual-handle path: reference for differential tests.
 static Record inspect(const std::wstring& expected){
-  auto h=openPath(expected);
+  auto h=openPath(expected,FILE_READ_ATTRIBUTES|FILE_READ_DATA);
   if(h.value==INVALID_HANDLE_VALUE){
     DWORD e=GetLastError();
     if(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND)return {};
@@ -202,7 +203,7 @@ static Handle openRelative(HANDLE dir,const std::wstring& name){
   // A single enumerated long filename relative to an already validated parent.
   // Do not follow a leaf reparse point; never use a short-name alias as evidence.
   IO_STATUS_BLOCK io{};HANDLE h=INVALID_HANDLE_VALUE;
-  const auto status=createRelative(&h,FILE_READ_ATTRIBUTES|SYNCHRONIZE,&oa,&io,nullptr,
+  const auto status=createRelative(&h,FILE_READ_ATTRIBUTES|FILE_READ_DATA|SYNCHRONIZE,&oa,&io,nullptr,
     FILE_ATTRIBUTE_NORMAL,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
     1 /* FILE_OPEN */,0x00200020 /* FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT */,
     nullptr,0);
@@ -248,9 +249,9 @@ static void inspectDirectory(const std::wstring& parent,const Members& members,s
 int wmain(int argc,wchar_t** argv){
   try{
     if(argc==2&&std::wstring_view(argv[1])==L"--version"){
-      std::puts("dsh-workspace-seal-v2");return 0;
+      std::puts("dsh-workspace-seal-v3");return 0;
     }
-    if(argc<2||argc>3)throw std::runtime_error("expected workspace root and optional mode (native helper v2)");
+    if(argc<2||argc>3)throw std::runtime_error("expected workspace root and optional mode (native helper v3)");
     directoryMode=argc==3&&std::wstring_view(argv[2])==L"directory";
     combined=directoryMode||(argc==3&&std::wstring_view(argv[2])==L"combined");
     if(argc==3&&!combined)throw std::runtime_error("unknown mode");
@@ -263,7 +264,7 @@ int wmain(int argc,wchar_t** argv){
       }
     }
     auto root=extended(argv[1]);
-    auto dir=openPath(root);
+    auto dir=openPath(root,FILE_READ_ATTRIBUTES);
     if(dir.value==INVALID_HANDLE_VALUE)fail("open root",GetLastError());
     wchar_t fs[64]{};
     if(!GetVolumeInformationByHandleW(dir.value,nullptr,0,nullptr,nullptr,nullptr,fs,64))

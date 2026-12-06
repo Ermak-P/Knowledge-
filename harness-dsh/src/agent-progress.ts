@@ -2,9 +2,22 @@
 // A character budget avoids pretending that deltas are tokenizer tokens.
 export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,refactoring:16384,verification:16384,reviewing:16384})
 export const defaultAgentTextLimit=131072
+const discoveryTools=new Set(['read','glob','grep'])
+
+export function toolFailureObservation(result){
+  const {error}=result
+  const message=error?.message??result.content?.find(block=>block.type==='text')?.text
+  if(typeof message!=='string'||!message.trim())return null
+  const code=error?.info?.code
+  // Preserve substantive differences. Ignore formatting and source coordinates,
+  // which can change while a diagnostic's file and defect remain the same.
+  return [typeof code==='string'?code:'',message.slice(0,2048).replace(/\(\d+,\d+\)(?=\s*:)/g,'').replace(/\s+/g,' ').trim()].filter(Boolean).join(': ').slice(0,300)
+}
+
 export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
-  const tinyReads=new Map(),failureObservations=new Map()
+  const tinyReads=new Map(),failureObservations=new Map(),failureDiagnostics=new Map(),recentActions=[]
+  let repeatedDiscoveries=0,reasoningTail='',reasoningCheckedAt=0
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
   const counts=new Map(),argumentsByCall=new Map(),readObservations=new Map()
   let peakArgumentChars=0,peakArgumentMs=0
@@ -12,14 +25,15 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
     for(const value of argumentsByCall.values())if(value.timer!==undefined)unschedule(value.timer)
     argumentsByCall.clear()
   }
+  const argumentKey=chunk=>String(chunk.index??chunk.id??chunk.toolCallId??'single')
   const halt=r=>{if(!reason){reason=r;clearArguments();stop(r)}}
-  const repeatedTail=value=>{
+  const repeatedTail=(value,prose=false)=>{
     // Look only for sustained periodic output, not repeated JSON keys.
     // A bounded suffix makes detection independent of total output length.
     for(let period=32;period<=256;period++){
       if(value.length<period*8)break
       const unit=value.slice(-period)
-      if(value.endsWith(unit.repeat(8)))return true
+      if((!prose||/\p{L}\s+\p{L}/u.test(unit))&&value.endsWith(unit.repeat(8)))return true
     }
     return false
   }
@@ -27,7 +41,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
     const delta=typeof c.argumentsDelta==='string'?c.argumentsDelta:''
     if(!delta)return
     toolArgumentChars+=delta.length
-    const key=String(c.index??c.id??c.toolCallId??'single')
+    const key=argumentKey(c)
     let value=argumentsByCall.get(key)
     if(!value){
       const name=String(c.name??c.toolName??'')
@@ -60,17 +74,30 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
   return {
     frame(frame){
       if(reason)return
-      if(frame?.type==='start'){clearArguments();attempts++;continuous=0;tail='';counts.clear();return}
+      if(frame?.type==='start'){clearArguments();attempts++;continuous=0;tail='';counts.clear();reasoningTail='';reasoningCheckedAt=reasoningChars;return}
       if(['end','finish','error'].includes(frame?.type)){clearArguments();return}
       if(frame?.type!=='chunk')return
       const c=frame.chunk
       if(!c)return
       frames++
       if(c.type==='tool-call-delta'){argumentDelta(c);return}
-      if(['tool-call','tool-call-end','finish','block-end'].includes(c.type)){clearArguments();return}
+      if(c.type==='finish'){clearArguments();return}
+      if(['tool-call','tool-call-end','block-end'].includes(c.type)){
+        const key=argumentKey(c),pending=argumentsByCall.get(key)
+        if(pending?.timer!==undefined)unschedule(pending.timer)
+        argumentsByCall.delete(key)
+        return
+      }
       if(c.type!=='text-delta'&&c.type!=='reasoning-delta'||typeof c.text!=='string')return
       if(c.type==='text-delta')textChars+=c.text.length
-      else reasoningChars+=c.text.length
+      else{
+        reasoningChars+=c.text.length
+        reasoningTail=(reasoningTail+c.text).slice(-2048)
+        if(reasoningChars-reasoningCheckedAt>=512){
+          reasoningCheckedAt=reasoningChars
+          if(repeatedTail(reasoningTail,true))halt('repetitive reasoning; use the observed evidence to take the next concrete action')
+        }
+      }
       continuous+=c.text.length;peakContinuous=Math.max(peakContinuous,continuous)
       // Count repeated deliberation markers even when split across deltas.
       const combined=tail+c.text
@@ -83,21 +110,26 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       tail=combined.slice(-32)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
     },
-    tool(name,success,identity,args){
+    tool(name,success,identity,args,diagnostic){
       clearArguments()
-      // Inspired by action/observation cycle detection. Only consecutive
-      // identical settled actions count; a changed result resets the streak.
-      const repeatable=identity&&(!success||['read','glob','grep'].includes(name))
-      const key=repeatable?JSON.stringify([name,success,identity]):null
+      const discovery=discoveryTools.has(name),mutation=success&&['write','edit','harness_register_testing_scope'].includes(name)
+      const key=identity&&!mutation?JSON.stringify([name,success,identity]):null
       actionStreak=key&&key===lastAction?actionStreak+1:key?1:0;lastAction=key
-      // Count repeated observations across intervening discovery calls and
-      // rejected queries. A successful non-discovery action starts a new epoch.
-      const discovery=['read','glob','grep'].includes(name)
-      // A read walk has distinct arguments/results, so identical-action
-      // detection alone cannot catch it. Bound tiny adjacent pages per file
-      // across other discovery calls; a substantial read or real action resets it.
-      if(success&&!discovery&&name!=='harness_validate_plan'&&name!=='harness_register_testing_scope'){
-        readObservations.clear();tinyReads.clear();failureObservations.clear()
+      if(mutation){
+        readObservations.clear();tinyReads.clear();failureObservations.clear();failureDiagnostics.clear();repeatedDiscoveries=0
+      }
+      if(!key)recentActions.length=0
+      else{
+        recentActions.push({key,name})
+        if(recentActions.length>12)recentActions.shift()
+        for(let period=2;period<=4&&period*3<=recentActions.length;period++){
+          const suffix=recentActions.slice(-period*3)
+          const cycle=suffix.slice(0,period)
+          if(cycle.some(row=>row.key!==cycle[0].key)&&suffix.every((row,i)=>row.key===cycle[i%period].key)){
+            halt('repeated tool-call cycle: '+cycle.map(row=>row.name).join(' → ')+'; continue from observed results or fix the reported cause')
+            break
+          }
+        }
       }
       if(success&&name==='read'&&typeof args?.file_path==='string'){
         const path=args.file_path.replaceAll('\\','/'),offset=args.offset,limit=args.limit
@@ -115,36 +147,73 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
         const failures=(failureObservations.get(key)??0)+1
         failureObservations.set(key,failures)
         if(failureObservations.size>256)failureObservations.delete(failureObservations.keys().next().value)
-        if(failures>=4)halt('repeated tool failure across discovery calls: '+name)
+        if(failures>=4)halt('repeated tool failure across discovery calls: '+name+(diagnostic?'; '+diagnostic:''))
+      }
+      if(!success&&diagnostic){
+        const issue=JSON.stringify([name,diagnostic])
+        const count=(failureDiagnostics.get(issue)??0)+1
+        failureDiagnostics.set(issue,count)
+        if(failureDiagnostics.size>128)failureDiagnostics.delete(failureDiagnostics.keys().next().value)
+        if(count>=5)halt('repeated diagnostic from '+name+': '+diagnostic+'; correct the cause before retrying')
       }
       let observationCount=0
       if(success&&discovery&&key){
         observationCount=(readObservations.get(key)??0)+1
         readObservations.set(key,observationCount)
         if(readObservations.size>256)readObservations.delete(readObservations.keys().next().value)
+        repeatedDiscoveries=observationCount>1?repeatedDiscoveries+1:0
       }
       peakActionStreak=Math.max(peakActionStreak,actionStreak,observationCount)
-      if(key&&(actionStreak>=(success?4:3)||observationCount>=4))halt(success?'repeated identical read observation':'repeated identical tool failure')
+      if(key&&(actionStreak>=(success?4:3)||observationCount>=4&&repeatedDiscoveries>=3)){
+        halt(!success&&name==='structured_output'?'repeated invalid structured output; correct the reported schema or evidence':success?(discovery?'repeated identical read observation':'repeated identical tool call: '+name):'repeated identical tool failure'+(diagnostic?': '+name+'; '+diagnostic:''))
+      }
       toolResults++;if(success)successfulTools++;else failedTools++;if(success&&['write','edit'].includes(name))writes++
       if(failedTools>=failureLimit)halt('failed tool budget exceeded')
       if(toolResults>=toolLimit)halt('tool call budget exceeded')
       // Reset only on completed tools; a stream of tool arguments is not progress.
-      continuous=0;tail='';counts.clear()
+      continuous=0;tail='';counts.clear();reasoningTail='';reasoningCheckedAt=reasoningChars
     },
     dispose(){clearArguments()},
     stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakArgumentChars,peakArgumentMs,peakContinuous,peakActionStreak,peakTinyReadStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
   }
 }
-export function recoverableAgentStop(reason){return ['max-tokens','agent-no-progress'].includes(reason)}
+export function recoverableAgentStop(reason){return ['max-tokens','agent-no-progress','invalid-structured-output','unexpected-agent-termination'].includes(reason)}
+
+export function interruptedAgentError(result,events=[]){
+  const reason=[...events].reverse().find(event=>event.type==='turn/end')?.data?.reason
+  if(result.stopReason==='max-tokens')return {code:'max-tokens',detail:'output-token budget exhausted'}
+  if(!result.structured&&(result.stopReason==='completed'||result.stopReason==='error'&&reason?.kind==='completed')){
+    return {code:'invalid-structured-output',detail:'native turn ended without a validated structured result'}
+  }
+  if(['error','aborted'].includes(result.stopReason)){
+    const reported=reason?.error
+    return {code:'unexpected-agent-termination',detail:reported?[reported.code,reported.message].filter(Boolean).join(': ').slice(0,800):'native activation returned '+result.stopReason}
+  }
+  return null
+}
+
+export function activationRecoveryObjective(code,diagnostic){
+  if(code==='invalid-structured-output')return 'Submit the required structured result after correcting the reported schema or evidence issue.'
+  if(code==='max-tokens')return 'Use the current workspace and return a compact validated result within the output budget.'
+  if(code==='agent-no-progress'&&/\b(?:read|reads|tool-call cycle)\b/i.test(diagnostic))return 'Use the discovered evidence. Read a meaningful range only for a specific unanswered question, then resolve the assigned objective.'
+  return 'Resolve the reported failure and continue the current stage, preserving completed work.'
+}
 export function agentUsage(events){
-  const total={inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0}
+  const total={inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0,unmeasuredAttempts:0,logicalInputTokens:0}
+  const count=value=>Number.isSafeInteger(value)&&value>=0
   for(const e of events??[]){
     if(!['assistant/message','assistant/attempt'].includes(e?.type))continue
-    const u=e.data?.usage
+    // A completed message stores counters both in usage and in its embedded
+    // stream. DSH keeps only the stream for failed or retried attempts.
+    const u=e.data?.usage??e.data?.stream?.findLast(frame=>frame.type==='chunk'&&frame.chunk?.type==='usage')?.chunk.usage
+    if(!count(u?.inputTokens)||!count(u?.outputTokens))total.unmeasuredAttempts++
     if(!u)continue
     total.settledAttempts++
-    for(const k of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens'])if(Number.isFinite(u[k])&&u[k]>=0)total[k]+=u[k]
+    for(const k of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens'])if(count(u[k]))total[k]+=u[k]
   }
+  // DSH TokenUsage defines these as disjoint buckets. Provider totals and
+  // reasoning (already included in output on supported adapters) stay separate.
+  total.logicalInputTokens=total.inputTokens+total.cacheReadTokens+total.cacheWriteTokens
   return total
 }
 

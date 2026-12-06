@@ -1,6 +1,43 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createAgentProgress,compactDiscoveryContext} from '../src/agent-progress.ts'
+import {createAgentProgress,compactDiscoveryContext,toolFailureObservation} from '../src/agent-progress.ts'
+
+test('periodic tool sequences stop before identical-observation limits, while exploration proceeds',()=>{
+  const stops=[],monitor=createAgentProgress('verification',reason=>stops.push(reason))
+  for(let i=0;i<3;i++){
+    monitor.tool('read',true,'file A');monitor.tool('grep',true,'symbol B')
+  }
+  assert.match(stops[0],/tool-call cycle.*read.*grep/)
+  const useful=[],distinct=createAgentProgress('verification',reason=>useful.push(reason))
+  for(let i=0;i<28;i++){
+    distinct.tool('read',true,'file A');distinct.tool('grep',true,'new symbol '+i)
+  }
+  assert.deepEqual(useful,[])
+})
+
+test('stable errors despite argument variation stop, with a correction diagnostic',()=>{
+  const stops=[],monitor=createAgentProgress('planning',reason=>stops.push(reason))
+  const failure=toolFailureObservation({error:{message:'Unavailable workspace reader',info:{code:'READER_OFFLINE'}}})
+  for(let i=0;i<5;i++){
+    monitor.tool('read',false,'arguments changed '+i,{},failure)
+    monitor.tool('grep',true,'new symbol '+i)
+  }
+  assert.match(stops[0],/repeated diagnostic.*READER_OFFLINE.*Unavailable workspace reader/)
+})
+
+test('identical structured responses and non-discovery calls have a dedicated signal',()=>{
+  for(const [name,pattern] of [['structured_output',/invalid structured output/],['knowledge_context',/repeated identical tool call/]]){
+    const stops=[],monitor=createAgentProgress('planning',reason=>stops.push(reason))
+    for(let i=0;i<4;i++)monitor.tool(name,name!=='structured_output','same')
+    assert.match(stops[0],pattern)
+  }
+})
+
+test('detects repeating reasoning even without deliberation markers',()=>{
+  const stops=[],monitor=createAgentProgress('verification',reason=>stops.push(reason))
+  for(let i=0;i<50&&!stops.length;i++)monitor.frame({type:'chunk',chunk:{type:'reasoning-delta',text:'The source and the expected result are consistent on every path. '}})
+  assert.match(stops[0],/repetitive reasoning/)
+})
 test('watchdog stops identical errors across model attempts, not changed results or useful writes',()=>{
   const stopped=[],m=createAgentProgress('coding',r=>stopped.push(r))
   for(let i=0;i<3;i++){m.frame({type:'start'});m.tool('read',false,'same-error')}
@@ -39,6 +76,20 @@ test('unfinished tool timeout fires without more frames; settled tool and dispos
   n.frame(delta);n.tool('harness_validate_plan',true,'done');assert.equal(callback,undefined)
   n.frame(delta);n.dispose();assert.equal(callback,undefined)
   assert.equal(stops.length,1)
+})
+
+test('closing one streamed argument does not cancel another in-flight timeout',()=>{
+  const timers=new Map(),stops=[]
+  let next=0
+  const monitor=createAgentProgress('planning',reason=>stops.push(reason),{
+    schedule:fn=>{timers.set(++next,fn);return next},unschedule:id=>timers.delete(id)
+  })
+  for(const index of [0,1])monitor.frame({type:'chunk',chunk:{type:'tool-call-delta',index,name:'grep',argumentsDelta:'{"pattern":'}})
+  monitor.frame({type:'chunk',chunk:{type:'block-end',index:0}})
+  assert.equal(timers.size,1)
+  timers.get(2)()
+  assert.match(stops[0],/inactivity timeout.*grep/)
+  assert.equal(timers.size,0)
 })
 test('large coding writes have separate budgets and repeated source is not a plan loop',()=>{
   const stops=[],m=createAgentProgress('coding',r=>stops.push(r),{argumentLimit:128,writeArgumentLimit:10000})

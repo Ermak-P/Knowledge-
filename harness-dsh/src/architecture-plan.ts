@@ -10,7 +10,7 @@ export const architecturePlanSchema=object({
     objective:str,
     codingFiles:strings,
     testRoots:{...strings,description:'Repository-relative directories in which Testing may select and create test files. No filenames or commands required. Empty for work not requiring executable tests.'},
-    sharedFiles:{...strings,description:'Existing .sln files where the agents must register their own projects. Other build/config changes have one explicit owner and must be inside the validated plan.'},
+    sharedFiles:{...strings,description:'Existing .sln files for additive registration of assigned projects. After the first RED only Harness can register projects. Other control changes have one explicit owner in the plan.'},
     refactor:{...bool,description:'Legacy compatibility hint; ignored by the host. Eligible TDD tasks always receive a post-GREEN refactoring assessment.'},
     context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
     requirements:{type:'array',items:object({
@@ -90,7 +90,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     if(sharedFiles.some(p=>codingFiles.some(c=>key(c)===key(p))))add('PLAN_SHARED_SCOPE',field+'.sharedFiles','list a shared solution only here, not in codingFiles')
     if(testRoots.some(root=>codingFiles.some(p=>beneath(p,root)||key(p)===key(root))))add('PLAN_TEST_ROOT',field+'.testRoots','test directory overlaps authored production files')
     if(testRoots.some(root=>codingFiles.filter(cs).some(p=>!dir(p)||key(root)===key(dir(p))||beneath(root,dir(p))||beneath(dir(p),root))))add('PLAN_TEST_ROOT',field+'.testRoots','test project directories must not contain or be contained in production project directories')
-    if((sharedFiles.length||codingFiles.some(control))&&earlierExecutable)add('PLAN_SHARED_AFTER_FREEZE',field+'.sharedFiles','solution changes must finish before the first frozen RED; keep shared registrations in the first delivery or separate the runs')
+    if(codingFiles.some(control)&&earlierExecutable)add('PLAN_SHARED_AFTER_FREEZE',field+'.codingFiles','exclusive control edits must finish before the first frozen RED; later tasks can request Host-managed additive solution registration through sharedFiles')
     const requirements=[],byQuote=new Map()
     if(!Array.isArray(t.requirements)||t.requirements.length>128||requireRequirements&&!t.requirements.length)add('PLAN_REQUIREMENTS',field+'.requirements','declare material user requirements once, without test mappings')
     else for(const [j,row] of t.requirements.entries()){
@@ -117,6 +117,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
   try{scope?.(tasks)}catch(e){if(!(e instanceof PlanScopeError))throw e;return {valid:false,diagnostics:e.diagnostics??[planningDiagnostic(e)]}}
   return {valid:true,diagnostics,plan:freeze(tasks)}
 }
+
 // Testing returns a concrete verification proposal. Harness alone constructs
 // executable criteria and covers links, never arbitrary command fragments.
 export function materializeExecutionTask(task,proposal,{productionTargets=[],requireRequirements=true,isNewTestTarget=()=>false}={}){

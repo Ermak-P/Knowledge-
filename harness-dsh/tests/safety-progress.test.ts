@@ -6,7 +6,7 @@ import {createFingerprintRecovery} from '../src/fingerprint-recovery.ts'
 const frame=(monitor,type,text)=>monitor.frame({type:'chunk',chunk:{type,text}})
 
 test('default role budgets allow long useful output and retain a bounded watchdog',()=>{
-  assert.deepEqual(roleOutputLimits,{planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
+  assert.deepEqual(roleOutputLimits,{planning:32768,coding:32768,testing:16384,refactoring:16384,verification:16384,reviewing:16384})
   assert.equal(defaultAgentTextLimit,131072)
   const stops=[],m=createAgentProgress('planning',r=>stops.push(r))
   frame(m,'reasoning-delta','x'.repeat(65536))
@@ -33,12 +33,12 @@ test('watchdog handles missing frames, separate stream kinds, and resets only af
   m.frame({type:'start'})
   const stats=m.stats()
   assert.equal(stats.role,'planning')
-  assert.equal(stats.attempts,2)
-  assert.equal(stats.textChars,18)
+  assert.equal(stats.attempts,1)
+  assert.equal(stats.textChars,5)
   assert.equal(stats.reasoningChars,5)
   assert.equal(stats.toolArgumentChars,12)
-  assert.equal(stats.peakContinuous,23)
-  assert.equal(stats.frames,8)
+  assert.equal(stats.peakContinuous,10)
+  assert.equal(stats.frames,7)
   assert.equal(stats.toolResults,3)
   assert.equal(stats.successfulTools,2)
   assert.equal(stats.failedTools,1)
@@ -74,15 +74,24 @@ test('new model attempt resets text but not repeated settled tool failures',()=>
 })
 
 test('token statistics ignore untrusted event types and malformed usage fields',()=>{
-  assert.deepEqual(agentUsage(undefined),{inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0})
+  assert.deepEqual(agentUsage(undefined),{inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0,unmeasuredAttempts:0,logicalInputTokens:0})
   assert.deepEqual(agentUsage([
     null,{type:'assistant/message'},{type:'tool/result',data:{usage:{inputTokens:999}}},
     {type:'assistant/attempt',data:{usage:{inputTokens:12,outputTokens:-1,cacheReadTokens:Infinity,cacheWriteTokens:'100'}}},
     {type:'assistant/message',data:{usage:{inputTokens:5,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2}}}
-  ]),{inputTokens:17,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2,settledAttempts:2})
+  ]),{inputTokens:17,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2,settledAttempts:2,unmeasuredAttempts:2,logicalInputTokens:22})
   for(const reason of ['max-tokens','agent-no-progress'])assert.equal(recoverableAgentStop(reason),true)
   for(const reason of ['cancelled','infra_failure',undefined])assert.equal(recoverableAgentStop(reason),false)
   assert.equal(Object.isFrozen(roleOutputLimits),true)
+})
+
+test('one settled provider call is counted once even if it has embedded usage, and retries are counted',()=>{
+  const usage={inputTokens:20,outputTokens:10,cacheReadTokens:40,cacheWriteTokens:5,totalTokens:75}
+  const stream=[{type:'chunk',chunk:{type:'usage',usage}}]
+  const measured=agentUsage([{type:'assistant/message',data:{usage,stream}},{type:'assistant/attempt',data:{stream}}])
+  assert.equal(measured.logicalInputTokens,130)
+  assert.equal(measured.outputTokens,20)
+  assert.equal(measured.unmeasuredAttempts,0)
 })
 
 test('project convention hints are source-attributed, bounded and do not disclose unrelated package configuration',()=>{

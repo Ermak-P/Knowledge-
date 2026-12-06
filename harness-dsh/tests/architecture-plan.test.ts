@@ -37,11 +37,12 @@ test('repeated compatible quotes combine observable requirements without duplica
  const selected=materializeExecutionTask(result.plan[0],prepare)
  assert.deepEqual(selected.task.criteria.find(c=>c.kind==='test').covers,['R2','R3'])
 })
-test('shared solution is not exclusive ownership and cannot be changed after previous TDD freeze',()=>{
+test('later tasks can share solution registration while exclusive controls must precede RED',()=>{
  assert.equal(validate({...architecture,codingFiles:[...architecture.codingFiles,'Ipm.sln']}).valid,false)
  assert.equal(validate({...architecture,testRoots:['App/Tests']}).valid,false)
  const second={...architecture,codingFiles:['Other/Other.csproj'],testRoots:['OtherTests']}
- const result=validateArchitecture({tasks:[architecture,second]},{request})
+ assert.equal(validateArchitecture({tasks:[architecture,second]},{request}).valid,true)
+ const result=validateArchitecture({tasks:[architecture,{...second,codingFiles:[...second.codingFiles,'Directory.Build.props']}]},{request})
  assert.equal(result.valid,false);assert.ok(result.diagnostics.some(d=>d.code==='PLAN_SHARED_AFTER_FREEZE'))
 })
 test('non-executable test preparation chooses probe files without fabricated test command',()=>{
