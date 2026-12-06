@@ -5,7 +5,10 @@ const task={tdd:true,testRoots:['Tests'],codingFiles:['App/Modulo.cs','App/Engin
 const hints=[{project:'Tests/Tests.csproj',sources:['Tests/ModuloTests.cs','Tests/LegacyTests.cs']}]
 const projects=['App/App.csproj','Tests/Tests.csproj']
 test('auto selects only exact existing test sources in unique project',()=>{
- const p=automaticTestingProposal(task,projects,hints,['App/App.csproj'])
+ assert.equal(automaticTestingProposal(task,projects,hints,['App/App.csproj']),null)
+ const p=automaticTestingProposal(task,projects,hints,['App/App.csproj'],{resumed:true})
+ const fullHints=[{...hints[0],sources:[...hints[0].sources,'Tests/EngineTests.cs']}]
+ assert.deepEqual(automaticTestingProposal(task,projects,fullHints,['App/App.csproj']).testFiles,['Tests/ModuloTests.cs','Tests/EngineTests.cs'])
  assert.deepEqual(p.testFiles,['Tests/ModuloTests.cs']);assert.equal(p.testTarget,'Tests/Tests.csproj')
  assert.equal(automaticTestingProposal(task,[...projects,'Tests/Other.csproj'],hints,['App/App.csproj']),null)
  assert.equal(automaticTestingProposal(task,projects,[{...hints[0],sources:['Tests/OtherTests.cs']}],['App/App.csproj']),null)

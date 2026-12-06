@@ -56,14 +56,14 @@ export function plannedScaffoldClassIssue(task,path,apis){
 // Auto-select only an unambiguous existing project and an existing exact
 // test filename corresponding to an approved production type. A directory
 // hint alone never grants arbitrary write rights or chooses a test strategy.
-export function automaticTestingProposal(task,projects,hints,buildTargets){
+export function automaticTestingProposal(task,projects,hints,buildTargets,{resumed=false}={}){
   if(!task?.tdd||!task.testRoots?.length||!buildTargets?.length)return null
   const under=(p,r)=>p.toLowerCase().startsWith(r.toLowerCase()+'/')
   const candidates=projects.filter(p=>task.testRoots.some(r=>under(p,r)))
   if(candidates.length!==1||hints.length!==1||hints[0].project!==candidates[0])return null
   const names=new Set(task.codingFiles.filter(p=>/\.cs$/i.test(p)).map(p=>p.split('/').at(-1).replace(/\.cs$/i,'')+'Tests.cs'))
   const files=hints[0].sources.filter(p=>names.has(p.split('/').at(-1)))
-  if(!files.length||new Set(files.map(p=>p.split('/').at(-1))).size!==files.length)return null
+  if(!files.length||new Set(files.map(p=>p.split('/').at(-1))).size!==files.length||!resumed&&files.length!==names.size)return null
   // Do not automatically assume that all changed classes have corresponding
   // tests. The author still has to cover every behavior and can request a
   // normal scope when no exact reusable test source is established.

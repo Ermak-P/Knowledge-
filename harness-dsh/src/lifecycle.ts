@@ -870,6 +870,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           progress('tdd-baseline',s.task)
           baseline=await host.baseline(s,signal)
         }
+        if(!baseline.comparable&&s.autoTestingScope){
+          const route=host.missingScaffoldRoute?.(s,baseline.compileErrors)
+          if(route)baseline=await recoverMissingScaffold(baseline,{...route,errors:baseline.compileErrors})
+        }
         let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[]
         if(initialTesting)expectedAfterScaffold=initialTesting.structured.expectedFailures
         let compileRepairs=0,pendingCompileRepair
@@ -928,7 +932,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const initialQuality=host.testQuality?.(s)??[]
         // Existing unfinished tests can be repaired directly, without an extra
         // authoring agent or blindly reusing the old failing contract.
-        if(!initialTesting&&initialQuality.length&&baseline.recoveryFailures?.length){
+        if(!initialTesting&&!s.autoTestingScope&&initialQuality.length&&baseline.recoveryFailures?.length){
           registerQuality(initialQuality)
           progress('red-test-quality-repair',s.task,JSON.stringify(initialQuality.slice(0,8)))
           const repaired=await repairTests({qualityIssues:initialQuality,expectedFailures:baseline.recoveryFailures,baselineFailures:baseline.failures,recoveryFailures:baseline.recoveryFailures})
