@@ -37,3 +37,13 @@ export function projectSessionEvents(messages){
   }
   return events
 }
+
+export function projectAssistantFrame(event){
+  const d=event.data??{}
+  if(event.type==='session.step.started')return {type:'start'}
+  if(['session.step.ended','session.step.failed'].includes(event.type))return {type:'end'}
+  if(['session.text.delta','session.reasoning.delta'].includes(event.type)&&typeof d.delta==='string')return {type:'chunk',chunk:{type:event.type==='session.text.delta'?'text-delta':'reasoning-delta',text:d.delta}}
+  if(event.type==='session.tool.input.delta'&&typeof d.delta==='string')return {type:'chunk',chunk:{type:'tool-call-delta',id:d.id??d.toolCallID,name:logicalName(d.name??d.tool),argumentsDelta:d.delta}}
+  if(event.type==='session.tool.input.ended')return {type:'chunk',chunk:{type:'tool-call-end',id:d.id??d.toolCallID}}
+  return null
+}

@@ -11,7 +11,8 @@ export function inspectOpenCodeResult(messages,receipt,allowedTools=['structured
     if(m?.error||m?.type==='compaction'&&m.status==='failed') return blocked('native execution error')
     if(m?.type==='shell') return blocked('unexpected shell execution')
     if(m?.type!=='assistant') continue
-    if(['error','length','content-filter','unknown'].includes(m.finish)) return blocked('assistant failure: '+m.finish)
+    if(m.finish==='length')return {stopReason:'max-tokens',detail:'assistant output-token limit'}
+    if(['error','content-filter','unknown'].includes(m.finish)) return blocked('assistant failure: '+m.finish)
     if(!Array.isArray(m.content)) return blocked('missing assistant content')
     for(const part of m.content){
       if(part?.type!=='tool') continue

@@ -8,7 +8,7 @@ import { handoffJournal } from '../../handoff-state.ts'
 import { runCheck } from '../../dotnet.ts'
 import { createLocalCheckShell } from './local-check-shell.mjs'
 import { inspectOpenCodeResult } from './session-result.mjs'
-import { projectSessionEvents,physicalName,logicalName } from './session-events.mjs'
+import { projectSessionEvents,projectAssistantFrame,physicalName,logicalName } from './session-events.mjs'
 
 const rootTools=['read','glob','grep','harness_run']
 const stop=()=>{}
@@ -24,12 +24,13 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
   if(config.readOnlyTools?.length)throw Error('OpenCode external MCP reads are not qualified; configure an empty readOnlyTools allowlist')
   const shell=makeShell(root),shellCtx={shell}
   const agents=new Map(),native=new Map(),registrations=[],disposing=[]
-  let active=null,closed=false,guard,around,observe,authorizeWrite,created,sessionEvent,sessionDisposed,frame,disposePromise
+  let active=null,closed=false,guard,around,observe,authorizeWrite,created,sessionEvent,sessionDisposed,frame,disposePromise,eventTask,eventFailure
+  const eventController=new AbortController()
   const owns=a=>!!a&&agents.get(a.id)===a&&!a.closed
   const visible=(a,n)=>owns(a)&&!a.terminal&&!a.receipt&&a.allowed.has(n)&&(!active||!a.root||n==='harness_run')
   const registry=createGuardedToolRegistry({
     visible,guard:c=>guard(c),around:(c,next)=>around(c,next),observe:(c,r)=>observe(c,r),
-    authorize:c=>{if(closed||!owns(c.agent)||c.agent.signal.aborted)throw Error('unowned or stopped activation')}
+    authorize:c=>{if(closed||eventFailure||!owns(c.agent)||c.agent.signal.aborted)throw Error('unowned or stopped activation')}
   })
   for(const definition of makeWorkspaceTools(root,(a,args)=>authorizeWrite(a,args)))registry.register(definition)
   function matchLocation(info){
@@ -39,19 +40,19 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
   async function subject(id,allowRoot=true){
     if(typeof id!=='string')throw Error('missing OpenCode session identity')
     const existing=native.get(id)
-    if(existing){if(!owns(existing))throw Error('activation no longer owned');return existing}
     const info=await ctx.session.get({sessionID:id})
     if(info?.id!==id)throw Error('session identity mismatch')
+    if(existing){if(!owns(existing)||!matchLocation(info)||(existing.root?!!info.parentID:info.parentID!==existing.info.parentID))throw Error('owned session identity or location changed');return existing}
     if(!matchLocation(info))return null
     if(info.parentID||!allowRoot)throw Error('unowned child in Harness workspace')
-    const a={id,nativeID:id,root:true,info,allowed:new Set(rootTools),events:[],signal:new AbortController().signal}
-    agents.set(id,a);native.set(id,a);created({agent:a});return a
+    const a={id,nativeID:id,root:true,info,allowed:new Set(rootTools),events:[],controller:new AbortController(),signal:null}
+    a.signal=a.controller.signal;agents.set(id,a);native.set(id,a);created({agent:a});return a
   }
   async function refresh(a){
     const messages=await ctx.session.context({sessionID:a.nativeID})
     const events=projectSessionEvents(messages)
     const turn=events.findLast(e=>e.type==='turn/start')?.data?.turn
-    if(a.root&&turn&&turn!==a.turn){a.turn=turn;sessionEvent({id:a.id},{type:'turn/start'})}
+    if(a.root&&turn&&turn!==a.turn){if(a.controller.signal.aborted){a.controller=new AbortController();a.signal=a.controller.signal}a.turn=turn;sessionEvent({id:a.id},{type:'turn/start'})}
     a.events=events
     return messages
   }
@@ -63,8 +64,8 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       name:physicalName(d.name),description:d.description,input:d.parameters,options:{codemode:false},
       async execute(input,context){
         const a=await subject(context.sessionID)
+        if(a?.root)await refresh(a)
         if(!a||!toolAllowed(a,physicalName(d.name)))throw Error('tool not available in this Harness session')
-        if(a.root)await refresh(a)
         if(!context.signal)throw Error('OpenCode tool cancellation signal unavailable')
         const signal=AbortSignal.any([context.signal,a.signal])
         const call={agent:a,name:d.name,arguments:input,callId:randomUUID(),signal}
@@ -94,6 +95,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
     }
   }
   async function startAgent(request){
+    if(eventFailure)throw Error('OpenCode event stream unavailable: '+eventFailure)
     if(closed||active||!owns(request.parent)||!request.parent.root||agents.has(request.childId))throw Error('OpenCode child admission denied')
     request.signal.throwIfAborted()
     const schema=structuredClone(request.outputSchema);assertStructuredSchema(schema)
@@ -111,6 +113,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
     const onAbort=()=>{void cancel().catch(()=>{})}
     const disposeChild=()=>disposeChildPromise??=(async()=>{
       try{
+        if(state.unconfirmed)throw cleanupError('child identity unavailable')
         if(child){await cancel();if(agent)await registry.settle(agent);await ctx.session.remove({sessionID:child.id})}
         if(registration)await registration.dispose()
         unregister?.()
@@ -126,7 +129,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       if(info?.id!==request.parent.nativeID||info.parentID||!matchLocation(info))throw Error('parent session identity changed')
       const candidate=await ctx.session.create({parentID:info.id,title:request.label})
       if(typeof candidate?.id!=='string'||candidate.id===info.id||native.has(candidate.id))throw Error('invalid child session identity')
-      if(candidate.parentID!==info.id||!matchLocation(candidate))throw cleanupError('child creation did not prove ownership')
+      if(candidate.parentID!==info.id||!matchLocation(candidate)){state.unconfirmed=true;throw cleanupError('child creation did not prove ownership')}
       child=candidate
       agent={id:request.childId,nativeID:child.id,root:false,info:child,request,allowed:new Set(),events:[],signal:request.signal}
       agents.set(agent.id,agent);native.set(agent.nativeID,agent)
@@ -154,6 +157,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       })()
       return {childId:agent.id,sessionID:child.id,result,dispose:disposeChild}
     }catch(error){
+      if(state.unconfirmed)throw error
       try{await disposeChild()}catch(e){throw cleanupError(e)}
       throw error
     }
@@ -179,7 +183,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       signal.throwIfAborted()
       if(!owns(a)||realpathSync.native(workspace)!==root)throw Error('invalid check workspace')
       if(process.platform!=='win32'||process.arch!=='x64')throw Error('OpenCode trusted .NET transport requires Windows x64')
-      return {available:true,mode:'trusted-local',reason:'Explicitly enabled; DSH OS sandbox not provided'}
+      return {status:'skipped',directories:[],mode:'trusted-local',reason:'Explicitly enabled; DSH OS sandbox not provided'}
     },
     startAgent,reasoningEffort:async()=>undefined,canConcludeTurn:()=>false,concludeRoot:()=> 'native-unavailable',
     async install(){
@@ -205,16 +209,43 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
         // not use the model's native shell tools.
         registrations.push(await ctx.permission.hook('evaluate',async event=>{
           const a=await subject(event.sessionID)
-          if(a&&!toolAllowed(a,event.source?.id??event.action)){event.effect='deny';event.message='Use the assigned Harness tools'}
+          if(a&&!toolAllowed(a,event.action)){event.effect='deny';event.message='Use the assigned Harness tools'}
         }))
+        if(typeof ctx.event?.subscribe!=='function')throw Error('OpenCode event stream capability missing')
+        eventTask=(async()=>{
+          try{
+            for await(const event of ctx.event.subscribe({signal:eventController.signal,types:['session.deleted','session.execution.interrupted','session.step.started','session.step.ended','session.step.failed','session.text.delta','session.reasoning.delta','session.tool.input.delta','session.tool.input.ended']})){
+              const data=event.data??{},id=data.sessionID??event.durable?.sessionID
+              const a=native.get(id)
+              if(!a)continue
+              if(event.type==='session.deleted'){
+                if(a.root){a.controller.abort(Error('parent session deleted'));sessionDisposed({id:a.id});a.closed=true;native.delete(id);agents.delete(a.id)}
+                continue
+              }
+              if(event.type==='session.execution.interrupted'&&a.root){a.controller.abort(Error('parent session interrupted'));continue}
+              if(a.root)continue
+              const f=projectAssistantFrame(event)
+              if(f)frame({agent:a,frame:f})
+            }
+            if(!eventController.signal.aborted)throw Error('event stream ended')
+          }catch(e){
+            if(!eventController.signal.aborted){
+              eventFailure=String(e)
+              for(const a of agents.values())if(a.root)a.controller.abort(Error(eventFailure))
+            }
+          }
+        })()
       }catch(e){await runtime.dispose();throw e}
       return ()=>runtime.dispose()
     },
     dispose:()=>disposePromise??=(async()=>{
       closed=true
+      eventController.abort()
+      for(const a of agents.values())if(a.root)a.controller.abort(Error('Harness plugin unloaded'))
       for(const fn of disposing)fn()
       if(active)await active.dispose()
       await Promise.all([...agents.values()].map(a=>registry.settle(a)))
+      await eventTask
       for(const registration of registrations.reverse())await registration.dispose()
       for(const a of agents.values())sessionDisposed?.({id:a.id})
       agents.clear();native.clear()

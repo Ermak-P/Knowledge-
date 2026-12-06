@@ -20,7 +20,7 @@ function boundedText(root,name){
     if(!stat.isFile()||stat.dev!==before.dev||stat.ino!==before.ino||stat.nlink!==1n||stat.size>BigInt(limit))throw Error('file identity changed')
     const bytes=readFileSync(fd),after=fstatSync(fd,{bigint:true})
     if(bytes.length>limit||after.size!==stat.size||after.mtimeNs!==stat.mtimeNs||after.ctimeNs!==stat.ctimeNs||realpathSync.native(path)!==path)throw Error('file changed while reading')
-    const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)
+    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)
     if(text.includes('\0'))throw Error('binary file')
     return {rel,path,bytes,text}
   }finally{closeSync(fd)}
