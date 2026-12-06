@@ -7,6 +7,7 @@ import { workspaceTools } from '../../core/workspace-tools.ts'
 import { handoffJournal } from '../../handoff-state.ts'
 import { runCheck } from '../../dotnet.ts'
 import { createLocalCheckShell } from './local-check-shell.mjs'
+import { handoffProgress } from './handoff-view.mjs'
 import { inspectOpenCodeResult } from './session-result.mjs'
 import { projectSessionEvents,projectAssistantFrame,physicalName,logicalName } from './session-events.mjs'
 
@@ -74,7 +75,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
         if(d.name==='harness_run'&&typeof context.progress==='function'){
           timer=setInterval(()=>{
             const run=handoffJournal.snapshot().runs?.find(r=>r.sessionId===a.id)
-            if(run)Promise.resolve(context.progress({status:'Harness: '+run.phase+(run.taskId?' / '+run.taskId:'')})).catch(()=>{})
+            if(run)Promise.resolve(context.progress({status:handoffProgress(run)})).catch(()=>{})
           },500)
           timer.unref?.()
         }

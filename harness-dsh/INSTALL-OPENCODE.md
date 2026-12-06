@@ -56,9 +56,12 @@ Planning -> Testing -> Coding -> verification/review, genuine RED/GREEN,
 out-of-scope writes denied, shell denied, cancellation, resume and lock cleanup.
 A native idle=succeeded is not acceptance. Read the host result and journal.
 
-The OpenCode tool progress shows the current phase/task while harness_run is
-active. Full native Desktop/TUI handoff-panel rendering still requires
-platform UI qualification. No native OS sandbox or MCP parity is claimed.
+The OpenCode tool progress carries a bounded journal projection (last eight
+handoffs). The ./tui entry adds a session sidebar with live handoffs and the
+persisted authoritative Host result. The SDK supplies TUI/Solid at runtime;
+no agent SDK is installed in the offline Core package. TUI event delivery,
+rendering and Desktop parity still require native qualification. No native OS
+sandbox or MCP parity is claimed.
 
 Rollback: remove only the plugin entry from opencode.json, restart OpenCode.
 Do not delete a retained workspace lock until process cleanup is established.

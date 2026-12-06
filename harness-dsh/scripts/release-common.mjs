@@ -85,7 +85,7 @@ function main(){
     writeFileSync(join(stage,'vendor','SHA256SUMS'),[...archives].sort().map(f=>sums.get(f)+'  '+f).join('\n')+'\n')
     for(const path of ['LICENSE-APACHE-2.0.txt','LICENSE-stalegreen-MIT.txt','LICENSE-nodable-entities-MIT.txt','THIRD_PARTY_NOTICES.md','UPSTREAM.md'])cpSync(join(root,'vendor',path),join(stage,'vendor',path))
     const entry=target==='core'?'./src/core/index.js':'./src/adapters/opencode/plugin.mjs'
-    writeFileSync(join(stage,'package.json'),JSON.stringify({name,version:manifest.version,private:true,type:'module',main:entry,exports:target==='core'?{'.':entry,'./dotnet':'./src/dotnet.js'}:{'.':entry,'./core':'./src/core/index.js'},engines:manifest.engines,dependencies:reduced.packages[''].dependencies},null,2)+'\n')
+    writeFileSync(join(stage,'package.json'),JSON.stringify({name,version:manifest.version,private:true,type:'module',main:entry,exports:target==='core'?{'.':entry,'./dotnet':'./src/dotnet.js'}:{'.':entry,'./core':'./src/core/index.js','./tui':'./src/adapters/opencode/tui.tsx'},engines:manifest.engines,dependencies:reduced.packages[''].dependencies},null,2)+'\n')
     writeFileSync(join(stage,'package-lock.json'),JSON.stringify(reduced,null,2)+'\n')
     writeFileSync(join(stage,'.npmrc'),'offline=true\nlegacy-peer-deps=true\nignore-scripts=true\naudit=false\nfund=false\n')
     const cache=join(stage,'.npm-cache')
