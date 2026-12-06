@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createAgentProgress} from '../src/agent-progress.ts'
+import {createAgentProgress,compactDiscoveryContext} from '../src/agent-progress.ts'
 test('watchdog stops identical errors across model attempts, not changed results or useful writes',()=>{
   const stopped=[],m=createAgentProgress('coding',r=>stopped.push(r))
   for(let i=0;i<3;i++){m.frame({type:'start'});m.tool('read',false,'same-error')}
@@ -68,4 +68,31 @@ test('active structured output survives multiple inactivity windows; silence sti
   advance(1);assert.match(stops[0],/inactivity timeout/)
   assert.equal(timers.size,0)
   m.dispose()
+})
+
+test('distinct tiny sequential reads stop even with interleaved discovery; substantive reads reset',()=>{
+  const stops=[],m=createAgentProgress('planning',r=>stops.push(r))
+  for(let i=0;i<8;i++){
+    m.tool('read',true,'row-'+i,{file_path:'Ipm.sln',offset:331+i,limit:1})
+    m.tool('grep',true,'search-'+i,{pattern:'p'+i})
+  }
+  assert.match(stops[0],/sequential tiny reads/)
+  assert.equal(m.stats().peakTinyReadStreak,8)
+  const safe=[],n=createAgentProgress('planning',r=>safe.push(r))
+  for(let i=0;i<30;i++){
+    n.tool('read',true,'row-'+i,{file_path:'Ipm.sln',offset:i,limit:1})
+    if(i%4===3)n.tool('read',true,'range-'+i,{file_path:'Ipm.sln',offset:i,limit:100})
+  }
+  assert.deepEqual(safe,[])
+})
+test('alternating discovery does not hide repeated failures',()=>{
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
+  for(let i=0;i<4;i++){m.tool('edit',false,'same');m.tool('read',true,'row-'+i)}
+  assert.match(stops[0],/repeated tool failure across discovery/)
+})
+test('compact discovery retains whole observations under budget without mutating original',()=>{
+  const rows=[{name:'glob',args:{pattern:'**/*.csproj'},value:'x'.repeat(9000)},{name:'read',args:{file_path:'App.csproj'},value:'<Project/>'}]
+  const output=compactDiscoveryContext(rows,300)
+  assert.equal(output.omittedCount,1);assert.equal(output.observations[0].value,'<Project/>')
+  assert.equal(rows[0].value.length,9000);assert.ok(JSON.stringify(output.observations).length<=300)
 })

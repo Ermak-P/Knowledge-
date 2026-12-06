@@ -391,6 +391,14 @@ async function lifecycleCases(core,check){
     const x=scenario({review:n=>n===1?{verdict:'rework',detail:'defect',issues:[{taskId:'b',detail:'fix issue'}]}:{verdict:'pass',detail:'ok',issues:[]}})
     check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('coding:b'),2);check.equal(x.counts.get('reviewing:root'),2)
   })
+  await run('three tasks repaired in approved dependency order despite reversed review findings',async()=>{
+    const f=fixture(core),tasks=[f.task('a'),f.task('b'),f.task('c')]
+    const x=scenario({tasks,review:n=>n===1?{verdict:'rework',detail:'two defects',issues:[{taskId:'c',detail:'fix consumer'},{taskId:'a',detail:'fix dependency'}]}:{verdict:'pass',detail:'ok',issues:[]}})
+    const result=await x.execute()
+    check.equal(result.status,'completed');check.equal(x.counts.get('coding:b'),1)
+    check.ok(x.calls.lastIndexOf('coding:a')<x.calls.lastIndexOf('coding:c'))
+    check.equal(x.counts.get('reviewing:root'),2)
+  })
   await run('cancellation interrupts before verification',async()=>{
     const x=scenario({cancel:true});check.equal((await x.execute()).status,'cancelled');check.equal(x.calls.filter(c=>c.startsWith('check:')).length,0)
   })

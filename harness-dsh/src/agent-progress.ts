@@ -3,7 +3,8 @@
 export const roleOutputLimits=Object.freeze({planning:32768,coding:32768,testing:16384,verification:16384,reviewing:16384})
 export const defaultAgentTextLimit=131072
 export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
-  let lastAction=null,actionStreak=0,peakActionStreak=0
+  let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
+  const tinyReads=new Map(),failureObservations=new Map()
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
   const counts=new Map(),argumentsByCall=new Map(),readObservations=new Map()
   let peakArgumentChars=0,peakArgumentMs=0
@@ -82,7 +83,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       tail=combined.slice(-32)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
     },
-    tool(name,success,identity){
+    tool(name,success,identity,args){
       clearArguments()
       // Inspired by action/observation cycle detection. Only consecutive
       // identical settled actions count; a changed result resets the streak.
@@ -92,7 +93,30 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       // Count repeated observations across intervening discovery calls and
       // rejected queries. A successful non-discovery action starts a new epoch.
       const discovery=['read','glob','grep'].includes(name)
-      if(success&&!discovery)readObservations.clear()
+      // A read walk has distinct arguments/results, so identical-action
+      // detection alone cannot catch it. Bound tiny adjacent pages per file
+      // across other discovery calls; a substantial read or real action resets it.
+      if(success&&!discovery&&name!=='harness_validate_plan'&&name!=='harness_register_testing_scope'){
+        readObservations.clear();tinyReads.clear();failureObservations.clear()
+      }
+      if(success&&name==='read'&&typeof args?.file_path==='string'){
+        const path=args.file_path.replaceAll('\\','/'),offset=args.offset,limit=args.limit
+        if(Number.isSafeInteger(offset)&&offset>=0&&Number.isSafeInteger(limit)&&limit>=1&&limit<=3){
+          const old=tinyReads.get(path),delta=old?offset-old.offset:0
+          const adjacent=old&&Math.abs(delta)<=3&&delta!==0&&(!old.direction||Math.sign(delta)===old.direction)
+          const streak=adjacent?old.streak+1:1
+          tinyReads.set(path,{offset,streak,direction:adjacent?Math.sign(delta):0})
+          if(tinyReads.size>128)tinyReads.delete(tinyReads.keys().next().value)
+          peakTinyReadStreak=Math.max(peakTinyReadStreak,streak)
+          if(streak>=8)halt('sequential tiny reads without progress: '+path.slice(0,200)+'; read a useful range or search for a symbol')
+        }else tinyReads.delete(path)
+      }
+      if(!success&&key){
+        const failures=(failureObservations.get(key)??0)+1
+        failureObservations.set(key,failures)
+        if(failureObservations.size>256)failureObservations.delete(failureObservations.keys().next().value)
+        if(failures>=4)halt('repeated tool failure across discovery calls: '+name)
+      }
       let observationCount=0
       if(success&&discovery&&key){
         observationCount=(readObservations.get(key)??0)+1
@@ -108,7 +132,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       continuous=0;tail='';counts.clear()
     },
     dispose(){clearArguments()},
-    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakArgumentChars,peakArgumentMs,peakContinuous,peakActionStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
+    stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakArgumentChars,peakArgumentMs,peakContinuous,peakActionStreak,peakTinyReadStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
   }
 }
 export function recoverableAgentStop(reason){return ['max-tokens','agent-no-progress'].includes(reason)}
@@ -143,4 +167,18 @@ export function projectConventionFacts(path,source){
     }
   }
   return facts.length||packages.length?{path,properties:facts,packages,qualification:'Literal source facts only; conditional/inherited MSBuild values and applicability must be checked when necessary.'}:null
+}
+
+// Limit repeated model-facing discovery payload without modifying host evidence.
+export function compactDiscoveryContext(entries,budget=12000){
+  const rows=(entries??[]).filter(e=>['read','glob','grep'].includes(e?.name)&&typeof e.value==='string')
+  const chosen=[],omitted=[]
+  let used=2
+  for(const row of [...rows].reverse().sort((a,b)=>Number(b.name==='read')-Number(a.name==='read'))){
+    const item={name:row.name,args:row.args,value:row.value}
+    const size=JSON.stringify(item).length+1
+    if(used+size<=budget){chosen.push(item);used+=size}
+    else omitted.push({name:row.name,args:row.args})
+  }
+  return {observations:chosen,omittedCount:omitted.length}
 }

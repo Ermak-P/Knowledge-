@@ -93,3 +93,12 @@ test('new console architecture needs no testApi field',()=>{
   assert.equal('testApi' in materializeExecutionTask(result.plan[0],prepare).task,false)
   assert.equal('testApi' in architecturePlanSchema.properties.tasks.items.properties,false)
 })
+
+test('host includes new test project but does not automatically authorize existing project edits',()=>{
+ const task=validate().plan[0],proposal={...prepare,testFiles:['Tests/Unit/CalculatorTests.cs']}
+ const created=materializeExecutionTask(task,proposal,{isNewTestTarget:()=>true})
+ assert.equal(created.valid,true);assert.ok(created.task.testFiles.includes(prepare.testTarget))
+ const existing=materializeExecutionTask(task,proposal)
+ assert.equal(existing.valid,true);assert.ok(!existing.task.testFiles.includes(prepare.testTarget))
+ assert.equal(materializeExecutionTask(task,{...proposal,testTarget:'Outside/Other.csproj'},{isNewTestTarget:()=>true}).valid,false)
+})

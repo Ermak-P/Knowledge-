@@ -33,7 +33,7 @@ import { blockedResult } from './run-failure.ts'
 import { createFingerprintRecovery } from './fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryLimits, recoveryActivation } from './recovery-policy.ts'
 import { probeNativeSandbox } from './sandbox-preflight.ts'
-import { createAgentProgress, roleOutputLimits, defaultAgentTextLimit, agentUsage, recoverableAgentStop, projectConventionFacts } from './agent-progress.ts'
+import { createAgentProgress, roleOutputLimits, defaultAgentTextLimit, agentUsage, recoverableAgentStop, projectConventionFacts, compactDiscoveryContext } from './agent-progress.ts'
 import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity, literalProjectReferences, projectReferenceIssues } from './project-facts.ts'
 
 export const name='harness-dsh-engineering'
@@ -641,7 +641,7 @@ export function mountEngineering(ctx,config,libs,xml){
       const value=JSON.stringify(discovery&&!result.isError?(result.content??result.value):[result.value,result.error,result.content])
       if(args.length<=65536&&value.length<=262144)identity=createHash('sha256').update(args).update('\0').update(value).digest('hex')
     }catch{}
-    a.monitor.tool(exec.name,!result.isError,identity)
+    a.monitor.tool(exec.name,!result.isError,identity,exec.arguments)
     if(['read','glob','grep'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
     if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
     if(!result.isError&&['read','glob','grep'].includes(exec.name)){
@@ -1086,7 +1086,7 @@ export function mountEngineering(ctx,config,libs,xml){
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles,t.sharedFiles??[]))))if(!baseline.has(p))baseline.set(p,hashFiles(root,[p]))
       },
       async prepareExecutionTask(task,proposal,previous,architecture,snapshot){
-        const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.requirementAudit})
+        const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.requirementAudit,isNewTestTarget:p=>safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)})
         if(!selected.valid)return selected
         const candidate=[...previous,selected.task]
         // Reject cross-task production/test ownership before granting writes.
@@ -1375,8 +1375,9 @@ export function mountEngineering(ctx,config,libs,xml){
               run.planningRestarts=(run.planningRestarts??0)+1
               if(error.readOnlySnapshot&&error.planningReads){run.planningReads=error.planningReads;run.planningSnapshot=error.readOnlySnapshot;run.planningReferences=[...new Set([...(run.planningReferences??[]),...(error.planningReferences??[])])].slice(0,16)}
             }
-            log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+error.agentStop})
-            extra={...extra,agentRecovery:{reason:error.agentStop,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
+            const diagnostic=String(error.message??error.agentStop).slice(0,1200)
+            log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
+            extra={...extra,agentRecovery:{reason:error.agentStop,diagnostic,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
         }
       },
@@ -1434,7 +1435,7 @@ export function mountEngineering(ctx,config,libs,xml){
         }
         assignments.set(id,a) // reserve before the native child can issue a tool call
         const reviewBudget=outputLimits[role]
-        let activation
+        let activation,promptChars=0
         const retainPlanningEvidence=()=>{
           if(role!=='planning')return
           try{
@@ -1451,7 +1452,7 @@ export function mountEngineering(ctx,config,libs,xml){
           const accessRepair=extra.mode==='RED-repair'&&extra.compileRepair?.errors?.every(e=>e.code==='CS0122')
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
-          const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>(!scaffold&&!accessRepair)||referencePaths.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
+          const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
           const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
           const payload=extra.mode===frozenProposalMode?extra:{
             ...extra,request,workspace:root,
@@ -1470,7 +1471,7 @@ export function mountEngineering(ctx,config,libs,xml){
               sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),
               testProjectCount:run.testProjects.length,
               existingProjectHints:planningTestHints(extra.request,run.projectPaths,12),
-              ...(reusable.length?{priorSuccessfulDiscovery:reusable.map(({name,args,value})=>({name,args,value}))}:{})
+              ...(reusable.length?{priorSuccessfulDiscovery:compactDiscoveryContext(reusable).observations,retainedDiscoveryOmitted:compactDiscoveryContext(reusable).omittedCount}:{})
             }:{}),
             ...(writablePaths?{writablePaths}:{}),
             ...(state?{
@@ -1481,11 +1482,12 @@ export function mountEngineering(ctx,config,libs,xml){
           }
           if(role==='testing'&&payload.task&&extra.mode!==frozenProposalMode)payload.task=testingTaskView(payload.task)
           const prompt=rolePrompt(role,extra.mode)
-            +(canRegisterTesting(a)?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget, testFramework nunit and affected production buildTargets from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable return blocked with its diagnostic so Harness can route baseline repair. Never regenerate the architecture.':'')
+            +(canRegisterTesting(a)?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget, testFramework nunit and affected production buildTargets (Harness includes a verified new test project automatically) from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable return blocked with its diagnostic so Harness can route baseline repair. Never regenerate the architecture.':'')
             +(role==='testing'&&a.authorChecks?' Self-review all required behavior and each parameter case. Fix defects before handoff. Return only verdict and brief detail; no coverage table or runner inventory.':'')
             +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
             +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
             +evidenceInstructions+'\n'+JSON.stringify(payload)
+          promptChars=prompt.length
           activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema:a.reviewKind==='final'?compactFinalReviewSchema:a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
@@ -1546,7 +1548,7 @@ export function mountEngineering(ctx,config,libs,xml){
           attemptSignal.removeEventListener('abort',cancel)
           try{const session=(subject??ctx.agents.get(id))?.session;const events=session?.ownEvents?.()??session?.snapshotEvents?.();if(events)usage=agentUsage(events)}catch{}
           onUsage?.(usage)
-          try{if(activation)await(disposal??activation.dispose());if(interrupted&&!activation)throw Error('interrupted activation did not return a disposable handle')}catch(error){run.teardownFailed=true;handoffOutcome={status:'blocked',detail:'Agent cleanup failed: '+String(error)};throw error}finally{assignments.delete(id);handoffJournal.leave(run.id,id,handoffOutcome);console.log('[harness-dsh-agent] '+JSON.stringify({runId:run.id,role,taskId:state?.task.id??null,mode:a.mode??null,status:handoffOutcome.status,elapsedMs:Math.round(performance.now()-a.startedAt),toolResults:a.toolResults,discoveryResults:a.discoveryResults,discoveryChars:a.discoveryChars,outputLimit:reviewBudget,authorSelfCheck:a.authorPlan?.stats(),retainedDiscovery:a.role==='planning'?a.planningReads.length:undefined,reusedDiscovery:a.role==='planning'?reusable.length:undefined,auditProtocolRejects:a.auditProtocolRejects,testingSelfChecks:a.authorChecks?[...a.authorChecks.keys()]:undefined,testingMetrics:a.testingMetrics?{...a.testingMetrics,outputRejections:a.authorOutputGuard.stats().total}:undefined,stream:monitor.stats(),usage}))}
+          try{if(activation)await(disposal??activation.dispose());if(interrupted&&!activation)throw Error('interrupted activation did not return a disposable handle')}catch(error){run.teardownFailed=true;handoffOutcome={status:'blocked',detail:'Agent cleanup failed: '+String(error)};throw error}finally{assignments.delete(id);handoffJournal.leave(run.id,id,handoffOutcome);console.log('[harness-dsh-agent] '+JSON.stringify({runId:run.id,role,taskId:state?.task.id??null,mode:a.mode??null,status:handoffOutcome.status,elapsedMs:Math.round(performance.now()-a.startedAt),toolResults:a.toolResults,discoveryResults:a.discoveryResults,discoveryChars:a.discoveryChars,outputLimit:reviewBudget,promptChars,authorSelfCheck:a.authorPlan?.stats(),retainedDiscovery:a.role==='planning'?a.planningReads.length:undefined,reusedDiscovery:a.role==='planning'?reusable.length:undefined,auditProtocolRejects:a.auditProtocolRejects,testingSelfChecks:a.authorChecks?[...a.authorChecks.keys()]:undefined,testingMetrics:a.testingMetrics?{...a.testingMetrics,outputRejections:a.authorOutputGuard.stats().total}:undefined,stream:monitor.stats(),usage}))}
         }
       }
     }

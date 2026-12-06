@@ -1281,8 +1281,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
       }
       if(repaired)continue
-      if(initial&&refreshed&&(await book.evaluateMany(states)).some(g=>g.status!=='pass'))
-        throw Error('final verification evidence changed during refresh')
+      if(initial&&refreshed){
+        const refreshedGates=await book.evaluateMany(states)
+        const invalid=refreshedGates.flatMap((g,i)=>g.status==='pass'?[]:[{taskId:states[i].task.id,status:g.status,details:g.details}])
+        if(invalid.length)throw Error('final verification evidence changed during refresh: '+JSON.stringify(invalid).slice(0,4000))
+      }
       const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)
       const r=reviewed.structured
       progress('review-outcome',null,r.verdict)
@@ -1298,7 +1301,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const affected=new Map()
       for(const issue of r.issues){const s=book.tasks.get(issue.taskId);if(!s||typeof issue.detail!=='string'||!issue.detail.trim())throw Error('invalid review finding');affected.set(s,(affected.get(s)??'')+'\n'+issue.detail)}
       settleReview(reviewed,'rework',r.detail)
-      for(const [s,why] of affected)await execute(s,why)
+      // Repair in approved delivery order, not in the reviewer's arbitrary order.
+      // The next round refreshes the whole group, including earlier dependencies.
+      for(const s of states)if(affected.has(s))await execute(s,affected.get(s))
     }
     throw Error('final review repair limit reached')
   }catch(error){

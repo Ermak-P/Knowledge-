@@ -1002,7 +1002,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     metrics.operation='native-seal'
     metrics.sealStrategy=strategy==='auto'?'native':strategy
     const start=performance.now()
-    const input=Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
+    const input=inventory.reused&&previous?.encodedPaths?previous.encodedPaths:Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
     const mode=strategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
     let result
     try{result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})}
@@ -1016,7 +1016,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
       metrics.sealStrategy=strategy==='auto'?'native':strategy
       finishHidden()
       checkBudget()
-      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership}
+      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,encodedPaths:input}
     }
     if(result.status!==3||['native','combined','parallel','directory'].includes(strategy))throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
@@ -1052,6 +1052,8 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
 }
 
 export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
+  // Cache only sorted path names, membership and encoding, never a seal or metadata.
+  let previousInventory
   return (ignore=[])=>{
     const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
@@ -1060,7 +1062,7 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
       // Resolve the root before comparing native real paths of its descendants.
       const canonicalRoot=realpathSync.native(root)
       metrics.stage='seal-before'
-      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy))
+      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,previousInventory))
       metrics.stage='content';metrics.operation='stalegreen'
       const remaining=Math.floor(budgetMs-(performance.now()-started))
       if(remaining<1)throw budgetError()
@@ -1077,6 +1079,7 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
       if(performance.now()-started>=budgetMs)throw budgetError()
       metrics.stage='complete';metrics.available=true
       const result={...fp,tree:fp.tree+':'+seal.digest}
+      previousInventory={paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths}
       sealDetails.set(result,{content:fp.tree,seal:after})
       return result
     }catch(error){

@@ -22,7 +22,7 @@ export const architecturePlanSchema=object({
 },['tasks'])
 export const testingPreparationSchema=object({
   verdict:list(['pass','blocked']),detail:str,
-  testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots.'},
+  testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots. A host-confirmed new testTarget is included automatically; list an existing project only if it needs an authorized edit.'},
   testTarget:{type:'string',description:'Exact .csproj selected for dotnet test. Empty only for work without executable tests.'},
   buildTargets:{...strings,description:'Exact .csproj or solution paths for controlled dotnet build. Include affected production .csproj files. A separate test project build is optional because controlled dotnet test builds it; a solution can be an additional final check.'},
   testFramework:list(['nunit'])
@@ -119,7 +119,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
 }
 // Testing returns a concrete verification proposal. Harness alone constructs
 // executable criteria and covers links, never arbitrary command fragments.
-export function materializeExecutionTask(task,proposal,{productionTargets=[],requireRequirements=true}={}){
+export function materializeExecutionTask(task,proposal,{productionTargets=[],requireRequirements=true,isNewTestTarget=()=>false}={}){
   const {diagnostics,add,paths}=collector(),field='tasks.'+task.id
   const bad=()=>({valid:false,diagnostics})
   const required=requiresExecutableTests(task)
@@ -131,6 +131,9 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   if(required&&(!target||!cs(target)))add('TEST_TARGET',field+'.testTarget','select one exact .csproj for the controlled test runner')
   if(!required&&(target||buildTargets.length))add('TEST_SCOPE',field,'no executable test scope authorized')
   if(target&&!task.testRoots.some(root=>beneath(target,root)))add('TEST_SCOPE',field+'.testTarget','target outside architect-approved test directories')
+  // Only a host-confirmed NEW project may be added implicitly. Existing
+  // projects are not granted edit rights just because they are selected to run.
+  if(required&&target&&cs(target)&&!diagnostics.length&&!testFiles.some(p=>key(p)===key(target))&&isNewTestTarget(target))testFiles.push(target)
   for(const p of testFiles){
     if(!task.testRoots.some(root=>beneath(p,root))||control(p)||task.codingFiles.some(c=>key(c)===key(p))||task.sharedFiles.some(c=>key(c)===key(p)))add('TEST_SCOPE',field+'.testFiles','outside exact approved test scope: '+p)
     if(target&&!beneath(p,dir(target)))add('TEST_SCOPE',field+'.testFiles','test file must belong to the selected project directory: '+p)
