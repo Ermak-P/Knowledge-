@@ -1020,7 +1020,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                 if(reviewed.structured.verdict!=='pass'){
                   if(coverageRepairUsed||reviewed.structured.verdict==='blocked')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
                   coverageRepairUsed=true
-                  const requalifyChangedContract=!!baseline.resumeAuthorGuard&&!!s.resumedTestReview&&typeof host.correctedRedSelectors==='function'
+                  const requalifyChangedContract=!!baseline.resumeAuthorGuard&&typeof host.correctedRedSelectors==='function'
                   if(!requalifyChangedContract)preserveExpected(expected)
                   if(Array.isArray(red.redResults))preserveInventory(red.redResults.map(name=>({name})))
                   if(Array.isArray(red.redCaseInventory))requiredCaseInventory=[...red.redCaseInventory]
