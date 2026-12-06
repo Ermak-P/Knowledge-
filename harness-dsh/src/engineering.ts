@@ -15,7 +15,7 @@ import {compactGreenDiagnosis} from './test-review-policy.ts'
 import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit,createTestingCheckProgress} from './testing-author-policy.ts'
 import { projectRoot, safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from './dotnet.ts'
 import { tddController, greenFailure } from './tdd.ts'
-import {newPublicClassIssues} from './compile-routing.ts'
+import {newPublicClassIssues,publicApiFacts} from './compile-routing.ts'
 import {workspaceDiscoveryIssue} from './discovery-scope.ts'
 import {inspectTestSource} from './test-quality.ts'
 import {liveTestRepairMode,liveTestReviewMode,diagnosedRepairPaths,liveRepairAuthorized,repairedInventoryIssue} from './live-test-repair.ts'
@@ -29,8 +29,8 @@ import {validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
 import {redEvidenceView,readRedDiagnostic} from './red-evidence.ts'
-import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue} from './pre-red-coordination.ts'
-import {extensionTestFindings,extensionContract} from './extension-quality.ts'
+import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue} from './pre-red-coordination.ts'
+import {extensionTestFindings} from './extension-quality.ts'
 import {isResumeRequest,recoverOriginalRequest,existingTestSourceHints,createScopeRejectionTracker} from './resume-contract.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, rememberPlanningSessionReads, cleanPlanningContext, planAuditEvidence } from './planning-boundary.ts'
 import { blockedResult } from './run-failure.ts'
@@ -490,7 +490,7 @@ export function mountEngineering(ctx,config,libs,xml){
       restrictFrozenProposalTools(ctx,agent)
     }else if(a.mode==='plan-coverage'){
       restrictPlanAuditTools(ctx,agent)
-    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a),null,canReadRedDiagnostic(a))
+    }else restrictReadOnlyTools(ctx,agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a)||canExpandTesting(a),null,canReadRedDiagnostic(a))
     a.visibilityRestricted=true
   })
   ctx.effect(()=>ctx.tools.guard(exec=>{
@@ -1195,6 +1195,8 @@ export function mountEngineering(ctx,config,libs,xml){
         proposal=augmented.proposal
         const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.requirementAudit,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
         if(!selected.valid)return selected
+        const frozen=selected.task.testFiles.find(p=>frozenTestPath(run.book.tasks.values(),p))
+        if(frozen)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:frozen,reason:'Test source belongs to an earlier frozen RED; cannot expand scope'}]}
         const candidate=[...previous,selected.task]
         // Reject cross-task production/test ownership before granting writes.
         const overlaps=architecture.filter(t=>t.id!==task.id).flatMap(t=>t.codingFiles).filter(p=>selected.task.testFiles.some(x=>x.toLowerCase()===p.toLowerCase()))
@@ -1266,11 +1268,14 @@ export function mountEngineering(ctx,config,libs,xml){
       scaffoldApiIssues:state=>[...(state.task.architectureOnly||state.architecturePending||state.task.requirements?tdd.declaredApiIssues(state):tdd.apiIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
       scaffoldStubIssues(state,paths){
         const missing=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&!existsSync(resolve(root,p))).map(path=>({path,kind:'missing-scaffold-file',reason:'Assigned new scaffold source was not created',repairable:/\.cs$/i.test(path)}))
-        return [...missing,...tdd.scaffoldStubIssues(state,paths)]
+        const types=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&/\.cs$/i.test(p)&&existsSync(resolve(root,p))).flatMap(path=>{const issue=plannedScaffoldClassIssue(state.task,path,publicApiFacts(path,host.readReviewSource(path)));return issue?[issue]:[]})
+        return [...missing,...types,...tdd.scaffoldStubIssues(state,paths)]
       },
       missingScaffoldRoute(state,errors){return missingScaffoldTypeRoute(state.task,errors,(path,line)=>{try{return host.readReviewSource(path).split(/\r?\n/)[line-1]}catch{return ''}},path=>!existsSync(resolve(root,path))&&!gitContainsPath(root,path))},
       async repairMissingScaffold(state,base,route,action,checkSignal){
-        return tdd.repairMissingScaffold(state,base,route,async()=>{
+        const verified=host.missingScaffoldRoute(state,route.errors)
+        if(!verified||JSON.stringify(verified.paths)!==JSON.stringify(route.paths))throw Error('Missing scaffold compiler route no longer established')
+        const result=await tdd.repairMissingScaffold(state,base,route,async()=>{
           state.newScaffoldPaths=[...new Set([...(state.newScaffoldPaths??[]),...route.paths])]
           await host.beginScaffold(state,route.paths)
           await action()
@@ -1278,8 +1283,9 @@ export function mountEngineering(ctx,config,libs,xml){
           if(built.outcome!=='pass')throw Error('Missing scaffold repair build failed: '+built.summary)
           const issues=[...host.scaffoldApiIssues(state),...host.scaffoldStubIssues(state,route.paths)]
           if(issues.length)throw Error('Missing scaffold repair API invalid: '+JSON.stringify(issues))
-          await host.commitScaffold(state)
         },checkSignal)
+        await host.commitScaffold(state)
+        return result
       },
       apiContractIssues:state=>[...(state.task.requirements?tdd.declaredApiIssues(state):tdd.modifierIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
       apiAdvisories:state=>tdd.modifierIssues(state),
@@ -1714,11 +1720,11 @@ export function mountEngineering(ctx,config,libs,xml){
       const additions=selected.task.testFiles.filter(p=>!state.task.testFiles.includes(p))
       if(additions.some(p=>!findings.some(f=>f.path===p)))throw Error('unverified scope addition')
       const nextBase=tdd.expandTestingBaseline(state,base,selected.task,checkSignal)
-      await host.acceptPlan([selected.task]);state.architecturePending=architecture
+      await host.acceptPlan([selected.task]);if(checkSignal.aborted)throw Error('Testing expansion cancelled');assertUnchanged(run,snapshot,fresh([],state.task.id),'Testing expansion before grant');state.architecturePending=architecture
       await run.book.qualify(state,selected.task,run.id,sessionId(parent),basis)
       state.registrationBaseline=nextBase;state.testingScopeExpanded=true;state.extensionRepairPaths=[...new Set([...(state.extensionRepairPaths??[]),...additions])]
       run.checkReceipts.delete(state)
-      return {valid:true,task:state.task,baseline:nextBase,extensionFindings:findings,note:'Expanded only confirmed conflicting test sources. Preserve all prior cases; rerun build and tests.'}
+      return {valid:true,task:state.task,baseline:{comparable:nextBase.comparable,newProject:nextBase.newProject===true,failures:nextBase.failures??[],recoveryFailures:nextBase.recoveryFailures??[],baselineFailureRows:nextBase.baselineFailureRows},extensionFindings:findings,note:'Expanded only confirmed conflicting test sources. Preserve all prior cases; rerun build and tests.'}
     }
     run.registerTesting=async(state,proposal,checkSignal)=>{
       const architecture=state.architecturePending

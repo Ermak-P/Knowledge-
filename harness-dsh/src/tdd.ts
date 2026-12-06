@@ -314,7 +314,9 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const {paths,outsideHash}=base.extensionGuard
       const unchanged=hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(base.baselineTestProject?.inputs??[])].filter(p=>!paths.includes(p)))===outsideHash
       if(!unchanged)return base // Ordinary recovery remains strict for unrelated test edits.
-      return this.rebaselineAfterQualityRepair(s,base,signal)
+      const next=await this.rebaselineAfterQualityRepair(s,base,signal)
+      if(next.baselineFailureHash!==base.baselineFailureHash||!includesResults(next.baselineCaseInventory??[],base.baselineCaseInventory??[]))throw Error('Extension recovery changed original RED failure inventory')
+      return next
     },
     async rebaselineAfterQualityRepair(s,base,signal){
       if(!base.recoveryFailures?.length||testDigest(s,base.baselineTestProject)===base.baselineTestHash)return base

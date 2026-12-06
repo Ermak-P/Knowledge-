@@ -855,10 +855,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           initialTesting=await child('testing',s,{...taskPrompt(s),mode:'RED',registerTesting:true},testingSchema)
           baseline=s.registrationBaseline
           if(s.architecturePending||!baseline)throw Error('Testing did not register a qualified execution contract: '+initialTesting.structured.detail)
-          const missingRoute=s.pendingScaffoldRepair??(!baseline.comparable?host.missingScaffoldRoute?.(s,baseline.compileErrors):null)
+          const baselineRoute=!baseline.comparable?host.missingScaffoldRoute?.(s,baseline.compileErrors):null
+          const missingRoute=s.pendingScaffoldRepair??(baselineRoute?{...baselineRoute,errors:baseline.compileErrors}:null)
+          if(s.testingScopeExpanded)s.expandedBaselineConsumed=true
           if(missingRoute){baseline=await recoverMissingScaffold(baseline,missingRoute);initialTesting=null}
           if(baseline.comparable&&initialTesting&&initialTesting.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
-          if(initialTesting&&baseline.comparable&&host.rebaselineExtensionRecovery)baseline=await host.rebaselineExtensionRecovery(s,baseline,signal)
+          if(initialTesting&&baseline.comparable&&host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);s.registrationBaseline=baseline}
           if(!baseline.comparable)initialTesting=null // existing baseline repair route below
         }else{
           progress('tdd-baseline',s.task)
@@ -938,8 +940,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
             if(s.pendingScaffoldRepair){baseline=await recoverMissingScaffold(s.registrationBaseline??baseline,s.pendingScaffoldRepair);continue}
             if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
-            baseline=s.registrationBaseline??baseline
-            if(host.rebaselineExtensionRecovery)baseline=await host.rebaselineExtensionRecovery(s,baseline,signal)
+            if(s.testingScopeExpanded&&s.registrationBaseline&&s.registrationBaseline!==baseline&&!s.expandedBaselineConsumed){baseline=s.registrationBaseline;s.expandedBaselineConsumed=true}
+            if(host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);if(s.registrationRequired)s.registrationBaseline=baseline}
             expected=tested.structured.expectedFailures
           }
           const quality=host.testQuality?.(s)??[]

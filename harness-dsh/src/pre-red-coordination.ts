@@ -42,3 +42,13 @@ export function scopeExpansionIssue(task,proposal,allowed){
   if(!additions.length||additions.some(p=>!allowed.includes(p)))return 'Only host-confirmed conflicting existing test sources may be added.'
   return null
 }
+
+export function plannedScaffoldClassIssue(task,path,apis){
+  const name=path.split('/').at(-1).replace(/\.cs$/i,'')
+  if(!/^[A-Za-z_]\w*$/.test(name))return null
+  const text=[task.objective,task.context,...(task.requirements??[]).map(r=>r.description)].filter(Boolean).join('\n')
+  if(!new RegExp('\\b(?:class|record)\\s+'+name+'\\b').test(text))return null
+  const candidates=apis.filter(a=>a.type===name)
+  if(candidates.length===1&&candidates[0].access==='public')return null
+  return {path,kind:'planned-scaffold-type',reason:'Explicit planned type '+name+' is missing or not public in its assigned scaffold file',repairable:true}
+}

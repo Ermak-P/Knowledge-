@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue} from '../src/pre-red-coordination.ts'
+import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue} from '../src/pre-red-coordination.ts'
 import {extensionTestFindings} from '../src/extension-quality.ts'
 const task={id:'task-1',tdd:true,objective:'Extend Calculator by adding the modulo (%) operation. Add public Modulo.',codingFiles:['App/App.csproj','App/Engine.cs','App/Operations/Modulo.cs'],testFiles:['Tests/ModuloTests.cs'],criteria:[{kind:'build',target:'App/App.csproj'},{kind:'test',target:'Tests/Tests.csproj'}],testFramework:'nunit'}
 const missing='App/Operations/Modulo.cs'
@@ -29,4 +29,12 @@ test('conflicting legacy sources are added without broadening other project scop
  assert.ok(scopeExpansionIssue(task,{...result.proposal,testTarget:'Other/Other.csproj'},['Tests/ProgramRunTests.cs']))
  assert.ok(scopeExpansionIssue(task,{...result.proposal,testFiles:['Tests/ProgramRunTests.cs']},['Tests/ProgramRunTests.cs']))
  assert.ok(scopeExpansionIssue(task,result.proposal,[]))
+})
+
+test('explicit planned class must exist and be public before Testing',()=>{
+ const planned={...task,context:'public sealed class Modulo implements IOperation'}
+ assert.ok(plannedScaffoldClassIssue(planned,missing,[]))
+ assert.ok(plannedScaffoldClassIssue(planned,missing,[{type:'Modulo',access:'internal'}]))
+ assert.equal(plannedScaffoldClassIssue(planned,missing,[{type:'Modulo',access:'public'}]),null)
+ assert.equal(plannedScaffoldClassIssue(task,missing,[]),null)
 })
