@@ -1,3 +1,4 @@
+import {authorizeWorkspaceWrite} from '../../core/workspace-write-policy.ts'
 import {readTools,discoveryTools,roles,commandTool,redDiagnosticTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from '../../core/role-policy.ts'
 export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from '../../core/role-policy.ts'
 import {createDshAgentHost} from './agent-host.ts'
@@ -268,30 +269,7 @@ export function mountEngineering(ctx,config,libs,xml){
     run.assertShared?.()
     return result
   }
-  const allowedWrite=(a,agent,args,hostRegistration=false)=>{
-    if(!a.state||readOnlyRole(a.role,a.mode)||a.run.teardownFailed||a.run.signal.aborted||a.attemptSignal.aborted||!['coding','testing','refactoring'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
-    if(a.role==='testing'&&(a.state.red?.valid||a.state.architecturePending||a.registeringTesting||!testingScopeReady(a))||a.greenCheckRunning||a.greenCheckFailed)return false
-    a.run.lock.assertOwned()
-    const path=safePath(root,resolve(realpathSync.native(cwdOf(agent)),args.file_path))
-    if(a.role==='refactoring'&&(!refactorWriteAuthorized(a,path)||isControlFile(path)||isTestPath(path,a.run.testProjects)||a.state.task.sharedFiles?.includes(path)))return false
-    const states=[...a.run.book.tasks.values()]
-    const additive=hostRegistration&&a.run.additiveSolutions?.has(path)&&a.state.task.sharedFiles?.includes(path)&&!frozenRegistrationInput(states,path)
-    if(!additive&&(frozenTestPath(states,path)||isControlFile(path)&&states.some(s=>s.red?.valid)))return false
-    if(a.state.task.sharedFiles?.includes(path)){
-      if(!a.run.approvedControls.has(path)||a.role==='coding'&&a.state.task.tdd&&a.mode!=='scaffold'||a.role==='testing'&&!['RED','test and assess coverage'].includes(a.mode)||a.writablePaths&&!a.writablePaths.includes(path))return false
-      return registrationProjects(a.state.task,a.role).length>0
-    }
-    const paths=a.writablePaths??(a.role==='coding'?a.state.task.codingFiles:a.role==='testing'?a.state.task.testFiles:[])
-    if(isControlFile(path)&&!a.run.approvedControls.has(path))return false
-    if(!paths.includes(path)||(a.role==='testing')!==isTestPath(path,a.run.testProjects))return false
-    if(a.mode==='scaffold'&&a.scaffoldRepairPaths&&!a.scaffoldRepairPaths.has(path))return false
-    // An assigned spelling can still alias an existing frozen or external file.
-    const file=resolve(root,path)
-    try{
-      const stat=lstatSync(file)
-      return stat.isFile()&&stat.nlink===1&&realpathSync.native(file)===file
-    }catch(error){if(error.code==='ENOENT')return a.role!=='refactoring';throw error}
-  }
+  const allowedWrite=(a,agent,args,hostRegistration=false)=>authorizeWorkspaceWrite(root,a,()=>cwdOf(agent),args,hostRegistration)
   const readShared=path=>{
     if(safePath(root,path)!==path)throw Error('noncanonical shared solution: '+path)
     const file=resolve(root,path),st=lstatSync(file,{bigint:true})
