@@ -1086,7 +1086,7 @@ export function mountEngineering(ctx,config,libs,xml){
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles,t.sharedFiles??[]))))if(!baseline.has(p))baseline.set(p,hashFiles(root,[p]))
       },
       async prepareExecutionTask(task,proposal,previous,architecture,snapshot){
-        const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.requirementAudit,isNewTestTarget:p=>safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)})
+        const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.requirementAudit,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
         if(!selected.valid)return selected
         const candidate=[...previous,selected.task]
         // Reject cross-task production/test ownership before granting writes.
@@ -1377,7 +1377,7 @@ export function mountEngineering(ctx,config,libs,xml){
             }
             const diagnostic=String(error.message??error.agentStop).slice(0,1200)
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
-            extra={...extra,agentRecovery:{reason:error.agentStop,diagnostic,instruction:'Previous activation stopped without a validated result. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
+            extra={...extra,agentRecovery:{reason:error.agentStop,diagnostic,instruction:'Previous activation stopped without a validated result. Address the specific diagnostic. Read a useful source range rather than walking single lines. Omitted discovery observations may be read again when necessary. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
         }
       },
@@ -1393,12 +1393,13 @@ export function mountEngineering(ctx,config,libs,xml){
         const correcting=role==='planning'&&!!extra.correction
         if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
         const reusable=role==='planning'&&(correcting||extra.agentRecovery)?run.planningReads??[]:[]
+        const compactDiscovery=compactDiscoveryContext(reusable)
         const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
         let interrupted=null,usage=null,subject=null
         const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit,...(role==='planning'?{toolLimit:80,failureLimit:16}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
         const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
         if(role==='testing'&&state)state.lastTestingCheck=undefined
-        const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set((reusable??[]).map(x=>x.key)),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+        const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
         if(extra.mode===liveTestRepairMode){
           a.liveRepair=run.liveTestRepair
           if(!liveRepairAuthorized(a))throw Error('live test repair has no active Host permit')
@@ -1471,7 +1472,7 @@ export function mountEngineering(ctx,config,libs,xml){
               sourceRootHints:planningSourceRoots(extra.request,run.projectPaths),
               testProjectCount:run.testProjects.length,
               existingProjectHints:planningTestHints(extra.request,run.projectPaths,12),
-              ...(reusable.length?{priorSuccessfulDiscovery:compactDiscoveryContext(reusable).observations,retainedDiscoveryOmitted:compactDiscoveryContext(reusable).omittedCount}:{})
+              ...(reusable.length?{priorSuccessfulDiscovery:compactDiscovery.observations,retainedDiscoveryOmitted:compactDiscovery.omittedCount}:{})
             }:{}),
             ...(writablePaths?{writablePaths}:{}),
             ...(state?{

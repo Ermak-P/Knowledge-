@@ -1711,3 +1711,12 @@ test('TRX diagnostic entities decode once before RED classification; escaped CRL
  doc.TestRun.Results.UnitTestResult.Output.ErrorInfo.Message='literal &amp;#xD; and &amp;lt;'
  assert.equal(summarizeTrx([doc]).failures[0].message,'literal &#xD; and &lt;')
 })
+
+
+test('numeric string TestCase parameters in captured writer output require value comparison',()=>{
+ const source="[TestCase(\"2\", \"3\", \"+\", \"5\")]\n[TestCase(\"4\", \"5\", \"*\", \"20\")]\npublic void ConsoleResult(string first, string second, string operation, string expected)\n{\n    using var output = new StringWriter();\n    Program.Run(new StringReader(first), output);\n    string text = output.ToString();\n    text.Should().Contain(expected);\n}"
+ const task={objective:'Display arithmetic result in console',testFramework:'nunit'}
+ assert.equal(inspectTestSource('Tests/Console.cs',source,task).filter(x=>x.kind==='numeric-substring').length,1)
+ assert.equal(inspectTestSource('Tests/Console.cs',source.replace('text.Should().Contain(expected);','decimal.Parse(text).Should().Be(decimal.Parse(expected));'),task).filter(x=>x.kind==='numeric-substring').length,0)
+ assert.equal(inspectTestSource('Tests/Console.cs',source.replace('"20"','"twenty"'),task).filter(x=>x.kind==='numeric-substring').length,0)
+})

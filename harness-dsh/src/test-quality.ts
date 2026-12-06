@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { safePath } from './dotnet.ts'
 import { plannedFramework } from './planning-boundary.ts'
 import {helperAssertionFindings} from './test-assertion-boundary.ts'
-import {capturedConsoleStrings} from './console-oracle.ts'
+import {capturedConsoleStrings,numericStringWriterAssertions} from './console-oracle.ts'
 
 function nonBinaryFraction(literal){
   const match=/^(-?\d+)\.(\d{1,12})[dDfF]?$/.exec(literal)
@@ -233,6 +233,11 @@ export function inspectTestSource(path,source,task){
   // any token parses also accepts a completely incorrect numeric result.
   for(const m of code.matchAll(/\.Should\s*\(\s*\)\s*\.Contain\s*\(\s*\w+\s*=>\s*(?:System\.)?(?:decimal|double|float|int|long|Decimal|Double|Single|Int32|Int64)\.TryParse\s*\([^;]*?\bout\s+(?:_|(?:var|decimal|double|float|int|long)\s+\w+)[^;]*;/g))
     add(m,'numeric-parse-predicate','Parse the intended result before asserting; out declarations/discards in FluentAssertions expression-tree predicates are unsupported and accepting any parseable token is not an exact numeric oracle. Compare the parsed value with the expected value.')
+  // Numeric strings in literal NUnit parameter cases must not turn output
+  // assertions into substring matches (e.g. expected "5" accepts "50").
+  if(/\b(?:console|TextWriter|StringWriter)\b/i.test([task?.objective??'',task?.context??'',...(task?.requirements??[]).map(r=>r.description??r.expected??''),...(task?.criteria??[]).map(c=>c.desc??'')].join('\n'))){
+    for(const m of numericStringWriterAssertions(code))add(m,'numeric-substring','Numeric string parameters in captured output require parsing the actual result and comparing its value, not Contain(expected).')
+  }
   const framework=plannedFramework(task??{})
   const observedFrameworks=[
     ['nunit',/\busing\s+NUnit\.Framework\s*;/],
