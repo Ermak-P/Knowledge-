@@ -1,5 +1,5 @@
 import {canonicalJson} from '../../contracts/structured-result.mjs'
-export function inspectOpenCodeResult(messages,receipt) {
+export function inspectOpenCodeResult(messages,receipt,allowedTools=['structured_output']) {
   const blocked=detail=>({stopReason:'error',detail})
   if(!Array.isArray(messages)||!receipt) return blocked('structured result missing')
   const idle=messages.at(-1)
@@ -16,7 +16,7 @@ export function inspectOpenCodeResult(messages,receipt) {
     for(const part of m.content){
       if(part?.type!=='tool') continue
       if(accepted) return blocked('tool activity after result')
-      if(part.name!=='structured_output') return blocked('unexpected tool in schema-only activation')
+      if(!allowedTools.includes(part.name)) return blocked('unexpected tool in activation')
       if(part.name==='structured_output'&&part.state?.status==='completed'){
         submissions++
         if(canonicalJson(part.state.input)!==canonicalJson(receipt)) return blocked('result receipt mismatch')
