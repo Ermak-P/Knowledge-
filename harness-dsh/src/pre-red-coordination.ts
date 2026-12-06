@@ -52,3 +52,39 @@ export function plannedScaffoldClassIssue(task,path,apis){
   if(candidates.length===1&&candidates[0].access==='public')return null
   return {path,kind:'planned-scaffold-type',reason:'Explicit planned type '+name+' is missing or not public in its assigned scaffold file',repairable:true}
 }
+
+// Auto-select only an unambiguous existing project and an existing exact
+// test filename corresponding to an approved production type. A directory
+// hint alone never grants arbitrary write rights or chooses a test strategy.
+export function automaticTestingProposal(task,projects,hints,buildTargets){
+  if(!task?.tdd||!task.testRoots?.length||!buildTargets?.length)return null
+  const under=(p,r)=>p.toLowerCase().startsWith(r.toLowerCase()+'/')
+  const candidates=projects.filter(p=>task.testRoots.some(r=>under(p,r)))
+  if(candidates.length!==1||hints.length!==1||hints[0].project!==candidates[0])return null
+  const names=new Set(task.codingFiles.filter(p=>/\.cs$/i.test(p)).map(p=>p.split('/').at(-1).replace(/\.cs$/i,'')+'Tests.cs'))
+  const files=hints[0].sources.filter(p=>names.has(p.split('/').at(-1)))
+  if(!files.length||new Set(files.map(p=>p.split('/').at(-1))).size!==files.length)return null
+  // Do not automatically assume that all changed classes have corresponding
+  // tests. The author still has to cover every behavior and can request a
+  // normal scope when no exact reusable test source is established.
+  return {verdict:'pass',detail:'Host-selected existing test project and exact matching test sources',testFiles:files,testTarget:candidates[0],buildTargets:[...new Set(buildTargets)],testFramework:'nunit'}
+}
+export function autoProjectReferenceIssue(fact,targets){
+  if(fact?.source!=='msbuild-evaluation'||!fact.variants?.length||!fact.variants.every(v=>v.isTestProject===true&&v.testFrameworks?.length===1&&v.testFrameworks[0]==='nunit'&&targets.every(p=>v.references?.includes(p))))return 'Automatic selection requires evaluated NUnit identity and direct references to every affected production project.'
+  return null
+}
+// Historical passing cases may never become failures. A test author may
+// fix a previously invalid oracle or add cases, but not remove old identities.
+export function resumedInventoryIssue(original,current){
+  if(!Array.isArray(original)||!original.length||!Array.isArray(current)||!current.length)return 'missing trusted case inventory'
+  const map=new Map(current.map(row=>[row.key,row.outcome]))
+  if(map.size!==current.length||new Set(original.map(row=>row.key)).size!==original.length||current.some(row=>!['Passed','Failed'].includes(row.outcome))||original.some(row=>!['Passed','Failed'].includes(row.outcome)))return 'ambiguous or skipped case inventory'
+  for(const row of original){
+    if(!map.has(row.key))return 'previously executed case removed: '+row.key
+    if(row.outcome==='Passed'&&map.get(row.key)!=='Passed')return 'previously passing case regressed: '+row.key
+  }
+  return null
+}
+export function testingRoleRetry(error,role,mode,retry,limit,alreadyUsed,unsafe){
+  return !unsafe&&!alreadyUsed&&role==='testing'&&mode==='RED'&&retry<Math.min(limit,1)&&/^Testing repeated forbidden production writes:/.test(String(error?.message??error))
+}

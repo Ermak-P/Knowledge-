@@ -13,6 +13,7 @@ import {verifyObservedInputs} from './observed-input-seal.ts'
 import {compilerDependencyDrift} from './compiler-provenance.ts'
 import {repairedInventoryIssue} from './live-test-repair.ts'
 import {buildRedEvidence,validateRedRows} from './red-evidence.ts'
+import {resumedInventoryIssue} from './pre-red-coordination.ts'
 
 const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -265,6 +266,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const {checkpoint,...historical}=red
       return {...historical,reviewedTestRepair:{testPatchHash,paths:[...new Set([...(prior?.paths??[]),...paths])],originalCheckpointHash:prior?.originalCheckpointHash??checkpoint?.checkpointHash??null,redReplayed:false,negativeControlsExecuted:false,reviewer:review.producer.agentId,reviewDetail:review.structured.detail,previousTestPatchHash:prior?.testPatchHash??red.testPatchHash}}
     },
+    productionBaselineCurrent(s,base){return !!base?.productionFingerprint?.available&&compare(base.productionFingerprint,production(s))==='same'},
     async baseline(s,signal){
       const target=testCriterion(s).target
       // A genuinely new, declared test project has no historical tests. Do
@@ -274,11 +276,18 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const run=await check(s,testCriterion(s),signal)
       const failures=run.failures??[],baselineTestHash=testDigest(s,run.testProject)
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
+      let resumeAuthorGuard
+      if(recovery&&s.resumeTestAuthoring===true&&!s.resumeAuthorRefresh){
+        const paths=s.task.testFiles.filter(p=>/\.cs$/i.test(p)),sources=paths.map(path=>({path,source:readSource(path)}))
+        if(sources.every(row=>row.source!==null)&&sources.reduce((n,row)=>n+Buffer.byteLength(row.source),0)<=65536){
+          resumeAuthorGuard={sources,inventory:(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome})),outsideHash:hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(run.testProject?.inputs??[])].filter(p=>!paths.includes(p)))}
+        }
+      }
       const extensionPaths=s.extensionRepairPaths??[]
       const extensionGuard=recovery&&extensionPaths.length?{paths:[...extensionPaths],outsideHash:hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(run.testProject?.inputs??[])].filter(p=>!extensionPaths.includes(p)))}:undefined
-      const recoveryEvidence=recovery?{...(extensionGuard?{extensionGuard}:{}),recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
+      const recoveryEvidence=recovery?{...(resumeAuthorGuard?{resumeAuthorGuard}:{}),...(extensionGuard?{extensionGuard}:{}),recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
       const compileErrors=!signal.aborted&&run.classifier==='compile_failure'&&run.fingerprint?.available&&run.fingerprint.tree&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))?scopedCompileRepair(run.compileErrors,s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))):[]
-      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...(s.resumeTestAuthoring?{baselineInventory:(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome}))}:{}),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
     },
     expandTestingBaseline(s,base,nextTask,signal){
       const additions=nextTask.testFiles.filter(p=>!s.task.testFiles.includes(p))
@@ -310,6 +319,19 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       return result
     },
     async rebaselineExtensionRecovery(s,base,signal){
+      if(base.resumeAuthorGuard&&testDigest(s,base.baselineTestProject)!==base.baselineTestHash){
+        const guard=base.resumeAuthorGuard,paths=guard.sources.map(row=>row.path)
+        const outside=project=>hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(project?.inputs??[])].filter(p=>!paths.includes(p)))
+        if(signal.aborted||!this.productionBaselineCurrent(s,base)||outside(base.baselineTestProject)!==guard.outsideHash||hash(testCriterion(s))!==base.baselineCommandHash)throw Error('Resumed Testing changed inputs outside qualified test authoring scope')
+        s.resumeAuthorRefresh=true
+        let next
+        try{next=await this.baseline(s,signal)}finally{s.resumeAuthorRefresh=false}
+        const inventory=next.baselineInventory??[]
+        const issue=resumedInventoryIssue(guard.inventory,inventory)
+        if(issue||!next.comparable||!next.recoveryFailures?.length||outside(next.baselineTestProject)!==guard.outsideHash||compare(base.productionFingerprint,next.productionFingerprint)!=='same')throw Error('Resumed test requalification failed: '+(issue??'missing fresh RED or unchanged production evidence'))
+        s.resumedTestReview={originalSources:guard.sources.filter(row=>readSource(row.path)!==row.source),originalCaseCount:guard.inventory.length,currentCaseCount:inventory.length}
+        return {...next,resumeAuthorGuard:guard}
+      }
       if(!base.extensionGuard||!base.recoveryFailures?.length||testDigest(s,base.baselineTestProject)===base.baselineTestHash)return base
       const {paths,outsideHash}=base.extensionGuard
       const unchanged=hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(base.baselineTestProject?.inputs??[])].filter(p=>!paths.includes(p)))===outsideHash

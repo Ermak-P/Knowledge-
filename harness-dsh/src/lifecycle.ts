@@ -849,6 +849,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           return next
         }
         let initialTesting=null,baseline
+        if(s.architecturePending&&host.autoRegisterTesting){
+          const automatic=await host.autoRegisterTesting(s,signal)
+          if(automatic)baseline=s.registrationBaseline
+        }
         if(s.architecturePending){
           // Testing registers its execution scope and obtains a host baseline
           // inside the same activation, before any test mutation.
@@ -862,7 +866,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(baseline.comparable&&initialTesting&&initialTesting.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
           if(initialTesting&&baseline.comparable&&host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);s.registrationBaseline=baseline}
           if(!baseline.comparable)initialTesting=null // existing baseline repair route below
-        }else{
+        }else if(!baseline){
           progress('tdd-baseline',s.task)
           baseline=await host.baseline(s,signal)
         }
@@ -983,7 +987,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
                 if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
-                const payload={...taskPrompt(s),mode:'test-coverage',request,...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{}) ,...(host.compactReviews?{executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}: {})}
+                const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{}) ,...(host.compactReviews?{executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}: {})}
                 let reviewed,invalid,auditAttempts=0
                 for(let audit=0;audit<(strict?2:1);audit++){
                   auditAttempts++

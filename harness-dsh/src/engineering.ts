@@ -29,7 +29,7 @@ import {validateNativeTaskAssembly} from './msbuild-graph.ts'
 import {verifyObservedInputs} from './observed-input-seal.ts'
 import { handoffJournal, handoffStage } from './handoff-state.ts'
 import {redEvidenceView,readRedDiagnostic} from './red-evidence.ts'
-import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue} from './pre-red-coordination.ts'
+import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue,automaticTestingProposal,autoProjectReferenceIssue,testingRoleRetry} from './pre-red-coordination.ts'
 import {extensionTestFindings} from './extension-quality.ts'
 import {isResumeRequest,recoverOriginalRequest,existingTestSourceHints,createScopeRejectionTracker} from './resume-contract.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, rememberPlanningSessionReads, cleanPlanningContext, planAuditEvidence } from './planning-boundary.ts'
@@ -469,7 +469,9 @@ export function mountEngineering(ctx,config,libs,xml){
   }
   const authorCodingIssue=(a,output,deferCurrentWorkspaceCheck=false)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),deferCurrentWorkspaceCheck})
   const authorTestingResult=(a,output,deferCurrentWorkspaceCheck=false)=>{
-    const options={task:liveRepairAuthorized(a)?{...a.state.task,tdd:false}:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:a.baselineFailures,recoveryFailures:a.recoveryFailures,baselineRows:a.baselineRows,output,receipts:a.authorChecks}
+    const current=a.state.registrationBaseline?.resumeAuthorGuard&&!a.baselineCompileRepair?a.authorChecks?.get(a.state.task.criteria.find(c=>c.kind==='test')?.id):null
+    const actual=current?.classifier==='test_failure'&&current.failures?.length?current.failures:null
+    const options={task:liveRepairAuthorized(a)?{...a.state.task,tdd:false}:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:actual?actual.map(r=>r.name):a.baselineFailures,recoveryFailures:actual??a.recoveryFailures,baselineRows:actual??a.baselineRows,output,receipts:a.authorChecks}
     if(output?.verdict==='pass'){
       const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
       if(preflight)return {reason:'Fix test quality findings before claiming pass: '+JSON.stringify(preflight.qualityIssues).slice(0,3500)}
@@ -1185,6 +1187,15 @@ export function mountEngineering(ctx,config,libs,xml){
         for(const path of new Set(plan.flatMap(t=>t.sharedFiles??[])))if(!run.sharedSeals.has(path))run.sharedSeals.set(path,readShared(path))
         for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles,t.sharedFiles??[]))))if(!baseline.has(p))baseline.set(p,hashFiles(root,[p]))
       },
+      async autoRegisterTesting(state,checkSignal){
+        if(!state.architecturePending||!resumed)return null
+        const task=state.architecturePending,hints=existingTestHints(task)
+        const proposal=automaticTestingProposal(task,run.projectPaths,hints,productionProjectsForTask(task,run.projectPaths,run.testProjects))
+        if(!proposal)return null
+        const result=await run.registerTesting(state,proposal,checkSignal,true)
+        log(run,{taskId:task.id,phase:'testing-auto-scope',detail:result.valid?'Host qualified '+result.task.testFiles.length+' exact test files in '+proposal.testTarget:JSON.stringify(result.diagnostics).slice(0,2000)})
+        return result.valid?result:null
+      },
       async prepareExecutionTask(task,proposal,previous,architecture,snapshot){
         const hints=existingTestHints(task)
         // Recovery may reuse the exact discovered files of the explicitly selected existing project.
@@ -1502,7 +1513,8 @@ export function mountEngineering(ctx,config,libs,xml){
           }catch(error){
             if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}
             if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
-            if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!recoverableAgentStop(error.agentStop))throw error
+            const roleViolation=testingRoleRetry(error,role,extra.mode,retry,restartLimit,state?.testingRoleRecoveryUsed,childSignal.aborted||run.signal.aborted||run.teardownFailed||state?.red?.valid)
+            if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!roleViolation&&!recoverableAgentStop(error.agentStop))throw error
             await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
             if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
             // Do not grant a fresh writable child after a trusted failed
@@ -1513,10 +1525,16 @@ export function mountEngineering(ctx,config,libs,xml){
               run.planningRestarts=(run.planningRestarts??0)+1
               if(error.readOnlySnapshot&&error.planningReads){run.planningReads=error.planningReads;run.planningSnapshot=error.readOnlySnapshot;run.planningReferences=[...new Set([...(run.planningReferences??[]),...(error.planningReferences??[])])].slice(0,16)}
             }
+            if(roleViolation){
+              state.testingRoleRecoveryUsed=true
+              if(state.architecturePending)await host.autoRegisterTesting(state,activationSignal)
+              if(state.registrationBaseline?.productionFingerprint&&!tdd.productionBaselineCurrent(state,state.registrationBaseline))throw Error('Testing role recovery: production baseline changed')
+              extra={...extra,task:state.task,registerTesting:!!state.architecturePending}
+            }
             const diagnostic=String(error.message??error.agentStop).slice(0,1200)
             handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:state?.task.id,role,phase:'agent-recovery',detail:diagnostic})
             log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
-            extra={...extra,agentRecovery:{reason:error.agentStop,diagnostic,instruction:'Previous activation stopped without a validated result. Address the specific diagnostic. Read a useful source range rather than walking single lines. Omitted discovery observations may be read again when necessary. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
+            extra={...extra,agentRecovery:{reason:roleViolation?'testing-production-write-no-progress':error.agentStop,diagnostic,instruction:roleViolation?'TESTING ONLY. Preserve existing tests. Do not edit production. NotImplementedException and missing registration are intentional RED conditions. Read and edit assigned tests, run checks, then return verdict.': 'Previous activation stopped without a validated result. Address the specific diagnostic. Read a useful source range rather than walking single lines. Omitted discovery observations may be read again when necessary. Inspect current assigned files, including any partial writes. Preserve valid work; complete only missing or incorrect parts. Do not repeat broad discovery or long deliberation. Act now with a concrete tool call or return a grounded structured result. All original checks and permissions still apply.'}}
           }
         }
       },
@@ -1599,18 +1617,19 @@ export function mountEngineering(ctx,config,libs,xml){
           const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
           const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
-          const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
+          const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. If resumedTestReview is present compare original changed test sources to actual current sources; reject weakened assertions or loss of scenarios. A refreshed baseline is not permission to fit tests to production. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
           const payload=extra.mode===frozenProposalMode?extra:{
             ...extra,request,workspace:root,
+            ...(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED'?{task:state.task,registeredScope:true,extensionFindings:state.extensionFindings??[],baseline:{comparable:state.registrationBaseline?.comparable,failures:state.registrationBaseline?.failures??[],recovery:!!state.registrationBaseline?.resumeAuthorGuard}}:{}),
             ...(a.redDiagnostics?{actualRedFailures:redEvidenceView(extra.actualRedFailures)}:{}),
             ...(['coding','testing'].includes(role)?{
               referencePaths,confirmedProjectConventions:conventions,
-              ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project)||state?.architecturePending?.testRoots.some(p=>f.project.startsWith(p+'/')))}:{}),
+              ...(run.discoveredFacts.length&&!(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED')?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project)||state?.architecturePending?.testRoots.some(p=>f.project.startsWith(p+'/')))}:{}),
               ...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
             }:{}),
             ...(extra.mode==='plan-coverage'?{discoveredFacts:run.discoveredFacts,planningEvidence:planAuditEvidence(run.planningReads??[])}:{}),
             ...(canRegisterTesting(a)?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64),existingTestSources:existingTestHints(state.architecturePending),existingTestConflicts:existingTestHints(state.architecturePending).flatMap(h=>h.sources.flatMap(path=>extensionFindings(state.architecturePending,path).map(f=>({path,...f}))))}:{}),
-            ...(role==='testing'&&extra.registerTesting&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
+            ...(role==='testing'&&extra.registerTesting&&!state?.autoTestingScope&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
             ...(role==='planning'?{
               ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
               testProjects:planningTestHints(extra.request,run.testProjects),
@@ -1628,7 +1647,7 @@ export function mountEngineering(ctx,config,libs,xml){
             }:{})
           }
           if(role==='testing'&&payload.task&&extra.mode!==frozenProposalMode)payload.task=testingTaskView(payload.task)
-          const prompt=rolePrompt(role,extra.mode)
+          const prompt=role==='testing'&&extra.mode==='RED'?('TESTING ONLY — write tests, never implement production. '+(canRegisterTesting(a)?'Register test scope first. ':'Scope is registered by Harness. ')+ 'Existing scaffold stubs (NotImplementedException) and missing behavior/registration are intentional. Treat the user request as the behavior to TEST, not work to implement. Read assigned tests and necessary API; preserve all original cases and assertions except confirmed conflicting expectations. Fix test setup and oracle defects. Run each assigned build/test check after edits. Build must pass, RED must contain only genuine missing production behavior (NotImplementedException or FluentAssertions). Return blocked for missing/inaccessible API; never edit production. Return only verdict/detail. '+testAssertionGuidance+' '+extensionReviewGuidance):rolePrompt(role,extra.mode)
             +(canRegisterTesting(a)?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget and affected production buildTargets (Harness supplies NUnit and includes a verified new test project automatically). Reuse existingTestSources when relevant. Host adds confirmed conflicting legacy test sources and returns extensionFindings; fix them without removing cases. If an additional host-confirmed conflict is found, request a scope expansion with the same project and build targets before RED. Do not invent or recreate projects from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable or a check reports handoffRequired for a missing planned production type, return blocked immediately with its diagnostic so Harness can route repair. Never attempt production writes. Never regenerate the architecture.':'')
             +(role==='testing'&&a.authorChecks?' Self-review all required behavior and each parameter case. Fix defects before handoff. Return only verdict and brief detail; no coverage table or runner inventory.':'')
             +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
@@ -1726,7 +1745,7 @@ export function mountEngineering(ctx,config,libs,xml){
       run.checkReceipts.delete(state)
       return {valid:true,task:state.task,baseline:{comparable:nextBase.comparable,newProject:nextBase.newProject===true,failures:nextBase.failures??[],recoveryFailures:nextBase.recoveryFailures??[],baselineFailureRows:nextBase.baselineFailureRows},extensionFindings:findings,note:'Expanded only confirmed conflicting test sources. Preserve all prior cases; rerun build and tests.'}
     }
-    run.registerTesting=async(state,proposal,checkSignal)=>{
+    run.registerTesting=async(state,proposal,checkSignal,automatic=false)=>{
       const architecture=state.architecturePending
       if(!architecture||state.red||checkSignal.aborted)throw Error('invalid Testing scope transition')
       if(proposal.verdict!=='pass')return {valid:false,diagnostics:[{code:'TEST_SCOPE',reason:'Select an executable scope or return blocked to Harness.'}]}
@@ -1737,6 +1756,10 @@ export function mountEngineering(ctx,config,libs,xml){
       const selected=await host.prepareExecutionTask(architecture,proposal,previous,run.architectureTasks,snapshot)
       if(!selected.valid)return selected
       if(checkSignal.aborted)throw Error('Testing scope registration cancelled')
+      if(automatic){
+        const issue=autoProjectReferenceIssue(run.discoveredFacts.find(f=>f.project===proposal.testTarget),proposal.buildTargets)
+        if(issue)return {valid:false,diagnostics:[{code:'TEST_AUTO_SCOPE',reason:issue}]}
+      }
       // Ensure the exact same production/control contract and preflight the
       // proposed paths before they become writable.
       for(const k of ['codingFiles','sharedFiles'])if(JSON.stringify(selected.task[k]??[])!==JSON.stringify(architecture[k]??[]))throw Error('Testing selection changed approved '+k)
@@ -1747,6 +1770,9 @@ export function mountEngineering(ctx,config,libs,xml){
       await run.book.qualify(state,selected.task,run.id,sessionId(parent),basis)
       state.registeredArchitecture=architecture
       state.extensionRepairPaths=[...new Set((selected.extensionFindings??[]).map(f=>f.path))]
+      state.extensionFindings=selected.extensionFindings??[]
+      state.resumeTestAuthoring=!!resumed&&state.task.tdd
+      state.autoTestingScope=automatic
       run.checkReceipts.delete(state)
       state.registrationBaseline=state.task.tdd?await host.baseline(state,checkSignal):{comparable:true}
       if(checkSignal.aborted)throw Error('Testing baseline cancelled')
