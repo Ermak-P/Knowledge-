@@ -116,6 +116,7 @@ export function createDshEngineeringRuntime(ctx){
       output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:definition.render?definition.render(JSON.parse(value)):value}]},
       execute:definition.execute
     },options)),
+    setWriteAuthorizer:()=>{}, // native guard and sandbox already own mutation admission
     onSessionDisposed:fn=>ctx.on('session/disposed',fn),
     onDispose:fn=>ctx.effect(()=>fn),
     runCheck:(...args)=>runCheck(ctx,...args),

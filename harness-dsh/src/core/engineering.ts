@@ -186,6 +186,11 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     return result
   }
   const allowedWrite=(a,agent,args,hostRegistration=false)=>authorizeWorkspaceWrite(root,a,()=>cwdOf(agent),args,hostRegistration)
+  runtime.setWriteAuthorizer((agent,args)=>{
+    const a=assignment(agent)
+    if(!a||!allowedWrite(a,agent,args))throw Error('write authorization lost before filesystem mutation')
+    a.run.lock.assertOwned()
+  })
   const readShared=path=>{
     if(safePath(root,path)!==path)throw Error('noncanonical shared solution: '+path)
     const file=resolve(root,path),st=lstatSync(file,{bigint:true})
@@ -1468,6 +1473,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
           const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
           return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
         }catch(error){
+          if(error?.cleanupUnconfirmed){run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000);run.abort.abort(error)}
           retainPlanningEvidence()
           if(a.authorFailure&&!childSignal.aborted){error=Error(a.authorFailure);if(a.invalidOutput)error.agentStop='invalid-structured-output'}
           else if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}

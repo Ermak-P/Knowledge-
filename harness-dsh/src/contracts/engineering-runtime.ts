@@ -17,7 +17,7 @@ export const engineeringRuntimeMethods=[
   'restrictPlanAudit','restrictReadOnly','onSessionEvent','onAgentCreated','guardTool',
   'aroundTool','onAssistantFrame','onToolResult','registerTool','onSessionDisposed',
   'onDispose','runCheck','preflight','startAgent','reasoningEffort',
-  'canConcludeTurn','concludeRoot'
+  'canConcludeTurn','concludeRoot','setWriteAuthorizer'
 ]
 export function assertEngineeringRuntime(runtime){
   for(const name of engineeringRuntimeMethods)if(typeof runtime?.[name]!=='function')throw Error('Missing engineering runtime capability: '+name)
