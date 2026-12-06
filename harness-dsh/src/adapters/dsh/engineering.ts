@@ -1,3 +1,6 @@
+import {readTools,discoveryTools,roles,commandTool,redDiagnosticTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from '../../core/role-policy.ts'
+export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from '../../core/role-policy.ts'
+import {createDshAgentHost} from './agent-host.ts'
 import {rolePrompt,testAssertionGuidance,extensionReviewGuidance} from '../../core/role-prompts.ts'
 export {rolePrompt,testAssertionGuidance} from '../../core/role-prompts.ts'
 // Production composition. No mock fallback is imported by this module.
@@ -43,27 +46,6 @@ import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls,
 
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
-const readTools=new Set(['read','read_image','glob','grep'])
-// Read-only discovery must work before a task, even with an empty MCP allowlist.
-const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
-const roles=['planning','coding','testing','refactoring','verification','reviewing']
-const commandTool='harness_run_check'
-const redDiagnosticTool='harness_read_red_diagnostic'
-const canReadRedDiagnostic=a=>a?.role==='verification'&&a.mode==='test-coverage'&&a.redDiagnostics instanceof Map&&a.redDiagnostics.size>0
-// Expose only actual commands as Testing's executable criteria; the full
-// internal contract remains unchanged for the independent host gates.
-export function testingTaskView(task){
-  if(!task||!Array.isArray(task.criteria))return task
-  const executable=c=>['build','test'].includes(c.kind)
-  return {...task,criteria:task.criteria.filter(executable),nonExecutableCriteria:task.criteria.filter(c=>!executable(c))}
-}
-const planTool='harness_validate_plan'
-export const testingScopeTool='harness_register_testing_scope'
-export const canRegisterTesting=a=>a?.role==='testing'&&!!a.state?.architecturePending&&['RED','test and assess coverage'].includes(a.mode)
-const canExpandTesting=a=>a?.role==='testing'&&a.mode==='RED'&&a.state?.registrationRequired&&!a.state.architecturePending&&!a.state.red?.valid&&a.state.registrationBaseline?.comparable===true&&!a.registeringTesting&&!a.greenCheckRunning&&!a.state.testingScopeExpanded&&!a.state.autoTestingScope
-export const testingScopeReady=a=>!a?.state?.registrationRequired||!!a.state.registrationBaseline&&(a.state.registrationBaseline.comparable||a.baselineCompileRepair===true)
-const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)
-export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowRedDiagnostic=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n))||(allowRedDiagnostic&&n===redDiagnosticTool))}
 // Use the actual child view, not the global catalogue. Preset contributions
 // are inherited by the child, while structured_output is registered locally.
 // DSH scope-local tools are not masked by inherited restrictions. Fail
@@ -96,7 +78,6 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
 }
 // Plan audit is read-only, not a frozen replacement proposal. Use the
 // same visibility/guard allowlist; never expose shell, writes or MCP.
-export const planAuditToolAllowed=name=>['read','grep','glob','structured_output'].includes(name)
 export function restrictPlanAuditTools(ctx,agent){
   restrictReadOnlyTools(ctx,agent,new Set(),false,false,false,true,false,false,planAuditToolAllowed)
   const names=ctx.tools.definitions(agent).map(t=>t.name)
@@ -136,19 +117,6 @@ const knowledgeTool=n=>typeof n==='string'&&n.startsWith('mcp__knowledge__')
 export function knowledgeTimeout(result){return result?.isError===true&&/timeout|timed out/i.test([result.error?.info?.code,result.error?.message,...(result.content??[]).filter(b=>b.type==='text').map(b=>b.text)].join(' ').slice(0,3000))}
 const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob. Do not retry Knowledge or guess repository facts.'
 function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP read timed out. ':'')+knowledgeUnavailable;return {isError:true,error:{message,info:{name:'HarnessKnowledgeUnavailable',code:'HARNESS_KNOWLEDGE_UNAVAILABLE'}},content:[{type:'text',text:'Error: '+message}]}}
-// Testing author checks are mandatory; only independent Host verification settles RED/GREEN and freezes inputs.
-export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecturePending||a.registeringTesting||!testingScopeReady(a)))&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED-contract',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&a.mode==='refactor')
-// Count requests, including cache hits; mandatory host checks are independent.
-export function reserveCodingCheck(assignment,kind){
-  const checks=['coding','testing'].includes(assignment.role)&&assignment.state?assignment.state.task.criteria.filter(c=>['build','test'].includes(c.kind)):[]
-  const adaptive=assignment.role==='testing'||assignment.role==='coding'&&['implementation','repair'].includes(assignment.mode)
-  const totalLimit=assignment.mode==='scaffold'?2:adaptive?Math.max(24,checks.length*8):Math.max(8,checks.length*4)
-  const testLimit=adaptive?12:Math.max(4,checks.filter(c=>c.kind==='test').length*4)
-  if(assignment.codingProgressStopped||assignment.greenCheckFailed||assignment.greenCheckRunning||assignment.checkCalls>=totalLimit||kind==='test'&&assignment.testCalls>=testLimit)return false
-  assignment.checkCalls++;if(kind==='test')assignment.testCalls++
-  return true
-}
-
 // Resolve the exact live parent route, matching DSH child-agent inheritance.
 // An absent off capability is not a provider error and must not block work.
 // Metadata resolution is not an LLM generation or a trial child activation.
@@ -169,40 +137,6 @@ function userBasis(parent){
   if(!request?.trim())throw Error('harness_run requires an actual direct user message in the current turn')
   return {request,seq:event.seq,basis:[{kind:'user-message',eventRef:sessionId(parent)+':'+event.seq,seq:event.seq,text:request}]}
 }
-// A later task must not edit an earlier task's frozen assigned or evaluated test inputs.
-// Refactoring is a fresh role, never a general Coding write grant.
-export function refactorInspectionIssue(paths,observed){
-  if(!Array.isArray(paths)||!paths.length)return 'No authorized refactoring scope'
-  const missing=paths.filter(p=>!observed?.has(p))
-  return missing.length?'Read every assigned production source before declaring refactoring complete: '+JSON.stringify(missing).slice(0,3000):null
-}
-export function refactorWriteAuthorized(a,path){
-  const permit=a?.run?.refactorPermit
-  return !!(a?.role==='refactoring'&&a.mode==='refactor'&&a.state?.red?.valid&&permit?.state===a.state&&permit.red===a.state.red&&Array.isArray(a.writablePaths)&&a.writablePaths.includes(path)&&permit.paths.includes(path)&&a.observed?.has(path)&&/\.cs$/i.test(path))
-}
-export function frozenTestPath(states,path,caseInsensitive=process.platform==='win32'){
-  const key=p=>caseInsensitive?p.toLowerCase():p
-  return [...states].some(state=>state.red?.valid&&[...state.task.testFiles,...(state.task.sharedFiles??[]),...(state.red.testProject?.inputs??[])].some(p=>key(p)===key(path)))
-}
-export function frozenRegistrationInput(states,path,caseInsensitive=process.platform==='win32'){
-  const key=p=>caseInsensitive?p.toLowerCase():p
-  return [...states].some(state=>{
-    if(!state.red?.valid)return false
-    const observed=(state.red.semanticCompilation?.observedInputs?.entries??[]).filter(e=>e.id.startsWith('workspace:')).map(e=>e.id.slice('workspace:'.length))
-    return [...state.task.testFiles,...(state.red.testProject?.inputs??[]),...observed].some(p=>key(p)===key(path))
-  })
-}
-export function formatHarnessSummary(result){
-  const lines=['Harness: '+String(result.status??'unknown')]
-  if(result.failedStage)lines.push('Failed stage: '+result.failedStage)
-  if(result.failureClass)lines.push('Failure class: '+result.failureClass)
-  if(result.reason)lines.push('Reason: '+result.reason)
-  if(result.planningMetrics)lines.push('Planning: '+(result.planningMetrics.actualActivations??result.planningMetrics.activations??0)+' activations; '+(result.planningMetrics.formalRejected??0)+' formal / '+(result.planningMetrics.auditRejected??0)+' semantic rejections')
-  if(result.planningDiagnostic?.code)lines.push('Planning diagnostic: '+result.planningDiagnostic.code+(result.planningDiagnostic.path?' at '+result.planningDiagnostic.path:''))
-  if(Number.isFinite(result.fingerprint?.attempts))lines.push('Fingerprint checks: '+result.fingerprint.attempts+' (not recovery attempts)')
-  if(Array.isArray(result.recovery))for(const row of result.recovery)lines.push('Recovery '+row.taskId+': '+row.attempts+' attempts; '+row.restarts+' agent restarts; '+row.tokens+' accounted tokens')
-  return lines.join('\n')
-}
 function tool(name,description,parameters,execute,render){
   return {name,description,parameters,output:{schema:{type:'string'},render:(_args,value)=>[{type:'text',text:render?render(JSON.parse(value)):value}]},execute}
 }
@@ -219,6 +153,7 @@ function diagnostic(value,sourceHints=[],includeFailure=true){
   return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(includeFailure&&kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 export function mountEngineering(ctx,config,libs,xml){
+  const agentHost=createDshAgentHost(ctx)
   for(const role of roles)rolePrompt(role)
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace),s=libs.s
@@ -1585,7 +1520,7 @@ export function mountEngineering(ctx,config,libs,xml){
           promptChars=prompt.length
           const outputSchema=a.reviewKind==='final'?compactFinalReviewSchema:a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
           schemaChars=JSON.stringify(outputSchema??null).length
-          activation=await ctx.subagents.startActivation({provider:'spawn',childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,delivery:'caller',signal:attemptSignal,maxDepth:1,prompt:[{type:'text',text:prompt}],outputSchema,agentPreset:presets[role]===null?undefined:presets[role]??'standard',agentOptions:{...(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions,maxTokens:reviewBudget}})
+          activation=await agentHost.start({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:(await childReasoningOptions(ctx,parent,subagentReasoningEffort,attemptSignal)).agentOptions?.reasoningEffort,maxTokens:reviewBudget})
           if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
           attemptSignal.addEventListener('abort',cancel,{once:true})
           if(attemptSignal.aborted)cancel()
