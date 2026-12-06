@@ -26,12 +26,19 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
     get revision(){return revision},
     start({runId,sessionId,workspace}){
       const now=clock()
-      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],steps:[],totalSteps:0,truncated:false,diagnostics:[],omittedDiagnostics:0}
+      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],plannedTasks:[],steps:[],totalSteps:0,truncated:false,diagnostics:[],omittedDiagnostics:0}
       runs.set(runId,r)
       revision++
       while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
     },
     phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase)){r.lastWorkPhase=r.phase;r.lastWorkTaskId=p.taskId??null}r.taskId=p.taskId??null;if(r.taskId&&r.phase==='accepted'&&!r.acceptedTaskIds.includes(r.taskId))r.acceptedTaskIds.push(r.taskId);if(r.taskId&&['repair','repair-attempt','green-failure','frozen-test-recovery'].includes(r.phase))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==r.taskId);r.detail=text(p.detail);changed(r)},
+    // Publish the entire accepted plan once, not partial Testing registrations.
+    planReady(id,plan){
+      const r=runs.get(id);if(!r||r.plannedTasks.length||!Array.isArray(plan)||!plan.length)return
+      const tasks=plan.map(t=>({id:t.id,objective:text(t.objective,300)}))
+      if(tasks.some(t=>typeof t.id!=='string'||!t.id)||new Set(tasks.map(t=>t.id)).size!==tasks.length)return
+      r.plannedTasks=tasks;changed(r)
+    },
     diagnostic(id,v){
       const r=runs.get(id);if(!r)return
       const event=diagnosticEvent(v),last=r.diagnostics.at(-1)

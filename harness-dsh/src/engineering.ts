@@ -1059,6 +1059,7 @@ export function mountEngineering(ctx,config,libs,xml){
       assertSupportedJsonSchema:libs.schemaValidator,
       compactPlanning:true,
       compactReviews:true,
+      planReady:plan=>handoffJournal.planReady(run.id,plan),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       requirementAudit:config.requirementAudit!==false,
       recoveryPolicy:run.recovery,

@@ -1257,6 +1257,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       else await host.validate(plan)
       await host.acceptPlan?.(plan);acceptedPlan=plan
     }
+    host.planReady?.(plan)
     let states
     if(host.beginArchitectureExecution&&plan.every(t=>t.architectureOnly===true)){
       const architecture=plan

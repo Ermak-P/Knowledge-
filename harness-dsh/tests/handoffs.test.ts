@@ -191,3 +191,34 @@ test('expected RED observation is not a terminal failure; secrets and long value
  j.diagnostic('r',{kind:'check',phase:'RED',check:{outcome:'fail',classifier:'test_failure',failed:1,failures:[{name:'A',message:'password=abc123 '+ 'x'.repeat(5000)}]}})
  j.finish('r','completed','');const r=j.snapshot().runs[0];assert.equal(r.failure,undefined);assert.equal(r.status,'completed');assert.equal(r.diagnostics[0].event.check.failures[0].message.includes('abc123'),false);assert.ok(r.diagnostics[0].event.check.failures[0].message.length<2100)
 })
+
+
+test('accepted plan publishes stable total before first task and ignores partial registrations',()=>{
+ const j=createHandoffJournal();j.start({runId:'r',sessionId:'root',workspace:'repo'})
+ assert.deepEqual(j.snapshot().runs[0].plannedTasks,[])
+ const plan=[{id:'task-9',objective:'First'},{id:'custom',objective:'Second'},{id:'task-2',objective:'Third'}]
+ j.planReady('r',plan);j.planReady('r',[plan[0]])
+ assert.deepEqual(j.snapshot().runs[0].plannedTasks,plan)
+ j.enter('r',{agentId:'a',role:'coding',taskId:'task-9'});j.leave('r','a',{status:'pass'})
+ j.phase('r',{phase:'accepted',taskId:'task-9'})
+ assert.equal(j.snapshot().runs[0].plannedTasks.length,3)
+ j.enter('r',{agentId:'repair',role:'coding',taskId:'task-9'})
+ assert.equal(j.snapshot().runs[0].plannedTasks.length,3)
+ assert.deepEqual(j.snapshot().runs[0].acceptedTaskIds,[])
+})
+test('task labels and pending groups reflect the entire approved plan, not observed activations',async()=>{
+ const {mountHandoffPanel}=await import('../src/handoff-client.js')
+ const source=mountHandoffPanel.toString(),block=source.slice(source.indexOf('    const labels='),source.indexOf('    let open='))
+ const {taskLabel,taskProgress,routeGroups,groupState}=Function(block+'\nreturn {taskLabel,taskProgress,routeGroups,groupState}')()
+ const plan=[{id:'task-9',objective:'First'},{id:'custom',objective:'Second'},{id:'task-2',objective:'Third'}]
+ const run={plannedTasks:plan,steps:[{role:'coding',taskId:'task-9',status:'running'}],status:'running',acceptedTaskIds:[]}
+ assert.equal(taskLabel('task-9',run),'Задача 1 из 3')
+ assert.equal(taskLabel('custom',run),'Задача 2 из 3')
+ assert.equal(taskLabel('task-2',run),'Задача 3 из 3')
+ assert.equal(taskLabel('task-9',{plannedTasks:[plan[0]]}),'Задача')
+ assert.equal(taskProgress(run),'Задачи: выполнено 0 из 3 · осталось 3')
+ assert.equal(taskProgress({...run,acceptedTaskIds:['task-9']}),'Задачи: выполнено 1 из 3 · осталось 2')
+ assert.equal(taskProgress({steps:[]}),'')
+ const groups=routeGroups(run);assert.deepEqual(groups.map(g=>g.key),['common:plan','task:task-9','task:custom','task:task-2'])
+ assert.equal(groups[2].objective,'Second');assert.equal(groupState(groups[2],run).text,'Ожидает выполнения')
+})

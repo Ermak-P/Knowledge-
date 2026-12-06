@@ -16,7 +16,7 @@ export function mountHandoffPanel(options){
       .route{display:flex;flex-direction:column;gap:12px;margin:12px 0 24px}.route-group{min-width:0;border:1px solid #35465f;border-radius:13px;background:#101a2a;overflow:hidden}.route-group.active{border-color:#facc15;background:#503d0a}.route-group.good{border-color:#65c991;background:#153e27}.route-group.bad{border-color:#e46a75;background:#400d16}.group-head{display:flex;align-items:center;gap:9px;padding:12px 14px;cursor:pointer;list-style:none}.group-head::-webkit-details-marker{display:none}.group-head:focus-visible{outline:2px solid #73c9ff;outline-offset:-3px}.group-head::before{content:'▸';color:#91a5c0}.route-group[open]>.group-head::before{content:'▾'}.group-title{min-width:0;flex:1;font-weight:650;overflow-wrap:anywhere}.group-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:#91a5c0;font-size:12px}.group-status{font-weight:600}.group-status.good{color:#86efac}.group-status.active{color:#fde047}.group-status.bad{color:#fda4af}.route-group:is(.good,.active,.bad) .group-meta,.route-group:is(.good,.active,.bad) .group-head::before{color:#f1f5f9}.group-nodes{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:0 14px 14px}.route-group:not([open]) .group-head{padding-bottom:12px}.node{padding:12px 16px;border:1px solid #40516c;border-radius:12px;background:#172238;min-width:130px;max-width:100%;overflow-wrap:anywhere}.node small{display:block;color:#aabbd2;margin-top:5px}.node.active{border:2px solid #fde047;background:#facc15;color:#211700;box-shadow:0 0 16px #facc1540}.node.good{border:2px solid #86efac;background:seagreen;color:#000}.node.bad{border:2px solid #fda4af;background:maroon;color:#fff}.node.good small{color:#000}.node.bad small{color:#fff}.node.active small{color:#302200}.node.pending{border-color:#64748b}.node.rework{border-color:#f59e0b;background:#382a17}.arrow{color:#7b9cbd;font-size:24px}
       .handoff{display:grid;grid-template-columns:6px 1fr;gap:14px;background:#141e30;border:1px solid #2e405a;border-radius:12px;margin:10px 0;padding:14px}.bar{border-radius:4px;background:#4d698e}.handoff.active{border-color:#fde047;background:#facc15;color:#211700}.handoff.good{border-color:#86efac;background:seagreen;color:#000}.handoff.bad{border-color:#fda4af;background:maroon;color:#fff}.handoff.active .bar{background:#795500}.handoff.good .bar{background:#bbf7d0}.handoff.bad .bar{background:#fecdd3}.handoff.rework .bar{background:#f59e0b}.top{display:flex;gap:12px;justify-content:space-between}.title{font-weight:650}.detail{color:#bdcbe0;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}.muted{color:#91a5c0;font-size:12px;line-height:1.5}.tag{display:inline-block;background:#23354e;border-radius:5px;padding:2px 6px;margin:6px 5px 0 0;font-size:12px}.handoff.good :is(.detail,.muted){color:#000}.handoff.bad :is(.detail,.muted){color:#fff}.handoff.good .tag{background:#ffffff40;color:#000}.handoff.bad .tag{background:#0003;color:#fff}.handoff.active :is(.detail,.muted){color:#302200}.handoff.active .tag{background:#79550026;color:#211700}
       .diagnostics{margin:12px 0 20px;padding:16px;border:1px solid #e46a75;border-radius:12px;background:#30141d;color:#fff;overflow-wrap:anywhere}.diagnostics h3{margin:0 0 10px;font-size:17px}.diagnostic-section{margin:9px 0;padding:10px;border:1px solid #64748b;border-radius:8px;background:#182334;color:#e7edf7}.diagnostic-section summary{cursor:pointer;font-weight:650}.diagnostic-line{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0;font-size:13px;line-height:1.55}.diagnostic-link{font-size:12px;padding:4px 7px;margin-top:7px;background:#39121b;border-color:#fda4af;color:#fff}.diagnostic-link:focus-visible,.diagnostic-section summary:focus-visible{outline:2px solid #73c9ff}.diagnostic-title{font-weight:650;margin-top:10px}.note{border-top:1px solid #28374f;color:#91a5c0;font-size:12px;padding:12px 22px}.empty{padding:30px 0;color:#aabbd2}#connection{color:#aabbd2;font-size:12px}@media(max-width:650px){.panel{inset:2vh 2vw}header{flex-wrap:wrap}select{max-width:100%;width:100%}.node{min-width:110px}.group-head{flex-wrap:wrap}.group-meta{width:100%;padding-left:20px}.group-nodes{padding:0 10px 10px}}
-      </style><button class="launch" type="button">⇄ Передача работы</button><section class="panel" role="dialog" aria-modal="true" aria-label="Передача работы между агентами" hidden><header><h2>Передача работы</h2><select aria-label="Запуск Harness"></select><button class="close" type="button" aria-label="Закрыть">Закрыть</button></header><div class="meta"><div id="connection">Подключение…</div><div id="status" class="state"></div><div id="workspace"></div><div id="phase"></div></div><div class="content"><div id="failure-report"></div><div class="route"></div><div id="history"></div></div><div class="note">Кубики сгруппированы по задачам; номера сохраняют фактический порядок запуска. Общие этапы вынесены отдельно. Ниже — полная хронология. Агенты выполняют свои проверки через инструменты Harness. Harness независимо принимает результат. Ожидаемые падения до реализации подтверждают, что тесты обнаруживают отсутствующее поведение.</div></section>`
+      </style><button class="launch" type="button">⇄ Передача работы</button><section class="panel" role="dialog" aria-modal="true" aria-label="Передача работы между агентами" hidden><header><h2>Передача работы</h2><select aria-label="Запуск Harness"></select><button class="close" type="button" aria-label="Закрыть">Закрыть</button></header><div class="meta"><div id="connection">Подключение…</div><div id="status" class="state"></div><div id="workspace"></div><div id="phase"></div><div id="task-progress"></div></div><div class="content"><div id="failure-report"></div><div class="route"></div><div id="history"></div></div><div class="note">Кубики сгруппированы по задачам; номера сохраняют фактический порядок запуска. Общие этапы вынесены отдельно. Ниже — полная хронология. Агенты выполняют свои проверки через инструменты Harness. Harness независимо принимает результат. Ожидаемые падения до реализации подтверждают, что тесты обнаруживают отсутствующее поведение.</div></section>`
     const $=s=>shadow.querySelector(s),panel=$('.panel'),launch=$('.launch'),select=$('select')
     // Keep localized display names separate from stable journal identifiers.
     const labels={main:'Координатор',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',refactoring:'Специалист по рефакторингу',verification:'Проверяющий',reviewing:'Рецензент'}
@@ -45,7 +45,18 @@ export function mountHandoffPanel(options){
     }
     const phaseLabel=phase=>phases[phase]??stageLabels[phase]??'Служебная проверка'
     const states={running:'Работает',validating:'Harness проверяет ответ',completed:'Ответ принят',pass:'Проверка пройдена',rework:'Нужна доработка',rejected:'Ответ отклонён Harness',blocked:'Заблокировано',cancelled:'Остановлено',awaiting_clarification:'Ожидание уточнения',awaiting_plan_approval:'Ожидание подтверждения плана'}
-    const taskLabel=id=>typeof id==='string'&&/^task-\d+$/.test(id)?'Задача '+id.slice(5):id?'Задача '+id:'План целиком'
+    const taskLabel=(id,run)=>{
+      if(!id)return 'План целиком'
+      const tasks=run?.plannedTasks??[],index=tasks.findIndex(t=>t.id===id)
+      if(index>=0)return tasks.length===1?'Задача':'Задача '+(index+1)+' из '+tasks.length
+      return typeof id==='string'&&/^task-\d+$/.test(id)?'Задача '+id.slice(5):'Задача '+id
+    }
+    const taskProgress=run=>{
+      const tasks=run?.plannedTasks??[]
+      if(!tasks.length)return ''
+      const accepted=run.status==='completed'?tasks.length:tasks.filter(t=>run.acceptedTaskIds?.includes(t.id)).length
+      return 'Задачи: выполнено '+accepted+' из '+tasks.length+' · осталось '+(tasks.length-accepted)
+    }
     const runLabel=status=>'Harness: '+(status==='completed'?'Завершено':states[status]??'Неизвестное состояние')
     // Presentation only: retain global order numbers and original chronological
     // history. All activations of a task share one group, even after a revisit.
@@ -60,11 +71,12 @@ export function mountHandoffPanel(options){
         return g
       }
       add('common:plan',{role:'main',status:'completed',order:0})
+      for(const task of run.plannedTasks??[])groups.set('task:'+task.id,{key:'task:'+task.id,taskId:task.id,steps:[],objective:task.objective??''})
       for(const step of run.steps)add(groupKey(step),step)
       const current=run.steps.find(s=>['running','validating'].includes(s.status))
       const shownPhase=['blocked','cancelled'].includes(run.status)?run.lastWorkPhase??run.phase:run.phase
       if(run.status==='running'&&!current){
-        const key=run.taskId?'task:'+run.taskId:groups.size===1?'common:plan':'common:review'
+        const key=run.taskId?'task:'+run.taskId:run.steps.some(s=>s.taskId)?'common:review':'common:plan'
         add(key,{host:true,status:'running',title:'Harness · '+phaseLabel(shownPhase),detail:'Выполняется проверка'})
       }
       if(['blocked','cancelled'].includes(run.status)){
@@ -81,6 +93,7 @@ export function mountHandoffPanel(options){
       if(group.steps.some(s=>['running','validating'].includes(s.status)))return {tone:'active',text:'Работает'}
       if(group.steps.some(s=>s.host&&['blocked','cancelled'].includes(s.status)))return {tone:'bad',text:run.status==='cancelled'?'Остановлена':'Заблокирована'}
       if(group.taskId&&(run.status==='completed'||run.acceptedTaskIds?.includes(group.taskId)))return {tone:'good',text:'Задача принята'}
+      if(group.taskId&&!group.steps.length)return {tone:'pending',text:'Ожидает выполнения'}
       const last=group.steps.at(-1)
       if(['blocked','cancelled','rework','rejected'].includes(last?.status))return {tone:'bad',text:states[last.status]}
       if(!group.taskId&&run.status==='completed')return {tone:'good',text:'Завершено'}
@@ -151,12 +164,12 @@ export function mountHandoffPanel(options){
       if(c.repeats)line(parent,'Повторения',c.repeats)
       line(parent,'Прогресс восстановления',c.recoveryProgress)
     }
-    function showEvent(parent,row){
+    function showEvent(parent,row,run){
       const x=row.event??{}
       const label={check:'Результат контролируемой проверки','green-verdict':'Решение Harness о GREEN','tool-error':'Ошибка инструмента',validation:'Отклонена валидация',recovery:'Восстановление','host-phase':'Решение Harness'}[x.kind]??'Диагностика'
       parent.append(el('div','diagnostic-title',new Date(row.at).toLocaleTimeString()+' · '+label+(row.count>1?' ×'+row.count:'')))
       line(parent,'Этап / инструмент',[x.phase&&phaseLabel(x.phase),x.tool,x.code,x.criterion,x.type].filter(Boolean).join(' · '))
-      line(parent,'Задача',x.taskId&&taskLabel(x.taskId))
+      line(parent,'Задача',x.taskId&&taskLabel(x.taskId,run))
       line(parent,'Описание',x.detail)
       for(const d of x.diagnostics??[])line(parent,[d.code,d.path].filter(Boolean).join(' ')||'Валидация',d.reason??d.detail)
       showCheck(parent,x.check)
@@ -170,7 +183,7 @@ export function mountHandoffPanel(options){
       const code=v.failureClass,meaning=failureLabels[code]
       if(meaning){root.append(el('div','diagnostic-title',meaning[0]),el('div','diagnostic-line',meaning[1]))}
       else root.append(el('div','diagnostic-line','Точная первопричина не классифицирована. Ниже приведены наблюдения Harness.'))
-      line(root,'Этап',phaseLabel(v.failedStage??r.lastWorkPhase));line(root,'Задача',r.lastWorkTaskId&&taskLabel(r.lastWorkTaskId))
+      line(root,'Этап',phaseLabel(v.failedStage??r.lastWorkPhase));line(root,'Задача',r.lastWorkTaskId&&taskLabel(r.lastWorkTaskId,r))
       line(root,'Код причины',code);line(root,'Причина остановки (Harness)',v.reason??r.detail)
       const last=v.lastFailure
       if(last){const s=section(root,r.id+':last','Последняя подтверждённая диагностика',true);showCheck(s,last)}
@@ -182,7 +195,7 @@ export function mountHandoffPanel(options){
       if(v.recovery?.length){
         const s=section(root,r.id+':recovery','Что Harness пытался исправить',true)
         for(const x of v.recovery){
-          line(s,taskLabel(x.taskId),'попытки: '+(x.attempts??'—')+' · перезапуски: '+(x.restarts??'—')+' · повторные диагностики: '+(x.additionalDiagnoses??'—'))
+          line(s,taskLabel(x.taskId,r),'попытки: '+(x.attempts??'—')+' · перезапуски: '+(x.restarts??'—')+' · повторные диагностики: '+(x.additionalDiagnoses??'—'))
           line(s,'Состояние восстановления',x.recoveryPhase)
           for(const h of x.history??[])line(s,h.kind??'Проверка','ошибок: '+(h.errors??'—')+' · прогресс: '+(h.progress??'не установлен'))
         }
@@ -191,7 +204,7 @@ export function mountHandoffPanel(options){
       if(v.rollback){line(root,'Откат',v.rollback.status);line(root,'Диагностика отката',v.rollback.reason)}
       if(v.recommendedAction){const s=section(root,r.id+':action','Рекомендация Harness');line(s,'Исходная инструкция',v.recommendedAction)}
       const recent=(r.diagnostics??[]).filter(x=>!x.event?.agentId)
-      if(recent.length){const s=section(root,r.id+':host','Хронология проверок и решений Harness ('+recent.length+')');for(const x of recent)showEvent(s,x)}
+      if(recent.length){const s=section(root,r.id+':host','Хронология проверок и решений Harness ('+recent.length+')');for(const x of recent)showEvent(s,x,r)}
       if(r.omittedDiagnostics)line(root,'Более ранние события исключены из ограниченного журнала',r.omittedDiagnostics)
       target.append(root)
     }
@@ -202,13 +215,14 @@ export function mountHandoffPanel(options){
       if(force||revision!==key){
         revision=key;select.replaceChildren(...runs.map(r=>{const o=el('option','',new Date(r.startedAt).toLocaleTimeString()+' · '+r.sessionId.slice(0,12));o.value=r.id;return o}));select.value=selected
         $('.route').replaceChildren();$('#history').replaceChildren();$('#failure-report').replaceChildren()
-        if(!r){displayedGroups=[];$('#status').style.color='';$('#status').textContent='Ожидаем запуск Harness';$('#workspace').textContent='';$('#phase').textContent='';$('#history').append(el('div','empty','Начни задачу через harness_run. Здесь появятся реальные передачи работы.'));return}
+        if(!r){displayedGroups=[];$('#status').style.color='';$('#status').textContent='Ожидаем запуск Harness';$('#workspace').textContent='';$('#phase').textContent='';$('#task-progress').textContent='';$('#history').append(el('div','empty','Начни задачу через harness_run. Здесь появятся реальные передачи работы.'));return}
         $('#workspace').textContent=r.workspace+' · сессия '+r.sessionId
         const current=r.steps.find(s=>['running','validating'].includes(s.status))
         $('#status').style.color=r.status==='blocked'||r.status==='cancelled'?'#f87171':r.status==='completed'?'#4ade80':r.status==='running'?'#facc15':'#8bd4ff'
         $('#status').textContent=(r.status!=='running'?runLabel(r.status):current?'Сейчас работает: '+label(current):'Сейчас работает Harness')
         const shownPhase=r.status==='blocked'?(r.lastWorkPhase??r.phase):r.phase
-        $('#phase').textContent='Этап: '+phaseLabel(shownPhase)+(r.taskId?' · '+taskLabel(r.taskId):'')+(r.detail?' · '+r.detail:'')
+        $('#phase').textContent='Этап: '+phaseLabel(shownPhase)+(r.taskId?' · '+taskLabel(r.taskId,r):'')+(r.detail?' · '+r.detail:'')
+        $('#task-progress').textContent=taskProgress(r)
         showFailure(r)
         for(const k of diagnosticChoices.keys())if(!runs.some(x=>k.startsWith(x.id+':')))diagnosticChoices.delete(k)
         displayedGroups=routeGroups(r)
@@ -216,7 +230,7 @@ export function mountHandoffPanel(options){
         let choices=collapsedByRun.get(r.id);if(!choices){choices=new Map();collapsedByRun.set(r.id,choices)}
         for(const g of displayedGroups){
           const state=groupState(g,r),group=el('details','route-group '+state.tone),summary=el('summary','group-head')
-          const heading=g.taskId?taskLabel(g.taskId)+(g.objective?' · '+g.objective:''):g.key==='common:plan'?'Общие этапы · Планирование':'Общие этапы · Итоговая проверка'
+          const heading=g.taskId?taskLabel(g.taskId,r)+(g.objective?' · '+g.objective:''):g.key==='common:plan'?'Общие этапы · Планирование':'Общие этапы · Итоговая проверка'
           const meta=el('span','group-meta'),duration=el('span','')
           duration.dataset.groupDuration=g.key
           meta.append(el('span','',g.steps.filter(s=>!s.host&&s.role!=='main').length+' эт.'),duration,el('span','group-status '+state.tone,state.text))
@@ -227,6 +241,7 @@ export function mountHandoffPanel(options){
           // by rebuilding the DOM on each journal revision.
           summary.addEventListener('click',()=>choices.set(g.key,!group.open))
           const nodes=el('div','group-nodes')
+          if(!g.steps.length)nodes.append(el('div','muted','Ещё не начата'))
           for(const [i,s] of g.steps.entries()){
             if(i)nodes.append(el('span','arrow','→'))
             const n=el('div','node '+tone(s.status),s.host?s.title:(s.role==='main'?'':'#'+s.order+' · ')+label(s))
@@ -250,7 +265,7 @@ export function mountHandoffPanel(options){
           const item=el('article','handoff '+tone(s.status)),body=el('div'),top=el('div','top'),time=el('span','muted');time.dataset.start=s.startedAt;if(s.endedAt!==null)time.dataset.end=s.endedAt
           top.append(el('span','title',from+' → '+label(s)),time);body.append(top)
           body.append(el('span','tag','#'+s.order),el('span','tag',states[s.status]??s.status))
-          if(s.taskId)body.append(el('span','tag',taskLabel(s.taskId)));if(s.attempt>1)body.append(el('span','tag','Цикл задачи '+s.attempt));if(s.stageAttempt>1)body.append(el('span','tag','Попытка этапа '+s.stageAttempt));body.append(el('span','tag','Роль: '+(labels[s.role]??s.role)));if(s.repairAttempt>1)body.append(el('span','tag','Исправление '+s.repairAttempt));for(const code of s.diagnosticCodes??[])body.append(el('span','tag',code))
+          if(s.taskId)body.append(el('span','tag',taskLabel(s.taskId,r)));if(s.attempt>1)body.append(el('span','tag','Цикл задачи '+s.attempt));if(s.stageAttempt>1)body.append(el('span','tag','Попытка этапа '+s.stageAttempt));body.append(el('span','tag','Роль: '+(labels[s.role]??s.role)));if(s.repairAttempt>1)body.append(el('span','tag','Исправление '+s.repairAttempt));for(const code of s.diagnosticCodes??[])body.append(el('span','tag',code))
           if(s.objective)body.append(el('div','detail',s.objective))
           if(s.reason)body.append(el('div','detail','Передано: '+s.reason))
           if(s.detail)body.append(el('div','detail','Ответ агента / решение Harness: '+s.detail))
@@ -258,7 +273,7 @@ export function mountHandoffPanel(options){
           if(events.length||tone(s.status)==='bad'){
             const detail=section(body,r.id+':step:'+s.order,'Подробная диагностика этапа'+(events.length?' ('+events.length+')':''),false);detail.id='diagnostic-step-'+s.order
             line(detail,'Статус',states[s.status]);line(detail,'Что было передано',s.reason);line(detail,'Результат этапа',s.detail)
-            for(const event of events)showEvent(detail,event)
+            for(const event of events)showEvent(detail,event,r)
             if(!events.length)line(detail,'Примечание','Отдельные диагностические события не сохранены; причина выше — доступное сообщение этапа.')
           }
           body.append(el('div','muted','Агент: '+s.id));item.append(el('div','bar'),body);$('#history').append(item)
