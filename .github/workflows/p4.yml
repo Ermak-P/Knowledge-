@@ -1,11 +1,7 @@
 name: P4 installed verification
 on:
-  pull_request:
-    branches: [main]
-    paths-ignore: ['reports/**']
-  push:
-    branches: [main, 'codex/**']
-    paths-ignore: ['reports/**']
+  # Legacy installed-product qualification is opt-in; independent Harness CI
+  # remains automatic in harness-universal.yml.
   workflow_dispatch:
     inputs:
       pull_request:
@@ -122,24 +118,3 @@ jobs:
           P4_CI_EXPECTED_COMMIT: ${{ needs.revision.outputs.commit }}
           P4_CI_PR: ${{ inputs.pull_request }}
         run: python scripts/p4_ci_receipt.py
-  open-review:
-    needs: [verify, publish-evidence]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/integrated-fixes'
-    permissions:
-      contents: read
-      pull-requests: write
-      actions: write
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/github-script@v7
-        with:
-          script: |
-            const head = 'codex/integrated-fixes';
-            const {data: prs} = await github.rest.pulls.list({...context.repo, state: 'open', base: 'main', head: `${context.repo.owner}:${head}`});
-            const pr = prs[0] || (await github.rest.pulls.create({...context.repo, base: 'main', head,
-              title: 'Fix integrated Knowledge and Harness delivery, discovery, kit and qualification',
-              body: 'Correct the seven integrated failures before the pilot: delivery-only capture retries, post-commit candidate refresh, LF/CRLF retirement, configured file limits, public initialization extraction budgets, complete first-use kit and read-only PR qualification.\n\nThe branch retains installed Linux/native Windows results and a source/package-bound seven-outcome review packet under reports/P4. No merge or production deployment is included.\n\nBase: 4345352cb0fb8c20a19b51f9227fe91424c250de. See tasks/Knowledge-Harness-Integrated-Fixes-Codex-Task.md for acceptance requirements.'})).data;
-            core.notice(`Correction PR: ${pr.html_url}`);
-            // GITHUB_TOKEN-created PRs do not trigger pull_request events. Explicitly
-            // qualify that merge revision with the same read-only matrix instead.
-            await github.rest.actions.createWorkflowDispatch({...context.repo, workflow_id: 'p4.yml', ref: head, inputs: {pull_request: String(pr.number)}});
