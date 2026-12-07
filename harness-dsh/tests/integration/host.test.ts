@@ -181,6 +181,7 @@ test('native service doubles: guard, reserved identity, evidence capture, dispos
   const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-host-')))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
+  assert.equal(projectRoot(root),realpathSync.native(root))
   await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureHardlink:true})
 })
 

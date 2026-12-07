@@ -135,7 +135,15 @@ export function mountEngineeringCore(runtime,config,libs,xml){
   }
   const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...(run.lastWorkspaceDifference?{lastWorkspaceDifference:run.lastWorkspaceDifference}:{}),...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
   const own=agent=>runtime.owns(agent)
-  const cwdOf=agent=>runtime.cwd(agent)
+  // Native hosts and Windows fixtures can report a short-name, junction
+  // or alternate-volume spelling of the already approved working directory.
+  // Resolve the working directory itself before resolving tool-relative paths.
+  // Never canonicalize an untrusted tool argument through a symlink.
+  const cwdOf=agent=>{
+    const cwd=runtime.cwd(agent)
+    if(typeof cwd!=='string')return cwd
+    try{return realpathSync.native(cwd)}catch{return cwd}
+  }
   const inProject=(agent)=>{
     const cwd=cwdOf(agent)
     if(typeof cwd!=='string')return false

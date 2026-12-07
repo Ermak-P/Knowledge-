@@ -49,6 +49,7 @@ export function scaffoldRepairDecision(result,paths){
   return {writablePaths:exact,handoff:false}
 }
 export function createScaffoldTransaction(root,allowed,assertOwned){
+  root=realpathSync.native(root)
   const scope=new Set(allowed),entries=new Map()
   let pending=null,closed=false,bytesRetained=0
   return {
@@ -117,6 +118,7 @@ export function createScaffoldTransaction(root,allowed,assertOwned){
 // This never opens a new file or follows a different file identity.
 export function writeOwnedExistingFile(root,path,before,after,assertOwned){
   assertOwned()
+  root=realpathSync.native(root)
   const initial=snapshot(root,path)
   if(!initial||!initial.bytes.equals(before)||after.length>maxBytes)throw Error('shared registration preimage changed or exceeds byte budget')
   const file=resolve(root,path),fd=openSync(file,'r+')

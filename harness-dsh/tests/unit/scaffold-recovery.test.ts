@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync,realpathSync} from 'node:fs'
+import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync,realpathSync,mkdirSync,linkSync,symlinkSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {createScaffoldTransaction,scaffoldRepairDecision,expectedScaffoldBytes} from '../../src/core/workspace/scaffold-transaction.ts'
+import {createScaffoldTransaction,scaffoldRepairDecision,expectedScaffoldBytes,writeOwnedExistingFile} from '../../src/core/workspace/scaffold-transaction.ts'
 import {requirementTrace} from '../../src/core/planning/requirement-trace.ts'
 import {sdkFailureDiagnostics,compileInventoryDiagnosis} from '../../src/dotnet/index.ts'
 import {createAgentProgress} from '../../src/core/recovery/agent-progress.ts'
@@ -86,4 +86,28 @@ test('known edit content is matched exactly and ambiguous replacements are rejec
   const edit={name:'edit',args:{old_string:'before\nold',new_string:'before\nnew'}}
   assert.ok(expectedScaffoldBytes(original,edit).some(x=>x.toString()==='before\r\nnew\r\nafter'))
   assert.deepEqual(expectedScaffoldBytes({bytes:Buffer.from('old old')},{name:'edit',args:{old_string:'old',new_string:'new'}}),[])
+})
+
+test('canonical workspace aliases do not relax scaffold hardlink or junction protection',t=>{
+  const base=realpathSync.native(mkdtempSync(join(tmpdir(),'scaffold-path-identity-')))
+  t.after(()=>rmSync(base,{recursive:true,force:true}))
+  const root=join(base,'workspace'),outside=join(base,'outside')
+  mkdirSync(root);mkdirSync(outside)
+  writeFileSync(join(root,'App.cs'),'before')
+  writeFileSync(join(outside,'Other.cs'),'protected')
+  linkSync(join(outside,'Other.cs'),join(root,'Hard.cs'))
+  const hard=createScaffoldTransaction(root,['Hard.cs'],()=>{})
+  assert.throws(()=>hard.begin('Hard.cs','a',{name:'write',args:{content:'unsafe'}}),/unsafe scaffold/)
+  assert.throws(()=>writeOwnedExistingFile(root,'Hard.cs',Buffer.from('protected'),Buffer.from('unsafe'),()=>{}),/unsafe scaffold/)
+  symlinkSync(outside,join(root,'Redirect'),process.platform==='win32'?'junction':'dir')
+  const redirect=createScaffoldTransaction(root,['Redirect/Other.cs'],()=>{})
+  assert.throws(()=>redirect.begin('Redirect/Other.cs','b',{name:'write',args:{content:'unsafe'}}),/symlink|junction/)
+  assert.equal(readFileSync(join(outside,'Other.cs'),'utf8'),'protected')
+  const alias=join(base,'alias')
+  symlinkSync(root,alias,process.platform==='win32'?'junction':'dir')
+  const verified=createScaffoldTransaction(realpathSync(alias),['App.cs'],()=>{})
+  verified.begin('App.cs','c',{name:'write',args:{content:'changed'}})
+  writeFileSync(join(root,'App.cs'),'changed');verified.settle('c',true)
+  assert.equal(verified.rollback().status,'restored')
+  assert.equal(readFileSync(join(root,'App.cs'),'utf8'),'before')
 })
