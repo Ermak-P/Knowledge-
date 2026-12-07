@@ -112,14 +112,6 @@ async function lifecycleCases(core,check){
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
-      ...(opts.reviewedRepair?{recoverReviewedTests:async(state,g,evidence,review,spawn,signal)=>{
-        calls.push('reviewed-repair:'+state.task.id)
-        const original=state.red
-        check.equal(review.structured.classification,'test-defect')
-        if(opts.reviewedRepair==='reject')throw Error('Independent test repair review rejected')
-        f.edit();await f.book.invalidateAfterTestRepair();await f.capture(state,'pass',{role:'host',value:{classifier:'test_pass'}})
-        return {red:{...original,reviewedTestRepair:{testPatchHash:'b'.repeat(64),paths:state.task.testFiles,redReplayed:false,negativeControlsExecuted:false}},green:{status:opts.reviewedRepair==='bad-green'?'fail':'pass',run:{classifier:'test_pass',fingerprint:f.fingerprint()}}}
-      }}:{}),
       ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
       coverageReview:()=>!!opts.coverage,
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
@@ -851,12 +843,12 @@ async function lifecycleCases(core,check){
   })
   await run('a test defect without qualified re-RED blocks before live Testing writes',async()=>{
     const task=fixture(core).task('a','test',true);let x
-    x=scenario({tasks:[task],independentDiagnosis:'test-defect',reviewedRepair:'success',recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
+    x=scenario({tasks:[task],independentDiagnosis:'test-defect',recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})
     const r=await x.execute()
     check.equal(r.status,'blocked',r.reason)
     check.match(r.reason,/controlled test repair unavailable.*no executable RED checkpoint/)
     check.equal(x.codingCalls.length,1)
-    check.equal(x.calls.filter(c=>c==='reviewed-repair:a').length,0)
+    check.equal(x.calls.filter(c=>c==='testing:a').length,1) // only the original pre-RED authoring activation
     check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)
   })
   await run('qualified test repair continues original task only after fresh live GREEN and exact host receipt',async()=>{
