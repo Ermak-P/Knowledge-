@@ -153,7 +153,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
-    let discoverySettled=false,discoveryFailure
+    let discoverySettled=false,discoveryFailure,discoveryDiagnostic
     const evaluate=async(framework,graph=undefined,discovery=false,evaluationTarget=path)=>{
         if(discovery)discoverySettled=false
         const evaluationTimeout=remaining()
@@ -182,7 +182,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
           }
         }else if(interrupted||incomplete)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
         if(graph)return graph.output
-        return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
+        const stdout=String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim()
+        try{return JSON.parse(stdout)}catch(error){
+          if(discovery)discoveryDiagnostic={code:'MSBUILD_JSON_INVALID',empty:stdout.length===0,startsWithObject:stdout.startsWith('{'),endsWithObject:stdout.endsWith('}'),replacementCharacter:stdout.includes('\uFFFD'),firstRunBanner:/Welcome to .NET|installed an ASP.NET Core HTTPS development certificate/i.test(stdout)}
+          throw error
+        }
     }
     const evaluateVariants=async(discovery=false,evaluationTarget=path)=>{
       const outer=await evaluate(undefined,undefined,discovery,evaluationTarget),frameworks=evaluatedFrameworks(outer)
@@ -230,6 +234,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       let facts,restoreAttempted=false
       const evaluateFacts=async()=>{
         const {frameworks,docs}=await evaluateVariants(true)
+        discoveryDiagnostic={code:'MSBUILD_FACTS_INVALID'}
         const known=new Set(gitFiles(root))
         return projectFactsFromEvaluation(target,frameworks,docs,value=>{
           if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
@@ -261,12 +266,18 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       }catch(error){
         if(error instanceof WindowsJobCleanupError)throw error
         // MSBuild errors and invalid JSON can contain evaluated paths or secrets.
+        if(discoverySettled&&!discoveryFailure&&!discoveryDiagnostic)discoveryDiagnostic={code:'MSBUILD_FRAMEWORK_OR_JSON_INVALID'}
+        if(discoveryDiagnostic?.code==='MSBUILD_FACTS_INVALID'){
+          const reason=String(error?.message??'')
+          // Only fixed classifications, not raw evaluated values, paths or exceptions.
+          discoveryDiagnostic={code:reason==='evaluated project identity differs from requested project'?'MSBUILD_PROJECT_IDENTITY':reason==='project facts item inventory unavailable or too large'?'MSBUILD_ITEM_INVENTORY':reason==='MSBuild project is outside sealed workspace scope'?'MSBUILD_PROJECT_SCOPE':reason==='MSBuild path is not absolute'?'MSBUILD_PATH_INVALID':reason==='project reference lacks evaluated FullPath'?'MSBUILD_REFERENCE_PATH':'MSBUILD_FACTS_INVALID'}
+        }
         discoveryFailure??=discoverySettled?'MSBuild discovery returned invalid or incomplete facts':'MSBuild discovery did not confirm normal process completion'
       }
       const after=fresh()
       if(signal.aborted||remaining()<=0)return unknown('project facts cancelled or timed out')
       if(!after?.available||!after.tree||compare(before,after)!=='same')return {...unknown('workspace changed or fingerprint unavailable during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
-      if(discoveryFailure)return {...unknown(discoveryFailure),restoreAttempted,...(facts?{identityDiagnostic:testIdentityDiagnostic(facts)}:{}),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
+      if(discoveryFailure)return {...unknown(discoveryFailure+(discoveryDiagnostic?' ('+JSON.stringify(discoveryDiagnostic)+')':'')),restoreAttempted,...(facts?{identityDiagnostic:testIdentityDiagnostic(facts)}:{}),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
       diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+facts.variants.length+' framework(s)'
       return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts,restoreAttempted,identityDiagnostic:testIdentityDiagnostic(facts)}
     }

@@ -1775,10 +1775,11 @@ test('project facts use the supervised evaluator and refuse fallback on workspac
     }
     if(mode==='race')version++
     const doc={Properties:{TargetFramework:'net10.0',TargetFrameworks:'',TargetFrameworkVersion:'v10.0',MSBuildProjectFullPath:join(root,'App.csproj'),OutputType:'Exe',IsTestProject:'false',ImplicitUsings:'enable',Nullable:'enable',LangVersion:'latest'},Items:{ProjectReference:[],PackageReference:[]}}
-    return {result:async()=>({exitCode:mode==='success'?0:1,timedOut:mode==='timeout',aborted:false,signal:null,jobFailure:mode==='job-failed',stdout:{text:mode==='success'?JSON.stringify(doc):''},stderr:{text:mode==='success'?'':'SDK unavailable: raw-secret'}})}
+    return {result:async()=>({exitCode:['success','invalid-json'].includes(mode)?0:1,timedOut:mode==='timeout',aborted:false,signal:null,jobFailure:mode==='job-failed',stdout:{text:mode==='success'?JSON.stringify(doc):mode==='invalid-json'?'raw-secret Welcome to .NET\n'+JSON.stringify(doc):''},stderr:{text:mode==='success'?'':'SDK unavailable: raw-secret'}})}
   }}}
   const check=()=>runCheck(ctx,agent,root,{kind:'project-facts',target:'App.csproj'},fp,(a,b)=>a.tree===b.tree?'same':'different',()=>{throw Error('TRX not used')},controller.signal)
   const pass=await check();assert.equal(pass.outcome,'pass',pass.summary);assert.equal(pass.facts.variants[0].framework,'net10.0')
+  mode='invalid-json';const invalid=await check();assert.equal(invalid.outcome,'unverified');assert.match(invalid.summary,/MSBUILD_JSON_INVALID/);assert.match(invalid.summary,/"firstRunBanner":true/);assert.doesNotMatch(JSON.stringify(invalid),/raw-secret/)
   mode='unsupported';const unavailable=await check();assert.equal(unavailable.advisoryFallbackSafe,true,unavailable.summary)
   assert.doesNotMatch(JSON.stringify(unavailable),/raw-secret/)
   mode='race';const race=await check();assert.equal(race.workspaceChanged,true,race.summary);assert.equal(race.advisoryFallbackSafe,undefined)
@@ -1788,7 +1789,7 @@ test('project facts use the supervised evaluator and refuse fallback on workspac
     assert.equal(blocked.advisoryFallbackSafe,undefined,mode)
     assert.doesNotMatch(JSON.stringify(blocked),/raw-secret/)
   }
-  assert.equal(calls,7)
+  assert.equal(calls,8)
 })
 
 

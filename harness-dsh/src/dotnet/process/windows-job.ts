@@ -53,7 +53,7 @@ export function windowsDotnetCommand(quote,helper,controlDir,kind,target,results
   // Diagnose only a supervisor infrastructure exit using the same native shell/token.
   // The healthy path has no probe or additional process. Never retry the supervisor.
   const probe='$dshArmProbe=[IO.Path]::Combine('+controlArg+', "arm-probe"); try { $dshProbeStream=[IO.File]::Open($dshArmProbe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $dshProbeStream.WriteByte(65) } finally { $dshProbeStream.Dispose() }; [IO.File]::Delete($dshArmProbe) } catch { [Console]::Error.WriteLine("DSH job control directory probe failed: "+$dshArmProbe+"; "+$_.Exception.GetBaseException().Message) }; '
-  return '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; $dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
+  return '$env:DOTNET_NOLOGO="1"; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; $dshDotnet=(Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source; & '+
     quote(helper)+' '+controlArg+' $PID $dshDotnet '+kind+' '+quote(target)+(kind==='msbuild'?' '+(graphEntry?msbuildGraphArgs(quote,graphEntry,resultsDir,graphAssembly,compilerBinlog):msbuildEvaluationArgs(quote,framework,projectFacts)):' --disable-build-servers')+
     (semanticBuild?' --no-incremental -p:RunAnalyzers=true -p:RunAnalyzersDuringBuild=true':'')+
     (noBuild?' --no-build --no-restore':'')+
