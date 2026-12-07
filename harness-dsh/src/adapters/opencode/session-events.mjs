@@ -1,23 +1,35 @@
+/** @typedef {{type?:string,text?:unknown,id?:unknown,name?:unknown,state?:{input?:unknown,content?:unknown,status?:string}}} ContentPart */
+/** @typedef {{type?:string,id?:unknown,text?:unknown,tokens?:{input?:number,output?:number,cache?:{read?:number,write?:number}},content?:ContentPart[],outcome?:unknown}} TranscriptMessage */
+/** @typedef {{type:string,seq:number,data:Record<string,unknown>}} CanonicalEvent */
+/** @typedef {{type:string,data?:{delta?:unknown,id?:unknown,toolCallID?:unknown,name?:unknown,tool?:unknown}}} PlatformEvent */
 // Convert the platform's persisted transcript, never assistant summaries.
 // The core consumes the same canonical events as the DSH adapter.
 const localNames=new Set(['read','glob','grep','write','edit'])
+/** @param {string} name */
 export const physicalName=name=>localNames.has(name)?'harness_'+name:name
+/** @template T @param {T} name @returns {T|string} */
 export const logicalName=name=>typeof name==='string'&&name.startsWith('harness_')&&localNames.has(name.slice(8))?name.slice(8):name
+/** @param {unknown} value @returns {string|undefined} */
 export function textContent(value){
   if(typeof value==='string')return value
   if(Array.isArray(value)&&value.every(p=>p?.type==='text'&&typeof p.text==='string'))return value.map(p=>p.text).join('\n')
   return undefined
 }
+/** @param {TranscriptMessage[]} messages @param {Map<string,number>} turnOrdinals @returns {CanonicalEvent[]} */
 export function projectSessionEvents(messages,turnOrdinals=new Map()){
   if(!Array.isArray(messages))throw Error('OpenCode transcript unavailable')
-  const events=[];let turn=null,seq=0
+  /** @type {CanonicalEvent[]} */
+  const events=[];
+  /** @type {string|null} */
+  let turn=null;let seq=0
+  /** @param {string} type @param {Record<string,unknown>} data */
   const add=(type,data)=>events.push({type,seq:++seq,data})
   for(const m of messages){
     if(m?.type==='user'){
       if(typeof m.id!=='string'||typeof m.text!=='string')throw Error('unrecognized user transcript')
       turn=m.id
       if(!turnOrdinals.has(turn))turnOrdinals.set(turn,turnOrdinals.size+1)
-      seq=turnOrdinals.get(turn)*1000000
+      seq=(turnOrdinals.get(turn)??0)*1000000
       add('turn/start',{turn})
       add('user/message',{turn,source:{kind:'user'},content:[{type:'text',text:m.text}]})
     }else if(m?.type==='assistant'&&turn){
@@ -41,6 +53,7 @@ export function projectSessionEvents(messages,turnOrdinals=new Map()){
   return events
 }
 
+/** @param {PlatformEvent} event */
 export function projectAssistantFrame(event){
   const d=event.data??{}
   if(event.type==='session.step.started')return {type:'start'}
