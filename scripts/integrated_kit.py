@@ -36,8 +36,13 @@ def main():
     assert ready.exists(),'controlled provider failed to start'
     runner=base/'runner.json';call('adapt-template',[py(full),instructions/'configure.py','--dotnet',sdk,'--endpoint',ready.read_text(encoding='utf-8'),'--output',runner])
     call('configure',[py(full),'-I','-m','harness.run_cli','configure','--root',project,'--input',runner,'--init-knowledge'])
+    # Establish a complete observation baseline through the installed public CLI.
+    # The shipped first-use scenario must not rely on implicit full scanning.
+    baseline=json.loads(call('observation-baseline',[py(full),'-I','-m','knowledge.cli','scan','--root',project,'--max-files','10000']))
+    assert baseline['ok'] and baseline['processing_complete'],baseline
     result=json.loads(call('run',[py(full),'-I','-m','harness.run_cli','run','--root',project,'--input',instructions/'task.json']));assert result['ok'] and result['capture']['state']=='delivered'
     report=json.loads(call('status',[py(full),'-I','-m','harness.run_cli','status','--root',project,'--run-id',result['run_id']]));assert report['run']['gates']['@automatic-tests']['counts']['executed']==1 and report['run']['gates']['@automatic-tests']['ok'] is True and report['run']['gates']['review']['verdict']=='approve';assert report['metrics']['process_attempts']>=2
+    assert result['capture']['outbox'],result
     knowledge=json.loads(call('candidates',[py(full),'-I','-m','knowledge.cli','export','--root',project]));assert knowledge['queue'] and not knowledge['records']['claims'];assert (project/'Feature.cs').read_text(encoding='utf-8')=='public static class Feature { public static string Value => "fixed"; }\n'
     assert len(report['run']['requests'])==json.loads(counts.read_text())['requests']
    finally:

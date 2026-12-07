@@ -57,6 +57,8 @@ def main():
    def command(label,argv,expected=0):
     result=subprocess.run([str(x) for x in argv],cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=480);(out/(case+'-'+label+'.log')).write_bytes(result.stdout);commands.append(dict(label=label,argv=[str(x) for x in argv],returncode=result.returncode));assert result.returncode==expected,(label,result.stdout[-5000:]);return result.stdout
    command('solution',[sdk,'new','sln','--name','Suite']);command('mixed-projects',[sdk,'sln','Suite.sln','add','src/App/App.csproj',*PROJECTS]);cfg=base/'runner.json';cfg.write_text(json.dumps(c),encoding='utf-8');t=root/'task.json';t.write_text(json.dumps(task()),encoding='utf-8');command('configure',[sys.executable,'-I','-m','harness.run_cli','configure','--root',root,'--input',cfg,'--init-knowledge'])
+   from qualification_capture import initialize_observations
+   initialize_observations(root,out/(case+'-observation-baseline.json'))
    inspection=json.loads(command('inspect',[sys.executable,'-I','-m','harness.run_cli','discover-tests','--root',root]));assert inspection['count']==3
    if case!='mcp':
     command('interrupted',[sys.executable,'-I','-X','utf8','-B',ROOT/'tests/integrated_cli_worker.py','--die','legacy-build-receipt','--','run','--root',root,'--input',t],73);rid=runtime.Journal(root).runs()[0]['id'];result=json.loads(command('resume',[sys.executable,'-I','-m','harness.run_cli','resume','--root',root,'--run-id',rid]))
@@ -75,6 +77,8 @@ def main():
    assert all(v['process_spec']['argv'][1]=='vstest' and not any(x.startswith('-p:TargetFramework=') or x=='--framework' for x in v['process_spec']['argv']) for v in native);artifacts=[v['result']['artifact']['path'] for v in tests];assert len(artifacts)==len(set(artifacts))==(6 if case!='mcp' else 3)
    if case!='mcp':
     assert len(generations)==2 and run['p4']['items'][0]['attempts']==2;failed=next(g for g in generations.values() if g['status']=='FAIL');assert sum(p['status']=='PASS' for p in failed['projects'].values())==2 and failed['projects'][PROJECTS[2]]['status']=='FAIL';assert any(v['result']['counts']['failed']==1 and v['result']['returncode']!=0 for v in native);assert report['metrics']['process_attempts']==26
+   from qualification_capture import assert_delivered
+   assert_delivered(root,report,FEATURE)
    assert not Store(root).export()['records']['claims'] and Store(root).status()['queue'];rows.append(dict(case=case,status='PASS',counts=gate['counts'],generations=len(generations),unique_trx=len(artifacts),processes=report['metrics']['process_attempts'],commands=commands,legacy=legacy))
  save(out/'result.json',dict(status='PASS_NATIVE',product=harness.__version__,prerequisites=prerequisites,rows=rows));print(json.dumps(rows))
 if __name__=='__main__':main()
