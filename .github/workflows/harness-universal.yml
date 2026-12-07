@@ -61,12 +61,15 @@ jobs:
         with:
           dotnet-version: '10.0.404'
       - name: Install offline
+        id: install
         run: npm ci --offline --no-audit --no-fund
       - name: Real SDK and DSH shell acceptance
         run: npm run test:acceptance
       - name: Native DSH end-to-end scripted-agent scenarios
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: node --experimental-strip-types --test tests/native/native-engineering.test.ts
       - name: Fingerprint benchmark (synthetic clean and dirty 38000 tracked inputs)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
   distributions:
     runs-on: windows-latest
