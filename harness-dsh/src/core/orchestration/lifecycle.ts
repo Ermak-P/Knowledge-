@@ -1,4 +1,4 @@
-import {compactCompileDiagnostics,createCompileRepairHistory,compilerRepairGuidance} from '../recovery/compile-repair.ts'
+import {compactCompileDiagnostics,createCompileRepairHistory,compilerRepairGuidance,canReturnBuildFailureToCoding} from '../recovery/compile-repair.ts'
 export {compactCompileDiagnostics,createCompileRepairHistory,compilerRepairGuidance} from '../recovery/compile-repair.ts'
 import {resultSchema,verificationSchema,testingSchema,reviewSchema,assertEngineeringSchemas} from './role-schemas.ts'
 export {authorTestingSchema,assertDshSchema,assertEngineeringSchemas} from './role-schemas.ts'
@@ -36,7 +36,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // compilation failure as an assertion-quality failure.
     if(role==='testing'&&state){
       const receipt=state.lastTestingCheck
-      if(!state.pendingScaffoldRepair&&(receipt?.outcome==='unverified'&&receipt.classifier!=='compile_failure'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass')){
+      if(!state.pendingScaffoldRepair&&(receipt?.outcome==='unverified'&&receipt.classifier!=='compile_failure'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass'&&!canReturnBuildFailureToCoding(state.task,receipt,result.structured.verdict))){
         state.lastTestingFailure={...receipt,source:'Testing'}
         throw Error('Testing check '+(receipt.classifier??'infra_failure')+': '+String(receipt.summary??'controlled check unavailable').slice(0,3000))
       }
@@ -541,7 +541,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(!s.task.tdd&&(s.architecturePending||s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
         const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage',...(s.architecturePending?{registerTesting:true}:{})},testingSchema)
         if(s.architecturePending)throw Error('Testing did not register a qualified execution contract: '+tested.structured.detail)
-        if(tested.structured.verdict==='rework'){reason='Testing self-check: '+tested.structured.detail;continue}
+        if(tested.structured.verdict==='rework'){
+          const receipt=s.lastTestingCheck
+          reason='Testing self-check: '+tested.structured.detail
+          if(canReturnBuildFailureToCoding(s.task,receipt,'rework')){
+            reason+='; controlled compiler diagnostics: '+JSON.stringify(receipt.compileErrors).slice(0,3000)
+            progress('coding-repair',s.task,reason)
+          }
+          continue
+        }
         if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
       }
       const apiContradictions=host.apiContractIssues?.(s)??[]

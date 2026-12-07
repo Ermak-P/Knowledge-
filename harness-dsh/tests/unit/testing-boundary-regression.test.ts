@@ -5,6 +5,7 @@ import {newPublicClassIssues} from '../../src/dotnet/compiler/compile-routing.ts
 import {createTestingCheckProgress} from '../../src/core/testing/testing-author-policy.ts'
 import {proposeSolutionRegistration,solutionRegistrationIssue,missingSolutionProjects} from '../../src/dotnet/discovery/shared-solution.ts'
 import {redFailureCause} from '../../src/core/testing/red-cause-policy.ts'
+import {canReturnBuildFailureToCoding} from '../../src/core/recovery/compile-repair.ts'
 
 test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
   const source='[Test]\npublic void Executes() { Read().Should().Be(5); }\nprivate static int Read() { File.Exists(path).Should().BeTrue(); return 5; }\n[SetUp]\npublic void Init() { host.Should().NotBeNull(); }\n'
@@ -77,4 +78,20 @@ test('new test project can copy a unique referenced sibling rather than guessing
   assert.ok(result)
   assert.equal(solutionRegistrationIssue('Src/App.sln',sln,result,[target]),null)
   assert.deepEqual(missingSolutionProjects({sharedFiles:['Src/App.sln'],criteria:[{kind:'test',target}]},'testing',()=>result),[])
+})
+
+
+test('non-TDD Testing returns only trusted, scoped production build failures to Coding',()=>{
+  const task={tdd:false,codingFiles:['App/Calculator.cs'],testFiles:['Tests/Tests.cs']}
+  const error={path:'App/Calculator.cs',code:'CS1002'}
+  const receipt={kind:'build',outcome:'fail',classifier:'compile_failure',compileErrors:[error]}
+  assert.equal(canReturnBuildFailureToCoding(task,receipt,'rework'),true)
+  for(const candidate of [
+    {...receipt,outcome:'unverified'}, {...receipt,classifier:'infra_failure'}, {...receipt,kind:'test'},
+    {...receipt,compileErrors:[]}, {...receipt,compileErrors:[error,{path:'Other.cs',code:'CS1002'}]},
+    {...receipt,compileErrors:[{path:'Tests/Tests.cs',code:'CS1002'}]}, {...receipt,compileErrors:[{...error,code:'MSB1234'}]}
+  ])assert.equal(canReturnBuildFailureToCoding(task,candidate,'rework'),false)
+  assert.equal(canReturnBuildFailureToCoding({...task,tdd:true},receipt,'rework'),false)
+  assert.equal(canReturnBuildFailureToCoding(task,receipt,'blocked'),false)
+  assert.equal(canReturnBuildFailureToCoding(task,receipt,'pass'),false)
 })

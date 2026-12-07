@@ -12,6 +12,14 @@ export function compactCompileDiagnostics(errors){
   }
   return [...groups.values()]
 }
+// A non-TDD build failure in assigned production C# is a Coding repair,
+// not a test-authoring failure. Require the complete trusted diagnostic
+// inventory; never route unknown, mixed, out-of-scope or pre-RED failures.
+export function canReturnBuildFailureToCoding(task,receipt,verdict){
+  if(task?.tdd!==false||verdict!=='rework'||receipt?.kind!=='build'||receipt.outcome!=='fail'||receipt.classifier!=='compile_failure')return false
+  const errors=receipt.compileErrors
+  return Array.isArray(errors)&&errors.length>0&&errors.every(e=>typeof e.path==='string'&&/\.cs$/i.test(e.path)&&/^CS\d+$/i.test(e.code)&&task.codingFiles?.includes(e.path)&&!task.testFiles?.includes(e.path))
+}
 // Host-owned pre-RED observations, independent of the model's verdict.
 // Preserve multiplicity and stable diagnostic identity across line movement.
 export function createCompileRepairHistory(){

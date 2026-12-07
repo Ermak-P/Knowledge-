@@ -236,6 +236,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         const {frameworks,docs}=await evaluateVariants(true)
         discoveryDiagnostic={code:'MSBUILD_FACTS_INVALID'}
         const known=new Set(gitFiles(root))
+        // Use the same native resolver for both ends of the scope comparison.
+        // On Windows a caller's realpath spelling can differ from the native
+        // long path returned for MSBuild's project (notably Unicode temp roots).
+        const canonicalRoot=realpathSync.native(root)
         return projectFactsFromEvaluation(target,frameworks,docs,value=>{
           if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
           // Use canonical filesystem identity, not the case or DOS spelling
@@ -243,10 +247,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
           // canonicalization must not turn a junction into an admitted input.
           let real,relativePath
           try{real=realpathSync.native(value)}catch(error){throw Error('MSBuild project path cannot be resolved: '+String(error?.code??'UNKNOWN').replace(/[^A-Z0-9_]/g,'').slice(0,32))}
-          try{relativePath=safePath(root,real,'hash')}catch{throw Error('MSBuild canonical project path is outside approved root')}
+          try{relativePath=safePath(canonicalRoot,real,'hash')}catch{throw Error('MSBuild canonical project path is outside approved root')}
           if(!known.has(relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
           try{
-            const raw=safePath(root,value,'hash')
+            const raw=safePath(canonicalRoot,value,'hash')
             if(raw!==relativePath&&(process.platform!=='win32'||raw.toLowerCase()!==relativePath.toLowerCase()))throw Error('different raw path')
           }catch(error){
             if(process.platform!=='win32')throw Error('MSBuild raw project path is unsafe')
@@ -257,7 +261,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
             for(const _ of relativePath.split('/'))aliasRoot=dirname(aliasRoot)
             let aliasIdentity
             try{aliasIdentity=realpathSync.native(aliasRoot)}catch{throw Error('MSBuild raw project path is unsafe')}
-            if(relative(root,aliasIdentity)!==''||lstatSync(aliasRoot).isSymbolicLink())throw Error('MSBuild raw project path is unsafe')
+            if(relative(canonicalRoot,aliasIdentity)!==''||lstatSync(aliasRoot).isSymbolicLink())throw Error('MSBuild raw project path is unsafe')
             let raw
             try{raw=safePath(aliasRoot,value,'hash')}catch{throw Error('MSBuild raw project path is unsafe')}
             if(raw.toLowerCase()!==relativePath.toLowerCase()||relative(realpathSync.native(resolve(aliasRoot,raw)),real)!=='')throw Error('MSBuild raw project path is unsafe')

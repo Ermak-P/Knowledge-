@@ -427,7 +427,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(replaced){assert.equal(forgedCheckCount,1,'actual failed build was replaced in native transport');assert.equal(forgedPassRejected,true,'Testing cannot pass using the fabricated build receipt');assert.equal(script.steps.length,0)}
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
-    assert.equal(outcome.status,'completed')
+    assert.equal(outcome.status,'completed',outcome.reason)
     assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd?{refactoring:recovery?'no-change':'changed'}:{}),verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
