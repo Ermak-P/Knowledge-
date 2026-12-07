@@ -2,7 +2,7 @@
 import {readFileSync,readdirSync,existsSync,statSync} from 'node:fs'
 import {dirname,join,resolve,relative,sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
-const src=fileURLToPath(new URL('../src/',import.meta.url))
+const src=resolve(fileURLToPath(new URL('../src/',import.meta.url)))
 const walk=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(join(dir,e.name)):[join(dir,e.name)])
 const seeds=['core','contracts','dotnet'].flatMap(dir=>walk(join(src,dir))).filter(p=>/\.(ts|mjs|js)$/.test(p))
 const visited=new Set(),errors=[]
@@ -33,14 +33,14 @@ if(errors.length)process.exitCode=1
 // every shared file. Literal require/import and worker URL edges are included.
 // This is a candidate inventory, not proof that an exported symbol is unused.
 const productionRoots=['index.ts','engineering.ts','handoffs.ts','core/index.ts','dotnet/index.ts','adapters/opencode/plugin.mjs','adapters/opencode/tui.tsx','adapters/opencode/gui-entry.cjs'].map(p=>join(src,p))
-const codeFile=p=>/\\.(ts|tsx|mjs|cjs|js)$/.test(p)
+const codeFile=p=>/\.(ts|tsx|mjs|cjs|js)$/.test(p)
 const reachable=new Set(),unresolved=[]
 function trace(path){
   if(reachable.has(path))return
   reachable.add(path)
   if(!existsSync(path)||!statSync(path).isFile()){unresolved.push(rel(path));return}
   const source=readFileSync(path,'utf8')
-  const edges=[...source.matchAll(/(?:\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\bimport\\s*|\\brequire\\s*\\(\\s*|\\bnew\\s+URL\\s*\\(\\s*)['"]([^'"]+)['"]/g)].map(m=>m[1])
+  const edges=[...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*|\bnew\s+URL\s*\(\s*)['"]([^'"]+)['"]/g)].map(m=>m[1])
   for(const spec of edges){
     if(!spec.startsWith('.'))continue
     const target=resolve(dirname(path),spec)

@@ -131,7 +131,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }
-  mount(ctx,{workspace:root,readOnlyTools:['mcp__knowledge__knowledge_context'],...config},libs,()=>{throw Error('XML not needed')})
+  const {fixtureNoReasoning,fixtureHardlink,fixtureAgentStop,...runtimeConfig}=config
+  mount(ctx,{workspace:root,readOnlyTools:['mcp__knowledge__knowledge_context'],...runtimeConfig},libs,()=>{throw Error('XML not needed')})
   assert.equal(deny(parent,'write',{file_path:'Src/value.txt'}),true)
   assert.equal(deny(parent,'harness_run'),false)
   for(const name of ['read','glob','grep','mcp__knowledge__knowledge_context'])assert.equal(deny(parent,name),true,name+' must route to Planning')
