@@ -949,11 +949,6 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         run.approvedArchitectureSnapshot=now
         return pending.plan
       },
-      async validate(plan){
-        // Provisional validation grants no writes. After plan acceptance, the
-        // exact frozen control-file list remains authoritative for preparation.
-        validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
-      },
       async acceptPlan(plan){
         run.classVisibilityBaseline??=new Map()
         for(const path of new Set(plan.flatMap(t=>t.codingFiles).filter(p=>/\.cs$/i.test(p)))){

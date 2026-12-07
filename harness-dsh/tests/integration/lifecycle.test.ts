@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as core from '../../src/core/orchestration/lifecycle.ts'
+import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 
 import { mockLibraries } from '../support/mock-libraries.ts'
 import {createRecoveryPolicy,recoveryActivation} from '../../src/core/recovery/recovery-policy.ts'
@@ -146,7 +147,7 @@ async function lifecycleCases(core,check){
       scaffoldStubIssues:()=>opts.stubIssues?.(scaffoldChecks)??[],
       friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
       scaffoldCheck:async(s,paths)=>{scaffoldChecks++;calls.push('scaffold-check');check.deepEqual(paths,opts.scaffoldPaths??['a.cs']);return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',summary:'compiler error',compileErrors:opts.scaffoldErrors??[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
-      progress:e=>events.push(e),validate:async()=>{},changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
+      progress:e=>events.push(e),validateDraft:async raw=>validateFormalPlan(raw,{request:'request',requireRequirements:!!opts.planAudit}),changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome:opts.checkOutcome?.(s)??'pass',fingerprint:f.fingerprint()}},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
@@ -158,7 +159,7 @@ async function lifecycleCases(core,check){
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
         if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit(counts.get(key),extra)}
-        if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
+        if(role==='planning'){return {structured:{tasks,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
@@ -291,26 +292,21 @@ async function lifecycleCases(core,check){
     check.equal(raw.tasks[0].criteria[1].id,id);check.equal(events.length,1)
     check.ok(Object.isFrozen(plan.criteria))
   })
-  await run('invalid criterion shape is repaired using a precise diagnostic and the previous raw plan',async()=>{
+  await run('invalid internal contract from a supposedly confirmed Planning handoff blocks before writes',async()=>{
     const f=fixture(core),task=f.task('a'),bad={...task,criteria:[{...task.criteria[0],id:'bad id'}]}
-    const x=scenario({tasks:[task],planResponse:(n,extra)=>{
-      if(n===1)return {tasks:[bad]}
-      check.equal(extra.correction.diagnostic.code,'PLAN_CRITERION_ID')
-      check.equal(extra.correction.diagnostic.path,'tasks[0].criteria[0].id')
-      check.deepEqual(extra.correction.previousPlan,[bad])
-      return {tasks:[task]}
-    }})
-    check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('planning:root'),2)
-    const repeat=scenario({tasks:[bad]})
-    const blocked=await repeat.execute();check.equal(blocked.status,'blocked');check.equal(blocked.planningDiagnostic.code,'PLAN_CRITERION_ID');check.equal(repeat.counts.get('planning:root'),2)
-    check.equal(repeat.counts.get('coding:a'),undefined)
+    const x=scenario({tasks:[bad]})
+    const result=await x.execute()
+    check.equal(result.status,'blocked');check.equal(result.planningDiagnostic.code,'PLAN_CRITERION_ID')
+    check.equal(result.planningDiagnostic.path,'tasks[0].criteria[0].id')
+    check.equal(x.counts.get('planning:root'),1);check.equal(x.counts.get('coding:a'),undefined)
   })
-  await run('distinct plan defects receive only the bounded planning correction',async()=>{
+  await run('all formal defects in the confirmed handoff block rather than reopen Planning',async()=>{
     const f=fixture(core),task=f.task('a')
-    const errors=[{id:'invalid id'},{desc:''},{kind:'bad'},{target:''}]
-    const x=scenario({tasks:[task],planResponse:n=>({tasks:[{...task,criteria:[{...task.criteria[0],...errors[n-1]}]}]})})
-    check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('planning:root'),2)
-    check.equal(x.counts.get('coding:a'),undefined)
+    for(const defect of [{id:'invalid id'},{desc:''},{kind:'bad'},{target:''}]){
+      const x=scenario({tasks:[{...task,criteria:[{...task.criteria[0],...defect}]}]})
+      check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('planning:root'),1)
+      check.equal(x.counts.get('coding:a'),undefined)
+    }
   })
   await run('structured test API is frozen and scoped to assigned production source',async()=>{
     const f=fixture(core),task=f.task('a')
@@ -319,9 +315,8 @@ async function lifecycleCases(core,check){
     check.deepEqual(plan.testApi,[api]);check.ok(Object.isFrozen(plan.testApi[0]))
     check.throws(()=>core.validatePlan({tasks:[{...task,testApi:[{...api,path:'Outside.cs'}]}]}),/PLAN_TEST_API/)
   })
-  await run('mixed questions and tentative tasks get one correction before any implementation',async()=>{
-    const good=scenario({mixedPlan:true});check.equal((await good.execute()).status,'completed');check.equal(good.counts.get('planning:root'),2)
-    const bad=scenario({mixedPlan:true,persistentMixed:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),2);check.equal(bad.counts.get('coding:a'),undefined)
+  await run('mixed questions and tasks in a confirmed handoff block before implementation',async()=>{
+    const bad=scenario({mixedPlan:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),1);check.equal(bad.counts.get('coding:a'),undefined)
   })
   await run('valid plan shape is not rejected based on Main prose; semantic audit owns the decision',async()=>{
     const f=fixture(core),task={...f.task('a','test',true),objective:'Create console application',criteria:[...f.task('a','test',true).criteria,{id:'build',kind:'build',target:'App.csproj',desc:'Build console app'},{id:'api',kind:'review',target:'a.cs',desc:'Main(TextReader input, TextWriter output) is a helper overload'}]}
@@ -965,7 +960,7 @@ test('schema compatibility regression blocks before Planning and before source w
   const f=fixture(core)
   const calls=[]
   const count=core.testingSchema.properties.expectedFailures.items.properties.caseCount
-  const host={progress:e=>calls.push(e.phase),spawn:async()=>{calls.push('spawn');throw Error('unexpected agent')},validate:async()=>{calls.push('validate')}}
+  const host={progress:e=>calls.push(e.phase),spawn:async()=>{calls.push('spawn');throw Error('unexpected agent')},validateDraft:async()=>{calls.push('validate')}}
   try{
     count.maximum=1024
     const result=await core.runEngineering(host,f.book,'Create Calculator',[], 'r','root',{aborted:false},3)
@@ -1045,4 +1040,11 @@ test('qualifying Testing scope keeps activation state but discards provisional e
  assert.notDeepEqual(s.identity,oldIdentity);assert.deepEqual(s.refs,[]);assert.deepEqual(s.failures,[])
  assert.equal((await f.book.evaluateInitial(s)).status,'blocked')
  await assert.rejects(()=>f.book.qualify(s,qualified,'run','root',[]),/invalid execution contract transition/)
+})
+
+
+test('required Host draft validator cannot be bypassed by a legacy validate callback',async()=>{
+  const f=fixture(core),calls=[]
+  const result=await core.runEngineering({progress:()=>{},spawn:async()=>{calls.push('spawn')},validate:async()=>{calls.push('legacy')}},f.book,'request',[],'r','root',new AbortController().signal)
+  assert.equal(result.status,'blocked');assert.match(result.reason,/Missing required Host capability: validateDraft/);assert.deepEqual(calls,[])
 })

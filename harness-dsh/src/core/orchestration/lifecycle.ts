@@ -3,7 +3,7 @@ export {semanticVerdictError} from '../evidence/evidence-book.ts'
 import {compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewIssue} from '../testing/compact-review.ts'
 import {architecturePlanSchema,planConfirmationSchema,testingScopeSchema,needsTestingScope} from '../planning/architecture-plan.ts'
-import {freeze,validatePlan,validateFormalPlan,planError} from '../planning/plan-validator.ts'
+import {freeze,validatePlan,planError} from '../planning/plan-validator.ts'
 import {frozenProposalSchema,compactFrozenProposalSchema,frozenProposalMode} from '../testing/repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from '../planning/planning-boundary.ts'
@@ -972,6 +972,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   try{
     check()
     assertEngineeringSchemas(host.assertSupportedJsonSchema)
+    if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){
@@ -987,14 +988,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         try{
           planningMetrics.formalAttempts++
           const normalized=deduplicateIdenticalTasks(planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change)))
-          const result=host.validateDraft?await host.validateDraft(normalized,planned.fingerprint):validateFormalPlan(normalized,{request,requireRequirements:!!host.planAudit,prepare:host.preparePlan??(x=>x)})
+          const result=await host.validateDraft(normalized,planned.fingerprint)
           if(!result.valid)throw planError(result.diagnostics)
           if(result.clarification){
             if(!host.planningDecision)throw Error('planning clarification unavailable')
             return {...await host.planningDecision(planned.structured,null,planned.fingerprint),planningMetrics}
           }
           plan=result.plan
-          if(!host.validateDraft)await host.validate(plan)
           if(host.planAudit){
             origin='semantic'
             planningMetrics.auditAttempts++
@@ -1014,7 +1014,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           for(const row of diagnostics)planningMetrics.diagnosticCodes[row.code]=(planningMetrics.diagnosticCodes[row.code]??0)+1
           const defect=JSON.stringify(diagnostics)
           progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
-          if(origin==='formal'&&host.validateDraft||attempt===maxPlanCorrections||defects.has(defect))throw error
+          if(origin==='formal'||attempt===maxPlanCorrections||defects.has(defect))throw error
           defects.add(defect);planningMetrics.corrections++
           correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:planned.authorDraft?.tasks??plan??planned.structured.tasks,instruction:'Repair only identified architecture/requirement defects and dependent fields. Keep valid scope and expectations. task-N means the Nth delivery task. Validate the corrected compact candidate; return only the new planId. Do not repeat discovery. Ask only genuinely unresolved questions.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))
@@ -1029,8 +1029,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     }else {
       // Approved plan is immutable. Revalidate its structural scope without
       // altering already-audited requirement identities or re-running the LLM.
-      if(host.validateDraft){const validated=await host.validateDraft({tasks:plan});if(!validated.valid)throw planError(validated.diagnostics);if(JSON.stringify(validated.plan)!==JSON.stringify(plan))throw Error('approved plan validation would change the frozen contract; obtain a new approval')}
-      else await host.validate(plan)
+      const validated=await host.validateDraft({tasks:plan})
+      if(!validated.valid)throw planError(validated.diagnostics)
+      if(JSON.stringify(validated.plan)!==JSON.stringify(plan))throw Error('approved plan validation would change the frozen contract; obtain a new approval')
       await host.acceptPlan?.(plan);acceptedPlan=plan
     }
     host.planReady?.(plan)
