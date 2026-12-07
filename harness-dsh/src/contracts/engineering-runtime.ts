@@ -33,7 +33,7 @@ export interface EngineeringTool<Args extends object=Record<string,unknown>,A ex
   render?:(value:unknown)=>string
 }
 export function defineTool<Args extends object,A extends AgentHandle=AgentHandle>(name:string,description:string,parameters:Record<string,unknown>,execute:(args:Args,call:ToolCall<A,Args>)=>Promise<string>,render?:(value:unknown)=>string):EngineeringTool<Args,A>{
-  return {name,description,parameters,execute,render}
+  return {name,description,parameters,execute,...(render?{render}:{})}
 }
 export interface EngineeringRuntime<A extends AgentHandle=AgentHandle>{
   sessionId(agent:A):string
@@ -73,7 +73,9 @@ export const engineeringRuntimeMethods=[
   'aroundTool','onAssistantFrame','onToolResult','registerTool','onSessionDisposed',
   'onDispose','runCheck','preflight','startAgent','reasoningEffort',
   'canConcludeTurn','concludeRoot','setWriteAuthorizer'
-]
+] as const satisfies readonly (keyof EngineeringRuntime)[]
+type AssertNever<T extends never>=T
+export type RuntimeCapabilityCoverage=AssertNever<Exclude<keyof EngineeringRuntime,typeof engineeringRuntimeMethods[number]>>
 export function assertEngineeringRuntime(runtime:unknown):asserts runtime is EngineeringRuntime{
   for(const name of engineeringRuntimeMethods)if(typeof (runtime as Record<string,unknown>|null|undefined)?.[name]!=='function')throw Error('Missing engineering runtime capability: '+name)
 }
