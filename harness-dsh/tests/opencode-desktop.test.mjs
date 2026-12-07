@@ -89,3 +89,53 @@ test('Desktop global plugin loads without mounting engineering outside configure
   const dispose=await plugin.setup({options:{workspace},location:{directory:elsewhere}})
   assert.equal(typeof dispose,'function');await dispose()
 })
+
+test('Desktop renders grouped cards, reacts to selected session, and aborts stale requests on cleanup',async()=>{
+  class Node{
+    constructor(tag){this.tagName=tag;this.children=[];this.style={};this.dataset={};this.textContent='';this.events=new Map()}
+    append(...nodes){this.children.push(...nodes)}
+    replaceChildren(...nodes){this.children=[...nodes]}
+    setAttribute(){}
+    addEventListener(k,fn){this.events.set(k,fn)}
+    removeEventListener(k){this.events.delete(k)}
+  }
+  class Option extends Node{constructor(text,value){super('option');this.textContent=text;this.value=value}}
+  const all=n=>[n,...n.children.flatMap(all)]
+  const bundle=bundleDesktopGui(sourceDir),exports={},Panel=Symbol(),MenuItem=Symbol(),Command=Symbol(),defs=new Map()
+  let effect,cleanup,seq=0,session,resolveOld
+  const timers=new Map(),calls=[]
+  const schedule=(fn,ms)=>{timers.set(++seq,{fn,ms});return seq}
+  const server={client:{rpc:()=>({snapshot:async(input,opts)=>{
+    calls.push({input,opts})
+    if(input.sessionID==='pending')return new Promise(resolve=>resolveOld=resolve)
+    return {json:JSON.stringify({version:1,runs:input.sessionID==='s1'?[{id:'r1',status:'running',startedAt:1000}]:[],run:input.sessionID==='s1'?view.projectRun(run):null})}
+  }})},data:{session:{message:{list:()=>[]}}}}
+  session={id:'s1',key:'server\ns1',directory:root,server}
+  runInNewContext(bundle,{exports,document:{createElement:tag=>new Node(tag)},Option,AbortController,setTimeout:schedule,clearTimeout:id=>timers.delete(id),require:name=>{
+    if(name==='@opencode/plugin/gui')return {Plugin:{define:x=>x},Panel,MenuItem,Command}
+    if(name==='@opencode/plugin/rpc')return {Rpc:{define:x=>x}}
+    if(name==='solid-js')return {createEffect:fn=>{effect=fn;fn()},onCleanup:fn=>{cleanup=fn}}
+    throw Error('unexpected external '+name)
+  }})
+  exports.default.setup({id:'harness-opencode',add:(k,v)=>defs.set(k,v),sessions:{current:()=>session},layout:{state:()=> 'closed',open:()=>{}}})
+  const panel=defs.get(Panel).render({get session(){return session}})
+  const settle=()=>new Promise(resolve=>setImmediate(resolve))
+  await settle()
+  assert.ok(all(panel).some(n=>n.textContent==='Задача 1 из 3 · t1 (2)'))
+  assert.ok(all(panel).some(n=>n.style.background==='seagreen'))
+  assert.ok(all(panel).some(n=>n.style.background==='maroon'))
+  assert.ok(all(panel).some(n=>n.style.background==='#c49a36'))
+  assert.ok(all(panel).some(n=>n.textContent.includes('Полная хронология')))
+  assert.equal(calls[0].input.sessionID,'s1')
+  assert.equal(calls[0].opts.location.directory,root)
+  cleanup()
+  session={...session,id:'pending',key:'server\npending'};effect()
+  const pending=calls.at(-1)
+  cleanup();assert.equal(pending.opts.signal.aborted,true)
+  session={...session,id:'s2',key:'server\ns2'};effect()
+  resolveOld({json:JSON.stringify({version:1,runs:[{id:'r1'}],run:view.projectRun(run)})})
+  await settle()
+  assert.ok(all(panel).some(n=>n.textContent.includes('ещё нет запусков')))
+  assert.ok(!all(panel).some(n=>n.textContent.includes('Задача 1 из 3')))
+  cleanup();assert.equal(timers.size,0)
+})

@@ -36,7 +36,32 @@ jobs:
         run: npm run test:native
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:library
-      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run release:core -- "$env:RUNNER_TEMP"
-      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run release:opencode -- "$env:RUNNER_TEMP"
+  distributions:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: harness-dsh
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --offline --no-audit --no-fund
+      - run: npm run test:desktop
+      - run: npm run release:core -- "$env:RUNNER_TEMP"
+      - run: npm run release:opencode -- "$env:RUNNER_TEMP"
+      - name: Verify Desktop package export
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'harness-opencode-0.2.3'
+          $manifest = Get-Content (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json
+          if ($manifest.exports.'./gui-experimental' -ne './dist/gui-experimental.cjs') { throw 'Missing Desktop export' }
+          node --check (Join-Path $dir 'dist/gui-experimental.cjs')
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid Desktop bundle' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harness-opencode-desktop
+          path: ${{ runner.temp }}/harness-opencode-0.2.3
+          retention-days: 7
+          if-no-files-found: error
