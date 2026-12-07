@@ -110,6 +110,12 @@ async function lifecycleCases(core,check){
     let fingerprintCalls=0
     f.book.fingerprint=()=>{fingerprintCalls++;return f.fingerprint()}
     const tasks=opts.tasks??[f.task('a'),f.task('b')]
+    // Synthetic execution contracts are host fixtures, never Planning outputs.
+    // Keep task IDs for the scenario assertions; real architecture validation
+    // and scope qualification are exercised by the native/host suites.
+    const architecture=tasks.map(t=>({id:t.id,architectureOnly:true,objective:t.objective,codingFiles:t.codingFiles,testRoots:t.testFiles.length?['Tests']:[],sharedFiles:t.sharedFiles??[],requirements:t.requirements??[],tdd:t.tdd,criteria:[],testFiles:[]}))
+    let executionPlan
+    const qualify=async state=>{const task=executionPlan.find(t=>t.id===state.task.id);await f.book.qualify(state,task,'r','root',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}]);return task}
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
@@ -139,7 +145,16 @@ async function lifecycleCases(core,check){
       scaffoldStubIssues:()=>opts.stubIssues?.(scaffoldChecks)??[],
       friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
       scaffoldCheck:async(s,paths)=>{scaffoldChecks++;calls.push('scaffold-check');check.deepEqual(paths,opts.scaffoldPaths??['a.cs']);return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',summary:'compiler error',compileErrors:opts.scaffoldErrors??[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
-      progress:e=>events.push(e),validateDraft:async raw=>validateFormalPlan(raw,{request:'request',requireRequirements:!!opts.planAudit}),changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
+      progress:e=>events.push(e),validateDraft:async raw=>{
+        if(JSON.stringify(raw.tasks)!==JSON.stringify(architecture))return {valid:false,diagnostics:[{code:'PLAN_ARCH_TASK',path:'tasks',reason:'unexpected architecture'}]}
+        const checked=validateFormalPlan({tasks,...(raw.questions?{questions:raw.questions}:{})},{request:'request',requireRequirements:!!opts.planAudit})
+        if(!checked.valid||checked.clarification)return checked
+        executionPlan=checked.plan
+        return {valid:true,diagnostics:[],plan:architecture}
+      },
+      beginArchitectureExecution:async()=>executionPlan.map(t=>({...t,testFiles:[],criteria:t.criteria.filter(c=>c.kind!=='test').length?t.criteria.filter(c=>c.kind!=='test'):[{id:'provisional-build',kind:'build',desc:'Build production',target:'App.csproj'}]})),
+      autoRegisterTesting:async state=>{await qualify(state);state.registrationBaseline=await host.baseline(state,signal);return {valid:true,task:state.task}},
+      changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
       async check(s,c){calls.push('check:'+s.task.id);await f.capture(s,opts.checkOutcome?.(s)??'pass',{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome:opts.checkOutcome?.(s)??'pass',fingerprint:f.fingerprint()}},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
@@ -151,7 +166,8 @@ async function lifecycleCases(core,check){
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
         if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit?.(counts.get(key),extra)??{verdict:'pass',findings:[]},fingerprint:f.fingerprint()}
-        if(role==='planning'){return {structured:{tasks,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
+        if(role==='planning'){return {structured:{tasks:architecture,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
+        if(role==='testing'&&s?.architecturePending){await qualify(s);s.registrationBaseline=await host.baseline(s,signal)}
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)

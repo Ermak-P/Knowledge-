@@ -204,9 +204,9 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     }
     const host={
       preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
-      async validateDraft(raw,plannedFingerprint,qualifyTestIdentity=false){
-        if(raw?.tasks?.length&&raw.tasks.every(t=>t.architectureOnly===true))return run.validateArchitecture(raw,true)
-        const draft=run.validatePlanningDraft(raw,true)
+      validateDraft(raw){return run.validateArchitecture(raw,true)},
+      async validateExecutionContracts(raw,plannedFingerprint,qualifyTestIdentity=false){
+        const draft=run.validateExecutionContracts(raw,true)
         if(!draft.valid||draft.clarification)return draft
         // Normal development evaluates the exact existing test targets,
         // even when broad advisory discovery is disabled.
@@ -245,7 +245,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
           }
           if(diagnostics.length)return {valid:false,diagnostics}
         }
-        return run.validatePlanningDraft(raw,false)
+        return run.validateExecutionContracts(raw,false)
       },
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
@@ -337,7 +337,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
           const colliding=run.projectPaths.filter(p=>p.toLowerCase()!==target.toLowerCase()).find(p=>{const other=dir(p);return !other||!selectedDir||other===selectedDir||other.startsWith(selectedDir+'/')||selectedDir.startsWith(other+'/')})
           if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}
         }
-        const checked=await host.validateDraft({tasks:candidate},snapshot,true)
+        const checked=await host.validateExecutionContracts({tasks:candidate},snapshot,true)
         return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[],extensionFindings:augmented.findings}:checked
       },
       async beginArchitectureExecution(architecture){
@@ -354,7 +354,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
           else{
             const selected=materializeExecutionTask(task,null,{requireRequirements:true})
             if(!selected.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(selected.diagnostics))
-            const checked=await host.validateDraft({tasks:[selected.task]},snapshot)
+            const checked=await host.validateExecutionContracts({tasks:[selected.task]},snapshot)
             if(!checked.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(checked.diagnostics))
             provisional.push(checked.plan[0])
           }
@@ -609,13 +609,12 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       return validateArchitecture(raw,{request,internal,tddMode,requireRequirements:true,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
     }
     run.readAuthorSource=path=>host.readReviewSource(path)
-    run.validateAuthorPlan=(raw,snapshot)=>host.validateDraft(raw,snapshot)
-    run.validatePlanningDraft=(raw,deferFacts=true)=>{
+    run.validateExecutionContracts=(raw,deferFacts=true)=>{
       lock.assertOwned()
       return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:true,allowOverlappingQuotes:true,prepare:host.preparePlan,
         scope:plan=>{
-          // A tentative read-only plan may name an existing nonstandard
-          // test project. This provisional identity never grants writes.
+          // Internal execution qualification may name an existing nonstandard
+          // test project. Its provisional identity never grants writes.
           const candidates=deferFacts?existingTestFactTargets(plan,run.projectPaths):[]
           validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
         }})

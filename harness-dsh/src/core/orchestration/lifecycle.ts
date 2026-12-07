@@ -628,6 +628,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     assertEngineeringSchemas(host.assertSupportedJsonSchema)
     if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
     for(const name of ['recordGreenFailure','shouldStopUnprovenGreen','beginGreenDiagnosis','classifyGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining','frozenStep'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
+    if(typeof host.beginArchitectureExecution!=='function')throw Error('Missing required Host capability: beginArchitectureExecution')
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){
@@ -650,6 +651,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             return {...await host.planningDecision(planned.structured,null,planned.fingerprint),planningMetrics}
           }
           plan=result.plan
+          if(!Array.isArray(plan)||!plan.length||!plan.every(t=>t.architectureOnly===true&&Array.isArray(t.criteria)&&!t.criteria.length&&Array.isArray(t.testFiles)&&!t.testFiles.length))throw planError([{code:'PLAN_ARCH_TASK',path:'tasks',reason:'Planning may return only an architectural contract; execution criteria belong to the Host and Testing'}])
           {
             origin='semantic'
             planningMetrics.auditAttempts++
@@ -686,24 +688,20 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // altering already-audited requirement identities or re-running the LLM.
       const validated=await host.validateDraft({tasks:plan})
       if(!validated.valid)throw planError(validated.diagnostics)
+      if(!Array.isArray(plan)||!plan.length||!plan.every(t=>t.architectureOnly===true&&Array.isArray(t.criteria)&&!t.criteria.length&&Array.isArray(t.testFiles)&&!t.testFiles.length))throw planError([{code:'PLAN_ARCH_TASK',path:'tasks',reason:'Approval requires an architectural contract'}])
       if(JSON.stringify(validated.plan)!==JSON.stringify(plan))throw Error('approved plan validation would change the frozen contract; obtain a new approval')
       await host.acceptPlan?.(plan);acceptedPlan=plan
     }
     host.planReady?.(plan)
-    let states
-    if(host.beginArchitectureExecution&&plan.every(t=>t.architectureOnly===true)){
-      const architecture=plan
-      const provisional=await host.beginArchitectureExecution(architecture)
-      if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
-      states=provisional.map((t,i)=>{
-        const state=book.add(t,runId,sessionId,basis)
-        if(needsTestingScope(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
-        return state
-      })
-    }else{
-      if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(plan);check()}
-      states=plan.map(t=>book.add(t,runId,sessionId,basis))
-    }
+    const architecture=plan
+    const provisional=await host.beginArchitectureExecution(architecture)
+    if(!Array.isArray(provisional)||provisional.length!==architecture.length||provisional.some((t,i)=>t.id!==architecture[i].id||t.architectureOnly===true))throw Error('Host did not materialize the approved architecture')
+    if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
+    const states=provisional.map((t,i)=>{
+      const state=book.add(t,runId,sessionId,basis)
+      if(needsTestingScope(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
+      return state
+    })
     for(const s of states)await execute(s,'')
     if(states.some(s=>s.architecturePending))throw Error('unqualified Testing contract cannot enter final verification')
     plan=freeze(states.map(s=>s.task));acceptedPlan=plan
