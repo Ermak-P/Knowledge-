@@ -238,8 +238,30 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         const known=new Set(gitFiles(root))
         return projectFactsFromEvaluation(target,frameworks,docs,value=>{
           if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
-          const relativePath=safePath(root,value,'hash'),real=realpathSync.native(value)
-          if(!known.has(relativePath)||safePath(root,real,'hash')!==relativePath||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
+          // Use canonical filesystem identity, not the case or DOS spelling
+          // returned by MSBuild. Validate the original descendant path too;
+          // canonicalization must not turn a junction into an admitted input.
+          let real,relativePath
+          try{real=realpathSync.native(value)}catch(error){throw Error('MSBuild project path cannot be resolved: '+String(error?.code??'UNKNOWN').replace(/[^A-Z0-9_]/g,'').slice(0,32))}
+          try{relativePath=safePath(root,real,'hash')}catch{throw Error('MSBuild canonical project path is outside approved root')}
+          if(!known.has(relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
+          try{
+            const raw=safePath(root,value,'hash')
+            if(raw!==relativePath&&(process.platform!=='win32'||raw.toLowerCase()!==relativePath.toLowerCase()))throw Error('different raw path')
+          }catch(error){
+            if(process.platform!=='win32')throw Error('MSBuild raw project path is unsafe')
+            // A short-name or extended-length root alias is acceptable only
+            // when its exact ancestor resolves to the already approved root
+            // and the remaining relative path passes the normal path guard.
+            let aliasRoot=value
+            for(const _ of relativePath.split('/'))aliasRoot=dirname(aliasRoot)
+            let aliasIdentity
+            try{aliasIdentity=realpathSync.native(aliasRoot)}catch{throw Error('MSBuild raw project path is unsafe')}
+            if(relative(root,aliasIdentity)!==''||lstatSync(aliasRoot).isSymbolicLink())throw Error('MSBuild raw project path is unsafe')
+            let raw
+            try{raw=safePath(aliasRoot,value,'hash')}catch{throw Error('MSBuild raw project path is unsafe')}
+            if(raw.toLowerCase()!==relativePath.toLowerCase()||relative(realpathSync.native(resolve(aliasRoot,raw)),real)!=='')throw Error('MSBuild raw project path is unsafe')
+          }
           return relativePath
         })
       }
@@ -270,7 +292,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         if(discoveryDiagnostic?.code==='MSBUILD_FACTS_INVALID'){
           const reason=String(error?.message??'')
           // Only fixed classifications, not raw evaluated values, paths or exceptions.
-          discoveryDiagnostic={code:reason==='evaluated project identity differs from requested project'?'MSBUILD_PROJECT_IDENTITY':reason==='project facts item inventory unavailable or too large'?'MSBUILD_ITEM_INVENTORY':reason==='MSBuild project is outside sealed workspace scope'?'MSBUILD_PROJECT_SCOPE':reason==='MSBuild path is not absolute'?'MSBUILD_PATH_INVALID':reason==='project reference lacks evaluated FullPath'?'MSBUILD_REFERENCE_PATH':'MSBUILD_FACTS_INVALID'}
+          discoveryDiagnostic={code:reason==='evaluated project identity differs from requested project'?'MSBUILD_PROJECT_IDENTITY':reason==='project facts item inventory unavailable or too large'?'MSBUILD_ITEM_INVENTORY':reason==='MSBuild project is outside sealed workspace scope'?'MSBUILD_PROJECT_SCOPE':reason.startsWith('MSBuild project path cannot be resolved: ')?'MSBUILD_PATH_NOT_FOUND_'+reason.slice('MSBuild project path cannot be resolved: '.length):reason==='MSBuild canonical project path is outside approved root'?'MSBUILD_CANONICAL_SCOPE':reason==='MSBuild raw project path is unsafe'?'MSBUILD_RAW_SCOPE':reason==='MSBuild path is not absolute'?'MSBUILD_PATH_INVALID':reason==='project reference lacks evaluated FullPath'?'MSBUILD_REFERENCE_PATH':'MSBUILD_FACTS_INVALID'}
         }
         discoveryFailure??=discoverySettled?'MSBuild discovery returned invalid or incomplete facts':'MSBuild discovery did not confirm normal process completion'
       }
