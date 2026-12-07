@@ -9,7 +9,6 @@ import { projectRoot } from '../../src/dotnet/index.ts'
 import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools, restrictFrozenProposalTools } from '../../src/engineering.ts'
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
-import {compactFixture} from '../support/compact-plan-fixture.ts'
 import { handoffJournal } from '../../src/core/ui/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../../src/core/recovery/agent-progress.ts'
 
@@ -51,7 +50,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       let structured
       if(role==='planning'){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
-        structured={tasks:[{id:'one',objective:'write value',requirements:[{id:'R1',quote:'Implement value',description:'Implement value',kind:'behavior'}],codingFiles:['Src/value.txt'],testFiles:['Tests/probe.txt'],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'},{id:'semantic',desc:'value implements request',kind:'review',target:'Src/value.txt',covers:['R1']}]}]}
+        structured={tasks:[{objective:'write value',requirements:[{quote:'Implement value',expected:'Implement value',kind:'behavior'}],codingFiles:['Src/value.txt'],testRoots:['Tests'],sharedFiles:[],context:'value implements request'}]}
       }else if(role==='coding'){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),false)
         if(config.fixtureHardlink){
@@ -126,7 +125,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         for(const p of ['Src/value.txt','Tests/probe.txt'])emit(exec(child,'read',{file_path:p}),files.read(p))
         structured={verdict:'pass',detail:'reviewed'}
       }else throw Error('unexpected role')
-      if(role==='planning'){const draft=compactFixture(structured);assert.equal(deny(child,'structured_output',{planId:'p1'}),true);const call=exec(child,'harness_validate_plan',draft);const value=await tools.get(call.name).execute(call.arguments,call);const accepted=JSON.parse(value);assert.equal(accepted.valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',draft),true);assert.equal(deny(child,'structured_output',{planId:'wrong'}),true);structured={planId:accepted.planId};assert.equal(deny(child,'structured_output',structured),false)}
+      if(role==='planning'){const draft=structured;assert.equal(deny(child,'structured_output',{planId:'p1'}),true);const call=exec(child,'harness_validate_plan',draft);const value=await tools.get(call.name).execute(call.arguments,call);const accepted=JSON.parse(value);assert.equal(accepted.valid,true,value);emit(call,value);assert.equal(deny(child,'structured_output',draft),true);assert.equal(deny(child,'structured_output',{planId:'wrong'}),true);structured={planId:accepted.planId};assert.equal(deny(child,'structured_output',structured),false)}
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }
@@ -248,8 +247,8 @@ for(const [protectedFile,mode] of [[false,'always'],[true,'always'],[true,'auto'
         assert.equal(denied,role!=='coding')
         assert.equal(guards.some(g=>!!g({agent:child,name:'write',arguments:{file_path:'Other.sln'}})),true)
       }
-      let structured=role==='planning'?{tasks:[{id:'one',objective:'create value',requirements:[{id:'R1',quote:request,description:'Create value',kind:'structural'}],codingFiles:['Src\\value.txt',...(protectedFile?['App.sln']:[])],testFiles:[],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src\\value.txt',covers:['R1']}]}]}:role==='verification'?{verdict:'pass',detail:'Plan independently accepted'}:{verdict:'blocked',detail:'intentional coding failure'}
-      if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:compactFixture(structured),signal:spec.signal,callId:'plan-check'};const accepted=JSON.parse(await tools.get(call.name).execute(call.arguments,call));assert.equal(accepted.valid,true);structured={planId:accepted.planId}}
+      let structured=role==='planning'?{tasks:[{objective:'create value',requirements:[{quote:request,expected:'Create value',kind:'structural'}],codingFiles:['Src/value.txt',...(protectedFile?['App.sln']:[])],testRoots:[],sharedFiles:[]}]}:role==='verification'?{verdict:'pass',detail:'Plan independently accepted'}:{verdict:'blocked',detail:'intentional coding failure'}
+      if(role==='planning'){const call={agent:child,name:'harness_validate_plan',arguments:structured,signal:spec.signal,callId:'plan-check'};const accepted=JSON.parse(await tools.get(call.name).execute(call.arguments,call));assert.equal(accepted.valid,true);structured={planId:accepted.planId}}
       return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){agents.delete(child.id)}}
     }}}
   mountEngineering(ctx,{workspace:root,...(mode?{planApproval:mode}:{})},libs,()=>{throw Error('XML not needed')})
@@ -320,16 +319,12 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
   mkdirSync(join(root,'IPM','Src'),{recursive:true})
   writeFileSync(join(root,'IPM','Src','Ipm.sln'),'Microsoft Visual Studio Solution File, Format Version 12.00\nGlobal\nEndGlobal\n')
   const rootPlan={
-    id:'calculator-console',objective:'Create Calculator with signed decimals, invalid input and four operations',requirements:[{id:'R1',quote:'Create a new C# console application named Calculator.',description:'Create calculator',kind:'structural'},{id:'R2',quote:'Support decimal and negative numbers and handle invalid input.',description:'Handle signed decimal and invalid input',kind:'behavior'}],
-    codingFiles:['IPM\\Src\\Tools\\Calculator\\Calculator.csproj','IPM\\Src\\Tools\\Calculator\\Calculator.cs','IPM\\Src\\Tools\\Calculator\\Program.cs','IPM\\Src\\Ipm.sln'],
-    testFiles:['IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj','IPM\\Src\\Tools\\Calculator.UnitTests\\CalculatorTests.cs'],
-    tdd:true,
-    criteria:[
-      {id:'build',desc:'application builds',kind:'build',covers:['R1'],target:'IPM\\Src\\Tools\\Calculator\\Calculator.csproj'},
-      {id:'test',desc:'assert all four operations, signed fractions, invalid input, unsupported operation and division by zero through public entry point',kind:'test',covers:['R2'],target:'IPM\\Src\\Tools\\Calculator.UnitTests\\Calculator.UnitTests.csproj'},
-      {id:'registration',desc:'review both project registrations',kind:'review',target:'IPM\\Src\\Ipm.sln'},
-      {id:'console',desc:'review console parsing and output',kind:'review',target:'IPM\\Src\\Tools\\Calculator\\Program.cs'}
-    ]
+    objective:'Create Calculator with signed decimals, invalid input and four operations',
+    requirements:[{quote:'Create a new C# console application named Calculator.',expected:'Create calculator',kind:'structural'},{quote:'Support decimal and negative numbers and handle invalid input.',expected:'Handle signed decimal and invalid input',kind:'behavior'}],
+    codingFiles:['IPM/Src/Tools/Calculator/Calculator.csproj','IPM/Src/Tools/Calculator/Calculator.cs','IPM/Src/Tools/Calculator/Program.cs'],
+    testRoots:['IPM/Src/Tools/Calculator.UnitTests'],
+    sharedFiles:['IPM/Src/Ipm.sln'],
+    context:'Review both project registrations and console parsing and output'
   }
   const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false
   let fingerprintCalls=0
@@ -358,7 +353,7 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}}
       agents.set(child.id,child)
       const check=async args=>{return JSON.parse(await tools.get('harness_validate_plan').execute(args,{agent:child,name:'harness_validate_plan',arguments:args,signal:spec.signal,callId:'plan-check'}))}
-      const draft=compactFixture({tasks:[rootPlan]})
+      const draft={tasks:[rootPlan]}
       const proposed={tasks:[{...draft.tasks[0],testRoots:['IPM/Src/Tools/Calculator/Tests']}]}
       const rejected=await check(proposed)
       assert.equal(rejected.valid,false);assert.match(JSON.stringify(rejected.diagnostics),/PLAN_TEST_ROOT/)

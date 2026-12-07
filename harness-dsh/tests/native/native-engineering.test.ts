@@ -25,22 +25,20 @@ import { createWorkspaceFingerprint, createTrxParser, summarizeTrx } from '../..
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { restrictReadOnlyTools } from '../../src/engineering.ts'
-import {compactFixture,testingFixture} from '../support/compact-plan-fixture.ts'
 import {dependentOrderRequest,orderSolution,orderTasks,prepareDependentOrder} from '../fixtures/dependent-order.ts'
 import {nunitVersions} from '../fixtures/nunit-offline.ts'
 import {solutionProjectPaths} from '../../src/dotnet/discovery/shared-solution.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
 
-const criterion={id:'file',desc:'The task creates value.txt',kind:'file',target:'value.txt'}
-const task={id:'value',objective:'Write value.txt',codingFiles:['value.txt'],testFiles:[],tdd:false,criteria:[criterion]}
+const task={objective:'Write value.txt',codingFiles:['value.txt'],testRoots:[],sharedFiles:[],requirements:[]}
 const pass={verdict:'pass',detail:'checked'}
 const testsPass={...pass,expectedFailures:[]}
 const source='App/Calculator.cs'
-const buildTask={id:'dotnet',objective:'Implement the calculator',codingFiles:[source],testFiles:[],tdd:false,criteria:[
-  {id:'test',desc:'Calculator tests pass',kind:'test',target:'ArithmeticTests/ArithmeticTests.csproj'},
-  {id:'build',desc:'Solution compiles',kind:'build',target:'Acceptance.sln'},
-]}
+const buildTask={objective:'Implement the calculator',codingFiles:[source],testRoots:['ArithmeticTests'],sharedFiles:[],requirements:[]}
 const output=(args)=>['structured_output',args]
+// Script the public protocol directly. Planning and Testing own distinct inputs.
+const planningSteps=(tasks,scopes=[])=>[['harness_validate_plan',{tasks},scopes],output({planId:'p1'})]
+const scopeSelection=(testFiles,testTarget,buildTargets,testFramework)=>({verdict:'pass',detail:'Selected concrete fixture inputs',testFiles,testTarget,buildTargets,...(testFramework?{testFramework}:{})})
 function auditWitness(path,text,name,id,positive,negative){
   const lines=text.split(/\r?\n/),line=lines.findIndex(x=>new RegExp('\\b'+name+'\\s*\\(').test(x))+1
   assert.ok(line>0,'missing fixture test method '+name)
@@ -49,7 +47,7 @@ function auditWitness(path,text,name,id,positive,negative){
 
 class Script extends LlmAdapter {
   requests=0
-  constructor(steps,supportsReasoning=true){super();this.steps=steps.flatMap(step=>step[0]==='structured_output'&&Array.isArray(step[1]?.tasks)?[['harness_validate_plan',compactFixture(step[1]),step[1]],['structured_output',{planId:'p1'}]]:[step]);this.supportsReasoning=supportsReasoning}
+  constructor(steps,supportsReasoning=true){super();this.steps=steps;this.supportsReasoning=supportsReasoning}
   async resolveModel(provider,id){return {provider,id,name:id,...(this.supportsReasoning?{reasoning:{efforts:[{id:'off',name:'Off'},{id:'low',name:'Low'}]}}:{})}}
   async *stream(options){
     this.requests++
@@ -58,8 +56,8 @@ class Script extends LlmAdapter {
     const scopeTool='harness_register_testing_scope'
     const scopeCalls=new Set(options.messages.filter(message=>message.role==='assistant').flatMap(message=>message.content.filter(block=>block.type==='tool-call'&&block.name===scopeTool).map(block=>block.id)))
     const registering=scopeCalls.size===0&&this.preparationQueue?.length>0&&options.tools?.some(tool=>tool.name===scopeTool)
-    const step=registering?[scopeTool,testingFixture(this.preparationQueue.shift())]:this.steps.shift()
-    if(step?.[0]==='harness_validate_plan'&&step[2])this.preparationQueue=step[2].tasks.filter(t=>t.tdd||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))||t.testFiles?.length)
+    const step=registering?[scopeTool,this.preparationQueue.shift()]:this.steps.shift()
+    if(step?.[0]==='harness_validate_plan'&&step[2])this.preparationQueue=[...step[2]]
     if(!step)throw Error('Unexpected generation after scripted turn')
     const [name,args]=step
     if(typeof name==='function'){await name(options);return}
@@ -105,10 +103,10 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
   const read=file_path=>['read',{file_path}]
   const check=criterion_id=>['harness_run_check',{criterion_id}]
   const plan=orderTasks.map(task=>({
-    id:task.id,objective:task.requirement,requirements:[{id:'R1',quote:task.requirement,description:task.requirement,kind:'behavior'}],
-    codingFiles:[task.production,task.source,orderSolution],testFiles:[task.testTarget,task.testSource],tdd:true,testFramework:'nunit',
-    criteria:[{kind:'build',target:task.production},{kind:'test',target:task.testTarget}]
+    objective:task.requirement,requirements:[{quote:task.requirement,expected:task.requirement,kind:'behavior'}],
+    codingFiles:[task.production,task.source],testRoots:[task.testTarget.split('/')[0]],sharedFiles:[orderSolution]
   }))
+  const scopes=orderTasks.map(task=>scopeSelection([task.testTarget,task.testSource],task.testTarget,[task.production],'nunit'))
   const [first,pricing,,,fifth]=orderTasks
   // The initial Pricing implementation accidentally relies on the record's
   // default display format. Changing that format must route back to Pricing
@@ -135,7 +133,7 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
   ])
   const catalogRepair=first.implementation.replace(/\n}\n$/,'\n    public override string ToString() => DisplayName();\n}\n')
   const script=new Script([
-    ['harness_run',{}],output({tasks:plan}),output(pass),...workflow,
+    ['harness_run',{}],...planningSteps(plan,scopes),output(pass),...workflow,
     output({verdict:'rework',detail:'Correct the catalog display and command handoffs',issues:[{taskId:fifth.id,detail:'Clarify console handling'},{taskId:first.id,detail:'Use the normalized display name for the order string'}]}),
     ...implementation(first,catalogRepair),
     ...diagnose(pricing,'Pricing incorrectly binds the discount to the order display string instead of quantity.'),...implementation(pricing),
@@ -245,14 +243,16 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
       cwd:tmp,failOnStartupError:true,startupTimeoutMs:5000,toolCallTimeoutMs:60000,reconnect:{enabled:false}})
   }
   const before=databaseStatus?.()
-  const alternate={...task,id:'other',codingFiles:['other.txt'],criteria:[{...criterion,target:'other.txt'}]}
+  const alternate={...task,objective:'Write other.txt',codingFiles:['other.txt']}
   const codeFile=(file_path,content)=>['write',{file_path,content}]
   const readFile=file_path=>['read',{file_path}]
   const original=[
     codeFile('value.txt','first'),['harness_run_check',{criterion_id:'file'}],output(pass),
   ]
-  const semanticTask={...task,requirements:[{id:'R1',quote:'Write the value',description:'Write the requested value',kind:'structural'}],criteria:[{...criterion,kind:'review'}]}
-  const tddTask={...buildTask,tdd:true,testFiles:[testFile]}
+  const semanticTask={...task,requirements:[{quote:'Write the value',expected:'Write the requested value',kind:'structural'}],context:'The task creates value.txt'}
+  const tddTask=buildTask
+  const unavailableTask={...buildTask,testRoots:['InfrastructureTests']}
+  const selectedScope=unavailable?scopeSelection(['InfrastructureTests/InfrastructureTests.csproj','InfrastructureTests/Tests.cs'],'InfrastructureTests/InfrastructureTests.csproj',['App/App.csproj'],'nunit'):scopeSelection(tdd?[testFile]:[],'ArithmeticTests/ArithmeticTests.csproj',['App/App.csproj'],'xunit')
   const assertion=wrongOracle?'Assert.ThrowsAny<System.Exception>(() => Calculator.Sum(10, 5))':'Assert.Equal(16, Calculator.Sum(10, 5))'
   const updatedTest=tdd?readFileSync(join(root,testFile),'utf8').replace(
     '\n}', '\n    [Fact] public void AppliesSpecialCase() => '+assertion+';\n}'
@@ -302,7 +302,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     ...planningDrift?[readFile('.gitignore')]:[],
-    output({tasks:tdd?[tddTask]:unavailable?[{...buildTask,testFramework:'nunit',testFiles:['InfrastructureTests/InfrastructureTests.csproj','InfrastructureTests/Tests.cs'],criteria:[{id:'build',desc:'Build the production project',kind:'build',target:'App/App.csproj'},{id:'test',desc:'Execute tests',kind:'test',target:'InfrastructureTests/InfrastructureTests.csproj'}]}]:dotnet?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task]}),
+    ...planningSteps(tdd?[tddTask]:unavailable?[unavailableTask]:dotnet?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task],dotnet||tdd||unavailable?[selectedScope]:[]),
     ...workflow,...cancel||concludeRootTurn&&!awaitingApproval?[]:[[]],
   ],scenario!=='local route without reasoning capability')
   const rootLifecycle=[]
@@ -375,7 +375,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     const resumedContext=new Context()
     t.after(()=>resumedContext.fiber.dispose())
     await mountRuntime(resumedContext,tmp)
-    const resumedScript=new Script([['harness_run',{}],output({tasks:[task]}),output(pass)])
+    const resumedScript=new Script([['harness_run',{}],...planningSteps([task]),output(pass)])
     resumedContext.llm.registerAdapter(['script'],resumedScript)
     await resumedContext.plugin(Loader)
     await resumedContext.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,
@@ -538,20 +538,16 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     '[Test] public void UnsupportedOperation() { var writer=new StringWriter(); Assert.That(global::Qualification.Program.Run(new StringReader("1\\n?\\n2\\n"),writer), Is.EqualTo(1)); Assert.That(writer.ToString().Trim(), Is.EqualTo("Unsupported operation")); }','}'
   ].join('\n')
   const quotes=['Create a console calculator','+, -, *, /','error messages for bad input','unsupported operator','division by zero']
-  const requirements=quotes.map((quote,i)=>({id:'R'+(i+1),quote,description:quote,kind:i===0?'structural':'behavior'}))
-  const plan={id:'calculator',objective:'Create a C# console calculator',requirements,codingFiles:[app,source,engine],testFiles:[project,testSource],tdd:true,testFramework:'nunit',criteria:[
-    {id:'build',kind:'build',target:app,desc:'Build the console app',covers:['R1']},
-    {id:'test',kind:'test',target:project,desc:'Execute all calculator tests',covers:['R2','R3','R4','R5']},
-    {id:'api',kind:'review',target:source,desc:'public static int Main(string[] args) delegates to public static int Qualification.Program.Run(TextReader input, TextWriter output)'},
-    {id:'engine-api',kind:'review',target:engine,desc:'public static decimal Qualification.Engine.Add(decimal left, decimal right)'},
-    {id:'coverage',kind:'review',target:testSource,desc:'Directly test Qualification.Program.Run(TextReader, TextWriter) for all four operations and specified errors'}
-  ]}
-  const bad={...plan,criteria:plan.criteria.map(c=>c.id==='api'?{...c,desc:'public static int Main(string[] args, TextReader input, TextWriter output)'}:c)}
+  const requirements=quotes.map((quote,i)=>({quote,expected:quote,kind:i===0?'structural':'behavior'}))
+  const plan={objective:'Create a C# console calculator',requirements,codingFiles:[app,source,engine],testRoots:['CalculatorTests'],sharedFiles:[],
+    context:'public static int Main(string[] args) delegates to public static int Qualification.Program.Run(TextReader input, TextWriter output)\npublic static decimal Qualification.Engine.Add(decimal left, decimal right)\nDirectly test Qualification.Program.Run(TextReader, TextWriter) for all four operations and specified errors'}
+  const bad={...plan,context:plan.context.replace('Main(string[] args)','Main(string[] args, TextReader input, TextWriter output)')}
+  const scopes=[scopeSelection([project,testSource],project,[app],'nunit')]
   const write=(file_path,content)=>['write',{file_path,content}]
   const read=file_path=>['read',{file_path}]
   const check=criterion_id=>['harness_run_check',{criterion_id}]
   const script=new Script([
-    ['harness_run',{}],output({tasks:[bad]}),output({verdict:'rework',detail:'The proposed executable Main signature is invalid. Separate the testable helper.'}),output({tasks:[plan]}),
+    ['harness_run',{}],...planningSteps([bad],scopes),output({verdict:'rework',detail:'The proposed executable Main signature is invalid. Separate the testable helper.'}),...planningSteps([plan],scopes),
     output(pass),
     write(app,appXml),write(source,scaffoldBroken?stub.replace('Run(System.Console.In, System.Console.Out);','"invalid";'):stub),write(engine,engineStub),check('build'),
     ...scaffoldBroken?[read(source),write(source,stub),check('build')]:[],output(pass),

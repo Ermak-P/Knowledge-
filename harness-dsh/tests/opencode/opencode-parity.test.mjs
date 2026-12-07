@@ -9,7 +9,6 @@ import {execFileSync} from 'node:child_process'
 import {mountEngineeringCore} from '../../src/core/orchestration/mount-engineering.ts'
 import {createOpenCodeEngineeringRuntime} from '../../src/adapters/opencode/engineering-runtime.mjs'
 import {mockLibraries} from '../support/mock-libraries.ts'
-import {compactFixture} from '../support/compact-plan-fixture.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
 import {fakeOpenCode} from './opencode-runtime.test.mjs'
 
@@ -19,12 +18,12 @@ test('OpenCode full common workflow: six roles, real scoped filesystem, host acc
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
   let version=1;const roles=[]
   const libs=mockLibraries();libs.s.pathIgnorer=()=>()=>false;libs.s.computeFingerprint=()=>({available:true,tree:'tree-'+version})
-  const plan={tasks:[{id:'one',objective:'write value',requirements:[{id:'R1',quote:'Implement value',description:'Implement value',kind:'behavior'}],codingFiles:['Src/value.txt'],testFiles:['Tests/probe.txt'],tdd:false,criteria:[{id:'exists',desc:'file exists',kind:'file',target:'Src/value.txt'},{id:'semantic',desc:'value implements request',kind:'review',target:'Src/value.txt',covers:['R1']}]}]}
+  const plan={tasks:[{objective:'write value',requirements:[{quote:'Implement value',expected:'Implement value',kind:'behavior'}],codingFiles:['Src/value.txt'],testRoots:['Tests'],sharedFiles:[],context:'value implements request'}]}
   const f=fakeOpenCode(root,async({role,text,execute})=>{
     roles.push(role)
     if(role==='planning'){
       await assert.rejects(execute('harness_write',{file_path:'Src/value.txt',content:'forbidden'}),/denied|available/)
-      const accepted=JSON.parse(await execute('harness_validate_plan',compactFixture(plan)))
+      const accepted=JSON.parse(await execute('harness_validate_plan',plan))
       assert.equal(accepted.valid,true,JSON.stringify(accepted));return {planId:accepted.planId}
     }
     if(role==='verification'&&text.includes('INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT'))return {verdict:'pass',detail:'Plan independently accepted'}
