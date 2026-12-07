@@ -1095,7 +1095,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         const encoding=bytes[0]===0xff&&bytes[1]===0xfe?'utf-16le':bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':'utf-8'
         return new TextDecoder(encoding,{fatal:true}).decode(bytes)
       },
-      ...(config.experimentalFrozenTestProposal!==false?{prepareFrozenTestProposal(state,green,evidence,review,propose,checkSignal){
+      ...(config.experimentalFrozenTestProposal===true?{prepareFrozenTestProposal(state,green,evidence,review,propose,checkSignal){
         if(diagnosedRepairPaths(state,run.book.tasks.values(),review).length!==1)throw Error('proposal requires one independently diagnosed test source outside every other frozen contract')
         return prepareFrozenTestProposal({store:tddStore,workspace:root,runId:run.id,state,green,evidence,review,testProjects:run.testProjects,fresh,compare:s.compareFingerprints,checkTdd:tdd.checkTdd,assertOwned:lock.assertOwned,signal:checkSignal,propose,compact:true,allowObserved:true})
       }}:{}),

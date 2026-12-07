@@ -3,6 +3,7 @@ export const readTools=new Set(['read','read_image','glob','grep'])
 // Read-only discovery must work before a task, even with an empty MCP allowlist.
 export const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
 export const roles=['planning','coding','testing','refactoring','verification','reviewing']
+export const validCodingMode=mode=>mode===undefined||['scaffold','implementation','repair'].includes(mode)
 export const commandTool='harness_run_check'
 export const redDiagnosticTool='harness_read_red_diagnostic'
 export const canReadRedDiagnostic=a=>a?.role==='verification'&&a.mode==='test-coverage'&&a.redDiagnostics instanceof Map&&a.redDiagnostics.size>0
@@ -18,13 +19,13 @@ export const testingScopeTool='harness_register_testing_scope'
 export const canRegisterTesting=a=>a?.role==='testing'&&!!a.state?.architecturePending&&['RED','test and assess coverage'].includes(a.mode)
 export const canExpandTesting=a=>a?.role==='testing'&&a.mode==='RED'&&a.state?.registrationRequired&&!a.state.architecturePending&&!a.state.red?.valid&&a.state.registrationBaseline?.comparable===true&&!a.registeringTesting&&!a.greenCheckRunning&&!a.state.testingScopeExpanded&&!a.state.autoTestingScope
 export const testingScopeReady=a=>!a?.state?.registrationRequired||!!a.state.registrationBaseline&&(a.state.registrationBaseline.comparable||a.baselineCompileRepair===true)
-export const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)
+export const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&['RED-contract',frozenProposalMode].includes(mode)||role==='coding'&&!validCodingMode(mode)
 export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowRedDiagnostic=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n))||(allowRedDiagnostic&&n===redDiagnosticTool))}
 
 export const planAuditToolAllowed=name=>['read','grep','glob','structured_output'].includes(name)
 
 // Testing author checks are mandatory; only independent Host verification settles RED/GREEN and freezes inputs.
-export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecturePending||a.registeringTesting||!testingScopeReady(a)))&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED-contract',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&a.mode==='refactor')
+export const canCheck=a=>!!a?.state&&!(a.role==='testing'&&(a.state.architecturePending||a.registeringTesting||!testingScopeReady(a)))&&['coding','testing'].includes(a.role)&&!(a.role==='testing'&&['RED-contract',frozenProposalMode].includes(a.mode))&&!(a.role==='coding'&&!validCodingMode(a.mode))
 // Count requests, including cache hits; mandatory host checks are independent.
 export function reserveCodingCheck(assignment,kind){
   const checks=['coding','testing'].includes(assignment.role)&&assignment.state?assignment.state.task.criteria.filter(c=>['build','test'].includes(c.kind)):[]

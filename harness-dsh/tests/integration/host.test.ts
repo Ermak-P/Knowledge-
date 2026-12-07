@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../../src/dotnet/index.ts'
 import {assertKnownEngineeringSettings} from '../../src/core/orchestration/config.ts'
+import {readOnlyRole,canCheck} from '../../src/core/orchestration/role-policy.ts'
 import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools, restrictFrozenProposalTools } from '../../src/engineering.ts'
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
@@ -430,12 +431,14 @@ test('every role has a real instruction string, including the wildcard guidance'
   assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
 })
 
-test('Coding prompts distinguish scaffold, implementation, repair and refactor',()=>{
+test('Coding supports only scaffold, implementation and repair; Refactoring is a separate role',()=>{
   const scaffold=rolePrompt('coding','scaffold'),implementation=rolePrompt('coding','implementation'),repair=rolePrompt('coding','repair')
   assert.match(scaffold,/SCAFFOLD ONLY/);assert.match(scaffold,/do not implement requested behavior/)
   assert.match(implementation,/IMPLEMENTATION PHASE/);assert.doesNotMatch(implementation,/SCAFFOLD ONLY|do not implement requested behavior/)
   assert.match(repair,/REPAIR PHASE/);assert.match(repair,/repairEvidence/);assert.doesNotMatch(repair,/SCAFFOLD ONLY/)
-  assert.match(rolePrompt('coding','refactor'),/REFACTOR ONLY/)
+  assert.throws(()=>rolePrompt('coding','refactor'),/invalid Harness role instructions/)
+  assert.equal(readOnlyRole('coding','refactor'),true)
+  assert.equal(canCheck({role:'coding',mode:'refactor',state:{}}),false)
   assert.match(rolePrompt('refactoring','refactor'),/REFACTOR ONLY/)
   assert.match(rolePrompt('refactoring','refactor'),/no-op explanation/)
   assert.throws(()=>rolePrompt('refactoring','implementation'),/invalid Harness role instructions/)
@@ -538,7 +541,7 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
   assert.match(scaffold,/No test edits/)
 })
 test('all role prompts are bounded and independent of the Calculator example',()=>{
-  for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['coding','refactor'],['refactoring','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
+  for(const [role,mode] of [['planning'],['coding','scaffold'],['coding','implementation'],['coding','repair'],['refactoring','refactor'],['testing','RED'],['testing','RED-repair'],['testing','RED-contract'],['verification','test-coverage'],['verification','green-diagnosis'],['reviewing']]){
     const prompt=rolePrompt(role,mode)
     assert.ok(prompt.length<3500,role+'/'+mode+' '+prompt.length)
     assert.doesNotMatch(prompt,/Calculator|TextReader|AllowLeadingSign/)

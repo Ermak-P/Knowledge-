@@ -5,7 +5,7 @@ export function handoffStage(role,extra={}){
   const mode=extra.mode
   if(role==='planning')return extra.correction?'plan-correction':'planning'
   if(role==='refactoring')return extra.repairEvidence?'refactor-repair':'refactor'
-  if(role==='coding')return mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):mode==='repair'?'coding-repair':'implementation'
+  if(role==='coding')return mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):mode==='repair'?'coding-repair':'implementation'
   if(role==='testing'){
     if(mode==='frozen-test-proposal')return 'frozen-test-proposal'
     if(mode==='GREEN-test-repair')return 'green-test-repair'

@@ -1,5 +1,6 @@
 import {nunitAuthorGuidance} from '../testing/testing-author-policy.ts'
 import {frozenProposalMode} from '../testing/repair-proposal.ts'
+import {validCodingMode} from './role-policy.ts'
 const roles=['planning','coding','testing','refactoring','verification','reviewing']
 const conciseWork="Work directly on the assigned files. Reuse supplied facts, scope and fileStatus; do not repeat discovery or read unrelated files. Use only assigned tools, never expand scope. Once evidence is sufficient, return structured_output promptly, not a narrative."
 const roleInstructions=Object.freeze({
@@ -29,7 +30,7 @@ export function rolePrompt(role,mode){
   if(role==='testing'&&mode===frozenProposalMode)return frozenPrompt
   const instructions=role==='verification'&&mode==='plan-coverage'?'INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT. Compare the entire original request, saved plan and observed repository evidence. Check every requested behavior, structural constraint, scope, API and test strategy. Check the actual architectural contract covers user input, parsing, computation, errors and observable output where required. All new C# classes must be public, overriding existing conventions; reject contradictory internal declarations for new classes. Use supplied read/grep/glob excerpts first; read or search only missing evidence. Truncated excerpts are not full files. Check that required interaction can be exercised through the actual accessible architecture, not just an internal computation. Do not demand test commands, framework choice, concrete test cases or test target from Planning; those belong to Testing. Reject only missing behavior, contradictory contracts, inaccessible architecture or scope/convention defects. Missing or untestable required behavior is a blocking plan defect even if small; never downgrade it to a non-blocking note or assume an unstated test. Return only verdict and brief detail. Pass means every material requirement is independently accepted; rework/blocked describes concrete missing behavior or evidence. Do not copy IDs. Do not reconstruct the plan, copy requirements, invent links or edit files.':role==='verification'&&mode==='green-diagnosis'?diagnosisPrompt:
     role==='verification'&&mode==='test-coverage'?coveragePrompt:
-    role==='refactoring'?(mode===undefined||mode==='refactor'?codingModes.refactor:undefined):role==='coding'?codingModes[mode??'implementation']:
+    role==='refactoring'?(mode===undefined||mode==='refactor'?codingModes.refactor:undefined):role==='coding'?(validCodingMode(mode)?codingModes[mode??'implementation']:undefined):
     role==='testing'?(mode===undefined||mode==='test and assess coverage'?roleInstructions.testing:testingModes[mode]):
     roleInstructions[role]
   if(!roles.includes(role)||typeof instructions!=='string')throw Error('invalid Harness role instructions: '+role+'/'+mode)
