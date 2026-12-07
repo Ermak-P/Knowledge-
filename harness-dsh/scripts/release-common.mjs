@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs'
+import {buildDesktopGui} from './build-desktop-gui.mjs'
 import {stripTypeScriptTypes} from 'node:module'
 import {join,resolve,relative,isAbsolute} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -70,6 +71,7 @@ function main(){
       writeFileSync(dest,javascript)
       if(dest!==input)rmSync(input)
     }
+    if(target==='opencode')buildDesktopGui(join(stage,'src','adapters','opencode'),join(stage,'dist','gui-experimental.cjs'))
     mkdirSync(join(stage,'vendor'))
     const sums=new Map(readFileSync(join(root,'vendor','SHA256SUMS'),'utf8').trim().split(/\r?\n/).map(line=>{
       const match=/^([a-f0-9]{64}) {2}([\w.-]+\.tgz)$/.exec(line);assert(match);return [match[2],match[1]]
@@ -85,7 +87,7 @@ function main(){
     writeFileSync(join(stage,'vendor','SHA256SUMS'),[...archives].sort().map(f=>sums.get(f)+'  '+f).join('\n')+'\n')
     for(const path of ['LICENSE-APACHE-2.0.txt','LICENSE-stalegreen-MIT.txt','LICENSE-nodable-entities-MIT.txt','THIRD_PARTY_NOTICES.md','UPSTREAM.md'])cpSync(join(root,'vendor',path),join(stage,'vendor',path))
     const entry=target==='core'?'./src/core/index.js':'./src/adapters/opencode/plugin.mjs'
-    writeFileSync(join(stage,'package.json'),JSON.stringify({name,version:manifest.version,private:true,type:'module',main:entry,exports:target==='core'?{'.':entry,'./dotnet':'./src/dotnet.js'}:{'.':entry,'./core':'./src/core/index.js','./tui':'./src/adapters/opencode/tui.tsx'},engines:manifest.engines,dependencies:reduced.packages[''].dependencies},null,2)+'\n')
+    writeFileSync(join(stage,'package.json'),JSON.stringify({name,version:manifest.version,private:true,type:'module',main:entry,exports:target==='core'?{'.':entry,'./dotnet':'./src/dotnet.js'}:{'.':entry,'./core':'./src/core/index.js','./tui':'./src/adapters/opencode/tui.tsx','./gui-experimental':'./dist/gui-experimental.cjs'},engines:manifest.engines,dependencies:reduced.packages[''].dependencies},null,2)+'\n')
     writeFileSync(join(stage,'package-lock.json'),JSON.stringify(reduced,null,2)+'\n')
     writeFileSync(join(stage,'.npmrc'),'offline=true\nlegacy-peer-deps=true\nignore-scripts=true\naudit=false\nfund=false\n')
     const cache=join(stage,'.npm-cache')

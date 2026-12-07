@@ -1,3 +1,4 @@
+import { registerHandoffRpc } from './handoff-rpc-server.mjs'
 import { mountEngineeringCore } from '../../core/engineering.ts'
 import { createTrxParser, projectRoot } from '../../dotnet.ts'
 import { assertStructuredSchema } from '../../contracts/structured-result.mjs'
@@ -13,6 +14,9 @@ export default {
     const [v,e,s,xml]=await Promise.all([import('@bpc-oss/dsh-verification'),import('@bpc-oss/dsh-evidence'),import('stalegreen'),import('fast-xml-parser')])
     const runtime=createOpenCodeEngineeringRuntime(ctx,config)
     mountEngineeringCore(runtime,config,{v,e,s,schemaValidator:assertStructuredSchema},createTrxParser(xml))
-    return await runtime.install()
+    const dispose=await runtime.install()
+    let rpc
+    try{rpc=await registerHandoffRpc(ctx,config.workspace)}catch(error){console.warn('[harness-opencode] Desktop handoff RPC unavailable: '+String(error).slice(0,500))}
+    return async()=>{try{await rpc?.dispose()}finally{await dispose()}}
   }
 }

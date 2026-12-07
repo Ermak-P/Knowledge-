@@ -41,11 +41,13 @@
     "test:coverage:systematic-critical": "c8 --all --extension .ts --extension .mjs --include src/compiler-provenance.ts --include src/observed-input-seal.ts --include src/core/controlled-test-repair.ts --include src/core/tdd-checkpoint-store.ts --include src/publication-recovery.ts --include src/test-publication.ts --include src/semantic-advisory-cache.ts --include scripts/qualification-process.mjs --reporter=text --reporter=json-summary --reports-dir coverage/systematic-critical node --test tests/systematic-tdd-policy.test.ts tests/tdd-checkpoint-store.test.ts tests/compiler-provenance.test.ts tests/observed-input-seal.test.ts tests/semantic-advisory-cache.test.ts tests/publication-recovery.test.ts tests/native-publication-recovery.test.ts tests/dotnet.test.ts tests/qualification.test.ts",
     "test:recovery": "node --experimental-strip-types --test tests/recovery-policy.test.ts",
     "test:recovery-fsm": "node --experimental-strip-types --test tests/recovery-fsm.test.ts",
-    "test:universal": "node --test tests/opencode-session-result.test.mjs tests/opencode-agent-host.test.mjs tests/universal-dispatch.test.mjs tests/opencode-runtime.test.mjs",
+    "test:universal": "node --test tests/opencode-session-result.test.mjs tests/opencode-agent-host.test.mjs tests/universal-dispatch.test.mjs tests/opencode-runtime.test.mjs tests/opencode-desktop.test.mjs",
     "test:universal:boundaries": "node scripts/check-universal-boundaries.mjs",
     "release:opencode": "node scripts/release-common.mjs opencode",
     "release:core": "node scripts/release-common.mjs core",
-    "test:universal:parity": "node --experimental-strip-types --test tests/opencode-parity.test.mjs"
+    "test:universal:parity": "node --experimental-strip-types --test tests/opencode-parity.test.mjs",
+    "build:desktop": "node scripts/build-desktop-gui.mjs",
+    "test:desktop": "node --test tests/opencode-desktop.test.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis-plugin-loader": "^1.2.0-alpha.1",
