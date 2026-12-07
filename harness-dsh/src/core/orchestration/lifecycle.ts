@@ -1,7 +1,6 @@
 import {planCoverageSchema,requirementTrace,compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewIssue} from '../testing/compact-review.ts'
-import {planConfirmationSchema} from '../planning/compact-plan.ts'
-import {architecturePlanSchema,testingPreparationSchema,needsTestPreparation} from '../planning/architecture-plan.ts'
+import {architecturePlanSchema,planConfirmationSchema,testingScopeSchema,needsTestingScope} from '../planning/architecture-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from '../planning/plan-validator.ts'
 import {frozenProposalSchema,compactFrozenProposalSchema,frozenProposalMode} from '../testing/repair-proposal.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
@@ -288,10 +287,6 @@ const testingSchema = {
           "name": {
             "type": "string"
           },
-          "message": {
-            "type": "string",
-            "description": "Deprecated compatibility field; omit. Never used to match predicted failure text."
-          },
           "caseCount": {
             "type": "integer",
             "description": "Optional exact count of failed parameterized TRX rows; integer 1 through 1024, validated by the host."
@@ -376,7 +371,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingPreparationSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingScopeSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -1292,7 +1287,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
       states=provisional.map((t,i)=>{
         const state=book.add(t,runId,sessionId,basis)
-        if(needsTestPreparation(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
+        if(needsTestingScope(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
         return state
       })
     }else{

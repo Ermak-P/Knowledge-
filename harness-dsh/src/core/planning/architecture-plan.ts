@@ -1,9 +1,10 @@
 import {normalizePlanPath,PlanScopeError,planningDiagnostic} from './planning-boundary.ts'
 import {freeze} from './plan-validator.ts'
 
-const str={type:'string'},strings={type:'array',items:str},bool={type:'boolean'}
+const str={type:'string'},strings={type:'array',items:str}
 const object=(properties,required)=>({type:'object',properties,required,additionalProperties:false})
 const list=values=>({type:'string',enum:values})
+export const planConfirmationSchema=object({planId:str},['planId'])
 export const architecturePlanSchema=object({
   questions:strings,
   tasks:{type:'array',items:object({
@@ -11,7 +12,6 @@ export const architecturePlanSchema=object({
     codingFiles:strings,
     testRoots:{...strings,description:'Repository-relative directories in which Testing may select and create test files. No filenames or commands required. Empty for work not requiring executable tests.'},
     sharedFiles:{...strings,description:'Existing .sln files for additive registration of assigned projects. After the first RED only Harness can register projects. Other control changes have one explicit owner in the plan.'},
-    refactor:{...bool,description:'Legacy compatibility hint; ignored by the host. Eligible TDD tasks always receive a post-GREEN refactoring assessment.'},
     context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},
@@ -20,7 +20,7 @@ export const architecturePlanSchema=object({
     },['quote','expected','kind'])}
   },['objective','codingFiles','testRoots','sharedFiles','requirements'])}
 },['tasks'])
-export const testingPreparationSchema=object({
+export const testingScopeSchema=object({
   verdict:list(['pass','blocked']),detail:str,
   testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots. A host-confirmed new testTarget is included automatically; list an existing project only if it needs an authorized edit.'},
   testTarget:{type:'string',description:'Exact .csproj selected for dotnet test. Empty only for work without executable tests.'},
@@ -37,7 +37,7 @@ const cs=p=>/\.csproj$/i.test(p)
 const sln=p=>/\.sln$/i.test(p)
 const control=p=>/(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
 export const requiresExecutableTests=t=>t.tdd||t.codingFiles.some(p=>/\.(cs|csproj)$/i.test(p))
-export const needsTestPreparation=t=>requiresExecutableTests(t)||t.testRoots.length>0
+export const needsTestingScope=t=>requiresExecutableTests(t)||t.testRoots.length>0
 // Only the host policy and an explicit direct-user opt-out determine TDD.
 // Configuration/project-only work does not require a fabricated RED.
 export function selectTdd(codingFiles,{request='',tddMode='auto'}={}){
@@ -76,7 +76,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
   let earlierExecutable=false
   for(const [i,t] of raw.tasks.entries()){
     const field='tasks['+i+']'
-    const keys=['objective','codingFiles','testRoots','sharedFiles','refactor','context','requirements']
+    const keys=['objective','codingFiles','testRoots','sharedFiles','context','requirements']
     if(!exact(t,internal?[...keys,'id','architectureOnly','criteria','testFiles','tdd']:keys)){add('PLAN_ARCH_TASK',field,'use architecture and requirements only; Testing selects test files, framework and commands');continue}
     if(internal&&(t.architectureOnly!==true||t.id!=='task-'+(i+1)||!Array.isArray(t.criteria)||t.criteria.length||!Array.isArray(t.testFiles)||t.testFiles.length)){add('PLAN_ARCH_TASK',field,'invalid saved architectural contract');continue}
     if(!text(t.objective,8000))add('PLAN_OBJECTIVE',field+'.objective','missing objective')
@@ -84,7 +84,6 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     const codingFiles=paths(t.codingFiles,field+'.codingFiles'),testRoots=paths(t.testRoots,field+'.testRoots',16),sharedFiles=paths(t.sharedFiles,field+'.sharedFiles',8)
     const tdd=selectTdd(codingFiles,{request,tddMode})
     if(internal&&t.tdd!==tdd)add('PLAN_TDD_POLICY',field+'.tdd','saved plan no longer matches host TDD policy; start a new run')
-    if(t.refactor!==undefined&&(typeof t.refactor!=='boolean'||t.refactor&&!tdd))add('PLAN_REFACTOR',field+'.refactor','optional post-GREEN refactor requires host-selected TDD')
     if(!codingFiles.length)add('PLAN_ARCH_PRODUCTION',field+'.codingFiles','no production or owned configuration file specified')
     if(sharedFiles.some(p=>!sln(p)))add('PLAN_SHARED_KIND',field+'.sharedFiles','shared registration supports existing .sln files only; assign other configuration files to one owner')
     if(sharedFiles.some(p=>codingFiles.some(c=>key(c)===key(p))))add('PLAN_SHARED_SCOPE',field+'.sharedFiles','list a shared solution only here, not in codingFiles')
@@ -106,7 +105,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
       const req={id:'R'+(requirements.length+1),quote:row.quote,description:expected,kind:row.kind}
       byQuote.set(row.quote,req);requirements.push(req)
     }
-    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,...(t.refactor!==undefined?{refactor:t.refactor}:{}),requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
+    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
     if(requiresExecutableTests(task)&&!testRoots.length)add('PLAN_TEST_ROOT',field+'.testRoots','authorize a suitable test directory; Testing chooses actual project and files')
     earlierExecutable ||= tdd
     tasks.push(task)
@@ -160,7 +159,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   // delivery tasks verifiable even with the optional semantic audit disabled.
   if(!criteria.length)criteria.push({id:'file',kind:'file',target:primary,desc:'Required file exists'})
   const {architectureOnly,testRoots,requirements:declared,...rest}=task
-  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:'nunit'}:{}),refactor:task.refactor??false}}
+  return {valid:true,diagnostics,task:{...rest,...(declared.length?{requirements:declared}:{}),testFiles,criteria,...(target?{testFramework:'nunit'}:{})}}
 }
 
 

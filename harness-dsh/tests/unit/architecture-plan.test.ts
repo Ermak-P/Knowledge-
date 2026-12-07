@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {architecturePlanSchema,validateArchitecture,materializeExecutionTask,needsTestPreparation,selectTdd,provisionalProductionTask} from '../../src/core/planning/architecture-plan.ts'
+import {architecturePlanSchema,validateArchitecture,materializeExecutionTask,needsTestingScope,selectTdd,provisionalProductionTask} from '../../src/core/planning/architecture-plan.ts'
 const request='Create a calculator. Accept invalid input safely. Read two numbers.'
 const architecture={objective:'Implement calculator',codingFiles:['App/App.csproj','App/Program.cs'],testRoots:['Tests'],sharedFiles:['Ipm.sln'],requirements:[{quote:'Create a calculator.',expected:'Create console application',kind:'structural'},{quote:'Accept invalid input safely.',expected:'Show useful error',kind:'behavior'},{quote:'Read two numbers.',expected:'Read and use both inputs',kind:'behavior'}]}
 const prepare={verdict:'pass',detail:'Use existing convention',testFiles:['Tests/Unit/Unit.csproj','Tests/Unit/CalculatorTests.cs'],testTarget:'Tests/Unit/Unit.csproj',buildTargets:['App/App.csproj'],testFramework:'nunit'}
@@ -11,10 +11,10 @@ test('Planning owns only architecture; persisted plan is immutable and idempoten
  assert.equal(task.architectureOnly,true);assert.equal(task.tdd,true);assert.deepEqual(task.criteria,[]);assert.deepEqual(task.testFiles,[])
  assert.equal(task.testFramework,undefined);assert.equal(Object.isFrozen(task),true)
  assert.deepEqual(validateArchitecture({tasks:result.plan},{request,internal:true}).plan,result.plan)
- for(const extra of [{tdd:false},{tdd:true},{checks:[]},{criteria:[]},{testFramework:'mstest'},{testTarget:'Tests.csproj'},{testFiles:[]}])assert.equal(validate({...architecture,...extra}).valid,false)
+ for(const extra of [{tdd:false},{tdd:true},{refactor:true},{refactor:false},{checks:[]},{criteria:[]},{testFramework:'mstest'},{testTarget:'Tests.csproj'},{testFiles:[]}])assert.equal(validate({...architecture,...extra}).valid,false)
 })
 test('Testing selects actual project; Host defaults to NUnit; host binds behavior to executable tests and structural result to review',()=>{
- const task=validate().plan[0];assert.equal(needsTestPreparation(task),true)
+ const task=validate().plan[0];assert.equal(needsTestingScope(task),true)
  const result=materializeExecutionTask(task,prepare)
  assert.equal(result.valid,true,JSON.stringify(result))
  assert.equal(result.task.architectureOnly,undefined)

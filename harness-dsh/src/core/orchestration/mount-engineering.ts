@@ -14,7 +14,7 @@ import { resolve, relative, isAbsolute, sep } from 'node:path'
 import { EvidenceBook, runEngineering, planSchema, authorTestingSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
 import {validateFormalPlan} from '../planning/plan-validator.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHandoff,createAuthorOutputGuard} from './author-self-check.ts'
-import {architecturePlanSchema,testingPreparationSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestPreparation} from '../planning/architecture-plan.ts'
+import {architecturePlanSchema,testingScopeSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,proposeSolutionRegistration} from '../../dotnet/discovery/shared-solution.ts'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../testing/compact-review.ts'
 import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
@@ -567,7 +567,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     if(result.exhausted)stopAuthor(a,'Planning self-check failed: '+(result.duplicate?'identical rejected architecture repeated without progress; ':'10 correction attempts exhausted; ')+JSON.stringify(result.diagnostics).slice(0,7000))
     return JSON.stringify({valid:result.valid,diagnostics:result.diagnostics,remainingChecks:result.remainingChecks,...(result.clarification?{clarification:true}:{}),...(result.valid?{planId:result.planId,note:'Plan saved. Return only {"planId":"'+result.planId+'"} via structured_output. Independent semantic review remains mandatory.'}:{})})
   }),{when:({agent})=>assignment(agent)?.role==='planning'})
-  runtime.registerTool(defineTool(testingScopeTool,'Select exact test files, project/framework and controlled build targets. Harness qualifies scope and obtains the pre-edit baseline; only then may this same Testing activation write or run checks.',testingPreparationSchema,async(args,exec)=>{
+  runtime.registerTool(defineTool(testingScopeTool,'Select exact test files, project/framework and controlled build targets. Harness qualifies scope and obtains the pre-edit baseline; only then may this same Testing activation write or run checks.',testingScopeSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
     if(!(canRegisterTesting(a)||canExpandTesting(a))||a.registeringTesting||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('Testing scope registration is unavailable')
     const expanding=!a.state.architecturePending
@@ -1058,7 +1058,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         run.additiveSolutions=new Set(firstTdd<0?[]:architecture.slice(firstTdd+1).flatMap(task=>task.sharedFiles))
         const provisional=[]
         for(const task of architecture){
-          if(needsTestPreparation(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,run.projectPaths,run.testProjects)))
+          if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,run.projectPaths,run.testProjects)))
           else{
             const selected=materializeExecutionTask(task,null,{requireRequirements:host.requirementAudit})
             if(!selected.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(selected.diagnostics))
