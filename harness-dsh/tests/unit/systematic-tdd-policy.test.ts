@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../../src/core/testing/systematic-tdd-policy.ts'
-import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput,validateCoverageAudit} from '../../src/core/testing/test-review-policy.ts'
+import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput} from '../../src/core/testing/test-review-policy.ts'
+import {compactReviewIssue} from '../../src/core/testing/compact-review.ts'
 import {controlledTestRepair,consumePublishedRepair,diagnosedRepairPaths,repairedInventoryIssue} from '../../src/core/testing/controlled-test-repair.ts'
 // Explicit deterministic test double for the injected digest function.
 // The disk-store tests exercise real SHA-256.
@@ -172,31 +173,26 @@ test('GREEN diagnosis binds exact runner messages and source anchors, not invent
   assert.deepEqual(mixed.structured.repairPaths,[])
 })
 
-test('pre-freeze coverage audit accounts for all methods, parameterized rows and semantic criteria',()=>{
+test('pre-freeze inventory preserves every parameterized case and the current review requires observed source',()=>{
   const t={...task,criteria:[{id:'api',kind:'review',target:'Src/Parser.cs',desc:'Parser consumes each token'},{id:'coverage',kind:'review',target:'Tests/ParserTests.cs',desc:'Test each token'}]}
   const red={failureEvidence:{failed:3,groups:[{message:'NotImplementedException',tests:[{...row,name:'Parse(1)'},{...row,name:'Parse(2)'},{...row,name:'Other',method:'ParserTests.Other'}]}]}}
   const input=coverageAuditInput(t,red)
   assert.deepEqual(input.tests,[{id:'T1',method:'ParserTests.Other',cases:1},{id:'T2',method:'ParserTests.Parse',cases:2}])
-  const text='void Other() { Assert.Equal(2, Call()); }\nvoid Parse() { Assert.Equal(3, Call()); }'
-  const tests=input.tests.map((x,i)=>({id:x.id,verdict:'pass',positive:'Correct output reaches expected value',negative:'Wrong output fails equality',anchors:[{path:t.testFiles[0],line:i+1,excerpt:text.split('\n')[i]}]}))
-  const criteria=input.criteria.map(x=>({id:x.id,status:'covered',testIds:['T1','T2'],detail:'Every required token checked'}))
-  const d={verdict:'pass',detail:'Traced test witnesses',tests,criteria}
-  const validate=structured=>validateCoverageAudit(t,input,{structured,observedPaths:t.testFiles},()=>text)
-  assert.equal(validate(d),null)
-  assert.match(validate({...d,tests:tests.slice(0,1)}),/omitted/)
-  assert.match(validate({...d,criteria:criteria.slice(0,1)}),/omitted/)
-  assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'structural',testIds:[]}]}),/cannot be waived/)
-  assert.match(validate({...d,criteria:[{...criteria[0],status:'structural',testIds:[]},criteria[1]]}),/cannot be waived/)
-  const structure={...t,criteria:t.criteria.map(c=>c.id==='api'?{...c,coverage:'structural'}:c)}
-  const structureInput=coverageAuditInput(structure,red)
-  assert.equal(validateCoverageAudit(structure,structureInput,{structured:{...d,criteria:[{...criteria[0],status:'structural',testIds:[]},criteria[1]]},observedPaths:t.testFiles},()=>text),null)
-  assert.match(validate({...d,tests:[tests[0],{...tests[1],anchors:tests[0].anchors}]}),/does not cite/)
-  assert.match(validate({...d,tests:[tests[0],{...tests[1],anchors:[{...tests[1].anchors[0],excerpt:'invented assertion'}]}]}),/does not match/)
-  assert.match(validate({...d,criteria:[criteria[0],{...criteria[1],status:'gap'}]}),/overall verdict/)
-  assert.equal(validate({...d,verdict:'rework',criteria:[criteria[0],{...criteria[1],status:'gap'}]}),null)
+  assert.deepEqual(input.criteria.map(c=>c.id),['api','coverage'])
+  assert.equal(input.caseCount,3)
+  const pass={verdict:'pass',detail:'Traced correct and incorrect behavior of each case'}
+  const paths=[...t.codingFiles,...t.testFiles]
+  const validate=(structured,observed=paths)=>compactReviewIssue('coverage',{task:t,auditInventory:input},structured,observed)
+  assert.equal(validate(pass),null)
+  assert.match(validate(pass,t.testFiles),/Src\/Parser.cs/)
+  assert.match(validate(pass,t.codingFiles),/Tests\/ParserTests.cs/)
+  assert.match(validate({...pass,tests:[]}),/only verdict/)
+  assert.match(validate({...pass,criteria:[{id:'coverage',status:'structural'}]}),/only verdict/)
+  assert.match(validate({...pass,detail:''}),/nonempty/)
+  assert.equal(validate({verdict:'rework',detail:'Missing negative case'}),null)
   assert.equal(coverageAuditInput(t,{failureEvidence:{...red.failureEvidence,failed:4}}),null)
+  assert.equal(coverageAuditInput(t,{failureEvidence:{failed:2,groups:[{message:'stub',tests:[row,row]}]}}),null)
 })
-
 
 test('live continuation consumes only the original completed protocol and exact replacement RED',async()=>{
   const x=repairFixture(),published=await x.run()
