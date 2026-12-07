@@ -1,8 +1,9 @@
+import {createHash} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {resolve} from 'node:path'
 import {workspaceDiscoveryIssue} from '../../src/core/workspace/discovery-scope.ts'
-import {sealInventory} from '../../src/core/workspace/seal-inventory.ts'
+import {sealInventory,createIndexSeal} from '../../src/core/workspace/seal-inventory.ts'
 import {proposeSolutionRegistration,solutionRegistrationIssue} from '../../src/dotnet/discovery/shared-solution.ts'
 test('managed discovery stays in workspace and glob cannot traverse parents',()=>{
  const root=resolve('workspace'),validate=p=>{if(p.includes('.git'))throw Error('protected')}
@@ -31,4 +32,17 @@ test('production solution registration resolves conflicting sibling configuratio
  assert.ok(next)
  assert.equal(solutionRegistrationIssue('Src/App.sln',sln,next,[path]),null)
  assert.equal(proposeSolutionRegistration('Src/App.sln',sln,path,xml('Exe'),guid,[],()=>xml('Exe')),null)
+})
+
+test('batched Git index hashing is byte-for-byte identical including ordered Unicode paths',()=>{
+  for(const size of [0,1,511,512,513,1537]){
+    const entries=Array.from({length:size},(_,n)=>'H 100644 '+'a'.repeat(40)+' 0\tSrc/тест-🚀-'+n+'.cs')
+    const old=createHash('sha256').update('dsh-git-index-v1\0'),next=createIndexSeal()
+    for(const entry of entries){old.update(entry+'\0');next.append(entry)}
+    assert.deepEqual(next.digest(),old.digest())
+    assert.equal(next.batches(),Math.ceil(size/512))
+  }
+  const digest=entries=>{const seal=createIndexSeal();for(const entry of entries)seal.append(entry);return seal.digest().toString('hex')}
+  assert.notEqual(digest(['a','b']),digest(['b','a']))
+  assert.notEqual(digest(['a','b']),digest(['a','c']))
 })

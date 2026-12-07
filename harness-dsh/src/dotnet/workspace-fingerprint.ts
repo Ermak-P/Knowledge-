@@ -5,7 +5,7 @@ import {performance} from 'node:perf_hooks'
 import {fileURLToPath} from 'node:url'
 import {Worker} from 'node:worker_threads'
 import {budgetError,contentTimeout,fingerprintTimeout} from '../core/recovery/fingerprint-recovery.ts'
-import {sealInventory} from '../core/workspace/seal-inventory.ts'
+import {sealInventory,createIndexSeal} from '../core/workspace/seal-inventory.ts'
 import {resolve,relative,sep,join} from 'node:path'
 
 // Supplement stalegreen's Git-content snapshot with file identity and change times.
@@ -123,7 +123,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   try{
   const paths=new Map()
   const indexEntries=new Map()
-  const indexHash=createHash('sha256').update('dsh-git-index-v1\0')
+  const indexHash=createIndexSeal()
   const excluded=pathIgnorer(ignore)
   for(const entry of git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])){
     if(entry.startsWith('? ')){
@@ -138,10 +138,11 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     // Keep staging independent from worktree content. A dirty worktree can
     // mask a staged change in Stalegreen's content digest.
     indexEntries.set(path,index)
-    indexHash.update(entry+'\0')
+    indexHash.append(entry)
     if(!excluded(path))paths.set(path,'H')
   }
   const indexDigest=indexHash.digest()
+  metrics.sealIndexHashBatches+=indexHash.batches()
   if(!parallel){
     const hidden=git(hiddenArgs)
     if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
@@ -212,7 +213,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
   // Cache only sorted path names, membership and encoding, never a seal or metadata.
   let previousInventory
   return (ignore=[],budgetMs=defaultBudgetMs)=>{
-    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
+    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealIndexHashBatches:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
       if(!Number.isFinite(budgetMs)||budgetMs<=0)throw budgetError('invalid fingerprint budget')
