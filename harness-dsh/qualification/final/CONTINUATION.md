@@ -16,7 +16,7 @@ content observed at handoff was `fixtures/dotnet/.idea/`. It is user-owned.
 
 ## Entry points
 
-- `src/lifecycle.ts` owns the live Planning, Scaffold, RED, freeze,
+- `src/core/orchestration/lifecycle.ts` owns the live Planning, Scaffold, RED, freeze,
   Coding, independent GREEN diagnosis, verification and review flow.
   The `test-defect` route calls the host proposal adapter. Contract,
   infrastructure and ambiguous failures block automatic repair.
@@ -26,16 +26,16 @@ content observed at handoff was `fixtures/dotnet/.idea/`. It is user-owned.
   `toolFilter` field. The host uses the child scope tool restriction and
   independently guards execution. The frozen proposal child has only
   `structured_output`.
-- `src/repair-proposal.ts` validates the test path, requirement and
+- `src/core/testing/repair-proposal.ts` validates the test path, requirement and
   failure identities, fingerprints, checkpoint bytes and producer
   independence. It persists whole-file UTF-8 content and its Host
   SHA-256 with predicted RED and GREEN behavior.
-- `src/controlled-test-repair.ts` runs the existing staged repair protocol
+- `src/core/testing/controlled-test-repair.ts` runs the existing staged repair protocol
   for a qualified adapter. It is used by the native qualification fixture.
-  `src/tdd-checkpoint-store.ts` stores qualified or observed checkpoints,
+  `src/core/testing/tdd-checkpoint-store.ts` stores qualified or observed checkpoints,
   proof reservations and candidate-bound phase evidence.
-- `src/test-publication.ts` owns the existing single-file publication
-  protocol. `src/publication-recovery.ts` inspects the durable intent,
+- `src/core/testing/test-publication.ts` owns the existing single-file publication
+  protocol. `src/core/testing/publication-recovery.ts` inspects the durable intent,
   original, replacement, backup and receipt. Unfinished repairs are
   visible across run IDs and require settlement before a new run.
 
@@ -75,13 +75,13 @@ git rev-parse HEAD
 Set-Location harness-dsh
 npm test
 npm run test:coverage:publication
-node --test tests/frozen-proposal-native.test.ts
+node --test tests/native/frozen-proposal-native.test.ts
 ```
 
 Use Node 24.23.0 and .NET SDK 10.0.404 for the observed Windows setup.
 For a read-only real model smoke with the local Ollama route, set
 `DSH_LOCAL_PROPOSAL_MODEL=qwen3.5:2b` in the test process and rerun
-`tests/frozen-proposal-native.test.ts`. It submits authored synthetic
+`tests/native/frozen-proposal-native.test.ts`. It submits authored synthetic
 source to the local API. It does not compile or publish model output.
 Set `DSH_SYSTEMATIC_FRAMEWORK=nunit` and `DSH_SYSTEMATIC_PUBLISH=1` only
 for the checked-in authored fixtures when rerunning

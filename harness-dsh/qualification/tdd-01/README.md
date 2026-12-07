@@ -16,7 +16,7 @@ versions or mark unavailable packages as a coverage gap.
 
 From harness-dsh (PowerShell):
 
-    node --test tests/tdd01-qualification.test.mjs
+    node --test tests/qualification/tdd01-qualification.test.mjs
     node scripts/qualify-tdd01.mjs --out (Join-Path $env:TEMP ("dsh-tdd01-" + [guid]::NewGuid().ToString("N")))
 
 The script uses the existing NuGet package cache and a local empty feed by
@@ -70,9 +70,9 @@ experiment is not itself the production semantic gate.
 | Component | Observed evidence | Decision / remaining qualification |
 |---|---|---|
 | Existing Harness RED/GREEN | src/reprolab/red-verifier.ts, green-verifier.ts, tdd.ts; exact selector inventory and frozen test/command hashes | Preserve; no duplicate gate. |
-| Existing trusted runner | src/dotnet.ts: real TRX parsing, evaluated project inputs, native DSH shell and freshness checks | Preserve. Investigate consuming compiler diagnostics from the same build rather than adding a second build. |
+| Existing trusted runner | src/dotnet/index.ts: real TRX parsing, evaluated project inputs, native DSH shell and freshness checks | Preserve. Investigate consuming compiler diagnostics from the same build rather than adding a second build. |
 | Existing DSH evidence/verification and stalegreen | package.json vendor packages, engineering.ts and README | Preserve existing receipt and freshness boundaries. |
-| Existing workspace lock | src/workspace-lock.ts | Reuse cooperative lock; qualify crash recovery without automatically stealing it. |
+| Existing workspace lock | src/core/workspace/workspace-lock.ts | Reuse cooperative lock; qualify crash recovery without automatically stealing it. |
 | dsh-reprolab upstream | https://github.com/yuttfu/dsh-reprolab (README documents control/candidate worktrees and frozen test patches). Existing repo vendors pure verifiers under MIT. | Upstream README lists DSH 0.1.0-rc.6, unlike current 0.2.3-alpha.2. Do not install full plugin or claim compatibility yet. Need actual pinned API/source and Windows replay of uncommitted/new/deleted inputs plus evaluated MSBuild closure, cancellation and recovery. |
 | dsh-red-green | https://github.com/LIghtJUNction/dsh-red-green (public listing found; repository contents not retrieved) | Unverified; no dependency or replacement authorized. Need exact source/version/API and comparative tests. |
 | Roslyn MCP | Existing project policy supports explicit read-only MCP tool allowlists. Actual installed server/tool schema and project compilation provenance not accessible in this environment. | Probe actual local tools and compare compilation inputs. Tool availability alone is not trusted compiler evidence. |

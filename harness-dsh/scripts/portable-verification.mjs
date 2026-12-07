@@ -25,6 +25,6 @@ export function verifyPortableVerification(archive,generated){
   assert.equal(readFileSync(generated,'utf8').replace(/\r\n/g,'\n'),portableVerificationSource(archive),'Portable verification source differs from pinned upstream')
 }
 if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
-  verifyPortableVerification(fileURLToPath(new URL('../vendor/dsh-verification-1.0.0.tgz',import.meta.url)),fileURLToPath(new URL('../src/core/portable-verification.mjs',import.meta.url)))
+  verifyPortableVerification(fileURLToPath(new URL('../vendor/dsh-verification-1.0.0.tgz',import.meta.url)),fileURLToPath(new URL('../src/core/evidence/portable-verification.mjs',import.meta.url)))
   console.log('Pinned portable verification source matches upstream')
 }

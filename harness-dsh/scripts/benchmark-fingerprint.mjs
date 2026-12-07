@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as stalegreen from 'stalegreen'
 import assert from 'node:assert/strict'
 const implementation=resolve(process.argv[6]??fileURLToPath(new URL('..',import.meta.url)))
-const {createWorkspaceFingerprint,projectRoot,gitFiles}=await import(pathToFileURL(join(implementation,'src','dotnet.ts')).href)
+const {createWorkspaceFingerprint,projectRoot,gitFiles}=await import(pathToFileURL(join(implementation,'src','dotnet','index.ts')).href)
 // Git status can refresh the index by default. Disable optional writes and
 // external filesystem monitor hooks before invoking any repository command.
 process.env.GIT_OPTIONAL_LOCKS='0'

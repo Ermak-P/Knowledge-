@@ -1,5 +1,15 @@
 # Harness for DeepSeek Harness (DSH)
 
+## Source layout
+
+- `src/core/` — shared orchestration, planning, testing, recovery, workspace, evidence and UI state.
+- `src/dotnet/` — shared .NET runner, compiler, discovery, testing and process support.
+- `src/adapters/dsh/` and `src/adapters/opencode/` — platform-specific integration.
+- `src/contracts/` — platform contracts; `src/native/` and `src/reprolab/` — native helpers and verifier library.
+- `src/engineering.ts`, `src/index.ts`, `src/handoffs.ts` — public DSH compatibility entry points only. Internal code imports implementations directly.
+- `tests/` — unit, integration, contracts, native, OpenCode, qualification, support and fixtures. Test suite membership is unchanged by this layout migration.
+- Historical qualification reports retain original source paths as evidence for their recorded revisions.
+
 ## Documentation
 
 - [DSH installation](docs/INSTALL-WINDOWS.md) · [OpenCode installation](docs/INSTALL-OPENCODE.md)
@@ -20,10 +30,10 @@ Alternative D: import the public verification library primitives, without activa
 
 - `src/index.ts`: DSH-01 passive observer retained independently.
 - `src/engineering.ts`: native tool entry points, direct native subagent activations, tool-result capture and monotonic execution guard. Native role presets are configurable; defaults use the installed standard preset, with role prompts and host guards. Native Workflow is not required for this sequential design.
-- `src/lifecycle.ts`: task-scoped immutable contracts, run-local ordered in-memory evidence and capture failures, exact selectors, upstream oracles and CompletionGate, bounded repair and final review.
-- `src/dotnet.ts`: Git-based project discovery, scoped paths, trusted native shell build/test, fresh TRX interpretation, real exit status, cancellation and timeout.
-- `src/tdd.ts` and `src/reprolab/`: TDD controller and reused MIT pure RED/GREEN/regression functions. No worktrees.
-- `src/handoff-state.ts`, `src/handoffs.ts` and `src/handoff-client.js`: bounded passive handoff journal and optional Desktop/Web graph on the existing DSH listener. No extra runtime dependencies, build step or model calls.
+- `src/core/orchestration/lifecycle.ts`: task-scoped immutable contracts, run-local ordered in-memory evidence and capture failures, exact selectors, upstream oracles and CompletionGate, bounded repair and final review.
+- `src/dotnet/index.ts`: Git-based project discovery, scoped paths, trusted native shell build/test, fresh TRX interpretation, real exit status, cancellation and timeout.
+- `src/core/testing/tdd.ts` and `src/reprolab/`: TDD controller and reused MIT pure RED/GREEN/regression functions. No worktrees.
+- `src/core/ui/handoff-state.ts`, `src/handoffs.ts` and `src/adapters/dsh/handoff-client.js`: bounded passive handoff journal and optional Desktop/Web graph on the existing DSH listener. No extra runtime dependencies, build step or model calls.
 
 Planning -> for each task (optional Testing/RED -> Coding -> Testing if applicable -> GREEN if TDD -> independent Refactoring assessment (eligible TDD) -> GREEN again if changed -> Verification/Task Gate) -> final revalidation -> independent Reviewing -> complete or targeted repair. Deterministic missing/stale checks run through the native shell service without extra model requests. Already-current canonical tool evidence is reused. Semantic ACs require a fresh independent verifier that actually read the cited target. Reviewing reads changed planned files and receives the original request, plan, and a bounded real Git diff. Only the host sets COMPLETED. Missing evidence, unavailable freshness, cancellation, infrastructure problems or exhausted repair attempts never become success. The default repair budget is three Coding attempts per task; at most one explicitly requested TDD refactor (followed by GREEN) per task.
 

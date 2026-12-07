@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
-import { agentUsage } from '../src/agent-progress.ts'
+import { agentUsage } from '../src/core/recovery/agent-progress.ts'
 
 const sessionName=/^session(?:\.v([1-9][0-9]*))?\.jsonl(?:\.zstd)?$/
 const byteBudget=256*1024*1024

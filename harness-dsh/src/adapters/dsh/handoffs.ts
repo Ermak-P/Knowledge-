@@ -1,6 +1,6 @@
 // Optional DSH Desktop/Web observer. Uses the existing listener; no extra server.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { handoffJournal } from '../../handoff-state.ts'
+import { handoffJournal } from '../../core/ui/handoff-state.ts'
 import { mountHandoffPanel } from './handoff-client.js'
 
 export const name='harness-dsh-handoffs'

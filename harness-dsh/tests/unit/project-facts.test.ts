@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls,existingTestFactTargets,verifiedTestIdentity,needsTestIdentityRestore,testIdentityDiagnostic} from '../../src/dotnet/discovery/project-facts.ts'
+
+test('project facts are bounded and use existing relevant projects only',()=>{
+ const paths=['Src/Backend/Alpha.csproj','Src/Tools/Example/Example.csproj','Src/Tools/Example.Tests/Example.Tests.csproj']
+ assert.deepEqual(selectProjectFactPaths('Create a new console application',paths,[paths[2]]),paths.slice(1))
+ assert.deepEqual(selectProjectFactPaths('Fix Alpha',paths,[paths[2]]),[paths[0]])
+ assert.deepEqual(selectProjectFactPaths('Unrelated request',paths,[paths[2]]),[])
+})
+const doc=(framework)=>({Properties:{MSBuildProjectFullPath:'/repo/Tests/T.csproj',TargetFramework:framework,OutputType:'Library',IsTestProject:'true',ImplicitUsings:'enable',Nullable:'enable',LangVersion:'secret-token',RestoreSources:'secret-url'},Items:{ProjectReference:[{FullPath:'/repo/App/App.csproj'},{FullPath:'/external/X.csproj'}],PackageReference:[{Identity:'NUnit',Version:'4.2.0',PrivateAssets:'secret'},{Identity:'Microsoft.NET.Test.Sdk'},{Identity:'X',Version:'https://secret.invalid'}]}})
+const normalize=p=>{if(!p.startsWith('/repo/'))throw Error('external');return p.slice(6)}
+test('facts retain inner framework identity and only selected safe properties/items',()=>{
+ const r=projectFactsFromEvaluation('Tests/T.csproj',['net8.0','net10.0'],[doc('net8.0'),doc('net10.0')],normalize)
+ assert.equal(r.variants.length,2)
+ assert.deepEqual(r.variants[1].testFrameworks,['nunit'])
+ assert.deepEqual(r.variants[0].references,['App/App.csproj'])
+ assert.equal(r.variants[0].externalReferences,1)
+ assert.doesNotMatch(JSON.stringify(r),/secret|\/external|PrivateAssets/)
+ assert.throws(()=>projectFactsFromEvaluation('Other.csproj',['net8.0'],[doc('net8.0')],normalize),/identity/)
+ assert.throws(()=>projectFactsFromEvaluation('Tests/T.csproj',['net10.0'],[doc('net8.0')],normalize),/identity/)
+})
+
+test('known unchanged test project supplies framework without altering original plan or new projects',()=>{
+ const fact=projectFactsFromEvaluation('Tests/T.csproj',['net8.0'],[doc('net8.0')],normalize)
+ const task={id:'a',objective:'change behavior',testFiles:['Tests/A.cs'],criteria:[{kind:'test',target:'Tests/T.csproj'}]},raw={tasks:[task]}
+ assert.equal(applyKnownProjectFacts(raw,[fact]).tasks[0].testFramework,'nunit')
+ assert.equal(task.testFramework,undefined)
+ assert.throws(()=>applyKnownProjectFacts({tasks:[{...task,testFramework:'mstest'}]},[fact]),/evaluates to nunit/)
+ const newProject={...task,criteria:[{kind:'test',target:'New/New.Tests.csproj'}]}
+ assert.deepEqual(applyKnownProjectFacts({tasks:[newProject]},[fact]).tasks[0],newProject)
+ const explicitProjectChange={...task,testFramework:'mstest',testFiles:['Tests/A.cs','Tests/T.csproj']}
+ assert.deepEqual(applyKnownProjectFacts({tasks:[explicitProjectChange]},[fact]).tasks[0],explicitProjectChange)
+})
+
+test('nearest controls for new projects reuse only relevant ancestor catalogues',()=>{
+ const known=new Set(['Directory.Build.props','Directory.Packages.props','Src/Tests/Directory.Packages.props','Elsewhere/Directory.Packages.props'])
+ const actual=nearestProjectControls(['Src/App/New.csproj','Src/Tests/New.Tests/New.Tests.csproj','../Escape.csproj','C:/Outside.csproj'],p=>known.has(p))
+ assert.deepEqual(actual,['Directory.Build.props','Directory.Packages.props','Src/Tests/Directory.Packages.props'])
+})
+
+
+test('only exact existing planned test projects are qualified; name is not proof',()=>{
+ const plan=[{criteria:[{kind:'test',target:'Quality/Checks.csproj'},{kind:'build',target:'App/App.csproj'}],testFiles:['Quality/Checks.csproj','Quality/New.csproj']}]
+ assert.deepEqual(existingTestFactTargets(plan,['Quality/Checks.csproj','App/App.csproj','Other/Other.Tests.csproj']),['Quality/Checks.csproj'])
+ assert.equal(verifiedTestIdentity({source:'msbuild-evaluation',variants:[{isTestProject:true},{isTestProject:true}]}),true)
+ assert.equal(verifiedTestIdentity({source:'msbuild-evaluation',variants:[{isTestProject:true},{isTestProject:false}]}),false)
+ assert.equal(verifiedTestIdentity({source:'guess',variants:[{isTestProject:true}]}),false)
+})
+
+test('pre-restore test SDK evidence permits a single qualification restore, not acceptance',()=>{
+ const variant={framework:'net10.0',isTestProject:false,packages:[{name:'Microsoft.NET.Test.Sdk'},{name:'NUnit'}],testFrameworks:['nunit']}
+ const fact={source:'msbuild-evaluation',variants:[variant]}
+ assert.equal(needsTestIdentityRestore(fact),true);assert.equal(verifiedTestIdentity(fact),false)
+ assert.deepEqual(testIdentityDiagnostic(fact),[{framework:'net10.0',isTestProject:false,testFrameworks:['nunit'],hasTestSdk:true}])
+ assert.equal(needsTestIdentityRestore({...fact,variants:[{...variant,packages:[]}]}),false)
+ assert.equal(needsTestIdentityRestore({...fact,variants:[variant,{...variant,testFrameworks:[]}]}),false)
+ const restored={...fact,variants:[{...variant,isTestProject:true}]}
+ assert.equal(needsTestIdentityRestore(restored),false);assert.equal(verifiedTestIdentity(restored),true)
+})

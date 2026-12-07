@@ -3,7 +3,7 @@
 import {realpathSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs'
 import {join,isAbsolute,basename} from 'node:path'
 import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
-import {optionalMutationDecision} from '../../src/systematic-tdd-policy.ts'
+import {optionalMutationDecision} from '../../src/core/testing/systematic-tdd-policy.ts'
 export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
   const enabled=toolPath!==undefined
   const decision=optionalMutationDecision({enabled,green:{status:green?.classifier==='test_pass'&&green.outcome==='pass'?'pass':'fail',fingerprint:green?.fingerprint?.tree},available:typeof toolPath==='string'&&isAbsolute(toolPath)&&existsSync(toolPath),budgetMs:180000,scope})

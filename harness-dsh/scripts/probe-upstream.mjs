@@ -2,7 +2,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertEngineeringSchemas, assertDshSchema } from '../src/lifecycle.ts'
+import { assertEngineeringSchemas, assertDshSchema } from '../src/core/orchestration/lifecycle.ts'
 
 function packageVersion(name){
   try{

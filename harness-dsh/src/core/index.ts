@@ -1,7 +1,7 @@
 // Shared orchestration and role policies. No host SDK imports.
-export {runEngineering,EvidenceBook,planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema} from './lifecycle.ts'
-export {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
-export {handoffJournal,handoffStage} from './handoff-state.ts'
+export {runEngineering,EvidenceBook,planSchema,resultSchema,verificationSchema,testingSchema,reviewSchema} from './orchestration/lifecycle.ts'
+export {rolePrompt,testAssertionGuidance} from './orchestration/role-prompts.ts'
+export {handoffJournal,handoffStage} from './ui/handoff-state.ts'
 
-export {mountEngineeringCore} from './engineering.ts'
+export {mountEngineeringCore} from './orchestration/mount-engineering.ts'
 export {assertEngineeringRuntime,defineTool} from '../contracts/engineering-runtime.ts'

@@ -71,7 +71,7 @@ The general c8 reports are separate (coverage/unit, coverage/library, coverage/n
 
 ## Additional real-filesystem coverage: storage and lock boundaries
 
-The eight cases in `tests/safety-storage.test.ts` supplement the previous 121 new cases (129 added cases in total relative to the base commit). They run actual Git and local filesystem operations, without replacing the production filesystem or process interfaces.
+The eight cases in `tests/unit/safety-storage.test.ts` supplement the previous 121 new cases (129 added cases in total relative to the base commit). They run actual Git and local filesystem operations, without replacing the production filesystem or process interfaces.
 
 - Six independent concurrent processes: exactly one lock acquisition, five explicit denials, abandoned lock remains held.
 - Ancient lock timestamps, malformed owner JSON, and a released handle attempting to release a successor's lock.
@@ -93,7 +93,7 @@ A/B comparison: the baseline is only the three original storage suites from main
 Reproduce from harness-dsh:
 
 ```powershell
-node --experimental-strip-types --experimental-test-coverage --test-coverage-include="src/workspace-lock.ts" --test-coverage-include="src/check-evidence.ts" --test-coverage-include="src/workspace-check-temp.ts" --test tests/workspace-lock.test.ts tests/workspace-check-temp.test.ts tests/check-evidence.test.ts tests/safety-storage.test.ts
+node --experimental-strip-types --experimental-test-coverage --test-coverage-include="src/core/workspace/workspace-lock.ts" --test-coverage-include="src/core/evidence/check-evidence.ts" --test-coverage-include="src/dotnet/process/workspace-check-temp.ts" --test tests/unit/workspace-lock.test.ts tests/unit/workspace-check-temp.test.ts tests/unit/check-evidence.test.ts tests/unit/safety-storage.test.ts
 ```
 
 All eight new cases are registered in the normal test and unit coverage commands. Production sources remain unchanged. These results cover real Linux filesystem and process behavior, not Windows NTFS or the DSH sandbox. Uncovered error branches still exist, including filesystem errors during lock creation and exceptional Git scratch paths; the complete project-wide coverage and native qualification remain open.

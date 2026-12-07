@@ -1,6 +1,9 @@
 name: Harness universal qualification
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
   push:
     branches: [main, DshOpencode]
     paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']

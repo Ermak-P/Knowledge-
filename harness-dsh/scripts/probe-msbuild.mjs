@@ -5,7 +5,7 @@ import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync }
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { compilerDiagnostics } from '../src/dotnet.ts'
+import { compilerDiagnostics } from '../src/dotnet/index.ts'
 const base=mkdtempSync(join(tmpdir(),'dsh-msbuild-probe-'))
 const work=join(base,'work'),probe=join(base,'probe'),output=join(base,'probe-bin')
 mkdirSync(work);mkdirSync(probe)

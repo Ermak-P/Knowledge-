@@ -1,0 +1,88 @@
+import {diagnosticText,diagnosticEvent,terminalDiagnostic} from './handoff-diagnostics.ts'
+
+// Host-derived activation purpose; permission roles remain unchanged.
+export function handoffStage(role,extra={}){
+  const mode=extra.mode
+  if(role==='planning')return extra.correction?'plan-correction':'planning'
+  if(role==='refactoring')return extra.repairEvidence?'refactor-repair':'refactor'
+  if(role==='coding')return mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):mode==='repair'?'coding-repair':'implementation'
+  if(role==='testing'){
+    if(mode==='frozen-test-proposal')return 'frozen-test-proposal'
+    if(mode==='GREEN-test-repair')return 'green-test-repair'
+    if(mode==='RED-repair')return extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.coverageIssues?'coverage-repair':extra.qualityIssues?'quality-repair':extra.observedRed?'red-outcome-repair':'red-repair'
+    return mode==='RED-contract'?(extra.selectorCorrection?'red-selector-correction':'red-contract'):mode==='RED'?'test-authoring':'test-assessment'
+  }
+  if(role==='verification')return mode==='test-repair-review'?'test-repair-review':mode==='plan-coverage'?'plan-coverage-review':mode==='green-diagnosis'?(extra.reviewCorrection?'green-diagnosis-correction':'green-diagnosis'):mode==='test-coverage'?(extra.reviewCorrection?'coverage-review-correction':'coverage-review'):mode==='semantic-correction'?'verification-correction':'verification'
+  return role
+}
+
+// Passive, bounded host facts. No model calls, workspace writes or task authority.
+export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,clock=Date.now}={}){
+  const runs=new Map(),stageCounts=new WeakMap()
+  let revision=0
+  const text=(v,n=4000)=>diagnosticText(v,n)
+  const changed=r=>{r.updatedAt=clock();r.revision++;revision++}
+  return {
+    get revision(){return revision},
+    start({runId,sessionId,workspace}){
+      const now=clock()
+      const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],plannedTasks:[],steps:[],totalSteps:0,truncated:false,diagnostics:[],omittedDiagnostics:0}
+      runs.set(runId,r)
+      revision++
+      while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
+    },
+    phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase)){r.lastWorkPhase=r.phase;r.lastWorkTaskId=p.taskId??null}r.taskId=p.taskId??null;if(r.taskId&&r.phase==='accepted'&&!r.acceptedTaskIds.includes(r.taskId))r.acceptedTaskIds.push(r.taskId);if(r.taskId&&['repair','repair-attempt','green-failure','frozen-test-recovery'].includes(r.phase))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==r.taskId);r.detail=text(p.detail);changed(r)},
+    // Publish the entire accepted plan once, not partial Testing registrations.
+    planReady(id,plan){
+      const r=runs.get(id);if(!r||r.plannedTasks.length||!Array.isArray(plan)||!plan.length)return
+      const tasks=plan.map(t=>({id:t.id,objective:text(t.objective,300)}))
+      if(tasks.some(t=>typeof t.id!=='string'||!t.id)||new Set(tasks.map(t=>t.id)).size!==tasks.length)return
+      r.plannedTasks=tasks;changed(r)
+    },
+    diagnostic(id,v){
+      const r=runs.get(id);if(!r)return
+      const event=diagnosticEvent(v),last=r.diagnostics.at(-1)
+      if(last&&JSON.stringify(last.event)===JSON.stringify(event)){last.count++;last.lastAt=clock();changed(r);return}
+      r.diagnostics.push({at:clock(),lastAt:clock(),count:1,event})
+      if(r.diagnostics.length>maxDiagnostics){r.diagnostics.shift();r.omittedDiagnostics++}
+      changed(r)
+    },
+    enter(id,{agentId,role,taskId=null,objective='',attempt=null,reason='',stage=role,retry=false,repairAttempt=null,diagnosticCodes=[]}){
+      const r=runs.get(id);if(!r)return
+      const previous=r.steps.at(-1)
+      if(taskId&&['coding','testing','refactoring'].includes(role))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==taskId)
+      const group=stage==='coverage-review-correction'?'coverage-review':stage==='green-diagnosis-correction'?'green-diagnosis':stage==='verification-correction'?'verification':stage
+      let counts=stageCounts.get(r);if(!counts){counts=new Map();stageCounts.set(r,counts)}
+      const key=JSON.stringify([taskId,attempt,group]),stageAttempt=(counts.get(key)??0)+1;counts.set(key,stageAttempt)
+      r.steps.push({id:agentId,order:++r.totalSteps,from:previous?.id??r.sessionId,role,stage:text(stage,80),stageAttempt,retry:retry===true||stageAttempt>1,repairAttempt:Number.isInteger(repairAttempt)&&repairAttempt>0?repairAttempt:null,diagnosticCodes:[...new Set((Array.isArray(diagnosticCodes)?diagnosticCodes:[]).filter(c=>typeof c==='string'&&/^[A-Z]+\d+$/.test(c)))].slice(0,8),taskId,objective:text(objective,300),attempt,reason:text(reason),startedAt:clock(),endedAt:null,status:'running',detail:''})
+      if(r.steps.length>maxSteps){r.steps.shift();r.truncated=true}
+      changed(r)
+    },
+    leave(id,agentId,{status='completed',detail=''}={}){
+      const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
+      if(!s||s.endedAt!==null)return
+      s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled','validating','rejected'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
+    },
+    settleReview(id,agentId,{status,detail}){
+      const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
+      if(!s||s.endedAt===null||s.status!=='validating'||!['pass','completed','rework','blocked','rejected','cancelled'].includes(status))return false
+      s.status=status;s.detail=text(detail);changed(r);return true
+    },
+    verifyCompileRepair(id,agentId,taskId,{status,detail}){
+      const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
+      if(!s||s.taskId!==taskId||s.endedAt===null||s.status!=='completed'||!['baseline-compile-repair','red-compile-repair'].includes(s.stage)||!['pass','rework'].includes(status))return false
+      s.status=status;s.detail=text(detail);changed(r);return true
+    },
+    finish(id,status,detail='',result){
+      const r=runs.get(id);if(!r)return
+      r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail,8000)
+      if(['blocked','cancelled'].includes(r.status))r.failure=terminalDiagnostic(result,detail,r.status)
+      for(const s of r.steps)if(s.endedAt===null){s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
+      for(const s of r.steps)if(s.status==='validating'){s.status=r.status==='cancelled'?'cancelled':'rejected';s.detail=text(detail||'Host did not accept the result')}
+      r.endedAt=clock();changed(r)
+    },
+    snapshot(){return structuredClone({runs:[...runs.values()].reverse()})}
+  }
+}
+
+export const handoffJournal=createHandoffJournal()

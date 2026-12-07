@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
-import { projectRoot, testInputFiles, discoverTests } from '../src/dotnet.ts'
+import { projectRoot, testInputFiles, discoverTests } from '../src/dotnet/index.ts'
 const root=projectRoot(process.argv[2]??process.cwd())
 const n=Number(process.argv[3]??5)
 assert(Number.isInteger(n)&&n>=1&&n<=1000)

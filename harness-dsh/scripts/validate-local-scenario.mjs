@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import * as xml from 'fast-xml-parser'
-import { createTrxParser, summarizeTrx } from '../src/dotnet.ts'
+import { createTrxParser, summarizeTrx } from '../src/dotnet/index.ts'
 import { runQualificationProcess } from './qualification-process.mjs'
 
 const scenarios={

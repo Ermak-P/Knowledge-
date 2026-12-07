@@ -290,7 +290,7 @@ pilot, no weakening of the boundary, no exception to the hard-link
 criterion. FINAL-04 is now required under the approved architecture.
 
 Added an independent read-only grant-tree preflight in
-src/grant-tree-preflight.ts: rejects overlapping roots, linked files,
+src/core/workspace/grant-tree-preflight.ts: rejects overlapping roots, linked files,
 redirected directories and nonregular entries, and detects observed
 metadata drift within bounded inventory. Three focused tests pass
 under actual Linux Node 22.16.0 with real hard links and directory

@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto'
 import {existsSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {dirname,join} from 'node:path'
-import {publishSingleTestFile} from '../../src/test-publication.ts'
-import {openTddStore} from '../../src/tdd-checkpoint-store.ts'
-import {mintDefectProof} from '../../src/systematic-tdd-policy.ts'
+import {publishSingleTestFile} from '../../src/core/testing/test-publication.ts'
+import {openTddStore} from '../../src/core/testing/tdd-checkpoint-store.ts'
+import {mintDefectProof} from '../../src/core/testing/systematic-tdd-policy.ts'
 import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
 import {nativePublishArgs} from './native-tasks.ts'
 

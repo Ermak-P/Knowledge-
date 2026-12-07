@@ -24,7 +24,7 @@ Observed on Windows x64 with Node 24.23.0 and .NET SDK 10.0.404:
 | Native Testing with local `qwen3.5:2b` | 3 passed including a real model call. The candidate stayed a proposal with only `structured_output` available. |
 | Installed DSH 0.2.2-rc.5 headless with local Qwen | The plugin loaded. One model call reached `harness_run` and stopped in Planning because the default headless profile lacked the preset registry. Temporary overlays with the registry did not yield a completed task. Direct write and shell attempts were denied, and the requested file was absent. |
 
-The current Windows account still receives an authorization error from Hyper-V. A provider-enforced hard token cap and a full model-driven frozen-test repair remain open. For local DSH deployment and reproduction, use the [Windows DSH procedures](../../DSH_LOCAL_VALIDATION.md) with a disposable workspace and a configured native preset and model provider.
+The current Windows account still receives an authorization error from Hyper-V. A provider-enforced hard token cap and a full model-driven frozen-test repair remain open. For local DSH deployment and reproduction, use the [Windows DSH procedures](../../docs/DSH_LOCAL_VALIDATION.md) with a disposable workspace and a configured native preset and model provider.
 
 The sections below record the original handoff and its acceptance criteria.
 

@@ -51,7 +51,7 @@ function main(){
   assert(outside(repo,realpathSync(output)),'Release destination resolves inside repository')
   const manifest=json(join(root,'package.json')),lock=json(join(root,'package-lock.json'))
   const name=target==='core'?'harness-core':'harness-opencode'
-  verifyPortableVerification(join(root,'vendor','dsh-verification-1.0.0.tgz'),join(root,'src','core','portable-verification.mjs'))
+  verifyPortableVerification(join(root,'vendor','dsh-verification-1.0.0.tgz'),join(root,'src','core','evidence','portable-verification.mjs'))
   const reduced=commonLock(lock,name,manifest.version)
   const final=join(output,name+'-'+manifest.version)
   assert(!existsSync(final),'Release destination already exists')
@@ -62,7 +62,7 @@ function main(){
     cpSync(join(root,'tools'),join(stage,'tools'),{recursive:true})
     rmSync(join(stage,'src','adapters','dsh'),{recursive:true,force:true})
     if(target==='core')rmSync(join(stage,'src','adapters'),{recursive:true,force:true})
-    for(const p of ['engineering.ts','index.ts','handoffs.ts','handoff-client.js'])rmSync(join(stage,'src',p),{force:true})
+    for(const p of ['engineering.ts','index.ts','handoffs.ts'])rmSync(join(stage,'src',p),{force:true})
     for(const path of readdirSync(join(stage,'src'),{recursive:true})){
       if(!/\.(?:ts|mjs|js)$/.test(path))continue
       const input=join(stage,'src',path),source=readFileSync(input,'utf8')
@@ -91,14 +91,14 @@ function main(){
     // Retain the original upstream archive for provenance, not installation.
     cpSync(join(root,'vendor','dsh-verification-1.0.0.tgz'),join(stage,'vendor','dsh-verification-1.0.0.tgz'))
     const entry=target==='core'?'./src/core/index.js':'./src/adapters/opencode/plugin.mjs'
-    writeFileSync(join(stage,'package.json'),JSON.stringify({name,version:manifest.version,private:true,type:'module',main:entry,exports:target==='core'?{'.':entry,'./dotnet':'./src/dotnet.js'}:{'.':entry,'./core':'./src/core/index.js','./tui':'./src/adapters/opencode/tui.tsx','./gui-experimental':'./dist/gui-experimental.cjs'},engines:manifest.engines,dependencies:reduced.packages[''].dependencies},null,2)+'\n')
+    writeFileSync(join(stage,'package.json'),JSON.stringify({name,version:manifest.version,private:true,type:'module',main:entry,exports:target==='core'?{'.':entry,'./dotnet':'./src/dotnet/index.js'}:{'.':entry,'./core':'./src/core/index.js','./tui':'./src/adapters/opencode/tui.tsx','./gui-experimental':'./dist/gui-experimental.cjs'},engines:manifest.engines,dependencies:reduced.packages[''].dependencies},null,2)+'\n')
     writeFileSync(join(stage,'package-lock.json'),JSON.stringify(reduced,null,2)+'\n')
     writeFileSync(join(stage,'.npmrc'),'offline=true\nlegacy-peer-deps=true\nignore-scripts=true\naudit=false\nfund=false\n')
     const cache=join(stage,'.npm-cache')
     execFileSync(process.execPath,[process.env.npm_execpath,'ci','--offline','--ignore-scripts','--legacy-peer-deps','--no-audit','--no-fund','--cache',cache],{cwd:stage,stdio:'inherit'})
     rmSync(cache,{recursive:true,force:true})
     assert(!existsSync(join(stage,'node_modules','@deepseek-ai'))&&!existsSync(join(stage,'node_modules','@opencode')),'Unexpected host SDK installed')
-    const smoke="import assert from 'node:assert/strict'; const p=await import(process.argv[1]); assert.equal(typeof "+(target==='core'?"p.mountEngineeringCore":"p.default.setup")+",'function'); for(const n of "+JSON.stringify(common)+") await import(n); await import('./src/core/portable-verification.mjs')"
+    const smoke="import assert from 'node:assert/strict'; const p=await import(process.argv[1]); assert.equal(typeof "+(target==='core'?"p.mountEngineeringCore":"p.default.setup")+",'function'); for(const n of "+JSON.stringify(common)+") await import(n); await import('./src/core/evidence/portable-verification.mjs')"
     execFileSync(process.execPath,['--input-type=module','-e',smoke,entry],{cwd:stage,stdio:'inherit'})
     if(target==='opencode')cpSync(join(root,'docs','INSTALL-OPENCODE.md'),join(stage,'INSTALL-OPENCODE.md'))
     writeFileSync(join(stage,'BUILD.json'),JSON.stringify({commit:git('rev-parse','HEAD'),version:manifest.version,target,offlineInstall:'passed',smoke:'passed'},null,2)+'\n')

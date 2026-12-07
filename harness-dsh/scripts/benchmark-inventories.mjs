@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {performance} from 'node:perf_hooks'
 import {cpus,platform,arch} from 'node:os'
 import {resolveRedSelectors} from '../src/reprolab/red-verifier.ts'
-import {createTestPathMatcher} from '../src/test-inventory.ts'
+import {createTestPathMatcher} from '../src/dotnet/testing/test-inventory.ts'
 import {linearRedSelectors,linearTestPath} from '../tests/fixtures/inventory-oracles.mjs'
 
 const iterations=Number(process.argv[2]??7)
