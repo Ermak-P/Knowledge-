@@ -17,7 +17,7 @@ const validate=p=>validateArchitecture(p,{request})
 const execution=()=>{
  const plan=validate(proposal);assert.equal(plan.valid,true,JSON.stringify(plan.diagnostics))
  const result=materializeExecutionTask(plan.plan[0],selection);assert.equal(result.valid,true,JSON.stringify(result.diagnostics))
- return {tasks:[result.task]}
+ return structuredClone({tasks:[result.task]})
 }
 test('architect and Testing use separate contracts; host generates stable requirement links',()=>{
  const result=validate(proposal);assert.equal(result.valid,true)
