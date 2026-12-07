@@ -1602,7 +1602,7 @@ test('December 4 regression: general direct API gate catches public methods of a
 })
 
 test('December 4 regression: MSTest NUnit dialect, one-line expressions and required label are rejected before RED',()=>{
-  const task={objective:'Calculator with two decimal operands (MSTest); prompt-before-read ordering; result formatting may be any equivalent decimal representation',criteria:[],testFramework:'mstest',consoleInput:'separate-lines'}
+  const task={objective:'Calculator with two decimal operands (MSTest); prompt-before-read ordering; result formatting may be any equivalent decimal representation',criteria:[],testFramework:'mstest'}
   const source=String.raw`using Microsoft.VisualStudio.TestTools.UnitTesting;
 class T {
   private static decimal ParseResultLine(string output) { return decimal.Parse(output.Split('\n').First(line => line.StartsWith("Result:")).Substring(7)); }
@@ -1640,7 +1640,7 @@ test('culture-pinning helper is recognized without rediscovery or inlining',()=>
     Assert.AreEqual(0, exitCode);
   }
 }`
-  const task={objective:'two decimal operands; prompt-before-read ordering',criteria:[],consoleInput:'separate-lines'}
+  const task={objective:'two decimal operands; prompt-before-read ordering',criteria:[]}
   const findings=inspectTestSource('Tests/T.cs',source,task)
   assert.ok(findings.some(x=>x.kind==='wrong-console-input-protocol'))
   assert.ok(!findings.some(x=>x.kind==='uncontrolled-culture'))
@@ -1648,7 +1648,7 @@ test('culture-pinning helper is recognized without rediscovery or inlining',()=>
 
 
 test('separate console prompts preserve invalid operand, division by zero and EOF positions',()=>{
-  const task={objective:'two decimal operands; prompt-before-read ordering',criteria:[],consoleInput:'separate-lines'}
+  const task={objective:'Console calculator',requirements:[{quote:'two decimal operands; prompt-before-read ordering',description:'Read each operand on separate input lines'}],criteria:[]}
   const source=String.raw`class T {
   [TestMethod]
   public void Run_Reports_Error_When_Second_Operand_Is_Invalid() {
@@ -1666,7 +1666,7 @@ test('separate console prompts preserve invalid operand, division by zero and EO
   const findings=s=>inspectTestSource('Tests/T.cs',s,task).filter(x=>x.kind==='wrong-console-input-protocol')
   assert.equal(findings(source).length,3)
   assert.equal(findings(source.replace('1 + abc','1\\n+\\nabc').replace('1 / 0','1\\n/\\n0').replace('1 +','1\\n+')).length,0)
-  assert.equal(inspectTestSource('Tests/T.cs',source,{...task,consoleInput:'single-expression'}).filter(x=>x.kind==='wrong-console-input-protocol').length,0)
+  assert.equal(inspectTestSource('Tests/T.cs',source,{objective:'Read a single expression on one input line',criteria:[]}).filter(x=>x.kind==='wrong-console-input-protocol').length,0)
 })
 
 test('workspace seal diagnostics distinguish additions removals and metadata with bounded reporting',()=>{

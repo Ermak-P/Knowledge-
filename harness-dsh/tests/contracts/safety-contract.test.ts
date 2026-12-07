@@ -9,8 +9,8 @@ test('plan validator enforces malformed contract boundaries without changing val
   const invalid=[
     x=>x.tasks=[],x=>x.tasks=Array.from({length:33},(_,i)=>({...task(),id:'t'+i})),
     x=>x.tasks.push(task()),x=>x.tasks[0].id='a'.repeat(49),
-    x=>x.tasks[0].objective=' ',x=>x.tasks[0].refactor='true',
-    x=>{x.tasks[0].refactor=true;x.tasks[0].tdd=false},
+    x=>x.tasks[0].objective=' ',x=>x.tasks[0].testFramework='unknown',
+    x=>x.tasks[0].sharedFiles=['App/Engine.cs'],
     x=>x.tasks[0].tdd='true',x=>x.tasks[0].criteria=[],
     x=>x.tasks[0].criteria.push({...x.tasks[0].criteria[0]}),
     x=>x.tasks[0].criteria[0].kind='shell',x=>x.tasks[0].criteria[0].target='../outside',

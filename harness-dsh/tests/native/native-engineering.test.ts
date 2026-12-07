@@ -252,7 +252,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     codeFile('value.txt','first'),['harness_run_check',{criterion_id:'file'}],output(pass),
   ]
   const semanticTask={...task,requirements:[{id:'R1',quote:'Write the value',description:'Write the requested value',kind:'structural'}],criteria:[{...criterion,kind:'review'}]}
-  const tddTask={...buildTask,tdd:true,refactor:!recovery,testFiles:[testFile]}
+  const tddTask={...buildTask,tdd:true,testFiles:[testFile]}
   const assertion=wrongOracle?'Assert.ThrowsAny<System.Exception>(() => Calculator.Sum(10, 5))':'Assert.Equal(16, Calculator.Sum(10, 5))'
   const updatedTest=tdd?readFileSync(join(root,testFile),'utf8').replace(
     '\n}', '\n    [Fact] public void AppliesSpecialCase() => '+assertion+';\n}'

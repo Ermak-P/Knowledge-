@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {validateFormalPlan,validatePlan} from '../../src/core/planning/plan-validator.ts'
-import {requirementTrace} from '../../src/core/planning/requirement-trace.ts'
+import {acceptCompactPlanReview} from '../../src/core/planning/requirement-trace.ts'
 import {coverageAuditInput,validateCoverageAudit} from '../../src/core/testing/test-review-policy.ts'
 import {plannedFramework,PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
 
 const request='Persist atomically. Reject duplicates.'
 const requirements=[{id:'R1',quote:'Persist atomically.',description:'Atomic storage',kind:'behavior'},{id:'R2',quote:'Reject duplicates.',description:'Reject duplicate identifiers',kind:'behavior'}]
 const task={id:'storage',objective:'Avoid NUnit; use xUnit. Internal helper and separate public facade.',codingFiles:['App/Store.cs'],testFiles:['Checks/StoreTests.cs'],tdd:true,testFramework:'xunit',requirements,criteria:[{id:'build',kind:'build',desc:'Compile',target:'App/App.csproj'},{id:'test',kind:'test',desc:'Execute cases',target:'Checks/Checks.csproj',covers:['R1','R2']}]}
-const audit={verdict:'pass',detail:'Compared original request and plan',requirements:requirements.map(r=>({quote:r.quote,kind:r.kind,criteria:[{taskId:'storage',criterionId:'test'}]}))}
+const audit={verdict:'pass',findings:[]}
 test('one test check can cover independent requirements; no synthetic review criterion',()=>{
   const result=validateFormalPlan({tasks:[task]},{request,requireRequirements:true})
   assert.equal(result.valid,true,JSON.stringify(result.diagnostics))
-  const plan=requirementTrace(request,result.plan,audit)
+  const plan=acceptCompactPlanReview(result.plan,audit)
   assert.deepEqual(plan[0].criteria[1].covers,['R1','R2'])
   assert.equal(Object.isFrozen(plan[0].requirements[0]),true)
   assert.equal(plannedFramework(plan[0]),'xunit')
@@ -25,11 +25,13 @@ test('collect all independent shape/link errors, skip unsafe scope evaluation',(
   assert.equal(result.valid,false)
   for(const code of ['PLAN_OBJECTIVE','PLAN_PATH','PLAN_CRITERION_ID','PLAN_CRITERION_KIND','PLAN_CRITERION_DESCRIPTION','PLAN_REQUIREMENT_LINK','PLAN_TDD_CRITERION'])assert.ok(result.diagnostics.some(row=>row.code===code),code)
 })
-test('reject audit omissions and fabricated links even when verdict is pass',()=>{
+test('reject obsolete audit output and require concrete findings before requesting architecture repair',()=>{
   const plan=validateFormalPlan({tasks:[task]},{request,requireRequirements:true}).plan
-  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[audit.requirements[0]]}),/omitted declared requirement/)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[{...audit.requirements[0],criteria:[{taskId:'storage',criterionId:'build'}]},audit.requirements[1]]}),/executable test/)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,verdict:'rework',detail:'Missing API seam'}),/Missing API seam/)
+  assert.throws(()=>acceptCompactPlanReview(plan,{...audit,assessments:[]}),/protocol failed/)
+  assert.throws(()=>acceptCompactPlanReview(plan,{...audit,findings:[{detail:'uncovered requirement'}]}),/protocol failed/)
+  assert.throws(()=>acceptCompactPlanReview(plan,{verdict:'rework',findings:[{taskId:'storage',requirementId:'R2',detail:'Missing API seam'}]}),/Missing API seam/)
+  const bad={...task,criteria:task.criteria.map(c=>c.kind==='test'?{...c,covers:['R1']}:c)}
+  assert.ok(validateFormalPlan({tasks:[bad]},{request,requireRequirements:true}).diagnostics.some(d=>d.code==='PLAN_REQUIREMENT_LINK'))
 })
 test('language and API prose do not change a formal criterion',()=>{
   for(const desc of ['File contains implementation','Файл содержит реализацию','static void Main(string[] args); separate Main(TextReader input, TextWriter output)']){
@@ -62,11 +64,10 @@ test('author check rejects nested duplicate requirements and structural test-onl
 })
 
 
-test('independent audit assesses IDs without duplicating or mutating author links',()=>{
+test('independent plan findings cannot mutate or fabricate declared links',()=>{
  const plan=validateFormalPlan({tasks:[task]},{request,requireRequirements:true}).plan
- const assessments=task.requirements.map(req=>({taskId:task.id,requirementId:req.id,verdict:'pass',detail:'Reviewed behavior and linked test'}))
- assert.equal(requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments}),plan)
- assert.throws(()=>requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments:[assessments[0]]}),/omitted/)
- assert.throws(()=>requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments:[assessments[0],assessments[0]]}),/duplicate/)
- assert.throws(()=>requirementTrace(request,plan,{verdict:'pass',detail:'reviewed',assessments:[assessments[0],{...assessments[1],verdict:'rework'}]}),/did not pass/)
+ const before=JSON.stringify(plan)
+ assert.equal(acceptCompactPlanReview(plan,audit),plan)
+ for(const findings of [[{taskId:'unknown',detail:'missing'}],[{taskId:'storage',requirementId:'unknown',detail:'missing'}],[{taskId:'storage',detail:'duplicate'},{taskId:'storage',detail:'duplicate'}]])assert.throws(()=>acceptCompactPlanReview(plan,{verdict:'rework',findings}),/protocol failed/)
+ assert.equal(JSON.stringify(plan),before)
 })

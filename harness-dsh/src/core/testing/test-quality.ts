@@ -141,8 +141,8 @@ function culturePinnedHelpers(code){
   return names
 }
 function consoleContract(task){
-  const text=[task?.objective??'',...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
-  return {separate:task?.consoleInput==='separate-lines'||task?.consoleInput!=='single-expression'&&/\b(?:prompt.before.read|each prompt position|separate (?:input )?lines)\b/i.test(text)&&/\b(?:two (?:decimal |numeric )?operands|two numbers)\b/i.test(text),
+  const text=[task?.objective??'',...(task?.requirements??[]).flatMap(r=>[r.quote??'',r.description??r.expected??'']),...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
+  return {separate:!/\b(?:single.expression|single (?:input )?line|one (?:input )?line)\b/i.test(text)&&/\b(?:prompt.before.read|each prompt position|separate (?:input )?lines)\b/i.test(text)&&/\b(?:two (?:decimal |numeric )?operands|two numbers)\b/i.test(text),
     formatFlexible:/\b(?:any equivalent|equivalent (?:decimal|numeric|representations?)|formatting (?:is )?unspecified|label(?:led)? or bare)\b/i.test(text)&&!/\b(?:must|shall|required to)\s+(?:use|include|start with)\s+["']?Result:/i.test(text)}
 }
 export function inspectTestSource(path,source,task){

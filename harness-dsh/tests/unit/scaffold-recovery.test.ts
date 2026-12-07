@@ -4,21 +4,24 @@ import {mkdtempSync,writeFileSync,readFileSync,rmSync,existsSync,realpathSync,mk
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createScaffoldTransaction,scaffoldRepairDecision,expectedScaffoldBytes,writeOwnedExistingFile} from '../../src/core/workspace/scaffold-transaction.ts'
-import {requirementTrace} from '../../src/core/planning/requirement-trace.ts'
+import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 import {sdkFailureDiagnostics,compileInventoryDiagnosis} from '../../src/dotnet/index.ts'
 import {createAgentProgress} from '../../src/core/recovery/agent-progress.ts'
 import {failureClass} from '../../src/core/recovery/run-failure.ts'
 
-test('trace links exact requirements to actual criteria; rejects omitted references and generic TDD command',()=>{
+test('execution contract rejects fabricated quotes, review-only behavior and unknown requirement links',()=>{
   const request='Store records atomically. Reject duplicate identifiers.'
-  const plan=[{id:'storage',tdd:true,criteria:[{id:'atomic',kind:'review',coverage:'behavior'},{id:'reject',kind:'review',coverage:'behavior'},{id:'test',kind:'test'}]}]
-  const row=(quote,criterionId)=>({quote,kind:'behavior',criteria:[{taskId:'storage',criterionId}]})
-  const audit={verdict:'pass',detail:'compared request',requirements:[row('Store records atomically.','test'),row('Reject duplicate identifiers.','test')]}
-  assert.equal(requirementTrace(request,plan,audit)[0].requirements.length,2)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('invented','atomic')]}),/non-verbatim/)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('Store records atomically.','atomic')]}),/executable test check/)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,requirements:[row('Store records atomically.','missing')]}),/unknown/)
-  assert.throws(()=>requirementTrace(request,plan,{...audit,verdict:'rework',detail:'Missing duplicate behavior'}),/Missing duplicate/)
+  const task={id:'storage',objective:'Store records',codingFiles:['App/Store.cs'],testFiles:['Tests/StoreTests.cs'],tdd:true,requirements:[
+    {id:'R1',quote:'Store records atomically.',description:'Atomic',kind:'behavior'},
+    {id:'R2',quote:'Reject duplicate identifiers.',description:'Reject duplicate',kind:'behavior'}
+  ],criteria:[{id:'test',kind:'test',target:'Tests/Tests.csproj',desc:'Verify both behaviors',covers:['R1','R2']}]}
+  const validate=t=>validateFormalPlan({tasks:[t]},{request,requireRequirements:true})
+  assert.equal(validate(task).valid,true)
+  for(const [bad,code] of [
+    [{...task,requirements:[{...task.requirements[0],quote:'invented'},task.requirements[1]]},'PLAN_REQUIREMENT_QUOTE'],
+    [{...task,criteria:[{...task.criteria[0],covers:['R1']},{id:'review',kind:'review',target:'App/Store.cs',desc:'Review duplicates',covers:['R2']}]},'PLAN_REQUIREMENT_LINK'],
+    [{...task,criteria:[{...task.criteria[0],covers:['R1','missing']}]},'PLAN_REQUIREMENT_LINK']
+  ])assert.ok(validate(bad).diagnostics.some(d=>d.code===code))
 })
 test('failed scaffold restores only settled owned writes and preserves later changes',t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'scaffold-rollback-')))

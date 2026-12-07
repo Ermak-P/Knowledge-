@@ -125,7 +125,7 @@ async function lifecycleCases(core,check){
       coverageReview:()=>!!opts.coverage,
       ...(opts.advisoryQuality?{qualityAdvisories:()=>opts.advisoryQuality}:{}),
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
-      refactorPaths:s=>opts.autoRefactor||s.task.refactor?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
+      refactorPaths:s=>opts.autoRefactor&&s.task.tdd?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
       async runRefactor(s,red,paths,snapshot,action,signal,recovery){
         calls.push('refactor-guard:'+s.task.id);check.ok(red.valid&&s.greenPassed)
         check.deepEqual(paths,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)))
@@ -314,7 +314,7 @@ async function lifecycleCases(core,check){
   await run('structured test API is frozen and scoped to assigned production source',async()=>{
     const f=fixture(core),task=f.task('a')
     const api={path:task.codingFiles[0],type:'N.App',member:'Run'}
-    const [plan]=core.validatePlan({tasks:[{...task,testApi:[api],testFramework:'nunit',consoleInput:'separate-lines'}]})
+    const [plan]=core.validatePlan({tasks:[{...task,testApi:[api],testFramework:'nunit'}]})
     check.deepEqual(plan.testApi,[api]);check.ok(Object.isFrozen(plan.testApi[0]))
     check.throws(()=>core.validatePlan({tasks:[{...task,testApi:[{...api,path:'Outside.cs'}]}]}),/PLAN_TEST_API/)
   })
@@ -571,8 +571,8 @@ async function lifecycleCases(core,check){
     check.deepEqual(x.codingCalls[0].repairEvidence.failures,detail.failures)
   })
   await run('unchanged refactor does not rerun GREEN; final acceptance still checks evidence',async()=>{
-    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
-    const x=scenario({tasks,trackCoding:true,noChange:e=>e.mode==='refactor',captureGreen:true,exposeSnapshot:true})
+    const f=fixture(core),tasks=[{...f.task('a','test',true)}]
+    const x=scenario({tasks,autoRefactor:true,trackCoding:true,noChange:e=>e.mode==='refactor',captureGreen:true,exposeSnapshot:true})
     check.equal((await x.execute()).status,'completed')
     check.equal(x.calls.filter(c=>c==='green:a').length,1)
     check.equal(x.counts.get('reviewing:root'),1)
@@ -632,15 +632,15 @@ async function lifecycleCases(core,check){
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
   })
   await run('dedicated TDD refactor is bounded and repeats GREEN',async()=>{
-    const f=fixture(core),x=scenario({tasks:[{...f.task('a','test',true),refactor:true}]})
+    const f=fixture(core),x=scenario({autoRefactor:true,tasks:[{...f.task('a','test',true)}]})
     check.equal((await x.execute()).status,'completed')
     check.equal(x.counts.get('coding:a'),1)
     check.equal(x.counts.get('refactoring:a'),1)
     check.equal(x.calls.filter(c=>c==='green:a').length,2)
   })
-  await run('single and multiple eligible production sources always trigger independent refactor regardless of plan flag',async()=>{
+  await run('single and multiple eligible production sources always trigger independent refactor based on host eligibility',async()=>{
     const f=fixture(core),task=f.task('a','test',true),multi={...task,codingFiles:['a.cs','Helper.cs','App.csproj']}
-    for(const [tasks,expected] of [[[task],1],[[{...multi,refactor:false}],1],[[{...multi,tdd:false,testFiles:[]}],0]]){
+    for(const [tasks,expected] of [[[task],1],[[multi],1],[[{...multi,tdd:false,testFiles:[]}],0]]){
       const x=scenario({tasks,autoRefactor:true,trackCoding:true,captureGreen:true,exposeSnapshot:true})
       check.equal((await x.execute()).status,'completed')
       const activations=x.codingCalls.filter(c=>c.mode==='refactor');check.equal(activations.length,expected)
@@ -654,9 +654,9 @@ async function lifecycleCases(core,check){
     }
   })
   await run('changed refactor refreshes build and GREEN evidence, no-op keeps current evidence',async()=>{
-    const f=fixture(core),task=f.task('a','test',true),tasks=[{...task,refactor:true,criteria:[...task.criteria,{id:'build',kind:'build',desc:'Build production',target:'App.csproj'}]}]
+    const f=fixture(core),task=f.task('a','test',true),tasks=[{...task,criteria:[...task.criteria,{id:'build',kind:'build',desc:'Build production',target:'App.csproj'}]}]
     for(const changed of [true,false]){
-      const x=scenario({tasks,captureCodingBuild:true,captureGreen:true,exposeSnapshot:true,trackCoding:true,noChange:e=>!changed&&e.mode==='refactor'})
+      const x=scenario({tasks,autoRefactor:true,captureCodingBuild:true,captureGreen:true,exposeSnapshot:true,trackCoding:true,noChange:e=>!changed&&e.mode==='refactor'})
       check.equal((await x.execute()).status,'completed')
       check.equal(x.calls.filter(c=>c==='green:a').length,changed?2:1)
       check.equal(x.calls.filter(c=>c==='check:a').length,changed?1:0)
@@ -664,9 +664,9 @@ async function lifecycleCases(core,check){
     }
   })
   await run('refactor failure or scope violation cannot reach review or a second refactor',async()=>{
-    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
+    const f=fixture(core),tasks=[{...f.task('a','test',true)}]
     for(const options of [{refactorVerdict:'blocked'},{refactorVerdict:'rework'},{refactorScopeViolation:true},{green:s=>s.refactored?'fail':'pass'},{green:s=>s.refactored?'blocked':'pass'}]){
-      const x=scenario({tasks,trackCoding:true,...options}),result=await x.execute()
+      const x=scenario({tasks,autoRefactor:true,trackCoding:true,...options}),result=await x.execute()
       check.equal(result.status,'blocked',JSON.stringify(result))
       check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
       check.equal(x.counts.get('reviewing:root'),undefined)
@@ -675,8 +675,8 @@ async function lifecycleCases(core,check){
     }
   })
   await run('refactor runs once even if independent review requests a correction',async()=>{
-    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
-    const x=scenario({tasks,trackCoding:true,review:n=>n===1?{verdict:'rework',detail:'fix behavior',issues:[{taskId:'a',detail:'fix behavior'}]}:{verdict:'pass',detail:'approved',issues:[]}})
+    const f=fixture(core),tasks=[{...f.task('a','test',true)}]
+    const x=scenario({tasks,autoRefactor:true,trackCoding:true,review:n=>n===1?{verdict:'rework',detail:'fix behavior',issues:[{taskId:'a',detail:'fix behavior'}]}:{verdict:'pass',detail:'approved',issues:[]}})
     check.equal((await x.execute()).status,'completed')
     check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
     check.equal(x.counts.get('reviewing:root'),2)
@@ -701,9 +701,9 @@ async function lifecycleCases(core,check){
     check.equal(bad.calls.includes('actual-red'),true);check.equal(bad.calls.includes('coding:a'),false)
   })
   await run('transaction repairs trusted post-refactor compiler failure before final review',async()=>{
-    const f=fixture(core),tasks=[{...f.task('a','test',true),refactor:true}]
+    const f=fixture(core),tasks=[{...f.task('a','test',true)}]
     let checks=0
-    const x=scenario({tasks,transaction:true,trackCoding:true,greenResult:()=>++checks===2?{status:'fail',reason:'CS0177',run:{classifier:'compile_failure',compileErrors:[{path:'a.cs',code:'CS0177'}]}}:{status:'pass',reason:'green'}})
+    const x=scenario({tasks,autoRefactor:true,transaction:true,trackCoding:true,greenResult:()=>++checks===2?{status:'fail',reason:'CS0177',run:{classifier:'compile_failure',compileErrors:[{path:'a.cs',code:'CS0177'}]}}:{status:'pass',reason:'green'}})
     check.equal((await x.execute()).status,'completed')
     check.deepEqual(x.codingCalls.map(c=>c.mode),['implementation','refactor','refactor'])
     check.equal(x.codingCalls.at(-1).repairEvidence.compileErrors[0].code,'CS0177')
