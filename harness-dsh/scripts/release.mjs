@@ -104,7 +104,9 @@ try {
   execFileSync(process.execPath, ['--input-type=module', '-e', smoke, './src/engineering.ts'],
     { cwd: source, stdio: 'inherit' })
 
-  for (const path of ['src', 'tools', 'README.md', 'docs']) {
+  // Do not package development reports or historical qualification material.
+  mkdirSync(join(stage,'docs'))
+  for (const path of ['src', 'tools', 'README.md', 'docs/INSTALL-WINDOWS.md', 'docs/INSTALL-OPENCODE.md', 'docs/DEPENDENCIES.csv', 'docs/SETTINGS.md']) {
     cpSync(join(root, path), join(stage, path), { recursive: true })
   }
   rmSync(join(stage, 'src', 'adapters', 'opencode'), { recursive: true, force: true })

@@ -19,9 +19,9 @@ if (Test-Path -LiteralPath $Target) { throw "Use the upgrade procedure for $Targ
 Move-Item -LiteralPath $Extracted -Destination $Target
 ```
 
-The source installation uses the 28 verified production archives under `vendor/` and works with an empty npm cache and no registry access.
+The source installation uses the verified production archives under `vendor/` and works with an empty npm cache and no registry access.
 
-Use `npm ci --include=dev --offline` for the full development and acceptance installation from the checked-in archives. This works without a registry or pre-populated npm cache; use a compatible Node.js version and keep optional platform packages enabled. A production-only install deliberately omits the native DSH testkit, shell test dependencies and c8; `test:native`, `test:acceptance` and `test:coverage` cannot run until the development dependencies are installed. `npm test`, `test:library` and the fingerprint benchmark can be run with the production dependencies. The .NET acceptance fixtures use the checked-in local NuGet feed and locked dependency graph. Install the .NET 10 SDK and required native shell separately; npm and NuGet fixture restoration do not need internet access. The branch ZIP includes the lockfile, vendor archives, fixtures and tests. For deployment, copy `overlay.example.yml` to a user-managed location and set the plugin path to `C:/LLM/Plugins/Harness-DSH/src/engineering.ts` and the workspace to a disposable project. Load that overlay through the existing DSH profile procedure. Preserve your current DSH settings and overlay separately from the install directory.
+Use `npm ci --include=dev --offline` for the full development and acceptance installation from the checked-in archives. This works without a registry or pre-populated npm cache; use a compatible Node.js version and keep optional platform packages enabled. A production-only install deliberately omits the native DSH testkit, shell test dependencies and c8; `test:native`, `test:acceptance` and `test:coverage` cannot run until the development dependencies are installed. Install development dependencies before running the full regression suite. The .NET acceptance fixtures use the checked-in local NuGet feed and locked dependency graph. Install the .NET 10 SDK and required native shell separately; npm and NuGet fixture restoration do not need internet access. The branch ZIP includes the lockfile, vendor archives, fixtures and tests. For deployment, copy `overlay.example.yml` to a user-managed location and set the plugin path to `C:/LLM/Plugins/Harness-DSH/src/engineering.ts` and the workspace to a disposable project. Load that overlay through the existing DSH profile procedure. Preserve your current DSH settings and overlay separately from the install directory.
 
 ## Install the generated npm package
 
@@ -34,7 +34,7 @@ $Vendor = Join-Path $Downloads 'extracted\harness-dsh\vendor'
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
 Set-Location $Target
 npm init -y # Run once in an empty npm project.
-npm install --legacy-peer-deps (Join-Path $Downloads 'harness-dsh-0.2.2.tgz') (Join-Path $Vendor 'dsh-evidence-1.0.0.tgz') (Join-Path $Vendor 'dsh-verification-1.0.0.tgz') (Join-Path $Vendor 'stalegreen-0.1.1.tgz')
+npm install --legacy-peer-deps (Join-Path $Downloads 'harness-dsh-0.2.3.tgz') (Join-Path $Vendor 'dsh-evidence-1.0.0.tgz') (Join-Path $Vendor 'dsh-verification-1.0.0.tgz') (Join-Path $Vendor 'stalegreen-0.1.1.tgz')
 if ($LASTEXITCODE -ne 0) { throw 'Harness package installation failed' }
 ```
 
@@ -50,10 +50,10 @@ With the approved registry URL in `$CorporateRegistry` and an authenticated publ
 npm publish (Join-Path $Vendor 'dsh-evidence-1.0.0.tgz') --registry $CorporateRegistry
 npm publish (Join-Path $Vendor 'dsh-verification-1.0.0.tgz') --registry $CorporateRegistry
 npm publish (Join-Path $Vendor 'stalegreen-0.1.1.tgz') --registry $CorporateRegistry
-npm publish (Join-Path $Downloads 'harness-dsh-0.2.2.tgz') --registry $CorporateRegistry
+npm publish (Join-Path $Downloads 'harness-dsh-0.2.3.tgz') --registry $CorporateRegistry
 ```
 
-Check each command's exit code before moving on. This procedure requires the organization to authorize publishing under the listed names. Consumers can then install with `npm install --legacy-peer-deps harness-dsh@0.2.2` in their own npm project. Preserve the resulting consumer lockfile for subsequent `npm ci --legacy-peer-deps` runs. The npm package itself uses versioned dependencies because source-relative `file:` specs do not resolve against the installed package's source layout.
+Check each command's exit code before moving on. This procedure requires the organization to authorize publishing under the listed names. Consumers can then install with `npm install --legacy-peer-deps harness-dsh@0.2.3` in their own npm project. Preserve the resulting consumer lockfile for subsequent `npm ci --legacy-peer-deps` runs. The npm package itself uses versioned dependencies because source-relative `file:` specs do not resolve against the installed package's source layout.
 
 For the Windows system trust store, set `$env:NODE_USE_SYSTEM_CA = '1'`. If your organization supplies a PEM bundle, use `$env:NODE_EXTRA_CA_CERTS = 'C:\certs\corporate-ca.pem'` or configure npm's `cafile` in your user-level npm settings. Use your organization's configured HTTP/HTTPS proxy. Keep TLS verification enabled. For TLS or 401 errors, check the selected registry, trust chain and credentials in the current shell. For 404s, use [the inventory](DEPENDENCIES.csv) to report the exact missing package and version to the registry administrator. If the install unexpectedly attempts a native build, confirm the Windows x64 prebuild and optional packages are available and source builds are disabled in your npm configuration.
 

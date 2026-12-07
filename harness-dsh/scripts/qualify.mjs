@@ -1,3 +1,4 @@
+import {suites,validateInventory} from './run-tests.mjs'
 // Strict, repeatable local qualification. No package installation or live LLM.
 import { runQualificationProcess, qualificationVerdict } from './qualification-process.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs'
@@ -68,9 +69,8 @@ try{
   })
   const linuxSkip=line=>process.platform!=='win32'&&/(?:NTFS seal rejects|directory batching preserves|Windows workspace-write check uses)/.test(line)
   stage('unit',()=>{
-    const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
-    const unitFiles=pkg.scripts.test.split(/\s+/).filter(x=>/^tests\/[\w./-]+\.test\.ts$/.test(x))
-    if(!unitFiles.length)throw Error('No unit files selected from package.json')
+    validateInventory()
+    const unitFiles=suites.test
     suite('unit',unitFiles,linuxSkip)
   },['node'])
   stage('upstream-libraries',()=>suite('upstream-libraries',['tests/integration/library.test.ts'],()=>false),['node'])

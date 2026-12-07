@@ -77,8 +77,8 @@ function Get-SourceIdentity([switch]$Recheck) {
         if ($LASTEXITCODE -ne 0) { throw 'Could not determine checkout state.' }
         return @{ sourceMode = 'git'; gitRevision = $revision; workingTree = if ($state.Count -eq 0) { 'clean' } else { 'dirty' } }
     }
-    $files = @('package.json', 'package-lock.json', '.npmrc', 'overlay.example.yml', 'README.md', 'INSTALL-WINDOWS.md') | ForEach-Object { Join-Path $harness $_ }
-    foreach ($directory in @('src', 'scripts', 'tests', 'fixtures', 'qualification', 'tools', 'vendor')) {
+    $files = @('package.json', 'package-lock.json', '.npmrc', 'overlay.example.yml', 'README.md') | ForEach-Object { Join-Path $harness $_ }
+    foreach ($directory in @('src', 'scripts', 'tests', 'fixtures', 'qualification', 'tools', 'vendor', 'docs')) {
         $directoryPath = Join-Path $harness $directory
         $directoryItem = Get-Item -LiteralPath $directoryPath -Force
         if (-not $directoryItem.PSIsContainer -or ($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
