@@ -46,27 +46,20 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const settleReview=(result,status,detail)=>host.settleReview?.(result,status,detail)
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
+  const recovery=host.recoveryPolicy
   const rememberGreen=(s,g)=>{
     if(!g.failure)return
-    const previous=s.lastGreenFailure
-    const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
-    s.lastGreenFailure={...g.failure,repeats,reason:g.reason,source:'GREEN'}
+    const observation=recovery.recordGreenFailure(s.task.id,g,s.red?.commandHash??null,s.lastGreenFailure)
+    s.lastGreenFailure=observation.failure
     s.greenPassed=false
     progress('green-failure',s.task,g.reason)
-    // Shared Host history sees trusted failures before another writable
-    // activation. The legacy same-signature guard remains only for hosts
-    // without the policy or incomplete observations.
-    if(host.recoveryPolicy){
-      const observation=host.recoveryPolicy.observeGreen(s.task.id,g.run?g:{status:g.outcome==='fail'?'fail':'blocked',run:g,failure:g.failure,reason:g.reason},s.red?.commandHash??null)
-      s.lastGreenFailure={...s.lastGreenFailure,recoveryProgress:observation.progress,...(observation.signature?{recoverySignature:observation.signature}:{})}
-      if(observation.stop)throw Error('repeated GREEN failure after repair: '+observation.reason+'; '+g.reason)
-    }
+    if(observation.stop)throw Error('repeated GREEN failure after repair: '+observation.reason+'; '+g.reason)
   }
-  const repeatedGreen=s=>s.lastGreenFailure?.repeats>=2&&(!host.recoveryPolicy||s.lastGreenFailure.recoveryProgress==='unknown')
+  const repeatedGreen=s=>recovery.shouldStopUnprovenGreen(s.lastGreenFailure)
   const diagnose=async(s,g)=>{
     const route=classifyGreen(g,s.task)
-    const recovery=host.recoveryPolicy,id=s.task.id
-    if(route==='production-defect'||route==='review')recovery?.beginGreenDiagnosis(id,route)
+    const id=s.task.id
+    if(route==='production-defect'||route==='review')recovery.beginGreenDiagnosis(id,route)
     if(route==='production-defect')return g.reason
     if(route!=='review')throw Error('GREEN diagnosis unavailable: '+g.reason)
     const evidence=greenDiagnosticInput(g)
@@ -106,17 +99,17 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(typeof host.invalidateRepairReceipts!=='function'||typeof host.freshGreenAfterTestRepair!=='function'||typeof host.confirmReviewSnapshot!=='function')throw Error('qualified frozen repair continuation hooks unavailable')
       const authorizedPaths=freeze(diagnosedRepairPaths(s,book.tasks.values(),reviewed))
       if(authorizedPaths.length!==1)throw Error('controlled test repair requires one independently diagnosed test source outside every other frozen contract')
-      recovery?.classifyGreenRepair(id,'testing',{requiresPublication:true})
+      recovery.classifyGreenRepair(id,'testing',{requiresPublication:true})
       const previousRed=s.red
       progress('frozen-test-recovery',s.task,'Qualified isolated recovery; no agent writes live tests')
-      const ticket=recovery?.reserve({taskId:id,kind:'repair',role:'testing',stage:'frozen-test-recovery',signature:s.lastGreenFailure?.recoverySignature??'frozen test repair'})
+      const ticket=recovery.reserve({taskId:id,kind:'repair',role:'testing',stage:'frozen-test-recovery',signature:s.lastGreenFailure?.recoverySignature??'frozen test repair'})
       let repaired,deadline=signal
       try{
-        deadline=recovery?.operationSignal(id,signal)??signal
+        deadline=recovery.operationSignal(id,signal)??signal
         repaired=await host.recoverFrozenTest(s,g,evidence,reviewed,(extra,schema)=>child('testing',s,extra,schema),deadline,authorizedPaths)
       }
       finally{if(ticket)recovery.settle(ticket,null,repaired?.published?.status??'failed')}
-      check();recovery?.assertRemaining(id)
+      check();recovery.assertRemaining(id)
       if(s.red!==previousRed)throw Error('frozen test contract changed outside Host acceptance')
       if(repaired?.published?.status!=='published')throw Error('controlled test repair blocked: '+String(repaired?.published?.reason??'unverified publication'))
       const nextRed=freeze(repaired.red)
@@ -124,24 +117,24 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const {candidateHash,workspaceFingerprint,paths}=publication
       // Only consumePublishedRepair can establish that the real staged
       // protocol issued the receipt for this run and replacement RED.
-      recovery?.frozenStep(id,'ATTEMPT_APPLIED')
-      recovery?.frozenStep(id,'VERIFICATION_PASSED',{candidateHash,verified:true,red:true,negative:true,green:true,independentReview:true})
+      recovery.frozenStep(id,'ATTEMPT_APPLIED')
+      recovery.frozenStep(id,'VERIFICATION_PASSED',{candidateHash,verified:true,red:true,negative:true,green:true,independentReview:true})
       s.lastGreenFailure={...s.lastGreenFailure,testRepairPublication:publication}
       const snapshot={available:true,tree:publication.workspaceFingerprint}
       if(!host.confirmReviewSnapshot(snapshot,id)||!host.checkTdd(s,nextRed))throw Error('published test repair differs from live inputs')
       await book.invalidateAfterTestRepair()
       if(await host.invalidateRepairReceipts()!==true)throw Error('published test repair receipt invalidation unconfirmed')
-      recovery?.frozenStep(id,'PUBLICATION_CONFIRMED',{candidateHash,receiptConfirmed:true,receiptsInvalidated:true})
+      recovery.frozenStep(id,'PUBLICATION_CONFIRMED',{candidateHash,receiptConfirmed:true,receiptsInvalidated:true})
       progress('green-after-test-repair',s.task,'Fresh live GREEN for the replacement frozen contract')
       const verified=await host.freshGreenAfterTestRepair(s,nextRed,deadline)
-      check();recovery?.assertRemaining(id)
+      check();recovery.assertRemaining(id)
       if(verified?.status!=='pass'||verified.run?.classifier!=='test_pass'||!verified.run.fingerprint?.available||
         book.lib.s.compareFingerprints(snapshot,verified.run.fingerprint)!=='same'||!host.confirmReviewSnapshot(verified.run.fingerprint,id)||!host.checkTdd(s,nextRed))throw Error('published test repair fresh GREEN unverified: '+String(verified?.reason??'missing runner evidence'))
       const inventoryIssue=repairedInventoryIssue(g.run,verified.run)
       if(inventoryIssue)throw Error('published test repair fresh GREEN rejected: '+inventoryIssue)
       if(host.recordRevalidatedRedInputs?.(s,nextRed)&&!host.confirmReviewSnapshot(verified.run.fingerprint,id))throw Error('published replacement RED input inventory became stale')
-      recovery?.frozenStep(id,'LIVE_GREEN_CONFIRMED',{candidateHash,workspaceFingerprint,verified:true})
-      recovery?.frozenStep(id,'CONTRACT_ACCEPTED',{candidateHash,workspaceFingerprint,contractAccepted:true})
+      recovery.frozenStep(id,'LIVE_GREEN_CONFIRMED',{candidateHash,workspaceFingerprint,verified:true})
+      recovery.frozenStep(id,'CONTRACT_ACCEPTED',{candidateHash,workspaceFingerprint,contractAccepted:true})
       s.red=nextRed;s.greenPassed=true;s.lastGreenFailure=null
       s.reviewedTestRepair=freeze({paths:[...new Set([...(s.reviewedTestRepair?.paths??[]),...paths])],redReplayed:true,negativeControlsExecuted:true,verification:'pass'})
       progress('frozen-test-recovered',s.task,'Replacement RED contract accepted after fresh live GREEN')
@@ -165,7 +158,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       throw Error('GREEN test-defect: controlled test repair unavailable: '+unavailable+proposal+'; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
     }
     if(d.classification!=='production-defect')throw Error('GREEN '+d.classification+': trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
-    recovery?.classifyGreenRepair(id,'coding')
+    recovery.classifyGreenRepair(id,'coding')
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
@@ -212,7 +205,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           return {...gate,status:'fail'}
         }
         if(result?.outcome==='unverified')return evaluate()
-        if(c.kind==='test'&&result?.outcome==='pass')host.recoveryPolicy?.finishGreenAttempt(s.task.id,true)
+        if(c.kind==='test'&&result?.outcome==='pass')recovery.finishGreenAttempt(s.task.id,true)
         lastCheckSnapshot=result?.outcome==='pass'?result.fingerprint:undefined
       }
       if(checks.length){
@@ -264,7 +257,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     activeState=s
     while(s.attempts<maxAttempts){
       check();s.attempts++
-      host.recoveryPolicy?.retryUnverifiedGreenRepair(s.task.id)
+      recovery.retryUnverifiedGreenRepair(s.task.id)
       let greenSnapshot
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
@@ -594,13 +587,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           else{reason=diagnosed;if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         }
         if(g.status==='blocked')throw Error(g.reason)
-        if(g.status==='pass')host.recoveryPolicy?.finishGreenAttempt(s.task.id,true)
+        if(g.status==='pass')recovery.finishGreenAttempt(s.task.id,true)
       }
       if(!recoveredGreen&&unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
         if(diagnostic)s.lastGreenFailure=diagnostic
         progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
-        if((priorFailure&&!host.recoveryPolicy)||s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
+        if(s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
         reason='Coding made no changes after verified RED. Implement the actual behavior; do not return scaffold completion.'
         continue
       }
@@ -629,7 +622,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(diagnosed?.recoveredGreen)g=diagnosed.recoveredGreen
           else{reason=diagnosed;if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
         }
-        host.recoveryPolicy?.finishGreenAttempt(s.task.id,true)
+        recovery.finishGreenAttempt(s.task.id,true)
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.refactored){
           const paths=host.refactorPaths?.(s)??[]
@@ -687,7 +680,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
       }
       const gate=await verify(s,undefined,greenSnapshot)
-      if(gate.status==='pass'){s.lastAcceptedSnapshot=gate.fingerprint;host.recoveryPolicy?.verified(s.task.id);progress('accepted',s.task);return}
+      if(gate.status==='pass'){s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task);return}
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
     }
@@ -697,6 +690,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     check()
     assertEngineeringSchemas(host.assertSupportedJsonSchema)
     if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
+    for(const name of ['recordGreenFailure','shouldStopUnprovenGreen','beginGreenDiagnosis','classifyGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining','frozenStep'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
     const resumed=await host.resumePlan?.()
     let plan=resumed
     if(!plan){
@@ -842,7 +836,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(activeState&&host.rollbackScaffold)try{rollback=await host.rollbackScaffold(activeState)}catch(restoreError){rollback={status:'unavailable',reason:String(restoreError)}}
     const scaffoldFailure=activeState?.lastScaffoldFailure
     const reason=scaffoldFailure&&!/^Error: Scaffold check /.test(String(error))?'Scaffold check '+scaffoldFailure.classifier+': '+scaffoldFailure.summary+'; handoff: '+String(error):String(error)
-    if(activeState)host.recoveryPolicy?.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
+    if(activeState)recovery.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
     progress(status,null,reason)
     return {status,failedStage,reason,planningMetrics,...(rollback?{rollback}:{}),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error),...(error.diagnostics?{planningDiagnostics:error.diagnostics}:{})}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure||scaffoldFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure??scaffoldFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
   }

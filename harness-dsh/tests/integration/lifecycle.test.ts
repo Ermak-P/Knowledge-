@@ -208,8 +208,8 @@ async function lifecycleCases(core,check){
     }
     host.readReviewSource=()=> 'source witness'
     host.confirmReviewSnapshot=fp=>!opts.strictStaleAfterBinding&&fp.tree===f.fingerprint().tree
-    if(opts.recoveryLimits){
-      const policy=createRecoveryPolicy(opts.recoveryLimits),spawn=host.spawn
+    {
+      const policy=createRecoveryPolicy(opts.recoveryLimits??{}),spawn=host.spawn
       host.recoveryPolicy=policy
       host.spawn=async(role,state,extra,...rest)=>{
         const attempt=recoveryActivation(role,extra,state)
@@ -544,7 +544,7 @@ async function lifecycleCases(core,check){
     check.deepEqual(r.lastFailure.failures,detail.failures)
     check.equal(x.counts.get('reviewing:root'),undefined)
   })
-  await run('first no-op after RED gets one concrete repair, not another test execution',async()=>{
+  await run('no-op after RED gets bounded concrete repairs, not another test execution',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)],detail=failure('T','NotImplementedException')
     const good=scenario({tasks,trackCoding:true,redDiagnostic:detail,noChange:e=>e.mode==='implementation'})
     check.equal((await good.execute()).status,'completed')
@@ -554,7 +554,7 @@ async function lifecycleCases(core,check){
     const bad=scenario({tasks,trackCoding:true,redDiagnostic:detail,noChange:()=>true})
     const r=await bad.execute()
     check.equal(r.status,'blocked');check.equal(bad.calls.filter(c=>c==='green:a').length,0)
-    check.equal(bad.codingCalls.length,2)
+    check.equal(bad.codingCalls.length,3)
     check.deepEqual(r.lastFailure.failures,detail.failures)
   })
   await run('same trusted GREEN failures stop repeated repair; changed failures retain final diagnostic',async()=>{
@@ -1057,4 +1057,10 @@ test('required Host draft validator cannot be bypassed by a legacy validate call
   const f=fixture(core),calls=[]
   const result=await core.runEngineering({progress:()=>{},spawn:async()=>{calls.push('spawn')},validate:async()=>{calls.push('legacy')}},f.book,'request',[],'r','root',new AbortController().signal)
   assert.equal(result.status,'blocked');assert.match(result.reason,/Missing required Host capability: validateDraft/);assert.deepEqual(calls,[])
+})
+
+test('missing Recovery controller blocks before any agent activation',async()=>{
+  const f=fixture(core),calls=[]
+  const result=await core.runEngineering({progress:()=>{},validateDraft:async()=>{calls.push('validate')},spawn:async()=>{calls.push('spawn')}},f.book,'request',[],'r','root',new AbortController().signal)
+  assert.equal(result.status,'blocked');assert.match(result.reason,/Missing required Recovery capability/);assert.deepEqual(calls,[])
 })

@@ -131,3 +131,18 @@ test('planning and RED repairs are charged to distinct observed defect categorie
   assert.notEqual(q('wrong-console-input-protocol'),q('uncontrolled-culture'))
   assert.equal(q('uncontrolled-culture'),q('uncontrolled-culture'))
 })
+
+test('Recovery owns the conservative repeated GREEN guard when observations cannot prove progress',()=>{
+  const p=createRecoveryPolicy(),g={status:'fail',reason:'same failure',failure:{classifier:'test_failure',signature:'same'}}
+  const first=p.recordGreenFailure('task',g,null,undefined)
+  assert.equal(first.stop,false)
+  assert.equal(first.failure.repeats,1)
+  assert.equal(p.shouldStopUnprovenGreen(first.failure),false)
+  const second=p.recordGreenFailure('task',g,null,first.failure)
+  assert.equal(second.failure.recoveryProgress,'unknown')
+  assert.equal(second.failure.repeats,2)
+  assert.equal(p.shouldStopUnprovenGreen(second.failure),true)
+  const changed=p.recordGreenFailure('task',{...g,failure:{...g.failure,signature:'different'}},null,second.failure)
+  assert.equal(changed.failure.repeats,1)
+  assert.equal(p.shouldStopUnprovenGreen(changed.failure),false)
+})

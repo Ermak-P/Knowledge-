@@ -171,6 +171,16 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     onEvent({event:'green-observed',taskId,progress,stop,signature:next.signature.slice(0,1000)})
     return {stop,progress,signature:next.signature,reason:stop?'repeated GREEN failure on unchanged inputs or recovery cycle':null}
   }
+  // Retain the conservative same-signature stop when runner inventory cannot
+  // establish progress. This is not evidence of a test or production defect.
+  function recordGreenFailure(taskId,g,commandHash,previous){
+    const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
+    const observation=observeGreen(taskId,g.run?g:{status:g.outcome==='fail'?'fail':'blocked',run:g,failure:g.failure,reason:g.reason},commandHash)
+    return {failure:{...g.failure,repeats,reason:g.reason,source:'GREEN',recoveryProgress:observation.progress,...(observation.signature?{recoverySignature:observation.signature}:{})},stop:observation.stop,reason:observation.reason}
+  }
+  function shouldStopUnprovenGreen(failure){
+    return failure?.repeats>=2&&failure.recoveryProgress==='unknown'
+  }
   function verified(taskId){
     const s=tasks.get(taskId);if(!s)return
     s.episodeStart=s.history.length
@@ -191,7 +201,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     assertRemaining(id)
     return Math.min(maxMs,Math.max(1,Math.floor(limits.maxRecoveryWallTimeMs-elapsed(s))))
   }
-  return {limits,reserve,settle,assertRemaining,observeGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,frozenStep,
+  return {limits,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,frozenStep,
     operationSignal,boundedMs,snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
 }
 // Map only explicit corrective activations. Normal first-pass roles do not
