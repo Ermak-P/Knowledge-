@@ -91,7 +91,10 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   ]
   const helper=fileURLToPath(new URL('../native/workspace-seal-win-x64-v3.exe',import.meta.url))
   const hasNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&existsSync(helper)
-  const parallel=['parallel','directory'].includes(strategy)||strategy==='auto'&&hasNative
+  // The preceding inventory is only a scheduling hint. Both Git scans and
+  // the fresh native/portable selection still run on the current inputs.
+  // Avoid starting a worker for the small portable seal on warm snapshots.
+  const parallel=['parallel','directory'].includes(strategy)||strategy==='auto'&&hasNative&&(!previous||previous.paths.length>=1000)
   let hiddenWorker,control,output
   const hiddenStarted=performance.now()
   if(parallel){
@@ -102,6 +105,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     hiddenWorker.on('error',()=>{}) // timeout or missing result remains fail-closed
     hiddenWorker.unref()
     metrics.sealGitCommands++
+    metrics.sealHiddenWorkers++
   }
   const finishHidden=()=>{
     if(!parallel)return
@@ -208,7 +212,7 @@ export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetri
   // Cache only sorted path names, membership and encoding, never a seal or metadata.
   let previousInventory
   return (ignore=[])=>{
-    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
+    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
       // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
