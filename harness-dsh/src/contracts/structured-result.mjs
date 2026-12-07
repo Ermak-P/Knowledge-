@@ -35,7 +35,7 @@ export function assertStructuredSchema(schema,path='schema'){
   if(Object.hasOwn(schema,'const'))canonicalJson(schema.const)
 }
 /** @param {StructuredSchema} schema @param {unknown} value @param {string} path */
-export function assertStructuredValue(schema, value, path=' {
+export function assertStructuredValue(schema, value, path='$') {
   assertStructuredSchema(schema)
   canonicalJson(value)
   /** @param {string} reason @returns {never} */
@@ -64,40 +64,6 @@ export function assertStructuredValue(schema, value, path=' {
     for(const key of schema.required??[]) if(!Object.hasOwn(value,key)) fail('missing '+key)
     for(const [key,v] of Object.entries(value)){
       if(Object.hasOwn(props,key)) assertStructuredValue(/** @type {StructuredSchema} */ (props[key]),v,path+'.'+key)
-      else if(schema.additionalProperties===false) fail('unexpected '+key)
-      else if(schema.additionalProperties&&typeof schema.additionalProperties==='object') assertStructuredValue(schema.additionalProperties,v,path+'.'+key)
-    }
-  }
-}
-export {canonicalJson}
-) {
-  assertStructuredSchema(schema)
-  canonicalJson(value)
-  /** @param {string} reason @returns {never} */
-  const fail=reason=>{throw Error(path+': '+reason)}
-  if (!schema || typeof schema!=='object' || Array.isArray(schema)) fail('invalid schema')
-  const allowed=new Set(['type','oneOf','properties','required','additionalProperties','items','enum','const','description','title'])
-  for(const key of Object.keys(schema)) if(!allowed.has(key)) fail('unsupported keyword '+key)
-  if(schema.type!==undefined) {
-    const types=Array.isArray(schema.type)?schema.type:[schema.type]
-    const check=t=>({object:value!==null&&typeof value==='object'&&!Array.isArray(value),array:Array.isArray(value),string:typeof value==='string',boolean:typeof value==='boolean',number:typeof value==='number'&&Number.isFinite(value),integer:Number.isInteger(value),null:value===null})[t]===true
-    if(!types.length||!types.every(t=>['object','array','string','boolean','number','integer','null'].includes(t))) fail('unsupported type')
-    if(!types.some(check)) fail('incorrect type')
-  }
-  if(Object.hasOwn(schema,'const')&&canonicalJson(schema.const)!==canonicalJson(value)) fail('const mismatch')
-  if(schema.enum!==undefined&&(!Array.isArray(schema.enum)||!schema.enum.some(x=>canonicalJson(x)===canonicalJson(value)))) fail('enum mismatch')
-  if(schema.oneOf!==undefined) {
-    if(!Array.isArray(schema.oneOf)||!schema.oneOf.length) fail('invalid oneOf')
-    let matches=0
-    for(const sub of schema.oneOf){try{assertStructuredValue(sub,value,path);matches++}catch{}}
-    if(matches!==1) fail('oneOf must match exactly once')
-  }
-  if(Array.isArray(value)&&schema.items!==undefined) value.forEach((v,i)=>assertStructuredValue(schema.items,v,path+'['+i+']'))
-  if(value!==null&&typeof value==='object'&&!Array.isArray(value)){
-    const props=schema.properties??{}
-    for(const key of schema.required??[]) if(!Object.hasOwn(value,key)) fail('missing '+key)
-    for(const [key,v] of Object.entries(value)){
-      if(Object.hasOwn(props,key)) assertStructuredValue(props[key],v,path+'.'+key)
       else if(schema.additionalProperties===false) fail('unexpected '+key)
       else if(schema.additionalProperties&&typeof schema.additionalProperties==='object') assertStructuredValue(schema.additionalProperties,v,path+'.'+key)
     }
