@@ -4,7 +4,8 @@ import {dirname,join,resolve,relative,sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 const src=resolve(fileURLToPath(new URL('../src/',import.meta.url)))
 const walk=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(join(dir,e.name)):[join(dir,e.name)])
-const seeds=['core','contracts','dotnet'].flatMap(dir=>walk(join(src,dir))).filter(p=>/\.(ts|mjs|js)$/.test(p))
+const codeFile=p=>/\.(ts|tsx|mjs|cjs|js)$/.test(p)
+const seeds=['core','contracts','dotnet'].flatMap(dir=>walk(join(src,dir))).filter(codeFile)
 const visited=new Set(),errors=[]
 const rel=p=>relative(src,p).split(sep).join('/')
 function visit(path){
@@ -15,14 +16,14 @@ function visit(path){
   const source=readFileSync(path,'utf8')
   // Current sources use explicit static relative imports and literal dynamic imports.
   // This intentionally does not attempt to parse computed module specifiers.
-  const imports=[...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)['"]([^'"]+)['"]/g)].map(m=>m[1])
+  const imports=[...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g)].map(m=>m[1])
   for(const spec of imports){
     if(spec.startsWith('@deepseek-ai/')||spec.startsWith('@opencode/'))errors.push(local+' imports host SDK '+spec)
     if(!spec.startsWith('.'))continue
     const target=resolve(dirname(path),spec)
-    if(!target.startsWith(src+sep))continue
+    if(!target.startsWith(src+sep)){if(codeFile(target))errors.push(local+' imports outside production source: '+spec);continue}
     if(!existsSync(target)||!statSync(target).isFile()){errors.push(local+' missing import '+spec);continue}
-    if(/\.(ts|mjs|js)$/.test(target))visit(target)
+    if(codeFile(target))visit(target)
   }
 }
 for(const path of seeds)visit(path)
@@ -33,8 +34,7 @@ if(errors.length)process.exitCode=1
 // every shared file. Literal require/import and worker URL edges are included.
 // This is a candidate inventory, not proof that an exported symbol is unused.
 const productionRoots=['index.ts','engineering.ts','handoffs.ts','core/index.ts','dotnet/index.ts','adapters/opencode/plugin.mjs','adapters/opencode/tui.tsx','adapters/opencode/gui-entry.cjs'].map(p=>join(src,p))
-const codeFile=p=>/\.(ts|tsx|mjs|cjs|js)$/.test(p)
-const reachable=new Set(),unresolved=[]
+const reachable=new Set(),unresolved=[],outside=[]
 function trace(path){
   if(reachable.has(path))return
   reachable.add(path)
@@ -44,10 +44,13 @@ function trace(path){
   for(const spec of edges){
     if(!spec.startsWith('.'))continue
     const target=resolve(dirname(path),spec)
-    if(!target.startsWith(src+sep)||!codeFile(target))continue
+    if(!codeFile(target))continue
+    if(!target.startsWith(src+sep)){outside.push(rel(path)+' -> '+spec);continue}
     trace(target)
   }
 }
 productionRoots.forEach(trace)
 const unreachable=walk(src).filter(codeFile).filter(p=>!reachable.has(p)).map(rel).sort()
-console.log(JSON.stringify({productionReachability:{roots:productionRoots.map(rel),reachable:reachable.size,unreachableCandidates:unreachable,unresolvedLiteralImports:unresolved.sort(),limitations:'Literal module edges only; no symbol-level or dynamic execution proof'}},null,2))
+console.log(JSON.stringify({productionReachability:{roots:productionRoots.map(rel),reachable:reachable.size,unreachableCandidates:unreachable,unresolvedLiteralImports:unresolved.sort(),outsideProductionImports:outside.sort(),limitations:'Literal module edges only; no symbol-level or dynamic execution proof'}},null,2))
+
+if(unreachable.length||unresolved.length||outside.length)process.exitCode=1
