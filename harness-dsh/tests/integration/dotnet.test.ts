@@ -1156,13 +1156,18 @@ test('exact other-task RED inputs and sealed registrations preserve earlier RED'
   write(control,'<Project><Import Project="other.targets" /></Project>')
   assert.equal(controller.checkTdd(state,red),false)
   write(control,'<Project/>')
+  const laterRedHash=laterState.red.testPatchHash
   write(later,'verified replacement test source')
   assert.equal(controller.checkTdd(state,red),false)
-  assert.throws(()=>controller.recordRevalidatedRedInputs(laterState,laterState.red),/inventory changed/)
+  // A changed hash alone must not replace the independently observed RED
+  // inventory of an earlier task. Production no longer has a publication hook.
   const repairedHash=hashFiles(root,testInputFiles(root,[project,laterProject]).filter(path=>path!==solution))
   const replacement={...laterState.red,testPatchHash:repairedHash}
-  assert.equal(controller.recordRevalidatedRedInputs(laterState,replacement),true)
   laterState.red=replacement
+  assert.equal(controller.checkTdd(state,red),false,'unpublished replacement is not a trusted RED')
+  // Restore exactly the independently recorded source before continuing.
+  write(later,'first test for the later task')
+  laterState.red={...replacement,testPatchHash:laterRedHash}
   assert.equal(controller.checkTdd(state,red),true)
   write(solution,'unexpected solution edit')
   assert.throws(()=>controller.checkTdd(state,red),/foreign solution edit/)
