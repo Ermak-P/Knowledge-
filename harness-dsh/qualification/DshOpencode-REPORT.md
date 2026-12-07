@@ -1,5 +1,5 @@
 # DshOpencode — отчёт о переносе Harness
-Дата: 2026-12-06. Статус: **IMPLEMENTED FOR QUALIFICATION / NO-GO для production и слияния в main**.
+Дата: 2026-12-06. Статус: **IMPLEMENTED FOR QUALIFICATION / NO-GO для production и слияния в main**. Дополнено 2026-12-07.
 
 Ветка: `DshOpencode`. Baseline main: `255b2305a4249b9e9a2fbe8c1f10dbea9516eace`. Этап A принят как завершённый пользователем, повторно не квалифицировался. Main не изменён.
 
@@ -19,7 +19,7 @@
 - `bf5230c`, `62ef760`: stable session identity, отмена, обработка stream events, отказ при неполном cleanup, сверка всех успешных persisted tool calls с guarded receipts, устойчивые номера пользовательских turns.
 - `119d5c7`: отдельные offline build targets для Core/OpenCode. SHA-256/SHA-512 проверяются при сборке, dependency closure извлекается из существующего lockfile.
 - `1f62336`: тесты guarded dispatcher, transcript и OpenCode bridge.
-- `1d58a35`: TUI sidebar «Передача работ», последние восемь handoff steps из общего journal и persisted Host result, русские подписи и приглушённые цвета. GUI/Desktop отдельное представление не реализовано.
+- `1d58a35`: TUI sidebar «Передача работ», последние восемь handoff steps из общего journal и persisted Host result, русские подписи и приглушённые цвета. GUI/Desktop реализован 2026-12-07; см. дополнение ниже.
 - `b6eca32`: полный file-only parity fixture с реальным Git/filesystem и mock OpenCode API, Windows qualification driver.
 - `bf9960c`: Windows CI на DshOpencode (native suites, regression и offline package). Первый прогон завершился FAIL на parity; см. результаты ниже.
 
@@ -37,7 +37,7 @@
 2. DSH использует native dispatcher с тем же shared guard/handlers/observer; OpenCode использует normalized registry. Не дублировались TDD, планирование, приёмка, evidence и восстановление.
 3. OpenCode требует явное `trustedLocalExecution:true`. Нативная DSH OS sandbox/AppContainer не предоставляется OpenCode; сборка доверенного репозитория выполняется Windows Host runner под учётной записью пользователя. Не включать в недоверенном checkout. Внешние MCP reads пока запрещены, пока не квалифицированы реальные API и allowlist. Не выдавать это за полное security parity.
 4. Ограничения native provider reasoning и conclude-turn не эмулируются: сохраняется выбранная модель/вариант, authoritative Host result обязателен. DSH семантика не ослаблялась.
-5. TUI: использованы документированные slots и tool progress, не выдуманный RPC. События в реальном OpenCode, версия TUI renderer, полный Desktop/GUI handoff panel не проверены; отдельный Desktop panel ещё не реализован. Не выводить fake success по idle.
+5. TUI: использованы документированные slots и tool progress, не выдуманный RPC. События в реальном OpenCode, версия TUI renderer, полный Desktop/GUI handoff panel не проверены на реальном OpenCode; отдельный Desktop panel реализован. Не выводить fake success по idle.
 6. В среде Node 22.16.0 вместо требуемых 24.22.3/26.13.1, нет Windows, dotnet, native OpenCode, локального IPM; Git checkout недоступен из-за DNS. Архив DSH alpha.4 — upstream source, не работающий runtime. Реальный native qualification невозможен в текущем контейнере; CI позволяет выполнить Windows/Node проверки; реальная DSH/OpenCode модель, IPM и OS sandbox всё ещё не доступны.
 7. Main и рабочий IPM не тронуты; worktree не используется. Не менять vendor/lockfile и не подменять evidence заглушками в production.
 
@@ -71,3 +71,12 @@ Driver выполняет offline install, universal/boundary/parity, DSH regres
 - [47696216931](https://github.com/Ermak-P/Knowledge-/actions/runs/47696216931): Node 24.22.3, offline install PASS, 18/18 universal PASS, boundary PASS, parity FAIL на Testing. Последующие этапы были пропущены.
 - [47696445229](https://github.com/Ermak-P/Knowledge-/actions/runs/47696445229), commit 40735b5: offline install PASS, universal PASS, boundaries PASS, parity PASS; остальные шаги ещё не завершились на момент фиксации. CI теперь продолжает независимые проверки после failure, сохраняя общий FAIL.
 - be84553: восстановлен недостающий импорт discoveryTools в DSH adapter; [47696505893](https://github.com/Ermak-P/Knowledge-/actions/runs/47696505893) проверяет этот коммит. Не переносить результаты предыдущего SHA на этот без проверки.
+
+## Дополнение 2026-12-07 — OpenCode Desktop
+- Реализован отдельный native GUI plugin `src/adapters/opencode/gui-entry.cjs` по экспериментальному GUI SDK OpenCode V2: side Panel, пункт меню и команда «Harness: Передача работ», русские этапы, группировка по задачам, цвета, попытки, история и диагностика. Без изменений OpenCode. Источник API: https://opencode.ai/docs/build/plugins/gui/.
+- Read-only RPC `harness-handoffs.snapshot` использует существующий журнал. Проверяет native root session id, project id и точный workspace. Не регистрируется как LLM tool и не может изменить состояние. Опрос раз в секунду; при смене сессии/размонтировании отменяет запросы и таймеры. Ограничения журнала — до 8 запусков и 256 этапов на запуск; после перезапуска сервера доступен сохранённый Host result при наличии, но не выдуманная история. RPC требует runtime SDK; ошибка регистрации не останавливает серверный Harness, панель показывает недоступность. Глобальная конфигурация вне заданного каталога загружает инертный серверный плагин без полномочий.
+- Release script собирает детерминированный однофайловый CommonJS bundle (без новых npm-зависимостей) и экспортирует ./gui-experimental. TUI не заменён.
+- Исправлен ранее обнаруженный сбой обоих offline releases: корневой импорт dsh-verification зависел от @deepseek-ai/schemastery и dsh-session. OpenCode использует portable-verification.mjs — неизменённые выбранные секции закреплённого Apache-2.0 архива, с автоматической проверкой байтового соответствия и тестами паритета verdict/gate. DSH по-прежнему использует свой оригинальный библиотечный entry point. В независимом пакете 12 библиотек из локального vendor, ни SDK DSH, ни SDK OpenCode не устанавливаются; оригинальный архив сохранён как provenance.
+- Самостоятельные решения: read-only RPC вместо передачи полного журнала в модельный tool result; ручной вызов панели из меню/палитры; global config для Desktop; отдельное CI-задание distributions и краткосрочный артефакт.
+- Фактический Windows CI для `6af66631c366d47fa70f558ece3df5a72b9cacbe`: [47759425154](https://github.com/Ermak-P/Knowledge-/actions/runs/47759425154), Node 24.22.3. `npm run test:desktop` — 7/7 PASS (включая DOM/SDK doubles, смену сессии, отмену устаревших запросов); universal PASS, boundaries PASS, file-only parity PASS. Offline release:core PASS, release:opencode PASS, проверка package export и синтаксиса GUI PASS. Артефакт `harness-opencode-desktop`, ID 16033875359, 6 234 710 байт, до 14.12.2026. Это не доказательство нативной загрузки GUI в реальном Electron/Desktop.
+- Остаются native Desktop 2.4.5 (или фактически установленная версия) и реальный RPC на нём; проверка открытия панели, live журнала, переключения сессий, отказа доступа и отображения в полном Calculator TDD. Общая регрессия DSH ранее FAIL (см. 47696505893; ошибки host fixtures); последние полные тесты на момент записи ещё идут. Не смешивать готовность GUI-пакета с production qualification всего Harness.
