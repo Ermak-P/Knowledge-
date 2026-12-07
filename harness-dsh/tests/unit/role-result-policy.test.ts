@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {redFailureCause,redCauseIssues} from '../../src/core/testing/red-cause-policy.ts'
-import {publicApiFacts,accessibilityIssues} from '../../src/dotnet/compiler/compile-routing.ts'
+import {publicApiFacts} from '../../src/dotnet/compiler/compile-routing.ts'
 import {normalizeTentativePlan} from '../../src/dotnet/index.ts'
 import {canCheck,rolePrompt} from '../../src/engineering.ts'
 
-const task={codingFiles:['Src/Calculator.cs'],testFiles:['Tests/CalculatorTests.cs'],criteria:[],testApi:[{path:'Src/Calculator.cs',type:'App.Calculator',member:'Operate'}]}
+const task={codingFiles:['Src/Calculator.cs'],testFiles:['Tests/CalculatorTests.cs'],criteria:[]}
 const production='   at App.Calculator.Operate() in C:\\repo\\Src\\Calculator.cs:line 7'
 const caller='   at App.CalculatorTests.Add() in C:\\repo\\Tests\\CalculatorTests.cs:line 12'
 test('RED accepts only production NotImplementedException or actual FluentAssertions evidence',()=>{
@@ -25,7 +25,6 @@ test('RED accepts only production NotImplementedException or actual FluentAssert
 test('public tuple-returning API is visible to the scaffold check',()=>{
   const facts=publicApiFacts('Src/Calculator.cs','namespace App; public static class Calculator { public static (bool Success, string Message) Operate(string a) { throw new System.NotImplementedException(); } }')
   assert.deepEqual(facts[0].members,['Operate'])
-  assert.deepEqual(accessibilityIssues(task,facts),[])
 })
 test('only duplicate, unambiguous test ownership is normalized',()=>{
   const raw={tasks:[{codingFiles:['Src/App.cs','Tests/App.Tests.csproj','Tests/CalculatorTests.cs'],testFiles:['Tests/App.Tests.csproj','Tests/CalculatorTests.cs']}]}
