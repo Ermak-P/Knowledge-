@@ -1,3 +1,4 @@
+import type {ArchitectureTask,Criterion,ExecutionValidation,PlanValidation,Requirement} from '../../contracts/execution-contract.ts'
 import {normalizePlanPath,PlanScopeError,planningDiagnostic} from './planning-boundary.ts'
 import {freeze} from './plan-validator.ts'
 
@@ -72,7 +73,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
   if(raw.questions!==undefined&&(!Array.isArray(raw.questions)||raw.questions.length>10||raw.questions.some(q=>!text(q,2000)))){add('PLAN_QUESTIONS','questions','invalid clarification');return bad()}
   if(raw.questions?.length){if(raw.tasks.length){add('PLAN_MIXED_OUTPUT','tasks','questions or tasks, not both');return bad()}return {valid:true,diagnostics,clarification:true}}
   if(!raw.tasks.length){add('PLAN_TASKS','tasks','provide at least one delivery task');return bad()}
-  const tasks=[]
+  const tasks:ArchitectureTask[]=[]
   let earlierExecutable=false
   for(const [i,t] of raw.tasks.entries()){
     const field='tasks['+i+']'
@@ -90,7 +91,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     if(testRoots.some(root=>codingFiles.some(p=>beneath(p,root)||key(p)===key(root))))add('PLAN_TEST_ROOT',field+'.testRoots','test directory overlaps authored production files')
     if(testRoots.some(root=>codingFiles.filter(cs).some(p=>!dir(p)||key(root)===key(dir(p))||beneath(root,dir(p))||beneath(dir(p),root))))add('PLAN_TEST_ROOT',field+'.testRoots','test project directories must not contain or be contained in production project directories')
     if(codingFiles.some(control)&&earlierExecutable)add('PLAN_SHARED_AFTER_FREEZE',field+'.codingFiles','exclusive control edits must finish before the first frozen RED; later tasks can request Host-managed additive solution registration through sharedFiles')
-    const requirements=[],byQuote=new Map()
+    const requirements:Requirement[]=[],byQuote=new Map<string,Requirement>()
     if(!Array.isArray(t.requirements)||t.requirements.length>128||requireRequirements&&!t.requirements.length)add('PLAN_REQUIREMENTS',field+'.requirements','declare material user requirements once, without test mappings')
     else for(const [j,row] of t.requirements.entries()){
       const at=field+'.requirements['+j+']',expected=internal?row?.description:row?.expected
@@ -102,10 +103,10 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
         if(old.description!==expected){const merged=old.description+'\n'+expected;if(merged.length>4000)add('PLAN_REQUIREMENT_DESCRIPTION',at,'combined expectation too long');else old.description=merged}
         continue
       }
-      const req={id:'R'+(requirements.length+1),quote:row.quote,description:expected,kind:row.kind}
+      const req:Requirement={id:'R'+(requirements.length+1),quote:row.quote,description:expected,kind:row.kind}
       byQuote.set(row.quote,req);requirements.push(req)
     }
-    const task={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
+    const task:ArchitectureTask={id:'task-'+(i+1),architectureOnly:true,objective:t.objective,codingFiles,testRoots,sharedFiles,tdd,requirements,testFiles:[],criteria:[],...(t.context?{context:t.context}: {})}
     if(requiresExecutableTests(task)&&!testRoots.length)add('PLAN_TEST_ROOT',field+'.testRoots','authorize a suitable test directory; Testing chooses actual project and files')
     earlierExecutable ||= tdd
     tasks.push(task)
@@ -148,7 +149,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
   if(diagnostics.length)return bad()
   const requirements=task.requirements??[]
   const behavior=requirements.filter(r=>r.kind==='behavior').map(r=>r.id),structural=requirements.filter(r=>r.kind==='structural').map(r=>r.id)
-  const criteria=buildTargets.map((p,i)=>({id:i?'build-'+(i+1):'build',kind:'build',target:p,desc:'Compile '+p}))
+  const criteria:Criterion[]=buildTargets.map((p,i)=>({id:i?'build-'+(i+1):'build',kind:'build',target:p,desc:'Compile '+p}))
   if(target)criteria.push({id:'test',kind:'test',target,desc:'Execute the complete selected test project against all required behavior',...(behavior.length?{covers:behavior}: {})})
   // Structural requirements are semantically verified, never presumed true
   // merely because a file exists or a test process ran.
@@ -166,7 +167,7 @@ export function materializeExecutionTask(task,proposal,{productionTargets=[],req
 // Before Testing registers, Scaffold and non-TDD Coding need only their own
 // deterministic production builds. This is NOT an acceptance contract.
 export function provisionalProductionTask(architecture,productionTargets){
-  const criteria=[...new Set(productionTargets)].map((target,i)=>({id:i?'build-'+(i+1):'build',kind:'build',target,desc:'Compile '+target}))
+  const criteria:Criterion[]=[...new Set<string>(productionTargets)].map((target,i)=>({id:i?'build-'+(i+1):'build',kind:'build',target,desc:'Compile '+target}))
   const primary=architecture.codingFiles[0]
   if(requiresExecutableTests(architecture)&&!criteria.length)throw Error('No affected production project for '+architecture.id)
   if(!criteria.length)criteria.push({id:'file',kind:'file',target:primary,desc:'Required production file exists'})

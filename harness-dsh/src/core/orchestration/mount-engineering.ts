@@ -1,3 +1,4 @@
+import {createCheckReceipt} from '../../contracts/execution-contract.ts'
 import {buildActivationPrompt} from './activation-prompt.ts'
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
@@ -428,10 +429,11 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     const value=!result.isError&&receipt.rendered===result.value?receipt.value:undefined
     const criterion=receipt.criterion
     if(a.authorChecks&&criterion&&receipt.authorRevision===a.authorRevision){if(value)a.authorChecks.set(criterion.id,value);else a.authorChecks.delete(criterion.id)}
-    if(value&&criterion&&a.role==='coding'&&['build','test'].includes(criterion.kind)&&['pass','fail'].includes(value.outcome)&&value.fingerprint?.available){
+    const cached=criterion&&a.role==='coding'&&['build','test'].includes(criterion.kind)?createCheckReceipt(criterion,value):undefined
+    if(cached){
       let cache=a.run.checkReceipts.get(a.state)
       if(!cache){cache=new Map();a.run.checkReceipts.set(a.state,cache)}
-      cache.set(criterion.id,{criterion:JSON.stringify(criterion),policyMode:value.policyMode??null,value})
+      cache.set(criterion.id,cached)
     }else if(criterion)a.run.checkReceipts.get(a.state)?.delete(criterion.id)
     // For TDD the full receipt is validated by host GREEN before it is
     // eligible as acceptance evidence, never bind a raw tool test pass.
@@ -547,7 +549,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     const authorRevision=a.authorRevision
     const previous=a.authorChecks?.get(c.id)
     if(a.authorChecks)a.authorChecks.delete(c.id)
-    const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):previous?{criterion:JSON.stringify(c),policyMode:previous.policyMode??null,value:previous}:undefined
+    const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):createCheckReceipt(c,previous)
     const guardedTddTest=a.role==='coding'&&a.state.red?.valid&&c.kind==='test'
     a.greenCheckRunning=true
     let pending,value
@@ -1070,7 +1072,8 @@ export function mountEngineeringCore(runtime,config,libs,xml){
           const receipts=run.scaffoldReceipts??=new Map()
           const key=state.task.id+'\0'+target
           const result=await checkWithRecoveryBudget(run,parent,state,criterion,checkSignal,receipts.get(key))
-          if(['pass','fail'].includes(result.outcome)&&result.fingerprint?.available)receipts.set(key,{criterion:JSON.stringify(criterion),policyMode:result.policyMode??null,value:result})
+          const cached=createCheckReceipt(criterion,result)
+          if(cached)receipts.set(key,cached)
           else receipts.delete(key)
           log(run,{taskId:state.task.id,phase:'scaffold-build-result',detail:JSON.stringify(diagnostic(result))})
           if(result.outcome!=='pass'){

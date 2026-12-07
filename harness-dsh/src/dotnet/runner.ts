@@ -1,3 +1,5 @@
+import {availableFingerprint,cacheableCheck} from '../contracts/execution-contract.ts'
+import type {CheckReceipt,CheckCriterion,WorkspaceFingerprint,FingerprintComparison} from '../contracts/execution-contract.ts'
 import {safePath,gitFiles,gitContainsPath} from './discovery/workspace-paths.ts'
 export {safePath,gitFiles,gitContainsPath,projectRoot,discoverProjects,discoverTests,isControlFile,testInputFiles,controlFiles,plannedTestProjects,productionProjectsForTask,newTestLayoutIssues,testOwnershipIssues,normalizeTentativePlan,validateTaskPaths,hashFiles} from './discovery/workspace-paths.ts'
 import {evaluatedFrameworks,evaluatedCompileInputs,compileInputOverlap,evaluatedTestProject,bindTrxToProject} from './discovery/evaluated-test-project.ts'
@@ -59,11 +61,10 @@ function observedSdkBuildFiles(graph,root){
 }
 // The receipt is private, run-local and was created by a trusted SDK call.
 // A missing/stale seal, different criterion/policy or cancellation is a miss.
-export function reusableCheck(receipt,criterion,policyMode,before,compare,signal){
-  if(signal.aborted||!before?.available||!before.tree||receipt?.criterion!==JSON.stringify(criterion)||receipt.policyMode!==policyMode)return undefined
+export function reusableCheck(receipt:CheckReceipt|undefined,criterion:CheckCriterion,policyMode:string|null,before:WorkspaceFingerprint,compare:FingerprintComparison,signal:Pick<AbortSignal,'aborted'>){
+  if(signal.aborted||!availableFingerprint(before)||receipt?.criterion!==JSON.stringify(criterion)||receipt.policyMode!==policyMode)return undefined
   const value=receipt.value
-  if(!value||value.kind!==criterion.kind||!['pass','fail'].includes(value.outcome)||!value.fingerprint?.available||!value.fingerprint.tree||compare(value.fingerprint,before)!=='same')return undefined
-  if(criterion.kind==='test'&&!(value.classifier==='test_pass'&&value.outcome==='pass'||value.classifier==='test_failure'&&value.outcome==='fail'))return undefined
+  if(!cacheableCheck(criterion,value)||compare(value.fingerprint,before)!=='same')return undefined
   return {...value,fingerprint:before,reused:true}
 }
 export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined,recoveryScope=undefined){

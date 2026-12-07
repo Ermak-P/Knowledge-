@@ -770,6 +770,9 @@ test('trusted SDK receipt reuse rejects stale, different, cancelled and inconsis
   assert.equal(reuse(receipt,criterion,'danger-full-access',fp,{aborted:true}),undefined)
   assert.equal(reuse({...receipt,value:{...value,classifier:'infra_failure'}}),undefined)
   assert.equal(reuse({...receipt,value:{...value,outcome:'unverified'}}),undefined)
+  assert.equal(reuse({...receipt,value:{...value,cleanupIncomplete:true}}),undefined)
+  assert.equal(reuse({...receipt,value:{...value,fingerprint:{available:true,tree:123}}}),undefined)
+  assert.equal(reuse({...receipt,value:{...value,fingerprint:{available:'true',tree:'one'}}}),undefined)
   assert.equal(reuse({...receipt,value:{...value,outcome:'fail',classifier:'test_failure'}}).reused,true)
 })
 
@@ -1877,3 +1880,10 @@ test('numeric string TestCase parameters in captured writer output require value
  assert.equal(inspectTestSource('Tests/Console.cs',source.replace('text.Should().Contain(expected);','decimal.Parse(text).Should().Be(decimal.Parse(expected));'),task).filter(x=>x.kind==='numeric-substring').length,0)
  assert.equal(inspectTestSource('Tests/Console.cs',source.replace('"20"','"twenty"'),task).filter(x=>x.kind==='numeric-substring').length,0)
 })
+
+ test('shared receipt factory admits only trusted outcome classes with usable fingerprints',async()=>{
+  const {createCheckReceipt}=await import('../../src/contracts/execution-contract.ts')
+  const criterion={kind:'test',id:'test',target:'Tests.csproj'},value={kind:'test',outcome:'pass',classifier:'test_pass',fingerprint:{available:true,tree:'fresh'}}
+  assert.equal(createCheckReceipt(criterion,value).criterion,JSON.stringify(criterion))
+  for(const patch of [{cleanupIncomplete:true},{outcome:'unverified'},{classifier:'infra_failure'},{fingerprint:{available:true,tree:''}},{kind:'build'}])assert.equal(createCheckReceipt(criterion,{...value,...patch}),undefined)
+ })
