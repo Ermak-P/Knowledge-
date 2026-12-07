@@ -3,6 +3,7 @@ import {test} from 'node:test'
 import {testingQualityPreflight,testingCompilationObservation,nunitAuthorGuidance,recordTestingAudit} from '../../src/core/testing/testing-author-policy.ts'
 import {inspectTestSource} from '../../src/core/testing/test-quality.ts'
 import {authorTestingSchema} from '../../src/core/orchestration/lifecycle.ts'
+import {rolePrompt} from '../../src/core/orchestration/role-prompts.ts'
 
 test('Testing output has only disposition and detail',()=>{
   assert.deepEqual(Object.keys(authorTestingSchema.properties),['verdict','detail'])
@@ -21,7 +22,8 @@ test('early quality blocks invalid tests without spending runner budget',()=>{
   assert.equal(testingQualityPreflight({role:'testing',inspect:()=>[]}),null)
 })
 test('NUnit guidance and compilation observations',()=>{
-  for(const expected of ['TestCaseSource','CS0182','global::','Throw<Exception>','violating implementation','Assembly.Location'])assert.ok(nunitAuthorGuidance.includes(expected))
+  for(const expected of ['TestCaseSource','CS0182','global::','Throw<Exception>','Trace correct/wrong behavior','Assembly.Location'])assert.ok(nunitAuthorGuidance.includes(expected))
+  assert.match(rolePrompt('verification','test-coverage'),/violating implementation/)
   assert.equal(testingCompilationObservation({classifier:'compile_failure'}),false)
   assert.equal(testingCompilationObservation({classifier:'test_failure',results:[{}]}),true)
   assert.equal(testingCompilationObservation({classifier:'infra_failure'}),null)

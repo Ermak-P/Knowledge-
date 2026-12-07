@@ -11,7 +11,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
-import { EvidenceBook, runEngineering, planSchema, authorTestingSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
+import { EvidenceBook, runEngineering, authorTestingSchema, deduplicateIdenticalTasks } from './lifecycle.ts'
 import {validateFormalPlan} from '../planning/plan-validator.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,testingHandoff,createAuthorOutputGuard} from './author-self-check.ts'
 import {architecturePlanSchema,testingScopeSchema,validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
@@ -89,8 +89,8 @@ export function mountEngineeringCore(runtime,config,libs,xml){
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
   if(config.requirementAudit!==undefined&&typeof config.requirementAudit!=='boolean')throw Error('invalid requirementAudit')
   if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
-  const testQualityMode=config.testQualityMode??'blocking'
-  if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
+  if(config.testQualityMode!==undefined&&config.testQualityMode!=='blocking')throw Error('testQualityMode must be blocking; advisory-only testing is no longer supported by the production Harness')
+  const testQualityMode='blocking'
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
@@ -1225,7 +1225,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         return result
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,compileRepairSuggestions:tdd.compileRepairSuggestions,
       correctedRedSelectors:tdd.correctedRedSelectors,
-      testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
+      testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
       invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},

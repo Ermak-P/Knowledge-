@@ -2,7 +2,7 @@
 import {readFileSync,readdirSync} from 'node:fs'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {join,relative,sep} from 'node:path'
+import {join,relative,resolve,sep} from 'node:path'
 const root=fileURLToPath(new URL('../',import.meta.url))
 export const suites=Object.freeze(JSON.parse(readFileSync(join(root,'scripts','test-suites.json'),'utf8')))
 const walk=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(join(dir,e.name)):[join(dir,e.name)])
@@ -14,7 +14,7 @@ export function validateInventory(){
   for(const [name,files] of Object.entries(suites))if(!files.length||new Set(files).size!==files.length)throw Error('Empty or duplicate test suite: '+name)
   return {files:actual.length,suites:Object.keys(suites).length}
 }
-if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){
+if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   const inventory=validateInventory(),name=process.argv[2]??'test'
   if(name==='--inventory')console.log(JSON.stringify(inventory))
   else {
