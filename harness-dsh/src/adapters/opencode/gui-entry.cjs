@@ -1,8 +1,7 @@
 // Desktop GUI bundle entry. DOM is created only in the renderer process.
 const {Plugin}=require('@opencode/plugin/gui')
 const {createHandoffRpc}=rpc
-const {groupRun,tone,statusLabel,phaseName,persistedResult}=view
-const colors={neutral:['transparent','#64748b'],active:['#443719','#d2b16a'],good:['#153e27','#65c991'],bad:['#400d16','#e46a75']}
+const {groupRun,tone,statusLabel,phaseName,persistedResult,colors,nodeColors,taskProgress}=view
 function el(tag,text,style){
   const node=document.createElement(tag)
   if(text!==undefined)node.textContent=String(text)
@@ -14,8 +13,8 @@ const muted={opacity:'.78',fontSize:'12px',overflowWrap:'anywhere'}
 function time(v){return Number.isFinite(v)?new Date(v).toLocaleTimeString('ru-RU'):''}
 function card(parent,s){
   const kind=tone(s.status)
-  const color=kind==='active'?['#c49a36','#d2b16a']:kind==='good'?['seagreen','#86efac']:kind==='bad'?['maroon','#fda4af']:colors.neutral
-  const node=line(parent,'div',undefined,{border:'1px solid '+color[1],background:color[0],color:kind==='active'||kind==='good'?'#111827':kind==='neutral'?'inherit':'#fff',borderRadius:'9px',padding:'9px',margin:'6px 0',overflowWrap:'anywhere'})
+  const color=nodeColors[kind]
+  const node=line(parent,'div',undefined,{border:'1px solid '+color[1],background:color[0],color:kind==='active'||kind==='good'?'#111827':kind==='pending'?'inherit':'#fff',borderRadius:'9px',padding:'9px',margin:'6px 0',overflowWrap:'anywhere'})
   line(node,'strong',(s.order?'#'+s.order+' · ':'')+s.title+(s.stageAttempt>1?' · попытка '+s.stageAttempt:s.retry?' · повтор':''),{fontSize:'13px'})
   line(node,'div',statusLabel(s.status)+(s.repairAttempt?' · исправление '+s.repairAttempt:'')+(s.startedAt?' · '+time(s.startedAt):''),muted)
   if(s.endedAt!==null&&Number.isFinite(s.endedAt)&&Number.isFinite(s.startedAt))line(node,'div','Длительность: '+Math.max(0,Math.round((s.endedAt-s.startedAt)/1000))+' с',muted)
@@ -25,13 +24,12 @@ function card(parent,s){
 function showRun(parent,run,expanded){
   line(parent,'div',run.status==='completed'?'Harness: Завершено':'Harness: '+statusLabel(run.status),{fontWeight:'700',color:colors[tone(run.status)][1]})
   line(parent,'div','Текущий этап: '+phaseName(['blocked','cancelled'].includes(run.status)?run.lastWorkPhase:run.phase),{margin:'6px 0'})
-  const count=run.tasks.filter(t=>run.acceptedTaskIds.includes(t.id)).length
-  if(run.tasks.length)line(parent,'div','Задачи: '+count+' из '+run.tasks.length+' приняты',muted)
+  if(run.tasks.length)line(parent,'div',taskProgress({...run,plannedTasks:run.tasks}),muted)
   if(run.truncated)line(parent,'div','Показаны последние '+run.steps.length+' из '+run.totalSteps+' этапов',muted)
   if(run.failure){const f=line(parent,'section',undefined,{padding:'10px',margin:'8px 0',border:'1px solid #e46a75',background:'#400d16',color:'#fff',borderRadius:'8px',whiteSpace:'pre-wrap',overflowWrap:'anywhere'})
     line(f,'strong','Причина остановки');line(f,'div',[phaseName(run.failure.failedStage),run.failure.failureClass,run.failure.reason,run.failure.recommendedAction].filter(Boolean).join('\n'))}
   for(const g of groupRun(run)){
-    const c=colors[g.tone],box=line(parent,'details',undefined,{border:'1px solid '+c[1],background:c[0],color:g.tone==='neutral'?'inherit':'#f1f5f9',borderRadius:'11px',padding:'10px',margin:'10px 0'})
+    const c=colors[g.tone],box=line(parent,'details',undefined,{border:'1px solid '+c[1],background:c[0],color:g.tone==='pending'?'inherit':'#f1f5f9',borderRadius:'11px',padding:'10px',margin:'10px 0'})
     box.open=expanded.has(g.key)?expanded.get(g.key):true
     box.addEventListener('toggle',()=>expanded.set(g.key,box.open))
     line(box,'summary',g.title+(g.taskId?' · '+g.taskId:'')+' ('+g.steps.length+')',{cursor:'pointer',fontWeight:'650'})

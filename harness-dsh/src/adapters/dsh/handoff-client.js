@@ -1,5 +1,5 @@
 // Self-contained browser function: injected by the optional observer, no bundle/build.
-export function mountHandoffPanel(options){
+export function mountHandoffPanel(options,view){
   const boot=()=>{
     const old=document.getElementById('harness-dsh-handoffs')
     if(old)old.remove()
@@ -19,88 +19,7 @@ export function mountHandoffPanel(options){
       </style><button class="launch" type="button">⇄ Передача работы</button><section class="panel" role="dialog" aria-modal="true" aria-label="Передача работы между агентами" hidden><header><h2>Передача работы</h2><select aria-label="Запуск Harness"></select><button class="close" type="button" aria-label="Закрыть">Закрыть</button></header><div class="meta"><div id="connection">Подключение…</div><div id="status" class="state"></div><div id="workspace"></div><div id="phase"></div><div id="task-progress"></div></div><div class="content"><div id="failure-report"></div><div class="route"></div><div id="history"></div></div><div class="note">Кубики сгруппированы по задачам; номера сохраняют фактический порядок запуска. Общие этапы вынесены отдельно. Ниже — полная хронология. Агенты выполняют свои проверки через инструменты Harness. Harness независимо принимает результат. Ожидаемые падения до реализации подтверждают, что тесты обнаруживают отсутствующее поведение.</div></section>`
     const $=s=>shadow.querySelector(s),panel=$('.panel'),launch=$('.launch'),select=$('select')
     // Keep localized display names separate from stable journal identifiers.
-    const labels={main:'Координатор',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',refactoring:'Специалист по рефакторингу',verification:'Проверяющий',reviewing:'Рецензент'}
-    const stageLabels={
-      planning:'Планирование','plan-correction':'Исправление плана','plan-coverage-review':'Проверка плана',
-      scaffold:'Подготовка каркаса','scaffold-repair':'Исправление каркаса',implementation:'Реализация','coding-repair':'Исправление реализации',
-      'test-authoring':'Написание тестов и проверка ожидаемых падений','quality-repair':'Исправление качества тестов','red-compile-repair':'Исправление компиляции новых тестов','baseline-compile-repair':'Исправление компиляции исходных тестов',
-      'coverage-review':'Независимое ревью тестов','coverage-review-correction':'Исправление результата ревью тестов','coverage-repair':'Дополнение покрытия тестами',
-      'red-contract':'Уточнение ожидаемых падений тестов','red-selector-correction':'Уточнение имён тестов','red-outcome-repair':'Исправление причин неожиданных падений тестов','red-repair':'Исправление новых тестов',
-      'green-diagnosis':'Диагностика падения тестов после реализации','green-diagnosis-correction':'Уточнение диагноза падения тестов',
-      'green-test-repair':'Исправление тестов после реализации','test-repair-review':'Независимое ревью исправленных тестов','frozen-test-proposal':'Подготовка кандидата исправления тестов','test-assessment':'Оценка тестов',
-      refactor:'Рефакторинг','refactor-repair':'Исправление после рефакторинга',verification:'Проверка критериев','verification-correction':'Уточнение проверки критериев',reviewing:'Финальное ревью'
-    }
-    const label=s=>(stageLabels[s.stage]??labels[s.role]??'Служебный этап')+(s.retry&&!(s.stageAttempt>1)?' (повтор)':'')
-    const phases={
-      'frozen-test-recovery':'Восстановление тестов после реализации','green-after-test-repair':'Повторная проверка всех тестов','frozen-test-recovered':'Исправление тестов принято','frozen-test-proposal':stageLabels['frozen-test-proposal'],
-      'tdd-checkpoint':'Сохранение состояния до реализации','semantic-compilation':'Семантическая компиляция тестов','red-selector-correction':stageLabels['red-selector-correction'],'red-contract-correction':stageLabels['red-contract'],
-      scaffold:stageLabels.scaffold,'scaffold-repair':stageLabels['scaffold-repair'],'scaffold-build':'Сборка каркаса','scaffold-api-validation':'Проверка программных интерфейсов каркаса','scaffold-rollback':'Откат изменений каркаса',
-      'red-test-outcome-repair':stageLabels['red-outcome-repair'],'red-verification':'Проверка ожидаемых падений тестов до реализации','tdd-baseline':'Проверка исходного состояния тестов','red-compile-repair':stageLabels['red-compile-repair'],'baseline-compile-repair':stageLabels['baseline-compile-repair'],
-      'red-compile-owner-change':'Определение владельца ошибки компиляции','red-test-quality-repair':stageLabels['quality-repair'],'red-test-coverage-repair':stageLabels['coverage-repair'],'test-coverage':stageLabels['coverage-review'],
-      'green-diagnosis':stageLabels['green-diagnosis'],'green-verification':'Проверка прохождения всех тестов после реализации','green-failure':'Тесты после реализации не прошли','green-test-repair':stageLabels['green-test-repair'],'test-repair-review':stageLabels['test-repair-review'],
-      'api-contract-repair':'Исправление программного интерфейса','coding-no-change':'Реализация не изменилась','semantic-correction':'Уточнение проверки требований','sandbox-plan-preflight':'Проверка разрешений плана','sandbox-preflight':'Проверка рабочей среды',
-      'refactor-repair':stageLabels['refactor-repair'],'refactor-rollback':'Откат рефакторинга','refactor-no-change':'Рефакторинг: изменения не нужны','refactor-verification':'Проверка после рефакторинга','refactor-skipped':'Рефакторинг пропущен',
-      setup:'Подготовка',planning:stageLabels.planning,'plan-coverage-review':stageLabels['plan-coverage-review'],coding:stageLabels.implementation,testing:'Тестирование',verification:stageLabels.verification,gate:'Проверка критериев',accepted:'Задача принята',repair:'Возврат на исправление','repair-attempt':'Повторная попытка',refactor:stageLabels.refactor,'final-verification':'Повторная итоговая проверка',reviewing:stageLabels.reviewing,'review-outcome':'Результат ревью',
-      completed:'Завершено',blocked:'Заблокировано',cancelled:'Остановлено',awaiting_clarification:'Ожидание уточнения',awaiting_plan_approval:'Ожидание подтверждения плана'
-    }
-    const phaseLabel=phase=>phases[phase]??stageLabels[phase]??'Служебная проверка'
-    const states={running:'Работает',validating:'Harness проверяет ответ',completed:'Ответ принят',pass:'Проверка пройдена',rework:'Нужна доработка',rejected:'Ответ отклонён Harness',blocked:'Заблокировано',cancelled:'Остановлено',awaiting_clarification:'Ожидание уточнения',awaiting_plan_approval:'Ожидание подтверждения плана'}
-    const taskLabel=(id,run)=>{
-      if(!id)return 'План целиком'
-      const tasks=run?.plannedTasks??[],index=tasks.findIndex(t=>t.id===id)
-      if(index>=0)return tasks.length===1?'Задача':'Задача '+(index+1)+' из '+tasks.length
-      return typeof id==='string'&&/^task-\d+$/.test(id)?'Задача '+id.slice(5):'Задача '+id
-    }
-    const taskProgress=run=>{
-      const tasks=run?.plannedTasks??[]
-      if(!tasks.length)return ''
-      const accepted=run.status==='completed'?tasks.length:tasks.filter(t=>run.acceptedTaskIds?.includes(t.id)).length
-      return 'Задачи: выполнено '+accepted+' из '+tasks.length+' · осталось '+(tasks.length-accepted)
-    }
-    const runLabel=status=>'Harness: '+(status==='completed'?'Завершено':states[status]??'Неизвестное состояние')
-    // Presentation only: retain global order numbers and original chronological
-    // history. All activations of a task share one group, even after a revisit.
-    const groupKey=s=>s.role==='main'||s.role==='planning'||s.stage==='plan-coverage-review'?'common:plan':s.role==='reviewing'?'common:review':s.taskId?'task:'+s.taskId:'common:review'
-    function routeGroups(run){
-      const groups=new Map()
-      const add=(key,step)=>{
-        let g=groups.get(key)
-        if(!g){g={key,taskId:key.startsWith('task:')?key.slice(5):null,steps:[],objective:''};groups.set(key,g)}
-        g.steps.push(step)
-        if(g.taskId&&!g.objective&&step.objective)g.objective=step.objective
-        return g
-      }
-      add('common:plan',{role:'main',status:'completed',order:0})
-      for(const task of run.plannedTasks??[])groups.set('task:'+task.id,{key:'task:'+task.id,taskId:task.id,steps:[],objective:task.objective??''})
-      for(const step of run.steps)add(groupKey(step),step)
-      const current=run.steps.find(s=>['running','validating'].includes(s.status))
-      const shownPhase=['blocked','cancelled'].includes(run.status)?run.lastWorkPhase??run.phase:run.phase
-      if(run.status==='running'&&!current){
-        const key=run.taskId?'task:'+run.taskId:run.steps.some(s=>s.taskId)?'common:review':'common:plan'
-        add(key,{host:true,status:'running',title:'Harness · '+phaseLabel(shownPhase),detail:'Выполняется проверка'})
-      }
-      if(['blocked','cancelled'].includes(run.status)){
-        const taskId=run.lastWorkTaskId??run.taskId
-        const key=taskId?'task:'+taskId:current?groupKey(current):groupKey(run.steps.at(-1)??{role:'main'})
-        add(key,{host:true,status:run.status,title:runLabel(run.status),detail:phaseLabel(shownPhase)})
-      }
-      const result=[...groups.values()]
-      // Planning is always first; final review is separate. Keep task order by
-      // first observed activation; never infer task completion from a child pass.
-      return [...result.filter(g=>g.key==='common:plan'),...result.filter(g=>g.taskId),...result.filter(g=>g.key==='common:review')]
-    }
-    function groupState(group,run){
-      if(group.steps.some(s=>['running','validating'].includes(s.status)))return {tone:'active',text:'Работает'}
-      if(group.steps.some(s=>s.host&&['blocked','cancelled'].includes(s.status)))return {tone:'bad',text:run.status==='cancelled'?'Остановлена':'Заблокирована'}
-      if(group.taskId&&(run.status==='completed'||run.acceptedTaskIds?.includes(group.taskId)))return {tone:'good',text:'Задача принята'}
-      if(group.taskId&&!group.steps.length)return {tone:'pending',text:'Ожидает выполнения'}
-      const last=group.steps.at(-1)
-      if(['blocked','cancelled','rework','rejected'].includes(last?.status))return {tone:'bad',text:states[last.status]}
-      if(!group.taskId&&run.status==='completed')return {tone:'good',text:'Завершено'}
-      return {tone:'pending',text:'Этапы выполнены'}
-    }
-    const groupDuration=(g,now)=>g.steps.reduce((sum,s)=>sum+(Number.isFinite(s.startedAt)?Math.max(0,(s.endedAt??now)-s.startedAt):0),0)
-    const counters=s=>[s.attempt>1?'цикл '+s.attempt:'',s.stageAttempt>1?'попытка этапа '+s.stageAttempt:''].filter(Boolean)
+    const {labels,states,label,phaseLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,counters,tone}=view
     let open=false,timer,controller,epoch=0,snapshot={runs:[]},selected='',revision='',priorFocus,followLatest=true,etag=''
     // Store user collapse choices across polling; bound by retained run IDs.
     const collapsedByRun=new Map()
@@ -108,7 +27,6 @@ export function mountHandoffPanel(options){
     const diagnosticChoices=new Map()
     const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
     const seconds=(start,end)=>Math.max(0,Math.floor(((end??Date.now())-start)/1000))+' с'
-    const tone=s=>['running','validating'].includes(s)?'active':['completed','pass'].includes(s)?'good':['rework','rejected','blocked','cancelled'].includes(s)?'bad':'pending'
     const failureLabels={
       'agent-no-progress':['Агент перестал продвигаться','Harness остановил повторяющиеся операции или генерацию без подтверждённого результата.'],
       'agent-output-limit':['Исчерпан лимит ответа модели','Агент не завершил структурированный ответ в пределах разрешённой генерации. Это не доказывает переполнение контекста.'],

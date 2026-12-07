@@ -113,10 +113,9 @@ test('compiler repair handoff receives only trusted matching host outcome',()=>{
 
 
 test('handoff panel localizes known role, stage, phase and result names without changing journal keys',async()=>{
-  const {mountHandoffPanel}=await import('../../src/adapters/dsh/handoff-client.js')
-  const source=mountHandoffPanel.toString()
-  const block=source.slice(source.indexOf('    const labels='),source.indexOf('    let open='))
-  const m=Function(block+'\nreturn {labels,stageLabels,phases,states,phaseLabel,taskLabel,runLabel,label}')()
+  const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
+  const source=createHandoffView.toString()
+  const m=createHandoffView()
   for(const dict of [m.labels,m.stageLabels,m.phases,m.states]){
     for(const text of Object.values(dict)){
       assert.match(text,/[А-Яа-яЁё]/)
@@ -135,10 +134,9 @@ test('handoff panel localizes known role, stage, phase and result names without 
 
 
 test('grouped route combines non-contiguous task activations and keeps common stages separate',async()=>{
-  const {mountHandoffPanel}=await import('../../src/adapters/dsh/handoff-client.js')
-  const source=mountHandoffPanel.toString()
-  const block=source.slice(source.indexOf('    const labels='),source.indexOf('    let open='))
-  const {routeGroups,groupState,groupDuration,counters,label}=Function(block+'\nreturn {routeGroups,groupState,groupDuration,counters,label}')()
+  const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
+  const source=createHandoffView.toString()
+  const {routeGroups,groupState,groupDuration,counters,label}=createHandoffView()
   const step=(order,role,stage,taskId,status='pass')=>({order,role,stage,taskId,status,attempt:1,stageAttempt:1,objective:taskId?'Реализовать '+taskId:'',startedAt:1000*order,endedAt:1000*order+500})
   const steps=[step(1,'planning','planning',null),step(2,'verification','plan-coverage-review',null),step(3,'coding','scaffold','task-1'),step(4,'testing','test-authoring','task-1'),step(5,'coding','implementation','task-2'),step(6,'coding','coding-repair','task-1'),step(7,'reviewing','reviewing',null)]
   const run={steps,status:'completed',acceptedTaskIds:['task-1','task-2']}
@@ -207,9 +205,8 @@ test('accepted plan publishes stable total before first task and ignores partial
  assert.deepEqual(j.snapshot().runs[0].acceptedTaskIds,[])
 })
 test('task labels and pending groups reflect the entire approved plan, not observed activations',async()=>{
- const {mountHandoffPanel}=await import('../../src/adapters/dsh/handoff-client.js')
- const source=mountHandoffPanel.toString(),block=source.slice(source.indexOf('    const labels='),source.indexOf('    let open='))
- const {taskLabel,taskProgress,routeGroups,groupState}=Function(block+'\nreturn {taskLabel,taskProgress,routeGroups,groupState}')()
+ const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
+ const {taskLabel,taskProgress,routeGroups,groupState}=createHandoffView()
  const plan=[{id:'task-9',objective:'First'},{id:'custom',objective:'Second'},{id:'task-2',objective:'Third'}]
  const run={plannedTasks:plan,steps:[{role:'coding',taskId:'task-9',status:'running'}],status:'running',acceptedTaskIds:[]}
  assert.equal(taskLabel('task-9',run),'Задача 1 из 3')

@@ -15,13 +15,13 @@ const signal=()=>({signal:new AbortController().signal})
 test('Desktop groups all revisits into the task, retains global order and shows host-only gate',()=>{
   const projection=view.projectRun(run)
   const groups=view.groupRun(projection)
-  assert.deepEqual(groups.map(g=>g.key),['plan','task:t1','task:t2','task:t3'])
+  assert.deepEqual(groups.map(g=>g.key),['common:plan','task:t1','task:t2','task:t3'])
   assert.deepEqual(groups[1].steps.map(s=>s.order),[2,4])
   assert.equal(groups[1].tone,'good')
   assert.equal(groups[2].tone,'active')
   assert.equal(groups[2].steps.at(-1).host,true)
   assert.match(groups[2].steps.at(-1).title,/ожидаемых падений/)
-  assert.equal(groups[3].tone,'neutral')
+  assert.equal(groups[3].tone,'pending')
   assert.deepEqual(projection.steps.map(s=>s.order),[1,2,3,4,5])
   assert.equal(view.tone('rejected'),'bad');assert.equal(view.tone('validating'),'active')
 })
@@ -138,4 +138,14 @@ test('Desktop renders grouped cards, reacts to selected session, and aborts stal
   assert.ok(all(panel).some(n=>n.textContent.includes('ещё нет запусков')))
   assert.ok(!all(panel).some(n=>n.textContent.includes('Задача 1 из 3')))
   cleanup();assert.equal(timers.size,0)
+})
+
+
+test('shared grouping agrees with Desktop projection for task order and failure states',async()=>{
+  const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
+  const model=createHandoffView()
+  for(const raw of [run,{...run,status:'blocked',lastWorkTaskId:'t1'}, {...run,status:'completed'}]){
+    const expected=model.routeGroups(raw).map(g=>[g.key,g.steps.map(s=>s.order),model.groupState(g,raw).tone])
+    assert.deepEqual(view.groupRun(view.projectRun(raw)).map(g=>[g.key,g.steps.map(s=>s.order),g.tone]),expected)
+  }
 })
