@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
+      - name: Strict shared-contract typecheck
+        run: npm exec --yes --package=typescript@5.8.3 -- tsc --project tsconfig.contracts.json
       - name: Install offline
         id: install
         run: npm ci --offline --no-audit --no-fund
