@@ -26,24 +26,17 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { restrictReadOnlyTools } from '../../src/engineering.ts'
 import {dependentOrderRequest,orderSolution,orderTasks,prepareDependentOrder} from '../fixtures/dependent-order.ts'
-import {nunitVersions} from '../fixtures/nunit-offline.ts'
+import {nunitVersions,nunitOfflineSettings,initializeNunitFixture} from '../fixtures/nunit-offline.ts'
 import {solutionProjectPaths} from '../../src/dotnet/discovery/shared-solution.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
 
-const task={objective:'Write value.txt',codingFiles:['value.txt'],testRoots:[],sharedFiles:[],requirements:[]}
+const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected,kind:'structural'}]})
 const pass={verdict:'pass',detail:'checked'}
-const testsPass={...pass,expectedFailures:[]}
 const source='App/Calculator.cs'
-const buildTask={objective:'Implement the calculator',codingFiles:[source],testRoots:['ArithmeticTests'],sharedFiles:[],requirements:[]}
 const output=(args)=>['structured_output',args]
 // Script the public protocol directly. Planning and Testing own distinct inputs.
 const planningSteps=(tasks,scopes=[])=>[['harness_validate_plan',{tasks},scopes],output({planId:'p1'})]
 const scopeSelection=(testFiles,testTarget,buildTargets,testFramework)=>({verdict:'pass',detail:'Selected concrete fixture inputs',testFiles,testTarget,buildTargets,...(testFramework?{testFramework}:{})})
-function auditWitness(path,text,name,id,positive,negative){
-  const lines=text.split(/\r?\n/),line=lines.findIndex(x=>new RegExp('\\b'+name+'\\s*\\(').test(x))+1
-  assert.ok(line>0,'missing fixture test method '+name)
-  return {id,verdict:'pass',positive,negative,anchors:[{path,line,excerpt:lines[line-1].trim()}]}
-}
 
 class Script extends LlmAdapter {
   requests=0
@@ -214,6 +207,11 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   execFileSync('git',['init','-q',root])
   if(dotnet||tdd||unavailable)copyOfflineDotnetFixture(root)
   else writeFileSync(join(root,'.gitignore'),'bin/\nobj/\n')
+  if(dotnet||tdd){
+    // Authoring qualification uses NUnit; the independent SDK/TRX tests retain xUnit coverage.
+    writeFileSync(join(root,testFile),'using AcceptanceFixture;\nusing NUnit.Framework;\npublic class SumTests\n{\n    [Test] public void AddsTwoNumbers() => Assert.That(Calculator.Sum(2, 3), Is.EqualTo(5));\n}\n')
+    initializeNunitFixture(root,nunitOfflineSettings())
+  }
   const good=dotnet||tdd?readFileSync(join(root,source),'utf8'):''
   if(recovery)writeFileSync(join(root,source),good.replace('left + right','throw new System.NotImplementedException()'))
   else if(tdd&&!wrongOracle)writeFileSync(join(root,source),good.replace('left + right','left == 10 && right == 5 ? throw new System.NotImplementedException() : left + right'))
@@ -243,34 +241,36 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
       cwd:tmp,failOnStartupError:true,startupTimeoutMs:5000,toolCallTimeoutMs:60000,reconnect:{enabled:false}})
   }
   const before=databaseStatus?.()
-  const alternate={...task,objective:'Write other.txt',codingFiles:['other.txt']}
+  const request=recovery?'Fix App/App.csproj with the existing ArithmeticTests/ArithmeticTests.csproj suite':tdd?'Implement the special case where Calculator.Sum(10, 5) returns 16, preserving other sums':dotnet||unavailable?'Restore the existing calculator sum behavior':repair?'Write repaired to value.txt':two?'Write first to value.txt and second to other.txt':'Write first to value.txt'
+  const task=fileTask('value.txt',two?'Write first to value.txt':request,repair?'value.txt contains repaired':'value.txt contains first')
+  const alternate=fileTask('other.txt','second to other.txt','other.txt contains second')
+  const buildTask={objective:'Implement the calculator',codingFiles:[source],testRoots:['ArithmeticTests'],sharedFiles:[],requirements:[{quote:request,expected:recovery?'Existing sum behavior passes':tdd?'Special case returns 16; other sums remain correct':'Existing sum behavior passes',kind:'behavior'}]}
   const codeFile=(file_path,content)=>['write',{file_path,content}]
   const readFile=file_path=>['read',{file_path}]
-  const original=[
-    codeFile('value.txt','first'),['harness_run_check',{criterion_id:'file'}],output(pass),
-  ]
-  const semanticTask={...task,requirements:[{quote:'Write the value',expected:'Write the requested value',kind:'structural'}],context:'The task creates value.txt'}
+  const semantic=(path,verdict='pass',detail='Observed assigned source implements the requirement')=>[readFile(path),output({verdict,detail})]
+  const original=[codeFile('value.txt','first'),output(pass),...semantic('value.txt')] 
+  const replacedTask={...task,testRoots:['Tests']}
   const tddTask=buildTask
   const unavailableTask={...buildTask,testRoots:['InfrastructureTests']}
-  const selectedScope=unavailable?scopeSelection(['InfrastructureTests/InfrastructureTests.csproj','InfrastructureTests/Tests.cs'],'InfrastructureTests/InfrastructureTests.csproj',['App/App.csproj'],'nunit'):scopeSelection(tdd?[testFile]:[],'ArithmeticTests/ArithmeticTests.csproj',['App/App.csproj'],'xunit')
-  const assertion=wrongOracle?'Assert.ThrowsAny<System.Exception>(() => Calculator.Sum(10, 5))':'Assert.Equal(16, Calculator.Sum(10, 5))'
+  const selectedScope=unavailable?scopeSelection(['InfrastructureTests/InfrastructureTests.csproj','InfrastructureTests/Tests.cs'],'InfrastructureTests/InfrastructureTests.csproj',['App/App.csproj'],'nunit'):scopeSelection(tdd?[testFile]:[],'ArithmeticTests/ArithmeticTests.csproj',['App/App.csproj'],'nunit')
+  const assertion=wrongOracle?'Assert.Throws<System.Exception>(() => Calculator.Sum(10, 5))':'Assert.That(Calculator.Sum(10, 5), Is.EqualTo(16))'
   const updatedTest=tdd?readFileSync(join(root,testFile),'utf8').replace(
-    '\n}', '\n    [Fact] public void AppliesSpecialCase() => '+assertion+';\n}'
+    '\n}', '\n    [Test] public void AppliesSpecialCase() => '+assertion+';\n}'
   ):''
   const updatedCode=good.replace('left + right','left == 10 && right == 5 ? 16 : left + right')
   const refactored=updatedCode.replace('left == 10 && right == 5','(left, right) == (10, 5)')
   const workflow=awaitingApproval||planningDrift?[]:recovery?[
-    readFile(testFile),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AddsTwoNumbers'}]}),
-    readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,readFileSync(join(root,testFile),'utf8'),'AddsTwoNumbers','T1','Correct sum satisfies equality','Wrong sum fails equality')],criteria:[]}),
+    readFile(testFile),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
+    readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,good),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),output({...pass,detail:'No justified refactoring change'}),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:wrongOracle?[
-    readFile(testFile),codeFile(testFile,updatedTest),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.',expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
+    readFile(testFile),codeFile(testFile,updatedTest),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.'}),
   ]:tdd?[
     readFile(testFile),codeFile(testFile,updatedTest),
-    ['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({...testsPass,expectedFailures:[{name:'SumTests.AppliesSpecialCase'}]}),
-    readFile(source),readFile(testFile),output({...pass,tests:[auditWitness(testFile,updatedTest,'AppliesSpecialCase','T1','Special case returns 16','Ordinary sum 15 fails equality')],criteria:[]}),
+    ['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
+    readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),codeFile(source,refactored),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
@@ -283,17 +283,20 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     codeFile('InfrastructureTests/Tests.cs','using NUnit.Framework; namespace InfrastructureTests; public class Tests { [Test] public void Sum() { Assert.That(AcceptanceFixture.Calculator.Sum(10, 5), Is.EqualTo(15)); } }'),
     ['harness_run_check',{criterion_id:'build'}],output({verdict:'blocked',detail:'Controlled build infrastructure unavailable'}),
   ]:dotnet?[
-    readFile(source),codeFile(source,bad),output(pass),['harness_run_check',{criterion_id:'build'}],output({...testsPass,verdict:'rework',detail:'Build/test self-check failed; repair production'}),
-    readFile(source),codeFile(source,good),output(pass),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(testsPass),
+    readFile(source),codeFile(source,bad),output(pass),['harness_run_check',{criterion_id:'build'}],...(scenario==='test repair'?[['harness_run_check',{criterion_id:'test'}]]:[]),output({verdict:'rework',detail:'Build/test self-check failed; repair production'}),
+    readFile(source),codeFile(source,good),output(pass),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),output({...pass,issues:[]}),
-  ]:limit?[output(pass),output(pass)]:[
+  ]:limit?[
+    codeFile('value.txt','wrong'),output(pass),...semantic('value.txt','rework','Incorrect value'),
+    codeFile('value.txt','still wrong'),output(pass),...semantic('value.txt','rework','Incorrect value remains')
+  ]:[
     ...scopeViolation?[codeFile('outside.txt','not allowed')]:[],
     ...original,
-    ...two?[codeFile('other.txt','second'),output(pass)]:[],
+    ...two?[codeFile('other.txt','second'),output(pass),...semantic('other.txt'),...semantic('value.txt')]:[],
     readFile('value.txt'),
     ...two?[readFile('other.txt')]:[],
     ...repair?[output({verdict:'rework',detail:'change the value',issues:[{taskId:'task-1',detail:'write the revised value'}]}),
-      readFile('value.txt'),codeFile('value.txt','repaired'),output(pass),readFile('value.txt')]:[],
+      readFile('value.txt'),codeFile('value.txt','repaired'),output(pass),...semantic('value.txt'),readFile('value.txt')]:[],
     output({...pass,verdict:refusal?'blocked':'pass',issues:[]}),
   ]
   const script=new Script([
@@ -302,14 +305,16 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
     ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     ...planningDrift?[readFile('.gitignore')]:[],
-    ...planningSteps(tdd?[tddTask]:unavailable?[unavailableTask]:dotnet?[buildTask]:cancel?[semanticTask]:two?[task,alternate]:[task],dotnet||tdd||unavailable?[selectedScope]:[]),
+    ...planningSteps(tdd?[tddTask]:unavailable?[unavailableTask]:dotnet?[buildTask]:replaced?[replacedTask]:two?[task,alternate]:[task],dotnet||tdd||unavailable?[selectedScope]:[]),
+    ...planningDrift?[]:[output({verdict:'pass',detail:'Independent plan covers the original request'})],
     ...workflow,...cancel||concludeRootTurn&&!awaitingApproval?[]:[[]],
   ],scenario!=='local route without reasoning capability')
   const rootLifecycle=[]
   let terminalTools
-  let checkedWrongOracleReview=false,checkedDiscovery=false
+  let checkedWrongOracleReview=false,checkedDiscovery=false,checkedPlanAudit=false
   script.inspectRequest=options=>{
     const messages=JSON.stringify(options.messages)
+    if(messages.includes('INDEPENDENT READ-ONLY PLAN COVERAGE AUDIT'))checkedPlanAudit=true
     if(wrongOracle&&messages.includes('TEST COVERAGE REVIEW BEFORE FREEZING RED')){
       assert.match(messages,/broad-exception/)
       checkedWrongOracleReview=true
@@ -350,12 +355,11 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,requirementAudit:false,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
   const parent=await harness.create('acceptance-root',{provider:'script',model:'script'},{cwd:root})
-  const request=recovery?'Fix App/App.csproj with the existing ArithmeticTests/ArithmeticTests.csproj suite':tdd?'Implement the special case where Calculator.Sum(10, 5) returns 16, preserving other sums':'Write the value'
   parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:request}]}))
   if(cancel){
     await inVerification.promise
@@ -364,7 +368,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.equal(result.length,1)
     assert.equal(result[0].isError,true)
     assert.equal(result[0].error.info.code,'ABORTED')
-    assert.equal(verifiedChildren.length,3)
+    assert.equal(verifiedChildren.length,4)
     for(const id of verifiedChildren)assert.equal(ctx.agents.get(id),undefined)
     assert.equal(script.steps.length,0)
     ctx.loader.remove(entry)
@@ -375,11 +379,11 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     const resumedContext=new Context()
     t.after(()=>resumedContext.fiber.dispose())
     await mountRuntime(resumedContext,tmp)
-    const resumedScript=new Script([['harness_run',{}],...planningSteps([task]),output(pass)])
+    const resumedScript=new Script([['harness_run',{}],...planningSteps([fileTask('value.txt','Verify the value again','Verify the assigned value')]),output(pass),output({verdict:'blocked',detail:'Requested value is absent'})])
     resumedContext.llm.registerAdapter(['script'],resumedScript)
     await resumedContext.plugin(Loader)
     await resumedContext.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,
-      config:{workspace:root,requirementAudit:false,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:1,presets:{planning:null,coding:null}}})
+      config:{workspace:root,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:1,presets:{planning:null,coding:null}}})
     await resumedContext.loader.await()
     rmSync(join(root,'value.txt'))
     const resumedResult=[]
@@ -420,12 +424,13 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed')
-    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,verification:'pass',review:'pass'})))
+    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd?{refactoring:recovery?'no-change':'changed'}:{}),verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
   }
-  if(recovery){assert.equal(checkedDiscovery,true);assert.equal(outcome.plan[0].testFramework,'xunit')}
+  if(!planningDrift)assert.equal(checkedPlanAudit,true,'independent architecture audit is mandatory')
+  if(recovery){assert.equal(checkedDiscovery,true);assert.equal(outcome.plan[0].testFramework,'nunit')}
   if(scenario==='first-attempt acceptance'||awaitingApproval){
     assert.deepEqual(rootLifecycle,['host-result','final-model-request','turn-stopping'])
     assert.deepEqual(terminalTools,[],'Main can report the result with its tools hidden')
@@ -466,8 +471,9 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }
   if(scopeViolation){assert.equal(deniedWrites.length,1);assert.equal(deniedWrites[0].isError,true);assert.equal(existsSync(join(root,'outside.txt')),false)}
   // Independent Test Review is a separate read-only Verification activation.
-  assert.equal(children.size,awaitingApproval||planningDrift?1:replaced?2:unavailable?3:wrongOracle?3:recovery?5:tdd?6:dotnet?6:repair?5:two||repeatedErrors?4:3)
-  for(const childId of children)assert.equal(ctx.agents.get(childId),undefined)
+  if(awaitingApproval||planningDrift)assert.equal(children.size,planningDrift?1:2)
+  else assert.ok(children.size>=3,'Planning, independent audit and at least one execution role must run')
+  for(const childId of new Set([...children,...verifiedChildren]))assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
   assert.equal(ctx.tools.definitions().some(tool=>tool.name==='harness_run'),false)

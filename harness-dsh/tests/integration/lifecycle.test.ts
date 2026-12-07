@@ -110,7 +110,7 @@ async function lifecycleCases(core,check){
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
-      requirementAudit:!!opts.requirementAudit,
+      planAudit:!!opts.planAudit,
       independentGreenDiagnosis:!!opts.independentDiagnosis,
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
       ...(opts.reviewedRepair?{recoverReviewedTests:async(state,g,evidence,review,spawn,signal)=>{
@@ -157,7 +157,7 @@ async function lifecycleCases(core,check){
           calls.push('selector-correction:'+s.task.id)
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
-        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.requirementAudit(counts.get(key),extra)}
+        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit(counts.get(key),extra)}
         if(role==='planning'){const n=counts.get(key);if(opts.planResponse)return {structured:opts.planResponse(n,extra)};return {structured:{tasks,...(opts.mixedPlan&&(opts.persistentMixed||n===1)?{questions:['Missing requirement?']}: {})}}}
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
@@ -268,14 +268,14 @@ async function lifecycleCases(core,check){
   })
   await run('independent plan coverage repair runs before any writable role',async()=>{
     const f=fixture(core),base=f.task('a'),task={...base,requirements:[{id:'R1',quote:'request',description:'request',kind:'structural'}],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
-    const x=scenario({tasks:[task],requirementAudit:n=>n===1?{verdict:'rework',findings:[{detail:'missing requirement'}]}:{verdict:'pass',findings:[]}})
+    const x=scenario({tasks:[task],planAudit:n=>n===1?{verdict:'rework',findings:[{detail:'missing requirement'}]}:{verdict:'pass',findings:[]}})
     const result=await x.execute()
     check.equal(result.status,'completed')
     check.equal(x.counts.get('planning:root'),2)
     check.equal(x.counts.get('verification:root'),2)
     check.equal(result.plan[0].requirements[0].quote,'request')
     check.ok(x.calls.lastIndexOf('verification:root')<x.calls.indexOf('coding:a'))
-    const bad=scenario({tasks:[task],requirementAudit:()=>({verdict:'rework',findings:[{detail:'missing requirement'}]})})
+    const bad=scenario({tasks:[task],planAudit:()=>({verdict:'rework',findings:[{detail:'missing requirement'}]})})
     check.equal((await bad.execute()).status,'blocked')
     check.equal(bad.counts.get('coding:a'),undefined)
   })

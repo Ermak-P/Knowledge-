@@ -1142,7 +1142,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         try{
           planningMetrics.formalAttempts++
           const normalized=deduplicateIdenticalTasks(planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change)))
-          const result=host.validateDraft?await host.validateDraft(normalized,planned.fingerprint):validateFormalPlan(normalized,{request,requireRequirements:!!host.requirementAudit,prepare:host.preparePlan??(x=>x)})
+          const result=host.validateDraft?await host.validateDraft(normalized,planned.fingerprint):validateFormalPlan(normalized,{request,requireRequirements:!!host.planAudit,prepare:host.preparePlan??(x=>x)})
           if(!result.valid)throw planError(result.diagnostics)
           if(result.clarification){
             if(!host.planningDecision)throw Error('planning clarification unavailable')
@@ -1150,7 +1150,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           }
           plan=result.plan
           if(!host.validateDraft)await host.validate(plan)
-          if(host.requirementAudit){
+          if(host.planAudit){
             origin='semantic'
             planningMetrics.auditAttempts++
             const audit=await child('verification',null,{mode:'plan-coverage',request,plan},compactPlanReviewSchema)

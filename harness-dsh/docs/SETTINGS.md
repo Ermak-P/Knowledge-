@@ -12,4 +12,4 @@ Use `overlay.example.yml` for DSH and INSTALL-OPENCODE.md for OpenCode. Keep use
 - `subagentReasoningEffort`: off when advertised, otherwise inherit.
 - `presets`: DSH agent selection; OpenCode uses its own agent configuration.
 
-Requirement coverage and test quality are mandatory in the normal supported workflow. Experimental semantic compilation, evaluated graph, compiler provenance, checkpoint and frozen-proposal diagnostics remain opt-in and cannot establish production publication authority. See development qualification for limitations. Do not enable experimental features in a production checkout before qualification.
+Requirement coverage and blocking test quality are mandatory in every supported workflow. Former bypass settings are rejected; existing audit markers in stored receipts are historical evidence, not configuration. Experimental semantic compilation, evaluated graph, compiler provenance, checkpoint and frozen-proposal diagnostics remain opt-in and cannot establish production publication authority. See development qualification for limitations. Do not enable experimental features in a production checkout before qualification.
