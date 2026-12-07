@@ -1,8 +1,17 @@
-import type {AgentHost} from '../../contracts/agent-host.ts'
+import type {AgentHost,AgentActivation} from '../../contracts/agent-host.ts'
 
 // Keep the DSH-native activation lifecycle, ownership and structured output.
 // No synthetic result, no secondary orchestration, no fallback tools.
-export function createDshAgentHost(ctx): AgentHost {
+interface NativeActivationRequest {
+  provider:'spawn';childId:string;parent:unknown;cwd:string;label:string
+  delivery:'caller';signal:AbortSignal;maxDepth:1
+  prompt:{type:'text';text:string}[]
+  outputSchema:Record<string,unknown>
+  agentPreset:string|undefined
+  agentOptions:{reasoningEffort?:string;maxTokens:number|undefined}
+}
+export interface DshActivationContext {subagents:{startActivation(request:NativeActivationRequest):Promise<AgentActivation>}}
+export function createDshAgentHost(ctx:DshActivationContext): AgentHost {
   return {
     start(request) {
       return ctx.subagents.startActivation({
