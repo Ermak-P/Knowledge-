@@ -1,0 +1,244 @@
+import {execFileSync,spawnSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {constants as fsConstants,existsSync,lstatSync,realpathSync,openSync,closeSync} from 'node:fs'
+import {performance} from 'node:perf_hooks'
+import {fileURLToPath} from 'node:url'
+import {Worker} from 'node:worker_threads'
+import {budgetError,contentTimeout,fingerprintTimeout} from '../core/recovery/fingerprint-recovery.ts'
+import {sealInventory} from '../core/workspace/seal-inventory.ts'
+import {resolve,relative,sep,join} from 'node:path'
+
+// Supplement stalegreen's Git-content snapshot with file identity and change times.
+// Git can hide changes to assume-unchanged and skip-worktree entries.
+// Retain only run-local, weakly referenced diagnostic data. Never serialize
+// per-file metadata into a public receipt or reuse it as acceptance evidence.
+const sealDetails=new WeakMap()
+// Reuse membership from the exact verified snapshot when capturing evidence.
+export function fingerprintedWorkspacePaths(snapshot){
+  return sealDetails.get(snapshot)?.seal.paths.slice()
+}
+const sealReadFlags=fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW??0)|(fsConstants.O_NONBLOCK??0)
+export function describeSealChanges(before,after,limit=5){
+  if(!before||!after)return ''
+  if(before.strategy!==after.strategy)return 'seal strategy changed'
+  const changes=[]
+  let i=0,j=0,count=0
+  const fields=['presence','volume','file identity','attributes','size','creation time','write time','change time']
+  const membership=code=>code==='H'?'tracked':code==='?'?'untracked':''
+  const pathChange=(action,code,path)=>[action,membership(code)].filter(Boolean).join(' ')+': '+path
+  while(i<before.paths.length||j<after.paths.length){
+    const a=before.paths[i],b=after.paths[j]
+    let change
+    if(a===undefined||b!==undefined&&b<a){change=pathChange('added',after.membership?.[j],b);j++}
+    else if(b===undefined||a<b){change=pathChange('removed',before.membership?.[i],a);i++}
+    else{
+      let metadata
+      if(before.records instanceof Uint8Array&&after.records instanceof Uint8Array){
+        const x=before.records.subarray(i*64,i*64+64),y=after.records.subarray(j*64,j*64+64)
+        const changed=[]
+        for(let k=0;k<8;k++)if(!x.subarray(k*8,k*8+8).every((v,n)=>v===y[k*8+n]))changed.push(fields[k])
+        if(changed.length)metadata='metadata changed ('+changed.join(', ')+')'
+      }else if(before.records[i]!==after.records[j])metadata='metadata changed'
+      const previous=membership(before.membership?.[i]),current=membership(after.membership?.[j])
+      const gitChange=previous&&current&&previous!==current?'Git membership changed ('+previous+' to '+current+')':null
+      const indexChange=!gitChange&&before.indexEntries?.get(a)!==after.indexEntries?.get(a)?'Git index changed':null
+      if(gitChange||indexChange||metadata)change=[gitChange,indexChange,metadata].filter(Boolean).join(', ')+': '+a
+      i++;j++
+    }
+    if(change){count++;if(changes.length<limit)changes.push(change)}
+  }
+  return count?count+' path(s): '+changes.join('; ')+(count>changes.length?'; more omitted':''):''
+}
+export function describeFingerprintDifference(before,after,limit=5){
+  if(!before?.available||!before.tree||!after?.available||!after.tree)return 'fingerprint unavailable: '+String(!before?.available?before?.reason??'before snapshot':after?.reason??'after snapshot').slice(0,1200)
+  if(before.tree===after.tree)return 'comparison rejected identical tree digests'
+  const a=sealDetails.get(before),b=sealDetails.get(after)
+  if(a&&b){
+    const content=a.content!==b.content?'content digest changed':'content digest unchanged'
+    const paths=describeSealChanges(a.seal,b.seal,limit)
+    return content+(paths?'; '+paths:a.seal.digest!==b.seal.digest?'; metadata seal changed (path detail unavailable)':a.content!==b.content?'; metadata unchanged; per-path content evidence unavailable':'')
+  }
+  return 'tree digest changed (per-path evidence unavailable)'
+}
+export function describeInputChanges(before,after,limit=5){
+  const paths=[...new Set([...before.keys(),...after.keys()])].sort()
+  const differences=[]
+  for(const path of paths){
+    const a=before.get(path),b=after.get(path)
+    if(a===b)continue
+    differences.push((a===undefined||a==='missing'?'added: ':b===undefined||b==='missing'?'removed: ':'content changed: ')+path)
+  }
+  return differences.length?differences.length+' path(s): '+differences.slice(0,limit).join('; ')+(differences.length>limit?'; more omitted':''):'digest changed (path detail unavailable)'
+}
+function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy,previous=undefined){
+  const checkBudget=()=>{
+    const remaining=budgetMs-(performance.now()-started)
+    if(remaining<1)throw budgetError()
+    return Math.ceil(remaining)
+  }
+  const git=args=>{
+    metrics.operation=args.includes('--ignored')?'git-ignored':'git-index'
+    metrics.sealGitCommands++
+    const start=performance.now()
+    try{return execFileSync('git',args,{cwd:root,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true}).toString('utf8').split('\0').filter(Boolean)}
+    finally{metrics.sealGitMs+=performance.now()-start}
+  }
+  const dotnetInputs=['*.cs','*.fs','*.vb','*.*proj','*.props','*.targets','*.sln','*.slnx','*.runsettings','global.json','NuGet.Config']
+  const generatedDirs=['bin','obj','node_modules','TestResults']
+  const hiddenArgs=['ls-files','--others','--ignored','--exclude-standard','-z','--',
+    ...dotnetInputs.map(pattern=>':(glob,icase)**/'+pattern),
+    ...generatedDirs.map(dir=>':(exclude,glob,icase)**/'+dir+'/**'),
+  ]
+  const helper=fileURLToPath(new URL('../native/workspace-seal-win-x64-v3.exe',import.meta.url))
+  const hasNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&existsSync(helper)
+  const parallel=['parallel','directory'].includes(strategy)||strategy==='auto'&&hasNative
+  let hiddenWorker,control,output
+  const hiddenStarted=performance.now()
+  if(parallel){
+    control=new SharedArrayBuffer(12);output=new SharedArrayBuffer(4096)
+    hiddenWorker=new Worker(new URL('../native/hidden-input-scan.mjs',import.meta.url),{
+      workerData:{root,args:hiddenArgs,budget:checkBudget(),control,output},execArgv:[]
+    })
+    hiddenWorker.on('error',()=>{}) // timeout or missing result remains fail-closed
+    hiddenWorker.unref()
+    metrics.sealGitCommands++
+  }
+  const finishHidden=()=>{
+    if(!parallel)return
+    const state=new Int32Array(control)
+    metrics.operation='hidden-input-wait'
+    if(Atomics.load(state,0)===0)Atomics.wait(state,0,0,checkBudget())
+    const status=Atomics.load(state,0)
+    metrics.sealHiddenGitMs+=Atomics.load(state,2)
+    metrics.sealHiddenWallMs+=performance.now()-hiddenStarted
+    if(status!==1){
+      if(!status||status===4)throw budgetError('hidden input Git scan unavailable or timed out')
+      throw Error(Buffer.from(output,0,Atomics.load(state,1)).toString('utf8'))
+    }
+  }
+  try{
+  const paths=new Map()
+  const indexEntries=new Map()
+  const indexHash=createHash('sha256').update('dsh-git-index-v1\0')
+  const excluded=pathIgnorer(ignore)
+  for(const entry of git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])){
+    if(entry.startsWith('? ')){
+      const path=entry.slice(2)
+      if(!excluded(path))paths.set(path,'?')
+      continue
+    }
+    const separator=entry.indexOf('\t')
+    const path=entry.slice(separator+1)
+    const index=entry.slice(0,separator)
+    if(separator<0||!/^H [0-7]{6} [a-f0-9]{40}(?:[a-f0-9]{24})? 0$/.test(index))throw Error('unsupported Git index state: '+path)
+    // Keep staging independent from worktree content. A dirty worktree can
+    // mask a staged change in Stalegreen's content digest.
+    indexEntries.set(path,index)
+    indexHash.update(entry+'\0')
+    if(!excluded(path))paths.set(path,'H')
+  }
+  const indexDigest=indexHash.digest()
+  if(!parallel){
+    const hidden=git(hiddenArgs)
+    if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
+  }
+  const inventory=sealInventory(paths,previous),sorted=inventory.paths,membership=inventory.membership
+  if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
+  const explicitNative=['native','combined','parallel','directory'].includes(strategy)
+  const useNative=hasNative&&(explicitNative||sorted.length>=1000)
+  if(explicitNative&&!useNative)throw Error('native workspace seal helper v3 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v3.exe')
+  if(useNative){
+    metrics.operation='native-seal'
+    metrics.sealStrategy=strategy==='auto'?'directory':strategy
+    const start=performance.now()
+    const input=inventory.reused&&previous?.encodedPaths?previous.encodedPaths:Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
+    const mode=metrics.sealStrategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
+    let result
+    try{result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})}
+    finally{metrics.sealNativeMs+=performance.now()-start}
+    // Unsupported local filesystem: keep the original conservative implementation.
+    // Never fall back after a metadata/read/path/canonicalization error.
+    if(result.error)throw Object.assign(new Error('native workspace seal failed: '+String(result.error)),{code:result.error.code})
+    if(result.status===0){
+      if(result.stdout.length!==sorted.length*64)throw Error('invalid native workspace seal response')
+      metrics.sealPathsInspected+=sorted.length
+      finishHidden()
+      checkBudget()
+      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,encodedPaths:input}
+    }
+    if(result.status!==3||explicitNative)throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
+  }
+  metrics.sealStrategy='legacy'
+  metrics.operation='legacy-seal'
+  const hash=createHash('sha256'),records=[]
+  for(const path of sorted){
+    checkBudget()
+    metrics.sealPathsInspected++
+    const file=resolve(root,path)
+    let stat
+    try{stat=lstatSync(file,{bigint:true})}catch(error){
+      if(error.code!=='ENOENT')throw error
+    }
+    if(stat){
+      if(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path)throw Error('workspace input is not a regular in-tree file: '+path)
+      // Git may trust the index when a tracked file has not changed. Open
+      // the working input explicitly so unreadable inputs always fail closed.
+      closeSync(openSync(file,sealReadFlags))
+    }
+    const record=JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])])
+    records.push(record);hash.update(record)
+  }
+  finishHidden()
+  checkBudget()
+  return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries}
+  }finally{
+    if(hiddenWorker){
+      // An early failure in the native seal can race the worker's Git
+      // process, which holds the workspace as its cwd on Windows. Let the
+      // remaining fingerprint budget settle that command before teardown.
+      const state=new Int32Array(control)
+      const remaining=Math.max(0,budgetMs-(performance.now()-started))
+      if(Atomics.load(state,0)===0&&remaining>0)Atomics.wait(state,0,0,remaining)
+      void hiddenWorker.terminate().catch(()=>{})
+    }
+  }
+}
+
+export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
+  // Cache only sorted path names, membership and encoding, never a seal or metadata.
+  let previousInventory
+  return (ignore=[])=>{
+    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
+    const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
+    try{
+      // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
+      // Resolve the root before comparing native real paths of its descendants.
+      const canonicalRoot=realpathSync.native(root)
+      metrics.stage='seal-before'
+      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,previousInventory))
+      metrics.stage='content';metrics.operation='stalegreen'
+      const remaining=Math.floor(budgetMs-(performance.now()-started))
+      if(remaining<1)throw budgetError()
+      const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(canonicalRoot,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
+      if(!fp?.available||!fp.tree){
+        metrics.reason=String(fp?.reason??'fingerprint content unavailable').slice(0,2000)
+        metrics.retryableTimeout=contentTimeout(fp?.reason)
+        return {...fp,available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
+      }
+      metrics.stage='seal-after'
+      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,seal))
+      metrics.stage='compare';metrics.operation='compare-seals'
+      if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
+      if(performance.now()-started>=budgetMs)throw budgetError()
+      metrics.stage='complete';metrics.available=true
+      const result={...fp,tree:fp.tree+':'+seal.digest}
+      previousInventory={paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths}
+      sealDetails.set(result,{content:fp.tree,seal:after})
+      return result
+    }catch(error){
+      metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)
+      return {available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
+    }
+    finally{const totalMs=performance.now()-started;try{onMetrics?.({...metrics,totalMs,remainingMs:Math.max(0,budgetMs-totalMs)})}catch{}}
+  }
+}

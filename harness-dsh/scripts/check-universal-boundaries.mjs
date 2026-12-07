@@ -28,3 +28,26 @@ function visit(path){
 for(const path of seeds)visit(path)
 console.log(JSON.stringify({seeds:seeds.length,visited:visited.size,errors},null,2))
 if(errors.length)process.exitCode=1
+
+// Report module reachability from actual package and GUI entry points, not from
+// every shared file. Literal require/import and worker URL edges are included.
+// This is a candidate inventory, not proof that an exported symbol is unused.
+const productionRoots=['index.ts','engineering.ts','handoffs.ts','core/index.ts','dotnet/index.ts','adapters/opencode/plugin.mjs','adapters/opencode/tui.tsx','adapters/opencode/gui-entry.cjs'].map(p=>join(src,p))
+const codeFile=p=>/\\.(ts|tsx|mjs|cjs|js)$/.test(p)
+const reachable=new Set(),unresolved=[]
+function trace(path){
+  if(reachable.has(path))return
+  reachable.add(path)
+  if(!existsSync(path)||!statSync(path).isFile()){unresolved.push(rel(path));return}
+  const source=readFileSync(path,'utf8')
+  const edges=[...source.matchAll(/(?:\\bfrom\\s*|\\bimport\\s*\\(\\s*|\\bimport\\s*|\\brequire\\s*\\(\\s*|\\bnew\\s+URL\\s*\\(\\s*)['"]([^'"]+)['"]/g)].map(m=>m[1])
+  for(const spec of edges){
+    if(!spec.startsWith('.'))continue
+    const target=resolve(dirname(path),spec)
+    if(!target.startsWith(src+sep)||!codeFile(target))continue
+    trace(target)
+  }
+}
+productionRoots.forEach(trace)
+const unreachable=walk(src).filter(codeFile).filter(p=>!reachable.has(p)).map(rel).sort()
+console.log(JSON.stringify({productionReachability:{roots:productionRoots.map(rel),reachable:reachable.size,unreachableCandidates:unreachable,unresolvedLiteralImports:unresolved.sort(),limitations:'Literal module edges only; no symbol-level or dynamic execution proof'}},null,2))

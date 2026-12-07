@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../../src/dotnet/index.ts'
+import {assertKnownEngineeringSettings} from '../../src/core/orchestration/config.ts'
 import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools, restrictFrozenProposalTools } from '../../src/engineering.ts'
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
@@ -294,6 +295,14 @@ for(const [protectedFile,mode] of [[false,'always'],[true,'always'],[true,'auto'
   assert.equal(failure.status,'blocked')
   assert.equal(failure.failureClass,'fingerprint-timeout')
   assert.deepEqual(roles,['planning','verification','coding','planning','verification'])
+})
+
+test('engineering settings reject removed switches and typos before mounting',()=>{
+  for(const obsolete of ['requirementAudit','testQualityMode','compactReviews']){
+    for(const value of [true,false,'blocking','advisory'])assert.throws(()=>assertKnownEngineeringSettings({workspace:'repo',[obsolete]:value}),new RegExp('unknown engineering settings: '+obsolete))
+  }
+  assert.throws(()=>assertKnownEngineeringSettings({workspace:'repo',fingerprintStratgey:'auto'}),/unknown engineering settings/)
+  assert.doesNotThrow(()=>assertKnownEngineeringSettings({workspace:'repo',trustedLocalExecution:true,opencodeAgents:{planning:'planner'},presets:{planning:'standard'},fingerprintMetrics:true}))
 })
 
 test('invalid fingerprint strategy is rejected at mount',t=>{

@@ -6,8 +6,17 @@ import {recoveryLimits} from '../recovery/recovery-policy.ts'
 import {roleOutputLimits,defaultAgentTextLimit} from '../recovery/agent-progress.ts'
 import {roles} from './role-policy.ts'
 
+// Settings consumed by the shared runtime or its two platform adapters.
+const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalCheckpointDirectory","checkpointMaxFiles","checkpointMaxBytes","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","experimentalFrozenTestProposal","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
+export function assertKnownEngineeringSettings(config){
+  if(!config||typeof config!=='object'||Array.isArray(config))throw Error('invalid engineering settings')
+  const unknown=Object.keys(config).filter(key=>!supportedSettings.has(key)).sort()
+  if(unknown.length)throw Error('unknown engineering settings: '+unknown.join(', '))
+}
+
 // Validate and resolve configuration before mounting any runtime hooks.
 export function resolveEngineeringConfig(config){
+  assertKnownEngineeringSettings(config)
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace)
   const checkEvidenceBase=evidenceBase(root,config.checkEvidenceDirectory)
@@ -23,9 +32,7 @@ export function resolveEngineeringConfig(config){
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
   if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean')throw Error('invalid experimentalFrozenTestProposal')
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
-  if(config.requirementAudit!==undefined&&config.requirementAudit!==true)throw Error('Requirement audit is mandatory; disabling it is no longer supported')
   if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
-  if(config.testQualityMode!==undefined&&config.testQualityMode!=='blocking')throw Error('Advisory-only test quality is no longer supported; quality checks are mandatory')
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
