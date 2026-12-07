@@ -571,7 +571,9 @@ test('Coding repair traces actual input and does not infer stale binaries from r
   assert.match(prompt,/repairEvidence as observed runner\/compiler facts/)
   assert.match(prompt,/early returns/)
   assert.match(prompt,/not evidence of stale binaries/)
-  assert.match(prompt,/sourceHints/)
+  assert.match(prompt,/Compare actual assertion semantics and observed values with the requirement/)
+  assert.match(prompt,/do not distort behavior or modify frozen tests/)
+  assert.doesNotMatch(prompt,/sourceHints|repairHints/)
 })
 
 
