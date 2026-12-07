@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync,linkSync,symlinkSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {inspectPrivateGrantTree} from '../../src/core/workspace/grant-tree-preflight.ts'
+import {inspectPrivateGrantTree} from '../../qualification/experimental/grant-tree-preflight.ts'
 function fixture(t){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'grant-tree-'))),workspace=join(base,'live'),staging=join(base,'staging')
   t.after(()=>rmSync(base,{recursive:true,force:true}))

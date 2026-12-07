@@ -38,3 +38,8 @@ The following obsolete handoffs and point-in-time status files are removed from 
 - [qualification/tdd-01/WINDOWS-2026-12-01-ROUND2.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01-ROUND2.md)
 - [qualification/tdd-01/WINDOWS-2026-12-01-ROUND3.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01-ROUND3.md)
 - [qualification/tdd-01/WINDOWS-2026-12-01-ROUND4.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01-ROUND4.md)
+
+## Isolated qualification code
+
+- `qualification/experimental/grant-tree-preflight.ts` and `semantic-advisory-cache.ts` are retained for offline experiments and safety regression tests only. They are not imported by production or shipped in common runtime distributions. No cache entry or private-tree observation establishes production acceptance authority.
+- The superseded schema-only OpenCode agent host has been removed. Cancellation, cleanup and permission scenarios now exercise `createOpenCodeEngineeringRuntime`.

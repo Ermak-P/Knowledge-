@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto'
 import {existsSync,lstatSync,realpathSync,mkdirSync,readdirSync,readFileSync,openSync,writeFileSync,fsyncSync,closeSync,unlinkSync} from 'node:fs'
 import {resolve,dirname,basename,relative,isAbsolute,sep,join} from 'node:path'
-import {canonical,semanticCacheKey} from '../../core/testing/systematic-tdd-policy.ts'
+import {canonical,semanticCacheKey} from '../../src/core/testing/systematic-tdd-policy.ts'
 const sha=x=>createHash('sha256').update(x).digest('hex')
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
 const inside=(root,p)=>{const r=relative(root,p);return r===''||r!=='..'&&!r.startsWith('..'+sep)&&!isAbsolute(r)}

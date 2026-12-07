@@ -7,7 +7,7 @@ import {execFile,spawnSync} from 'node:child_process'
 import {promisify} from 'node:util'
 import {verifyObservedInputs} from '../../src/dotnet/compiler/observed-input-seal.ts'
 import {tmpdir} from 'node:os'
-import {openSemanticAdvisoryCache} from '../../src/dotnet/compiler/semantic-advisory-cache.ts'
+import {openSemanticAdvisoryCache} from '../../qualification/experimental/semantic-advisory-cache.ts'
 const hash='a'.repeat(64),other='b'.repeat(64)
 function setup(t){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-advisory-'))),workspace=join(base,'workspace'),directory=join(base,'cache')
@@ -44,7 +44,7 @@ test('persisted diagnostics are readable in a fresh process and rehashed on ever
   const provenance={...f.provenance,observedInputs:{...f.provenance.observedInputs,entries:[{id:'workspace:A.cs',sha256:createHash('sha256').update('source').digest('hex')}]}}
   const cache=openSemanticAdvisoryCache({workspace:f.workspace,directory:f.directory,verifyObserved:seal=>verifyObservedInputs(f.workspace,seal)})
   assert.equal(cache.put(f.inputs,provenance,artifact),true)
-  const module=new URL('../../src/dotnet/compiler/semantic-advisory-cache.ts',import.meta.url).href,sealModule=new URL('../../src/dotnet/compiler/observed-input-seal.ts',import.meta.url).href
+  const module=new URL('../../qualification/experimental/semantic-advisory-cache.ts',import.meta.url).href,sealModule=new URL('../../src/dotnet/compiler/observed-input-seal.ts',import.meta.url).href
   const script='import {openSemanticAdvisoryCache} from '+JSON.stringify(module)+'; import {verifyObservedInputs} from '+JSON.stringify(sealModule)+'; const c=JSON.parse(process.argv[1]); const cache=openSemanticAdvisoryCache({...c,verifyObserved:seal=>verifyObservedInputs(c.workspace,seal)}); console.log(JSON.stringify(cache.get(c.inputs,c.provenance)??null));'
   const read=()=>{const result=spawnSync(process.execPath,['--experimental-strip-types','--input-type=module','-e',script,JSON.stringify({workspace:f.workspace,directory:f.directory,inputs:f.inputs,provenance})],{encoding:'utf8',timeout:10000,maxBuffer:65536,windowsHide:true});assert.ifError(result.error);assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout)}
   assert.deepEqual(read(),{status:'advisory',acceptanceEligible:false,artifact})
@@ -55,7 +55,7 @@ test('concurrent writers respect the entry limit and a stale writer lock preserv
   const f=setup(t),artifact={diagnostics:['NUnit2009']}
   assert.equal(f.open().put(f.inputs,f.provenance,artifact),true)
   const [original]=readdirSync(f.directory)
-  const module=new URL('../../src/dotnet/compiler/semantic-advisory-cache.ts',import.meta.url).href
+  const module=new URL('../../qualification/experimental/semantic-advisory-cache.ts',import.meta.url).href
   const script='import {openSemanticAdvisoryCache} from '+JSON.stringify(module)+'; const c=JSON.parse(process.argv[1]); const cache=openSemanticAdvisoryCache({...c,verifyObserved:()=>true,limit:2}); console.log(cache.put(c.inputs,c.provenance,c.artifact));'
   const spawn=promisify(execFile)
   const run=key=>spawn(process.execPath,['--input-type=module','-e',script,JSON.stringify({workspace:f.workspace,directory:f.directory,inputs:{...f.inputs,sources:key},provenance:f.provenance,artifact})],{timeout:15000,windowsHide:true})
