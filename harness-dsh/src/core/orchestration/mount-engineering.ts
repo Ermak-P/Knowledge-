@@ -1,3 +1,5 @@
+import {createAgentActivation} from './agent-activation.ts'
+import {createActivationRecovery} from './activation-recovery.ts'
 import {suspectedFrozenOracleFindings} from '../testing/test-quality.ts'
 import type {EngineeringRuntime} from '../../contracts/engineering-runtime.ts'
 import {registerEngineeringTools} from './engineering-tools.ts'
@@ -7,14 +9,13 @@ import {createSharedRegistration} from './shared-registration.ts'
 import {createAuthorValidation} from './author-validation.ts'
 import {createDiscoveryService,initializeProjectFacts} from './project-discovery-service.ts'
 import {createCheckReceipt} from '../../contracts/execution-contract.ts'
-import {buildActivationPrompt} from './activation-prompt.ts'
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
 import {createControlledCheckService} from './controlled-check-service.ts'
 import {resolveEngineeringConfig} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
-import {roles,commandTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
+import {roles,commandTool,canReadRedDiagnostic,planTool,canExpandTesting,testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
 export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
 import {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
 export {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
@@ -27,14 +28,10 @@ import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'nod
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import {runEngineering} from './lifecycle.ts'
 import {EvidenceBook} from '../evidence/evidence-book.ts'
-import {authorTestingSchema} from './role-schemas.ts'
 import {validateFormalPlan,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
-import {createPlanSelfCheck,createAuthorOutputGuard} from './author-self-check.ts'
 import {validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
 import {registrationProjects,missingSolutionProjects} from '../../dotnet/discovery/shared-solution.ts'
-import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewHandoff} from '../testing/compact-review.ts'
-import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
-import {nunitAuthorGuidance,recordTestingAudit,createTestingCheckProgress} from '../testing/testing-author-policy.ts'
+import {nunitAuthorGuidance,recordTestingAudit} from '../testing/testing-author-policy.ts'
 import { safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createTrxParser, scopedCompileRepair, gitFiles, fingerprintedWorkspacePaths, normalizeTentativePlan, productionProjectsForTask } from '../../dotnet/index.ts'
 import { tddController, greenFailure } from '../testing/tdd.ts'
 import {newPublicClassIssues,publicApiFacts} from '../../dotnet/compiler/compile-routing.ts'
@@ -44,14 +41,13 @@ import {openTddStore} from '../testing/tdd-checkpoint-store.ts'
 import {frozenProposalMode,prepareFrozenTestProposal} from '../testing/repair-proposal.ts'
 import {diagnosedRepairPaths} from '../testing/repair-scope.ts'
 import {verifyObservedInputs} from '../../dotnet/compiler/observed-input-seal.ts'
-import { handoffJournal, handoffStage } from '../ui/handoff-state.ts'
-import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue,automaticTestingProposal,autoProjectReferenceIssue,testingRoleRetry} from './pre-red-coordination.ts'
+import {handoffJournal} from '../ui/handoff-state.ts'
+import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue,automaticTestingProposal,autoProjectReferenceIssue} from './pre-red-coordination.ts'
 import {extensionTestFindings} from '../testing/extension-quality.ts'
-import {isResumeRequest,recoverOriginalRequest,createScopeRejectionTracker} from './resume-contract.ts'
-import {continuation,planningReadKey,planApprovalResponse,rememberPlanningSessionReads,cleanPlanningContext} from '../planning/planning-boundary.ts'
+import {isResumeRequest,recoverOriginalRequest} from './resume-contract.ts'
+import {continuation,planApprovalResponse,cleanPlanningContext} from '../planning/planning-boundary.ts'
 import { blockedResult } from '../recovery/run-failure.ts'
-import { createRecoveryPolicy, recoveryActivation } from '../recovery/recovery-policy.ts'
-import {createAgentProgress,agentUsage,recoverableAgentStop,interruptedAgentError,activationRecoveryObjective,compactDiscoveryContext} from '../recovery/agent-progress.ts'
+import {createRecoveryPolicy} from '../recovery/recovery-policy.ts'
 import {applyKnownProjectFacts,existingTestFactTargets,verifiedTestIdentity,testIdentityDiagnostic} from '../../dotnet/discovery/project-facts.ts'
 
 import {userBasis,object,resultForCapture,diagnostic} from './host-protocol.ts'
@@ -547,209 +543,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         try{if(paths.length)diff=execFileSync('git',['diff','--no-ext-diff','HEAD','--',...paths],{cwd:root,timeout:30000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']}).toString('utf8').slice(0,16000)}catch{diff='Git diff unavailable; inspect all changed files directly.'}
         return {paths,diff,scope:'HEAD diff may include pre-existing edits; changed paths are measured against the run baseline. New files must be read directly.'}
       },
-      async spawn(role,state,extra,schema,childSignal){
-        // The routing flag belongs to this Coding invocation, not a stale
-        // receipt left by an earlier activation. Keep receipts for reuse.
-        if(role==='coding'&&state)run.failedCodingChecks.delete(state)
-        const taskId=state?.task.id??extra.task?.id??'@root',stage=extra.mode??role
-        const initialRecovery=recoveryActivation(role,extra,state)
-        const restartLimit=extra.mode==='scaffold'?0:role==='planning'?Math.min(1,recoveryConfig.maxAgentRestarts):recoveryConfig.maxAgentRestarts
-        for(let retry=0;retry<=restartLimit;retry++){
-          const attempt=retry?{kind:'restart',signature:extra.agentRecovery?.reason??'interruption'}:initialRecovery
-          const ticket=attempt?run.recovery.reserve({taskId,role,stage,...attempt}):null
-          let activationSignal=childSignal
-          let usage=null,outcome='failed'
-          try{
-            let result
-            try{
-              activationSignal=run.recovery.operationSignal(taskId,childSignal)
-              result=await host.spawnOnce(role,state,extra,schema,activationSignal,value=>{usage=value})
-              outcome=result.structured?.verdict??'completed'
-            }
-            finally{if(ticket)run.recovery.settle(ticket,usage,outcome)}
-            if(!childSignal.aborted)run.recovery.boundedMs(taskId,timeoutMs)
-            return result
-          }catch(error){
-            if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}
-            if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
-            const roleViolation=testingRoleRetry(error,role,extra.mode,retry,restartLimit,state?.testingRoleRecoveryUsed,childSignal.aborted||run.signal.aborted||run.teardownFailed||state?.red?.valid)
-            if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!roleViolation&&!recoverableAgentStop(error.agentStop))throw error
-            await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
-            if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
-            // Do not grant a fresh writable child after a trusted failed
-            // test merely because the earlier child exhausted its budget.
-            if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}
-            if(error.readOnlySnapshot)assertUnchanged(run,error.readOnlySnapshot,fresh([],taskId),role+' interrupted read-only agent')
-            if(role==='planning'){
-              run.planningRestarts=(run.planningRestarts??0)+1
-              if(error.readOnlySnapshot&&error.planningReads){run.planningReads=error.planningReads;run.planningSnapshot=error.readOnlySnapshot;run.planningReferences=[...new Set([...(run.planningReferences??[]),...(error.planningReferences??[])])].slice(0,16)}
-            }
-            if(roleViolation){
-              state.testingRoleRecoveryUsed=true
-              if(state.architecturePending)await host.autoRegisterTesting(state,activationSignal)
-              if(state.registrationBaseline?.productionFingerprint&&!tdd.productionBaselineCurrent(state,state.registrationBaseline))throw Error('Testing role recovery: production baseline changed')
-              extra={...extra,task:state.task,registerTesting:!!state.architecturePending}
-            }
-            const diagnostic=String(error.message??error.agentStop).slice(0,1200)
-            handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:state?.task.id,role,phase:'agent-recovery',detail:diagnostic})
-            log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
-            extra={...extra,agentRecovery:{reason:roleViolation?'testing-production-write-no-progress':error.agentStop,diagnostic,objective:activationRecoveryObjective(error.agentStop,diagnostic),completed:{redVerified:state?.red?.valid===true,testingScopeRegistered:state?.registrationBaseline?.comparable===true},instruction:roleViolation?'TESTING ONLY. Preserve existing tests. Do not edit production. NotImplementedException and missing registration are intentional RED conditions. Read and edit assigned tests, run checks, then return verdict.':'Inspect assigned files for partial edits. Continue under the same scope and checks.'}}
-          }
-        }
-      },
-      async spawnOnce(role,state,extra,schema,childSignal,onUsage){
-        if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>3)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
-        if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
-        if(role==='refactoring'&&(!state?.red?.valid||extra.mode!=='refactor'||run.refactorPermit?.state!==state||run.refactorPermit.red!==state.red||JSON.stringify(extra.writablePaths)!==JSON.stringify(run.refactorPermit.paths)))throw Error('Refactoring requires the active trusted host transaction')
-        const readOnly=readOnlyRole(role,extra.mode)
-        const taskId=state?.task.id??extra.task?.id??'@root'
-        const before=readOnly?fresh([],taskId):null,id=randomUUID()
-        if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
-        if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
-        const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
-        const correcting=role==='planning'&&!!extra.correction
-        if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
-        const reusable=role==='planning'&&(correcting||extra.agentRecovery)?run.planningReads??[]:[]
-        const compactDiscovery=compactDiscoveryContext(reusable)
-        const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
-        let interrupted=null,usage=null,subject=null
-        const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit,...(role==='planning'?{toolLimit:80,failureLimit:16}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
-        const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
-        if(role==='testing'&&state){state.lastTestingCheck=undefined;state.pendingScaffoldRepair=undefined}
-        const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
-        if(role==='planning'){
-          a.authorPlan=createPlanSelfCheck()
-          a.authorSnapshot=before
-          a.stopAuthor=reason=>localAbort.abort(Error(reason))
-        }
-        if(role==='verification'&&extra.mode==='test-coverage'&&state){
-          const retained=redDiagnostics.get(state)
-          if(retained&&retained.evidence===extra.actualRedFailures)a.redDiagnostics=retained.raw
-        }
-        a.reviewKind=compactReviewKind(role,extra.mode)
-        a.compactDiagnosis=role==='verification'&&extra.compactDiagnosis===true
-        if(role==='refactoring'||a.reviewKind||a.compactDiagnosis||role==='testing'&&extra.mode===frozenProposalMode){
-          a.reviewExtra=extra
-          a.reviewOutputGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:5})
-          a.stopAuthor=reason=>localAbort.abort(Error(reason))
-        }
-        if(role==='testing'&&!['RED-contract',frozenProposalMode].includes(extra.mode)){
-          a.scopeRejections=createScopeRejectionTracker()
-          a.authorChecks=new Map()
-          a.authorRevision=0
-          a.authorOutputGuard=createAuthorOutputGuard()
-          a.testingMetrics={qualityBlocks:0,firstTestCompilation:null,testCompilationAttempts:0,reusedChecks:0,unchangedChecksPrevented:0}
-          a.testingCheckProgress=createTestingCheckProgress()
-          a.qualityPreflightGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:8})
-          a.stopAuthor=reason=>localAbort.abort(Error(reason))
-          a.baselineCompileRepair=extra.baselineCompileRepair===true
-          a.baselineFailures=extra.baseline?.failures??extra.baselineFailures??state?.registrationBaseline?.failures??[]
-          a.recoveryFailures=extra.baseline?.recoveryFailures??extra.recoveryFailures??state?.registrationBaseline?.recoveryFailures??[]
-          a.baselineRows=extra.baselineFailureRows??state?.registrationBaseline?.baselineFailureRows
-        }
-        if(role==='coding'&&state?.task.tdd&&['implementation','repair'].includes(extra.mode)){
-          a.authorChecks=new Map()
-          a.authorRevision=0
-          a.codingCheckProgress=createTestingCheckProgress()
-        }
-        assignments.set(id,a) // reserve before the native child can issue a tool call
-        const reviewBudget=outputLimits[role]
-        let activation,promptChars=0,schemaChars=0,toolSchemaChars=null,stopReason=null
-        const activationEvents=()=>{
-          return runtime.agentEvents(subject??runtime.getAgent(id))
-        }
-        const retainPlanningEvidence=()=>{
-          if(role!=='planning')return
-          try{
-            const events=runtime.agentEvents(subject??runtime.getAgent(id))
-            for(const p of rememberPlanningSessionReads(a.planningReads,events))try{a.observed.add(safePath(root,resolve(root,p)))}catch{}
-          }catch{}
-        }
-        let disposal
-        let handoffOutcome={status:'blocked',detail:'Agent did not return a validated result'}
-        handoffJournal.enter(run.id,{agentId:id,role,taskId:state?.task.id??extra.task?.id??null,objective:state?.task.objective??extra.task?.objective??'',attempt:state?.attempts??null,stage:handoffStage(role,extra),retry:!!extra.agentRecovery||!!extra.correction||!!extra.reviewCorrection,repairAttempt:extra.correction?.attempt??extra.compileRepair?.attempt??extra.repairEvidence?.attempt,diagnosticCodes:extra.correction?.diagnostic?.code?[extra.correction.diagnostic.code]:extra.compileRepair?.errors?.map(e=>e.code),reason:extra.reviewCorrection??extra.correction?.reason??(extra.compileRepair?extra.compileRepair.errors.map(e=>e.code+' '+e.path+':'+e.line+' '+e.message).join('\n'):extra.coverageIssues??(extra.qualityIssues?extra.qualityIssues.map(e=>e.kind+' '+e.path+':'+e.line).join('\n'):extra.repair??extra.reason??extra.mode??''))})
-        const cancel=()=>{if(activation&&!disposal){disposal=activation.dispose();void disposal.catch(()=>{})}}
-        try{
-          const prompt=buildActivationPrompt({role,state,extra,run,root,request,a,writablePaths,correcting,focusedRepair,reusable,compactDiscovery,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings})
-          promptChars=prompt.length
-          const outputSchema=a.reviewKind==='final'?compactFinalReviewSchema:a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
-          schemaChars=JSON.stringify(outputSchema??null).length
-          activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
-          if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
-          attemptSignal.addEventListener('abort',cancel,{once:true})
-          if(attemptSignal.aborted)cancel()
-          subject=runtime.getAgent(id)
-          const result=await activation.result
-          stopReason=result.stopReason
-          retainPlanningEvidence()
-          if(childSignal.aborted)throw Error('cancelled')
-          if(a.authorFailure)throw Error(a.authorFailure)
-          const stoppage=interrupted?{code:'agent-no-progress',detail:interrupted}:result.stopReason!=='completed'||!result.structured?interruptedAgentError(result,activationEvents()):null
-          if(stoppage){const error=Error(role+' failed: '+stoppage.code+': '+stoppage.detail);error.agentStop=stoppage.code;throw error}
-          if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
-          const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
-          let compactReviewed
-          if(a.compactDiagnosis){const {error}=compactGreenDiagnosis(state.task,extra.actualGreenFailures,{structured:result.structured,observedPaths:[...a.observed]},host.readReviewSource);if(error)throw Error('GREEN diagnosis output rejected: '+error)}
-          if(a.reviewKind){
-            const adapted=compactReviewHandoff(a.reviewKind,extra,result.structured,[...a.observed])
-            if(adapted.issue)throw Error('Review output rejected: '+adapted.issue)
-            compactReviewed=adapted.structured
-          }
-          if(a.sharedPending)throw Error('shared solution mutation not settled at handoff')
-          if(a.state?.task.sharedFiles?.length&&['coding','testing'].includes(role)&&result.structured.verdict==='pass'){run.assertShared();checkMembership(state.task,role)}
-          if(role==='testing'&&result.structured.verdict==='pass'&&(state?.architecturePending||!testingScopeReady(a)))throw Error('Testing passed without qualified scope and baseline')
-          let trustedTesting
-          if(a.authorChecks){
-            if(role==='testing'){
-              const derived=authorTestingResult(a,result.structured)
-              if(derived.reason)throw Error('Testing self-check failed: '+derived.reason)
-              trustedTesting=derived.structured
-            }else{
-              const issue=authorCodingIssue(a,result.structured)
-              if(issue)throw Error('Coding self-check failed: '+issue)
-            }
-          }
-          const after=readOnly?fresh([],taskId):null
-          if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
-          if(readOnly)assertUnchanged(run,before,after,role)
-          if(role==='planning'){
-            run.planningSnapshot=after;run.planningReads=a.planningReads
-            const prior=extra.correction||extra.agentRecovery?run.planningReferences??[]:[]
-            run.planningReferences=[...new Set([...prior,...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)||/(?:^|\/)NuGet\.Config$/i.test(p)))].slice(0,16)
-          }
-          if(extra.mode!==frozenProposalMode&&['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
-          if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
-          if(role==='refactoring'&&result.structured.verdict==='pass'){
-            const issue=refactorInspectionIssue(writablePaths,a.observed)
-            if(issue)throw Error(issue)
-          }
-          handoffOutcome={status:['verification','reviewing'].includes(role)||role==='refactoring'&&result.structured.verdict==='pass'?'validating':result.structured.verdict??'completed',detail:result.structured.detail??'Structured plan received'}
-          if(handoffOutcome.status==='validating')handoffOutcome.detail='Agent response received; host acceptance pending. '+handoffOutcome.detail
-          if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
-          const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
-          return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
-        }catch(error){
-          if(error?.cleanupUnconfirmed){run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000);run.abort.abort(error)}
-          retainPlanningEvidence()
-          if(a.authorFailure&&!childSignal.aborted){error=Error(a.authorFailure);if(a.invalidOutput)error.agentStop='invalid-structured-output'}
-          else if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}
-          if(error.agentStop&&readOnly){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}}
-          handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
-          throw error
-        }finally{
-          monitor.dispose()
-          attemptSignal.removeEventListener('abort',cancel)
-          try{
-            const events=activationEvents()
-            usage=agentUsage(events)
-            const tools=events.findLast(event=>event.type==='request/header')?.data?.header?.tools
-            if(Array.isArray(tools))toolSchemaChars=JSON.stringify(tools).length
-          }catch{}
-          onUsage?.(usage)
-          try{if(activation)await(disposal??activation.dispose());if(interrupted&&!activation)throw Error('interrupted activation did not return a disposable handle')}catch(error){run.teardownFailed=true;handoffOutcome={status:'blocked',detail:'Agent cleanup failed: '+String(error)};throw error}finally{assignments.delete(id);handoffJournal.leave(run.id,id,handoffOutcome);console.log('[harness-dsh-agent] '+JSON.stringify({runId:run.id,agentId:id,role,taskId:state?.task.id??null,mode:a.mode??null,status:handoffOutcome.status,stopReason:monitor.stats().stopReason??stopReason,retry:!!(extra.agentRecovery||extra.correction||extra.reviewCorrection),elapsedMs:Math.round(performance.now()-a.startedAt),toolResults:a.toolResults,discoveryResults:a.discoveryResults,discoveryChars:a.discoveryChars,outputLimit:reviewBudget,promptChars,schemaChars,toolSchemaChars,authorSelfCheck:a.authorPlan?.stats(),retainedDiscovery:a.role==='planning'?a.planningReads.length:undefined,reusedDiscovery:a.role==='planning'?reusable.length:undefined,auditProtocolRejects:a.auditProtocolRejects,testingSelfChecks:a.authorChecks?[...a.authorChecks.keys()]:undefined,testingMetrics:a.testingMetrics?{...a.testingMetrics,outputRejections:a.authorOutputGuard.stats().total}:undefined,stream:monitor.stats(),usage}))}
-        }
-      }
+
     }
+    host.spawnOnce=createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue})
+    host.spawn=createActivationRecovery({run,host,recoveryConfig,timeoutMs,lock,tdd,assertUnchanged,fresh,log})
     run.missingScaffoldRoute=(state,errors)=>host.missingScaffoldRoute(state,errors)
     run.expandTesting=async(state,proposal,checkSignal)=>{
       const architecture=state.registeredArchitecture,base=state.registrationBaseline
