@@ -7,7 +7,7 @@ until complete provenance is qualified.
 
 ## Current qualification and setup
 
-See [review and evidence](REVIEW.md) for the implementation revision,
+See [historical review and evidence](https://github.com/Ermak-P/Knowledge-/blob/4f5978e2b2ed00435872c222c222a713f8f3d17b/harness-dsh/qualification/final/REVIEW.md) for the implementation revision,
 TDD-01–10 and FINAL-01–11 statuses, test results, and review criteria. The
 entries further down record previous rounds.
 

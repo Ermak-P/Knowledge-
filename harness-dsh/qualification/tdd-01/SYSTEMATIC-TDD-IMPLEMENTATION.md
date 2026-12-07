@@ -43,7 +43,7 @@ not to the new integrations. No changes to main or the user's IPM workspace.
 ## Verification
 
 The history below records earlier revisions. The
-[current qualification and review](../final/REVIEW.md) identifies the new
+[historical qualification and review](https://github.com/Ermak-P/Knowledge-/blob/4f5978e2b2ed00435872c222c222a713f8f3d17b/harness-dsh/qualification/final/REVIEW.md) identifies the new
 candidate, measurements and remaining release gates.
 
 The source snapshot plus changed runtime modules and five new regression

@@ -1,6 +1,6 @@
 # Development qualification and remaining gates
 
-This file is a checklist, not a machine-readable claim of acceptance. The last successful automatic Harness run before this cleanup was [47792847799](https://github.com/Ermak-P/Knowledge-/actions/runs/47792847799) at 7d7a906: main 549/549, universal 27/27, parity 3/3, native 23 passed and 12 skipped, library 2/2, mutation and distributions passed. It does not qualify the current revision.
+This file is a checklist, not a machine-readable claim of acceptance. The verified structural extraction baseline is [47845801364](https://github.com/Ermak-P/Knowledge-/actions/runs/47845801364) at d636f63; both CI jobs passed. This is not live model qualification or evidence for later revisions.
 
 ## Open requirements retained from earlier evidence
 
@@ -16,9 +16,11 @@ This file is a checklist, not a machine-readable claim of acceptance. The last s
 
 - `npm run test:qualification`, `scripts/qualify-universal.ps1`, `scripts/qualify-systematic-windows.ps1`.
 - [Architecture qualification](ARCHITECTURE.md), [coverage](TEST-COVERAGE.md), [native isolation and repair procedure](final/README.md), [local tasks](local/README.md), [systematic scenarios](tdd-01/README.md).
-- [Previous measured results](local/RESULTS.md), [fingerprint measurements](../docs/FINGERPRINT_QUALIFICATION.md).
+- [Previous measured results](https://github.com/Ermak-P/Knowledge-/blob/4f5978e2b2ed00435872c222c222a713f8f3d17b/harness-dsh/qualification/local/RESULTS.md), [fingerprint measurements](../docs/FINGERPRINT_QUALIFICATION.md).
 
 ## Historical sources
+
+- [Final independent review, December 3](https://github.com/Ermak-P/Knowledge-/blob/4f5978e2b2ed00435872c222c222a713f8f3d17b/harness-dsh/qualification/final/REVIEW.md) — historical results and review assignment, superseded by the current gates above.
 
 The following obsolete handoffs and point-in-time status files are removed from the active tree. Their full contents remain available at the pinned pre-cleanup revision; no historical result is promoted to a current PASS.
 
