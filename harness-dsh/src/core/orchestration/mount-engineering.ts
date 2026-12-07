@@ -1,3 +1,6 @@
+import {createAuthorValidation} from './author-validation.ts'
+import {renderAuthorCheck} from './author-check-feedback.ts'
+import {createDiscoveryService,initializeProjectFacts} from './project-discovery-service.ts'
 import {createCheckReceipt} from '../../contracts/execution-contract.ts'
 import {buildActivationPrompt} from './activation-prompt.ts'
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
@@ -160,37 +163,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       }
     }
   }
-  const stopAuthor=(a,reason)=>{a.authorFailure=reason;a.stopAuthor(reason)}
-  const rejectTestingOutput=(a,exec,issue)=>{
-    const key=exec.token??exec.callId
-    if(key!=null&&a.lastOutputRejectionKey===key)return
-    a.lastOutputRejectionKey=key
-    const rejection=a.authorOutputGuard.reject(issue,a.authorRevision)
-    if(rejection.exhausted){a.invalidOutput=true;stopAuthor(a,'Testing self-check failed without progress ('+rejection.total+' rejected outputs): '+issue)}
-  }
-  const rejectReviewOutput=(a,exec,issue)=>{
-    const key=exec.token??exec.callId
-    if(key!=null&&a.lastReviewRejectionKey===key)return
-    a.lastReviewRejectionKey=key
-    a.auditProtocolRejects=(a.auditProtocolRejects??0)+1
-    if(a.mode==='plan-coverage')a.run.planReviewProtocolRejected=(a.run.planReviewProtocolRejected??0)+1
-    const rejection=a.reviewOutputGuard.reject(issue,a.observed.size)
-    if(rejection.exhausted)stopAuthor(a,'Review output failed without progress ('+rejection.total+' rejected outputs): '+issue)
-  }
-  const authorCodingIssue=(a,output,deferCurrentWorkspaceCheck=false)=>codingSelfCheckIssue({task:a.state.task,output,receipts:a.authorChecks,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),deferCurrentWorkspaceCheck})
-  const authorTestingResult=(a,output,deferCurrentWorkspaceCheck=false)=>{
-    const current=a.state.registrationBaseline?.resumeAuthorGuard&&!a.baselineCompileRepair?a.authorChecks?.get(a.state.task.criteria.find(c=>c.kind==='test')?.id):null
-    const actual=current?.classifier==='test_failure'&&current.failures?.length?current.failures:null
-    const options={task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:actual?actual.map(r=>r.name):a.baselineFailures,recoveryFailures:actual??a.recoveryFailures,baselineRows:actual??a.baselineRows,output,receipts:a.authorChecks}
-    if(output?.verdict==='pass'){
-      const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
-      if(preflight)return {reason:'Fix test quality findings before claiming pass: '+JSON.stringify(preflight.qualityIssues).slice(0,3500)}
-    }
-    const derived=testingHandoff(options)
-    if(derived.reason)return derived
-    const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>[],readSource:path=>a.run.readAuthorSource(path),deferCurrentWorkspaceCheck})
-    return reason?{reason}:derived
-  }
+  const {stopAuthor,rejectTestingOutput,rejectReviewOutput,authorCodingIssue,authorTestingResult}=createAuthorValidation({s,fresh})
   // DSH serial agent/created runs after scoped setup/structured output and
   // before first prompt assembly. Restrict only our reserved local children.
   // The execution guard below remains authoritative even for local tools.
@@ -597,35 +570,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         return JSON.stringify({kind:'build',outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis,...(a.greenCheckFailed?{handoffRequired:true,nextAction:'No authorized source repair; stop edits and return blocked.'}:{})})
       }
     }finally{if(pending)a.run.checks.delete(pending);a.greenCheckRunning=false}
-    // An ordinary compile/test failure is feedback, not a reason to replace the agent.
-    // Frozen inputs remain protected and Host independently settles GREEN.
-    const testing=a.role==='testing'&&c.kind==='test'
-    const rows=testing?(value.results??[]):[]
-    const failures=testing?(value.failures??[]):[]
-    const diagnostics=[],diagnosticIds=new Map(),causeCounts=new Map()
-    const isRedAuthor=testing&&a.state.task.tdd&&!a.baselineCompileRepair
-    const needingRepair=[]
-    for(const f of failures){
-      const cause=redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))
-      causeCounts.set(cause,(causeCounts.get(cause)??0)+1)
-      if(!isRedAuthor||cause!=='not-implemented')needingRepair.push({f,cause})
-    }
-    const compactFailures=needingRepair.sort((a,b)=>Number(['not-implemented','fluent-assertion'].includes(a.cause))-Number(['not-implemented','fluent-assertion'].includes(b.cause))).slice(0,256).map(({f,cause})=>{
-      const diagnostic={cause,message:String(f.message??'').slice(0,400),stackTrace:String(f.stackTrace??'').slice(0,600)}
-      const key=JSON.stringify(diagnostic)
-      if(!diagnosticIds.has(key)){
-        const id='D'+(diagnostics.length+1)
-        diagnosticIds.set(key,id);diagnostics.push({id,...diagnostic})
-      }
-      return {name:f.name,method:f.method,diagnosticId:diagnosticIds.get(key)}
-    })
-    const observed=testing?{
-      resultCount:rows.length,failureCount:failures.length,nextAction:'Inspect assertion diagnostics: setup/host/helper faults are not RED. Use Exception for infrastructure; FluentAssertions only in actual tests. Fix defects; return verdict/detail after current checks.',
-      causeCounts:Object.fromEntries(causeCounts),
-      repairFailureCount:[...causeCounts].filter(([cause])=>!['not-implemented','fluent-assertion'].includes(cause)).reduce((n,[,count])=>n+count,0),failures:compactFailures,diagnostics,
-      truncated:needingRepair.length>256
-    }:undefined
-    const rendered=JSON.stringify({...diagnostic(value,!testing),...(guardedTddTest&&value.classifier==='test_failure'?{frozenTestDefectPolicy:'If actual failure and source establish a concrete test or contract defect, return rework immediately for independent diagnosis; do not change frozen tests or distort production.'}:{}),...(value.sdkDiagnostics?.length?{sdkDiagnostics:value.sdkDiagnostics}:{}),...(value.buildDiagnosis?{buildDiagnosis:value.buildDiagnosis}:{}),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.frozenOracleFindings?{suspectedTestOracleDefects:a.frozenOracleFindings}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:a.codingProgressStopped?{handoffRequired:true,nextAction:'Return rework now; Harness will independently classify actual GREEN failure. Do not change production to match a suspected incorrect test oracle.'}:{})})
+    const rendered=renderAuthorCheck({a,c,value,guardedTddTest})
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c,authorRevision})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)||canRegisterTesting(a)}})
@@ -687,30 +632,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       lock.assertOwned()
       for(const [path,expected] of run.sharedSeals)if(!expected.equals(readShared(path)))throw Error('shared solution changed outside a verified registration: '+path)
     }
-    let testSourceInventory
-    const existingTestHints=task=>{
-      if(!task?.testRoots?.length)return []
-      testSourceInventory??=gitFiles(root)
-      return existingTestSourceHints(task,run.projectPaths,testSourceInventory,p=>{try{const path=resolve(root,p);return safePath(root,path)===p&&lstatSync(path).isFile()&&lstatSync(path).nlink===1}catch{return false}})
-    }
-    const extensionFindings=(task,path)=>{
-      try{return extensionTestFindings(host.readReviewSource(path),task).map(({index,...finding})=>finding)}catch{return []}
-    }
-    const conventionFacts=new Map()
-    const rememberConventions=paths=>{
-      for(const p of paths){
-        if(conventionFacts.size>=8&&!conventionFacts.has(p))continue
-        if(!/\.(csproj|props|targets)$/i.test(p))continue
-        try{const target=resolve(root,safePath(root,p));if(!existsSync(target)||statSync(target).size>65536)continue;const content=readFileSync(target,'utf8'),facts=projectConventionFacts(p,content);if(facts)conventionFacts.set(p,{content,facts})}catch{}
-      }
-    }
-    const controlConventions=projects=>nearestProjectControls(projects,p=>{try{return safePath(root,p,'hash')===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}}).slice(0,16).flatMap(p=>{
-      try{const path=resolve(root,safePath(root,p,'hash'));if(statSync(path).size>65536)return [];const facts=projectConventionFacts(p,readFileSync(path,'utf8'));return facts?[facts]:[]}catch{return []}
-    })
-    const confirmedConventions=(include=()=>true)=>[...conventionFacts].flatMap(([p,v])=>{
-      if(!include(p))return []
-      try{const target=resolve(root,safePath(root,p));return existsSync(target)&&statSync(target).size<=65536&&readFileSync(target,'utf8')===v.content?[v.facts]:[]}catch{return []}
-    })
+    const {existingTestHints,extensionFindings,rememberConventions,controlConventions,confirmedConventions}=createDiscoveryService({root,run,readReviewSource:path=>host.readReviewSource(path)})
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
@@ -721,34 +643,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     }
     const checkRaw=(state,c,checkSignal)=>observedHostCheck(state,c,checkSignal)
     const checkCurrent=(state,c,checkSignal)=>observedHostCheck(state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
-    // Optional until Windows qualification. Evaluate at most two relevant
-    // existing projects, never the whole solution or a guessed new path.
-    run.discoveredFacts=approved?[...(pending.discoveredFacts??[])]:[]
-    for(const fact of run.discoveredFacts)if(verifiedTestIdentity(fact)&&!run.testProjects.includes(fact.project))run.testProjects.push(fact.project)
-    const discoverySnapshot=()=>{
-        const snapshot=fresh()
-        if(run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,snapshot,'project facts')
-        else if(snapshot.available&&snapshot.tree)run.discoverySnapshot=snapshot
-        return snapshot
-      }
-    const qualifiedProjectFacts=new Map()
-    const evaluateProjectFact=async(target,snapshot,qualifyTestIdentity=false)=>{
-        if(signal.aborted||run.teardownFailed)throw Error('project facts cancelled or cleanup unconfirmed')
-        const started=performance.now()
-        const result=await runtime.runCheck(parent,root,{kind:'project-facts',target,qualifyTestIdentity},snapshot,s.compareFingerprints,xml,signal,Math.min(timeoutMs,qualifyTestIdentity?120000:30000),error=>failProcessCleanup(run,error))
-        log(run,{phase:'project-facts',detail:JSON.stringify({target,outcome:result.outcome,elapsedMs:Math.round(performance.now()-started),reason:result.outcome==='pass'?undefined:result.summary,restoreAttempted:result.restoreAttempted,identity:result.identityDiagnostic})})
-        if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted||result.outcome!=='pass'&&result.advisoryFallbackSafe!==true)throw Error(result.summary)
-        if(result.outcome==='pass'){
-          run.discoveredFacts=run.discoveredFacts.filter(f=>f.project!==target);run.discoveredFacts.push(result.facts)
-          if(verifiedTestIdentity(result.facts)&&!run.testProjects.includes(target))run.testProjects.push(target)
-        }
-        return result
-    }
-    if(config.discoveredFacts===true&&!approved){
-      run.phase='project-facts'
-      for(const target of selectProjectFactPaths(request,run.projectPaths,run.testProjects))await evaluateProjectFact(target,discoverySnapshot)
-    }
-
+    const {qualifiedProjectFacts,evaluateProjectFact}=await initializeProjectFacts({run,approved,pending,config,request,root,parent,runtime,signal,s,xml,timeoutMs,fresh,assertUnchanged,log,failProcessCleanup})
     const captureTrusted=async(state,c,value)=>{
       await run.book.capture({taskId:state.task.id,role:'host',agentId:'harness:'+run.id,sessionId:sessionId(parent)},{callId:randomUUID(),name:commandTool,arguments:{criterion_id:c.id},isError:false,value:resultForCapture(value)})
       log(run,{taskId:state.task.id,phase:'check:'+c.kind,detail:JSON.stringify(diagnostic(value))})
