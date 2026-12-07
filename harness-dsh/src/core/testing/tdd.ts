@@ -92,65 +92,6 @@ export function greenFailureReason(detail){
   return 'GREEN '+detail.classifier+'; passed='+String(detail.passed??'unknown')+'; failed='+detail.failed+(first?'; '+first:'')+(detail.omitted?'; omitted failures='+detail.omitted:'')
 }
 // Advisory diagnosis only: never authorize a source edit or replace actual test evidence.
-export function numericParsingHints(productionSources,testSources,failure){
-  if(failure?.classifier!=='test_failure'||!Array.isArray(failure.failures)||!failure.failures.length)return []
-  const examples=[]
-  for(const row of failure.failures.slice(0,40)){
-    const name=String(row.name??'').split('(')[0].split('.').at(-1)
-    if(!/^\w+$/.test(name))continue
-    for(const {path,source} of testSources){
-      if(typeof source!=='string'||source.length>131072)continue
-      const method=new RegExp('\\b(?:void|Task)\\s+'+name+'\\s*\\([^)]*\\)\\s*\\{').exec(source)
-      if(!method)continue
-      const body=source.slice(method.index+method[0].length,method.index+method[0].length+2000).split(/\r?\n\s*\[/)[0]
-      const literal=/"([-+]?\d+\.\d+)"/.exec(body)
-      if(literal)examples.push({test:name,path,input:literal[1]})
-      if(examples.length>=4)break
-    }
-    if(examples.length>=4)break
-  }
-  if(!examples.length)return []
-  const hints=[]
-  for(const {path,source} of productionSources){
-    if(typeof source!=='string'||source.length>131072)continue
-    const code=source.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,m=>m.replace(/[^\r\n]/g,' '))
-    for(const m of code.matchAll(/\b(?:decimal|Decimal|double|Double|float|Single)\s*\.\s*(?:TryParse|Parse)\s*\(\s*\w+\s*,\s*((?:(?:System\.Globalization\.)?NumberStyles\.\w+\s*(?:\|\s*)?)+)\s*,/g)){
-      const names=[...m[1].matchAll(/NumberStyles\.(\w+)/g)].map(x=>x[1])
-      const integerOnly=new Set(['None','Integer','AllowLeadingSign','AllowTrailingSign','AllowLeadingWhite','AllowTrailingWhite','AllowThousands','AllowParentheses'])
-      if(!names.length||!names.every(n=>integerOnly.has(n)))continue
-      hints.push({kind:'numeric-style-missing-decimal-point',path,line:code.slice(0,m.index).split('\n').length,flags:names,examples,detail:'Observed failed tests contain fractional literals, but this explicit parsing style does not permit a decimal point. Trace actual data and early returns; if this call handles the failing input, add NumberStyles.AllowDecimalPoint while preserving required culture and other restrictions. Do not enable AllowThousands merely to accept fractions.'})
-      if(hints.length>=6)return hints
-    }
-  }
-  return hints
-}
-// Advisory only: check exact collection assertion semantics against actual
-// FluentAssertions output. Never infer stale binaries or rewrite frozen tests.
-// Parse only an unambiguous quoted-string collection; abstain on truncation.
-export function collectionOutputHints(failure){
-  if(failure?.classifier!=='test_failure'||!Array.isArray(failure.failures))return []
-  const hints=[]
-  for(const row of failure.failures.slice(0,40)){
-    const m=/^Expected (?:[\w.]+) \{((?:"(?:\\.|[^"\\])*"(?:,\s*)?)*)\} to contain ("(?:\\.|[^"\\])*")\.$/.exec(String(row.message??'').trim())
-    if(!m)continue
-    let values,expected
-    try{values=JSON.parse('['+m[1]+']');expected=JSON.parse(m[2])}catch{continue}
-    if(!expected||values.includes(expected))continue
-    const decimalKey=v=>{
-      if(typeof v!=='string'||!/^[-+]?\d+(?:\.\d+)?$/.test(v))return null
-      const negative=v.startsWith('-'),[whole,fraction='']=v.replace(/^[-+]/,'').split('.')
-      const integer=whole.replace(/^0+(?=\d)/,''),decimal=fraction.replace(/0+$/,'')
-      return (negative&&(integer!=='0'||decimal)?'-':'')+integer+(decimal?'.'+decimal:'')
-    }
-    const key=decimalKey(expected)
-    const numeric=key!==null?values.find(v=>decimalKey(v)===key):undefined
-    const fragment=key===null?values.find(v=>typeof v==='string'&&v.toLowerCase().includes(expected.toLowerCase())):undefined
-    if(numeric!==undefined)hints.push({kind:'numeric-output-format-mismatch',test:row.name,expected,actual:numeric,detail:'Collection membership uses exact string equality. The numeric values are equal, but formatting differs. Check the frozen output contract: if exact canonical text is required, format the value accordingly (for decimal, G29 with InvariantCulture where suitable). If only numeric value is specified, the test is over-specific; do not change unrelated production code or claim stale binaries. Report the test defect for a new pre-RED repair.'})
-    else if(fragment!==undefined)hints.push({kind:'output-line-membership-mismatch',test:row.name,expected,actual:fragment,detail:'Collection membership requires a whole element equal to the expected text, not a substring within an element. The captured output already contains the expected fragment. Check the explicit output contract and report an over-specific frozen test if no exact-line requirement exists. Never reduce meaningful diagnostics to single words just to satisfy a defective assertion.'})
-    if(hints.length>=12)break
-  }
-  return hints
-}
 // Narrow, non-writing candidate generator, not a C# parser.
 // Only plain NUnit rows at compiler-reported locations qualify. Unsupported
 // syntax and metadata are left to the scoped agent and real compiler.
@@ -239,12 +180,6 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
   const inspect=s=>inspectAssignedTests(root,s.task.testFiles,s.task)
   const quality=inspect
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
-  const repairHints=(s,failure)=>{
-    if(failure?.classifier!=='test_failure'||!failure.failures?.length)return []
-    // Bounded assigned sources only, no workspace inventory or extra SDK run.
-    const sources=paths=>paths.filter(p=>/\.cs$/i.test(p)).slice(0,24).map(path=>({path,source:readSource(path)}))
-    return [...collectionOutputHints(failure),...numericParsingHints(sources(s.task.codingFiles),sources(s.task.testFiles),failure)]
-  }
   const apiFacts=s=>s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p)))
   const friendFacts=s=>{
     const project=testCriterion(s)?.target
@@ -266,7 +201,6 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
     quality,
-    repairHints,
     apiFacts,
     friendFacts,
     friendGrantDigest,

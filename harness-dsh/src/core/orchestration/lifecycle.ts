@@ -346,7 +346,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const diagnosticInventory=groundedGreenInput(evidence)
     if(!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
     const compact=compactGreenEligible(s.task,evidence)
-    const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
+    const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,
       diagnosticInventory,executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}

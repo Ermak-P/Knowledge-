@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, evaluatedCompileInputs, compileInputOverlap, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../../src/dotnet/index.ts'
-import { tddController, redMismatch, greenFailure, greenFailureReason, numericParsingHints, redFailureEvidence, collectionOutputHints, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason, redFailureEvidence, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
 import { compilerComparison } from '../../src/dotnet/compiler/compiler-provenance.ts'
 import { inspectTestSource } from '../../src/core/testing/test-quality.ts'
 import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../src/dotnet/compiler/compile-routing.ts'
@@ -1340,21 +1340,6 @@ return base.ReadLine();
   assert.ok(!good.includes('isolated-prompt-writer')&&!good.includes('shifted-eof-input'))
 })
 
-test('failed fractional inputs identify incompatible explicit numeric style without changing evidence',()=>{
-  const failure={classifier:'test_failure',failures:[{name:'CalcTests.Run_Adds_Decimals',message:'expected 0 actual 1'}]}
-  const tests=[{path:'Tests/CalcTests.cs',source:'public void Run_Adds_Decimals() { Run("1.5", "2.25", "+"); }'}]
-  const source='// parse\nif(!decimal.TryParse(line, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value)) return null;'
-  const production=[{path:'App/Calc.cs',source}]
-  const hints=numericParsingHints(production,tests,failure)
-  assert.equal(hints.length,1);assert.equal(hints[0].line,2);assert.equal(hints[0].path,'App/Calc.cs')
-  assert.deepEqual(hints[0].flags,['AllowLeadingSign']);assert.equal(hints[0].examples[0].input,'1.5')
-  assert.match(hints[0].detail,/AllowDecimalPoint/)
-  assert.deepEqual(numericParsingHints([{path:'App/Calc.cs',source:source.replace('NumberStyles.AllowLeadingSign','NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint')}],tests,failure),[])
-  assert.deepEqual(numericParsingHints([{path:'App/Calc.cs',source:'// '+source.slice(source.indexOf('if('))}],tests,failure),[])
-  assert.deepEqual(numericParsingHints(production,tests,{...failure,classifier:'infra_failure'}),[])
-  assert.deepEqual(numericParsingHints(production,tests,{...failure,failures:[{name:'Other'}]}),[])
-  assert.deepEqual(numericParsingHints(production,[{...tests[0],source:'public void Run_Adds_Decimals() { Run("1", "2", "+"); }'}],failure),[])
-})
 
 test('new scaffold default success values cannot accidentally satisfy RED',()=>{
   const path='Calculator.cs'
@@ -1429,19 +1414,6 @@ public void Run_PromptIsWrittenBeforeEachRead()
     .replace('input.Snapshots[2].Should().NotBeNullOrWhiteSpace();','input.Snapshots[2].Should().Contain("Operation:");')
   assert.deepEqual(inspectTestSource('Tests/Calc.cs',fixed),[])
   assert.deepEqual(inspectTestSource('Tests/Calc.cs',source.replace('lines.Should().Contain("Invalid");','lines.Should().Contain("Invalid input: a decimal number is expected.");')).map(x=>x.kind),['prompt-snapshots-nonblank'])
-})
-test('GREEN output hints distinguish exact line equality from substrings and numeric equivalence',()=>{
-  const failure={classifier:'test_failure',failures:[
-    {name:'Invalid',message:'Expected lines {"First number: ", "Invalid input: a decimal number is expected.", ""} to contain "Invalid".'},
-    {name:'Overflow',message:'Expected lines {"Invalid input: numeric overflow."} to contain "Overflow".'},
-    {name:'Numeric',message:'Expected lines {"First number: ", "4.0", ""} to contain "4".'},
-    {name:'Large',message:'Expected lines {"79228162514264337593543950335.0"} to contain "79228162514264337593543950335".'},
-    {name:'NotEqual',message:'Expected lines {"14"} to contain "4".'},
-    {name:'ActualEqual',message:'Expected lines {"4"} to contain "4".'},
-    {name:'Truncated',message:'Expected lines {"Invalid ...} to contain "Invalid".'}
-  ]}
-  assert.deepEqual(collectionOutputHints(failure).map(x=>[x.test,x.kind]),[['Invalid','output-line-membership-mismatch'],['Overflow','output-line-membership-mismatch'],['Numeric','numeric-output-format-mismatch'],['Large','numeric-output-format-mismatch']])
-  assert.deepEqual(collectionOutputHints({...failure,classifier:'infra_failure'}),[])
 })
 
 

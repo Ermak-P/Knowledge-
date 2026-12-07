@@ -59,12 +59,12 @@ function resultForCapture(value){
   const {results,failures,testProject,testAliases,...rest}=value
   return {...rest,...(failures?{failures:failures.slice(0,20)}:{})}
 }
-function diagnostic(value,sourceHints=[],includeFailure=true){
+function diagnostic(value,includeFailure=true){
   const {kind,outcome,exitCode,classifier,passed,failed,skipped,reused}=value
   const buildCodes=kind==='build'&&outcome==='fail'
     ?[...new Set(String(value.summary??'').match(/\b(?:CS|MSB|NETSDK|NU)\d{3,5}\b/g)??[])].slice(0,8)
     :undefined
-  return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(includeFailure&&kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value),...(sourceHints.length?{sourceHints}:{})}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
+  return {kind,outcome,exitCode,classifier,passed,failed,skipped,buildCodes,...(reused?{reused:true}:{}),...(includeFailure&&kind==='test'&&classifier==='test_failure'?{failure:greenFailure(value)}:{}),...(outcome==='unverified'||outcome==='fail'&&kind==='build'?{reason:String(value.summary??'check unavailable').slice(0,1500)}:{})}
 }
 export function mountEngineeringCore(runtime,config,libs,xml){
   assertEngineeringRuntime(runtime)
@@ -656,7 +656,6 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         return JSON.stringify({kind:'build',outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis,...(a.greenCheckFailed?{handoffRequired:true,nextAction:'No authorized source repair; stop edits and return blocked.'}:{})})
       }
     }finally{if(pending)a.run.checks.delete(pending);a.greenCheckRunning=false}
-    const sourceHints=a.role==='coding'&&value.classifier==='test_failure'?a.run.repairHints?.(a.state,greenFailure(value))??[]:[]
     // An ordinary compile/test failure is feedback, not a reason to replace the agent.
     // Frozen inputs remain protected and Host independently settles GREEN.
     const testing=a.role==='testing'&&c.kind==='test'
@@ -685,7 +684,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       repairFailureCount:[...causeCounts].filter(([cause])=>!['not-implemented','fluent-assertion'].includes(cause)).reduce((n,[,count])=>n+count,0),failures:compactFailures,diagnostics,
       truncated:needingRepair.length>256
     }:undefined
-    const rendered=JSON.stringify({...diagnostic(value,sourceHints,!testing),...(guardedTddTest&&value.classifier==='test_failure'?{frozenTestDefectPolicy:'If actual failure and source establish a concrete test or contract defect, return rework immediately for independent diagnosis; do not change frozen tests or distort production.'}:{}),...(value.sdkDiagnostics?.length?{sdkDiagnostics:value.sdkDiagnostics}:{}),...(value.buildDiagnosis?{buildDiagnosis:value.buildDiagnosis}:{}),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.frozenOracleFindings?{suspectedTestOracleDefects:a.frozenOracleFindings}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:a.codingProgressStopped?{handoffRequired:true,nextAction:'Return rework now; Harness will independently classify actual GREEN failure. Do not change production to match a suspected incorrect test oracle.'}:{})})
+    const rendered=JSON.stringify({...diagnostic(value,!testing),...(guardedTddTest&&value.classifier==='test_failure'?{frozenTestDefectPolicy:'If actual failure and source establish a concrete test or contract defect, return rework immediately for independent diagnosis; do not change frozen tests or distort production.'}:{}),...(value.sdkDiagnostics?.length?{sdkDiagnostics:value.sdkDiagnostics}:{}),...(value.buildDiagnosis?{buildDiagnosis:value.buildDiagnosis}:{}),...(value.compileErrors?.length?{compileErrors:value.compileErrors.slice(0,100)}:{}),...(observed?{observedTests:observed}:{}),...(a.frozenOracleFindings?{suspectedTestOracleDefects:a.frozenOracleFindings}:{}),...(a.greenCheckFailed?{handoffRequired:true,nextAction:'Stop edits and checks; report the infrastructure or evidence failure to Harness.'}:a.codingProgressStopped?{handoffRequired:true,nextAction:'Return rework now; Harness will independently classify actual GREEN failure. Do not change production to match a suspected incorrect test oracle.'}:{})})
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c,authorRevision})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)||canRegisterTesting(a)}})
@@ -842,17 +841,12 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       otherTasks:state=>[...run.book.tasks.values()].filter(task=>task!==state),testRoots:()=>run.approvedTestRoots??[],
       additiveSolutions:()=>[...(run.additiveSolutions??[])],retainRedDiagnostics:(state,evidence,raw)=>redDiagnostics.set(state,{evidence,raw})
     })
-    run.repairHints=tdd.repairHints
     run.authorTestQuality=state=>tdd.quality(state)
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
       const g=await tdd.green(state,red,checkSignal,runner)
       // A raw test pass is not acceptance if the frozen TDD inventory or
       // command changed. Never capture that raw pass as usable evidence.
       if(g.run||g.status==='blocked')await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.status==='blocked'?{kind:'test',exitCode:null,fingerprint:{available:false,tree:null},...g.run,outcome:'unverified',summary:g.reason}:g.run)
-      if(g.failure&&g.status==='fail'&&g.failure.classifier==='test_failure'){
-        const hints=tdd.repairHints(state,g.failure)
-        if(hints.length)g.failure={...g.failure,sourceHints:hints}
-      }
       if(g.failure)console.log('[harness-dsh-green-failure] '+JSON.stringify({runId:run.id,taskId:state.task.id,...g.failure}))
       if(g.status!=='pass')handoffJournal.diagnostic(run.id,{kind:'green-verdict',taskId:state.task.id,phase:run.phase,status:g.status,detail:g.reason,check:g.failure??g.run})
       return g
