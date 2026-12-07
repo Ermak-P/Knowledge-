@@ -1,3 +1,4 @@
+import type {EngineeringRuntime} from '../../contracts/engineering-runtime.ts'
 import {mountEngineeringCore} from '../../core/orchestration/mount-engineering.ts'
 import {createDshAgentHost} from './agent-host.ts'
 import {runCheck,createTrxParser} from '../../dotnet/index.ts'
@@ -89,7 +90,7 @@ function sessionId(agent){return String(agent?.session?.id??'')}
 
 // DSH is the only layer aware of Cordis services, native tool renderers and
 // native activation identity. No TDD rules or run orchestration are duplicated.
-export function createDshEngineeringRuntime(ctx){
+export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
   const agentHost=createDshAgentHost(ctx)
   return {
     sessionId,

@@ -171,6 +171,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       throw error
     }
   }
+  /** @type {import('../../contracts/engineering-runtime.ts').EngineeringRuntime & {install():Promise<unknown>,dispose():Promise<void>}} */
   const runtime={
     sessionId:a=>a?.id,sessionEvents:a=>a.events,agentEvents:a=>a?.events??[],
     owns,cwd:()=>root,isRoot:a=>a.root===true,getAgent:id=>agents.get(id),

@@ -1,3 +1,4 @@
+import type {EngineeringRuntime} from '../../contracts/engineering-runtime.ts'
 import {registerEngineeringTools} from './engineering-tools.ts'
 import {installEngineeringObservers} from './engineering-observers.ts'
 import {installEngineeringGuard} from './engineering-guard.ts'
@@ -54,7 +55,7 @@ import {applyKnownProjectFacts,existingTestFactTargets,verifiedTestIdentity,test
 
 import {userBasis,object,resultForCapture,diagnostic} from './host-protocol.ts'
 export {knowledgeTimeout} from './host-protocol.ts'
-export function mountEngineeringCore(runtime,config,libs,xml){
+export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml){
   assertEngineeringRuntime(runtime)
   const sessionId=agent=>runtime.sessionId(agent)
   const basisFor=agent=>userBasis(runtime.sessionEvents(agent),sessionId(agent))
