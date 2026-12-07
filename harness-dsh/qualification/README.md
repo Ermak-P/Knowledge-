@@ -43,3 +43,7 @@ The following obsolete handoffs and point-in-time status files are removed from 
 
 - `qualification/experimental/grant-tree-preflight.ts` and `semantic-advisory-cache.ts` are retained for offline experiments and safety regression tests only. They are not imported by production or shipped in common runtime distributions. No cache entry or private-tree observation establishes production acceptance authority.
 - The superseded schema-only OpenCode agent host has been removed. Cancellation, cleanup and permission scenarios now exercise `createOpenCodeEngineeringRuntime`.
+
+## Coverage entry point
+
+Use `npm run test:coverage -- <profile>` for `unit` (default), `native`, `library`, `acceptance`, `critical`, `critical:per-file`, `publication` or `systematic-critical`. The existing named commands delegate to the same runner and retain their thresholds and test membership. `npm run test:vendor` verifies offline archive closure and integrity.

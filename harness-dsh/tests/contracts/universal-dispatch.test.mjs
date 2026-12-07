@@ -55,3 +55,24 @@ test('transcript preserves stable user-turn sequence across compaction',()=>{
   assert.equal(after.filter(e=>e.type==='user/message').length,1)
   assert.equal(logicalName(physicalName('write')),'write')
 })
+
+test('coverage profiles preserve critical suite membership and safety thresholds',async()=>{
+  const {coverageCommand,profiles}=await import('../../scripts/run-coverage.mjs')
+  const {testArguments,validateInventory}=await import('../../scripts/run-tests.mjs')
+  assert.ok(validateInventory().files>0)
+  for(const [name,profile] of Object.entries(profiles)){
+    const {args}=coverageCommand(name,'node','c8.js')
+    assert.deepEqual(args.slice(-testArguments(profile.suite).length),testArguments(profile.suite))
+  }
+  const critical=coverageCommand('critical','node').args
+  for(const flag of ['--test-coverage-lines=100','--test-coverage-functions=100','--test-coverage-branches=100'])assert.ok(critical.includes(flag))
+  const perFile=coverageCommand('critical:per-file','node','c8.js').args
+  assert.ok(perFile.includes('--per-file'));assert.ok(perFile.includes('--check-coverage'))
+  assert.throws(()=>coverageCommand('missing'),/Unknown coverage profile/)
+})
+test('all offline vendor archives match both integrity inventories',async()=>{
+  const {auditVendor}=await import('../../scripts/audit-vendor.mjs')
+  const report=auditVendor()
+  assert.ok(report.archives>0&&report.sharedArchives>0)
+  assert.ok(report.lockEntries>=report.archives&&report.archives>=report.sharedArchives)
+})

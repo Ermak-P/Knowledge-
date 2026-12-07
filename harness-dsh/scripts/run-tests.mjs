@@ -14,12 +14,15 @@ export function validateInventory(){
   for(const [name,files] of Object.entries(suites))if(!files.length||new Set(files).size!==files.length)throw Error('Empty or duplicate test suite: '+name)
   return {files:actual.length,suites:Object.keys(suites).length}
 }
+export function testArguments(name){
+  if(!Object.hasOwn(suites,name))throw Error('Unknown test suite: '+name)
+  return ['--experimental-strip-types','--test',...(name==='test:systematic-native'?['--test-concurrency=1']:[]),...suites[name]]
+}
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
   const inventory=validateInventory(),name=process.argv[2]??'test'
   if(name==='--inventory')console.log(JSON.stringify(inventory))
   else {
-    if(!Object.hasOwn(suites,name))throw Error('Unknown test suite: '+name)
-    const result=spawnSync(process.execPath,['--experimental-strip-types','--test',...(name==='test:systematic-native'?['--test-concurrency=1']:[]),...suites[name]],{cwd:root,stdio:'inherit',env:process.env})
+    const result=spawnSync(process.execPath,testArguments(name),{cwd:root,stdio:'inherit',env:process.env})
     if(result.error)throw result.error
     process.exitCode=result.status??1
   }
