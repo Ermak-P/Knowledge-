@@ -4,7 +4,9 @@ import {createFingerprintRecovery} from '../recovery/fingerprint-recovery.ts'
 // All workspace snapshots remain fresh and lock-bound; reuse only the
 // fingerprint engine's path encoding, never the acceptance result.
 export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config}){
-  const computeFresh=budget=>createWorkspaceFingerprint(root,s,budget,metrics=>{
+  // Share only the fresh-membership-validated inventory representation across
+  // primary and recovery budgets. Never retain a completed fingerprint.
+  const scan=createWorkspaceFingerprint(root,s,budgetMs,metrics=>{
     const run=runs.values().next().value
     if(!run)return
     run.fingerprintCount++;run.fingerprintMs+=metrics.totalMs
@@ -12,7 +14,6 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
     if(!metrics.available)run.lastFingerprintFailure=run.lastFingerprint
     if(config.fingerprintMetrics===true||!metrics.available)console.log('[harness-dsh-fingerprint] '+JSON.stringify({runId:run.id,...run.lastFingerprint}))
   },{strategy:fingerprintStrategy})
-  const primary=computeFresh(budgetMs),recovery=recoveryBudgetMs===budgetMs?primary:computeFresh(recoveryBudgetMs)
   const fresh=(ignore=[],taskId='@root')=>{
     const run=runs.values().next().value
     if(!run)return {available:false,tree:null,reason:'no active workspace lock'}
@@ -29,8 +30,7 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
   const bind=run=>{
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget,taskId)=>{
       const bounded=run.recovery.boundedMs(taskId,budget)
-      const scan=bounded===budgetMs?primary:bounded===recoveryBudgetMs?recovery:computeFresh(bounded)
-      const result=scan(ignore)
+      const result=scan(ignore,bounded)
       run.recovery.boundedMs(taskId,budget)
       return result
     },()=>{

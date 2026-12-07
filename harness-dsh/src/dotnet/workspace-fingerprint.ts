@@ -208,13 +208,14 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   }
 }
 
-export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
+export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,onMetrics=undefined,options={}){
   // Cache only sorted path names, membership and encoding, never a seal or metadata.
   let previousInventory
-  return (ignore=[])=>{
+  return (ignore=[],budgetMs=defaultBudgetMs)=>{
     const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
+      if(!Number.isFinite(budgetMs)||budgetMs<=0)throw budgetError('invalid fingerprint budget')
       // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
       // Resolve the root before comparing native real paths of its descendants.
       const canonicalRoot=realpathSync.native(root)
