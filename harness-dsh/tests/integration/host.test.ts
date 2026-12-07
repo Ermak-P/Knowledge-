@@ -677,3 +677,19 @@ test('Coding allows distinct ordinary checks but retains a finite budget and han
   a.codingProgressStopped=true
   assert.equal(reserveCodingCheck(a,'build'),false)
 })
+
+test('live RED prompt uses the tested role contract and one current registration inventory',async()=>{
+  const {buildActivationPrompt}=await import('../../src/core/orchestration/activation-prompt.ts')
+  const task={id:'a',objective:'Implement requested behavior',tdd:true,codingFiles:['Src/App.csproj','Src/App.cs'],testFiles:[],sharedFiles:[],criteria:[{id:'build',kind:'build',target:'Src/App.csproj'}],requirements:[{id:'R1',quote:'Implement',description:'required behavior',kind:'behavior'}]}
+  const state={task,architecturePending:{...task,testRoots:['Tests']}}
+  const run={planningReferences:[],projectPaths:['Src/App.csproj'],testProjects:[],discoveredFacts:[],approvedControls:new Set()}
+  let inventories=0,conflictReads=0
+  const prompt=buildActivationPrompt({role:'testing',state,extra:{mode:'RED',task},run,root:process.cwd(),request:'Implement',a:{role:'testing',mode:'RED',state,authorChecks:new Map()},reusable:[],compactDiscovery:{observations:[]},tdd:{apiFacts:()=>[],friendFacts:()=>[]},confirmedConventions:()=>[],controlConventions:()=>[],existingTestHints:()=>{inventories++;return [{project:'Tests/Tests.csproj',sources:['Tests/Existing.cs']}]},extensionFindings:()=>{conflictReads++;return []}})
+  assert.ok(prompt.startsWith(rolePrompt('testing','RED')))
+  assert.match(prompt,/FIRST register your own execution scope/)
+  assert.match(prompt,/Work directly on the assigned files/)
+  const payload=JSON.parse(prompt.split('\n').at(-1))
+  assert.equal(payload.request,undefined)
+  assert.equal(payload.existingTestSources[0].sources[0],'Tests/Existing.cs')
+  assert.equal(inventories,1);assert.equal(conflictReads,1)
+})
