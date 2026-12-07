@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,rememberPlanningSessionReads,cleanPlanningContext,plannedFramework,validateDirectTestApis} from '../../src/core/planning/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,rememberPlanningSessionReads,cleanPlanningContext,plannedFramework} from '../../src/core/planning/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -114,15 +114,6 @@ test('utility placement derives nested source roots from real project inventory'
   assert.deepEqual(planningSourceRoots('Create console utility',['A/A.csproj']),[])
 })
 
-
-test('testApi member is a single name, not a signature or a declaration list',()=>{
-  const base={codingFiles:['Src/Service.cs']}
-  const api={path:'Src/Service.cs',type:'App.Service',member:'Execute'}
-  assert.deepEqual(validateDirectTestApis({...base,testApi:[api]},'tasks[0]'),[api])
-  for(const member of ['Execute(decimal a)','public static decimal Execute(decimal a)','Add(); Subtract()','public static decimal Add(decimal a, decimal b); public static decimal Subtract(decimal a, decimal b)']){
-    assert.throws(()=>validateDirectTestApis({...base,testApi:[{...api,member}]},'tasks[0]'),/ONE bare member identifier/)
-  }
-})
 
 test('central package catalogues use bounded reads even below the general byte threshold',()=>{
  const seen=new Set()

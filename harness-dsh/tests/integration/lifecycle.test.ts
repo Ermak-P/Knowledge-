@@ -327,12 +327,14 @@ async function lifecycleCases(core,check){
       check.equal(x.counts.get('coding:a'),undefined)
     }
   })
-  await run('structured test API is frozen and scoped to assigned production source',async()=>{
+  await run('obsolete testApi is rejected rather than silently normalized into an execution contract',async()=>{
     const f=fixture(core),task=f.task('a')
     const api={path:task.codingFiles[0],type:'N.App',member:'Run'}
-    const [plan]=core.validatePlan({tasks:[{...task,testApi:[api],testFramework:'nunit'}]})
-    check.deepEqual(plan.testApi,[api]);check.ok(Object.isFrozen(plan.testApi[0]))
-    check.throws(()=>core.validatePlan({tasks:[{...task,testApi:[{...api,path:'Outside.cs'}]}]}),/PLAN_TEST_API/)
+    check.throws(()=>core.validatePlan({tasks:[{...task,testApi:[api]}]}),/PLAN_TEST_API/)
+    const x=scenario({tasks:[{...task,testApi:[api]}]})
+    const result=await x.execute()
+    check.equal(result.status,'blocked');check.equal(result.planningDiagnostic.code,'PLAN_TEST_API')
+    check.equal(x.counts.get('coding:a'),undefined)
   })
   await run('mixed questions and tasks in a confirmed handoff block before implementation',async()=>{
     const bad=scenario({mixedPlan:true});check.equal((await bad.execute()).status,'blocked');check.equal(bad.counts.get('planning:root'),1);check.equal(bad.counts.get('coding:a'),undefined)

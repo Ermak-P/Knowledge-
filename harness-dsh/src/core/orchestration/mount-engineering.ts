@@ -398,7 +398,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
       // With explicit requirement contracts, prose-derived lexical hints
       // cannot block a plan or authorize widening an API.
-      scaffoldApiIssues:state=>[...(state.task.architectureOnly||state.architecturePending||state.task.requirements?tdd.declaredApiIssues(state):tdd.apiIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
+      scaffoldApiIssues:state=>[...tdd.productionQualityIssues(state),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
       scaffoldStubIssues(state,paths){
         const missing=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&!existsSync(resolve(root,p))).map(path=>({path,kind:'missing-scaffold-file',reason:'Assigned new scaffold source was not created',repairable:/\.cs$/i.test(path)}))
         const types=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&/\.cs$/i.test(p)&&existsSync(resolve(root,p))).flatMap(path=>{const issue=plannedScaffoldClassIssue(state.task,path,publicApiFacts(path,host.readReviewSource(path)));return issue?[issue]:[]})
@@ -420,7 +420,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         await host.commitScaffold(state)
         return result
       },
-      apiContractIssues:state=>[...(state.task.requirements?tdd.declaredApiIssues(state):tdd.modifierIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
+      apiContractIssues:state=>[...tdd.productionQualityIssues(state),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
       apiAdvisories:state=>tdd.modifierIssues(state),
       friendGrantDigest:tdd.friendGrantDigest,
       confirmReviewSnapshot(expected,taskId){lock.assertOwned();return s.compareFingerprints(expected,fresh([],taskId))==='same'},

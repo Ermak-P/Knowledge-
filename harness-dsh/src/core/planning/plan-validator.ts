@@ -1,4 +1,4 @@
-import {normalizePlanPath,validateQuestions,PlanScopeError,PlanValidationError,planningDiagnostic,validateDirectTestApis,uniqueCriterionIds} from './planning-boundary.ts'
+import {normalizePlanPath,validateQuestions,PlanScopeError,PlanValidationError,planningDiagnostic,uniqueCriterionIds} from './planning-boundary.ts'
 
 export function freeze(value){if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const v of Object.values(value))freeze(v);Object.freeze(value)}return value}
 const nonblank=(v,max=8000)=>typeof v==='string'&&v.trim().length>0&&v.length<=max
@@ -29,6 +29,7 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
   const tasks=raw.tasks.map((t,i)=>{
     const path='tasks['+i+']'
     if(!t||typeof t!=='object'||Array.isArray(t)){add('PLAN_TASK_ID',path,'invalid task');return null}
+    if(Object.hasOwn(t,'testApi'))add('PLAN_TEST_API',path+'.testApi','obsolete testApi field; public behavior belongs to the architecture requirements')
     if(!validId(t.id)||ids.has(t.id))add('PLAN_TASK_ID',path+'.id','invalid or duplicate task id')
     ids.add(t.id)
     if(!nonblank(t.objective))add('PLAN_OBJECTIVE',path+'.objective','invalid objective')
@@ -84,9 +85,8 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
       const suffix=context.slice(-(2000-1400-marker.length)).replace(/^[\uDC00-\uDFFF]/,'').trimStart()
       context=prefix+marker+suffix
     }
-    const testApi=capture(()=>validateDirectTestApis({...t,codingFiles},path))
     if(t.testFramework!==undefined&&!['nunit','mstest','xunit'].includes(t.testFramework))add('PLAN_TEST_FRAMEWORK',path+'.testFramework','invalid test framework')
-    return {id:t.id,objective:t.objective,codingFiles,testFiles,...(sharedFiles.length?{sharedFiles}:{}),tdd:t.tdd,criteria:normalizedCriteria,...(requirements.length?{requirements}:{}),...(context?{context}:{}),...(testApi!==undefined?{testApi}:{}),...(t.testFramework?{testFramework:t.testFramework}:{})}
+    return {id:t.id,objective:t.objective,codingFiles,testFiles,...(sharedFiles.length?{sharedFiles}:{}),tdd:t.tdd,criteria:normalizedCriteria,...(requirements.length?{requirements}:{}),...(context?{context}:{}),...(t.testFramework?{testFramework:t.testFramework}:{})}
   })
   return diagnostics.length?{valid:false,diagnostics}:{valid:true,diagnostics,plan:freeze(tasks)}
 }

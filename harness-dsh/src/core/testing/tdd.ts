@@ -3,7 +3,7 @@ import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey, propose
 import { verifyGreen } from '../../reprolab/green-verifier.ts'
 import { verifyRegression } from '../../reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
-import { publicApiFacts, compileOwner, accessibilityIssues, declaredPublicApiIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../dotnet/compiler/compile-routing.ts'
+import { publicApiFacts, compileOwner, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../dotnet/compiler/compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import {productionAssertionFindings} from './test-assertion-boundary.ts'
 import { resolve } from 'node:path'
@@ -197,15 +197,13 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
   // evaluated assembly configuration; unrecognized syntax remains compiler territory.
   const friendGrantDigest=s=>hash(s.task.codingFiles.filter(p=>/\.(cs|csproj|props|targets)$/i.test(p)).map(path=>[path,(readSource(path)??'').split(/\r?\n/).filter(l=>/InternalsVisibleTo/i.test(l))]))
   const modifierIssues=s=>explicitApiModifierIssues(s.task,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)).flatMap(p=>publicApiFacts(p,readSource(p),true)))
-  const apiIssues=s=>[...accessibilityIssues(s.task,apiFacts(s),friendFacts(s)),...modifierIssues(s)]
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
     quality,
     apiFacts,
     friendFacts,
     friendGrantDigest,
-    apiIssues,
-    declaredApiIssues:s=>[...declaredPublicApiIssues(s.task,apiFacts(s)),...s.task.codingFiles.filter(p=>/\.(cs|csproj)$/i.test(p)).flatMap(p=>productionAssertionFindings(p,readSource(p)))],
+    productionQualityIssues:s=>s.task.codingFiles.filter(p=>/\.(cs|csproj)$/i.test(p)).flatMap(p=>productionAssertionFindings(p,readSource(p))),
     modifierIssues,
     scaffoldStubIssues:(s,paths)=>scaffoldDefaultStubIssues(s.task,paths.filter(p=>/\.cs$/i.test(p)).map(path=>({path,source:readSource(path)}))),
     routeCompile,

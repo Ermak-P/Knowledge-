@@ -1,4 +1,4 @@
-import {behavioralDirectTestReviews,declaredTestMembers} from '../../core/planning/planning-boundary.ts'
+import {declaredTestMembers} from '../../core/planning/planning-boundary.ts'
 // Deliberately conservative source inspection. Not a C# binder.
 export function publicApiFacts(path,source,includeModifiers=false,includeClassKind=false){
   if(typeof source!=='string'||source.length>131072||source.includes('"""'))return []
@@ -70,47 +70,6 @@ export function newPublicClassIssues(path,source,previousSource){
   if(typeof previousSource==='string'&&previousSource.trim()&&!prior.length)return []
   const existing=new Set(prior.map(t=>t.qualifiedName))
   return current.filter(t=>t.isClass&&t.access!=='public'&&!existing.has(t.qualifiedName)).map(t=>({path,type:t.qualifiedName,typeAccess:t.access,reason:'New C# class must be public; preserve pre-existing visibility',repairable:t.access!=='file'}))
-}
-// Explicit public architecture contract, independent of prose heuristics.
-export function declaredPublicApiIssues(task,apis){
-  const issues=[]
-  for(const api of task.testApi??[]){
-    const types=apis.filter(a=>a.path===api.path&&a.qualifiedName===api.type)
-    const members=types.length===1?(types[0].methods??[]).filter(m=>m.name===api.member):[]
-    if(types.length===1&&types[0].access==='public'&&members.some(m=>m.access==='public'))continue
-    issues.push({...api,reason:'Declared public API member missing or inaccessible',repairable:types.length===1&&members.length<=1&&types[0].access!=='file'})
-  }
-  return issues
-}
-export function accessibilityIssues(task,apis,friends=[]){
-  const reviews=task.criteria.filter(c=>c.kind==='review'),testReviews=behavioralDirectTestReviews(task)
-  const issues=[]
-  for(const a of apis){
-    if(!task.codingFiles.includes(a.path))continue
-    const declarations=reviews.filter(c=>c.target===a.path)
-    // Direct-call intent must be established independently from actual source.
-    for(const m of a.methods??[]){
-      if(m.name==='Main'||(a.methods??[]).filter(x=>x.name===m.name).length!==1)continue
-      const qualified=a.qualifiedName.replace(/\./g,'\\.')
-      const explicit=declarations.some(c=>new RegExp('\\b'+qualified+'\\.'+m.name+'\\s*\\(').test(c.desc??''))
-      const direct=declarations.some(c=>new RegExp('\\b'+m.name+'\\s*\\(').test(c.desc??''))&&testReviews.some(c=>!/\b(?:process integration|reflection|black.box)\b/i.test(c.desc??'')&&new RegExp('(?:^|[^\\w.])(?:'+qualified+'\\.|'+a.type+'\\.)?'+m.name+'\\s*\\(').test(c.desc??''))
-      const structured=task.testApi?.some(api=>api.path===a.path&&api.type===a.qualifiedName&&api.member===m.name)
-      const exposed=testReviews.length>0&&declarations.some(c=>declaredTestMembers(c.desc,a.type).includes(m.name))
-      if(!explicit&&!direct&&!structured&&!exposed)continue
-      const publicType=a.access==='public',publicMember=m.access==='public'
-      if(publicType&&publicMember)continue
-      const sameAssemblyPossible=['public','internal','protected internal'].includes(m.access)&&['public','internal'].includes(a.access)
-      if(sameAssemblyPossible&&friends.length)continue // candidate, actual RED compiler decides
-      issues.push({path:a.path,type:a.qualifiedName,member:m.name,typeAccess:a.access,memberAccess:m.access,reason:'direct cross-assembly test API is not accessible; no matching friend declaration established',repairable:repairableAccess(a,m,declarations,friends)})
-    }
-  }
-  for(const api of task.testApi??[]){
-    const candidates=apis.filter(a=>a.path===api.path&&a.qualifiedName===api.type)
-    const methods=candidates.flatMap(a=>a.methods??[]).filter(m=>m.name===api.member)
-    if(candidates.length!==1||!methods.length)issues.push({path:api.path,type:api.type,member:api.member,reason:'planned direct test API absent or not established by bounded source inspection; verify exact declaration',repairable:candidates.length===1})
-    else if(methods.length>1&&(candidates[0].access!=='public'||methods.every(m=>m.access!=='public'))&&!friends.length)issues.push({path:api.path,type:api.type,member:api.member,reason:'direct test overloads or their containing type are inaccessible; resolve exact binding before Testing',repairable:false})
-  }
-  return issues.slice(0,20)
 }
 export function compileOwner(errors,apis,requirements,readLine,friends=[]){
   if(!errors?.length)return {owner:'testing',reason:'no located compiler diagnostics'}

@@ -10,7 +10,7 @@ import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFramewor
 import { tddController, redMismatch, greenFailure, greenFailureReason, redFailureEvidence, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
 import { compilerComparison } from '../../src/dotnet/compiler/compiler-provenance.ts'
 import { inspectTestSource } from '../../src/core/testing/test-quality.ts'
-import { publicApiFacts, compileOwner, accessibilityIssues, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../src/dotnet/compiler/compile-routing.ts'
+import { publicApiFacts, compileOwner, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../src/dotnet/compiler/compile-routing.ts'
 import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrection } from '../../src/reprolab/red-verifier.ts'
 import { verifyGreen } from '../../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../../src/reprolab/regression-verifier.ts'
@@ -882,26 +882,19 @@ test('CS0122 archive identifies containing type accessibility and never fixes ac
   assert.equal(facts[0].access,'internal')
   assert.deepEqual(facts[0].methods,[{name:'Main',access:'public'},{name:'Run',access:'public'}])
   const requirements=[{kind:'review',target:path,desc:'public Program class exposes public static void Run(TextReader, TextWriter)'},{kind:'review',target:test,desc:'Exercise Run(TextReader, TextWriter) with valid input'}]
-  const task={codingFiles:[path],testFiles:[test,project],criteria:requirements}
-  const issues=accessibilityIssues(task,facts)
-  assert.equal(issues.length,1);assert.equal(issues[0].repairable,true)
   const errors=[{path:test,line:32,code:'CS0122',message:"'Program' is inaccessible due to its protection level"}]
   const call=()=> 'global::Calculator.Program.Run(reader, writer);'
   assert.deepEqual(compileOwner(errors,facts,requirements,call).paths,[path])
   const frozen=requirements.map(c=>({...c,desc:c.desc.replace('public Program','internal Program')}))
   assert.equal(compileOwner(errors,facts,frozen,call).owner,'blocked')
-  assert.equal(accessibilityIssues({...task,criteria:frozen},facts)[0].repairable,false)
-  assert.deepEqual(accessibilityIssues(task,publicApiFacts(path,source.replace('internal class','public class'))),[])
   const member=publicApiFacts(path,source.replace('internal class','public class').replace('public static void Run','private static void Run'))
   assert.equal(member[0].methods.find(m=>m.name==='Run').access,'private')
-  assert.equal(accessibilityIssues(task,member)[0].repairable,true)
   assert.equal(compileOwner(errors,member,requirements,call).owner,'coding')
   assert.equal(compileOwner(errors,facts,requirements,()=> 'Other.Program.Run(reader, writer);').owner,'testing')
   const wrong=[{path,source:'[assembly: InternalsVisibleTo("Other.Tests")]'}]
   assert.deepEqual(friendAssemblyFacts(wrong,'Calculator.UnitTests'),[])
   const candidates=friendAssemblyFacts([{path,source:'[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Calculator.UnitTests")]'}],'Calculator.UnitTests')
   assert.equal(candidates.length,1);assert.equal(candidates[0].kind,'attribute-candidate')
-  assert.deepEqual(accessibilityIssues(task,facts,candidates),[])
   assert.equal(compileOwner(errors,facts,requirements,call,candidates).owner,'blocked')
   assert.deepEqual(friendAssemblyFacts([{path:'Calculator/Calculator.csproj',source:'<Project><ItemGroup Condition="false"><InternalsVisibleTo Include="Calculator.UnitTests"/></ItemGroup></Project>'}],'Calculator.UnitTests'),[])
   assert.equal(friendAssemblyFacts([{path:'Calculator/Calculator.csproj',source:'<Project><ItemGroup><InternalsVisibleTo Include="Calculator.UnitTests"/></ItemGroup></Project>'}],'Calculator.UnitTests').length,1)
@@ -1569,20 +1562,6 @@ public void ReportsError()
   assert.equal(findings(source,{objective:'Parse a binary data stream',criteria:[]}).length,0)
 })
 
-
-test('December 4 regression: general direct API gate catches public methods of an internal type before Testing',()=>{
-  const path='App/Program.cs',testPath='Tests/T.cs'
-  const task={codingFiles:[path],testFiles:[testPath],criteria:[
-    {id:'api',kind:'review',target:path,desc:'internal static class Calculator with public static int Run(TextReader input, TextWriter output)'},
-    {id:'behavior',kind:'review',target:testPath,desc:'Tests cover all operations and prompt-before-read ordering'}]}
-  const source='namespace Calculator; internal static class Calculator { public static int Run(TextReader input, TextWriter output) { throw new NotImplementedException(); } }'
-  assert.equal(accessibilityIssues(task,publicApiFacts(path,source))[0].repairable,false)
-  const explicit={...task,testApi:[{path,type:'Calculator.Calculator',member:'Run'}]}
-  assert.equal(accessibilityIssues(explicit,publicApiFacts(path,source))[0].type,'Calculator.Calculator')
-  assert.deepEqual(accessibilityIssues(explicit,publicApiFacts(path,source.replace('internal static class','public static class'))),[])
-  const missing={...explicit,testApi:[{path,type:'Calculator.Calculator',member:'Absent'}]}
-  assert.ok(accessibilityIssues(missing,publicApiFacts(path,source)).some(i=>i.member==='Absent'))
-})
 
 test('December 4 regression: MSTest NUnit dialect, one-line expressions and required label are rejected before RED',()=>{
   const task={objective:'Calculator with two decimal operands (MSTest); prompt-before-read ordering; result formatting may be any equivalent decimal representation',criteria:[],testFramework:'mstest'}
