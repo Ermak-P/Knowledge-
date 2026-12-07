@@ -7,7 +7,7 @@ import {frozenProposalSchema,compactFrozenProposalSchema,frozenProposalMode} fro
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from '../planning/planning-boundary.ts'
 import { redExpectationError } from '../../reprolab/red-verifier.ts'
 import { consumePublishedRepair, diagnosedRepairPaths, repairedInventoryIssue } from '../testing/controlled-test-repair.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, compactAuthorCoverageSchema, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditInput, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
 
 
 // Only compact the model-facing repair payload AFTER the host has checked
@@ -176,8 +176,6 @@ export const authorTestingSchema={
 const testingSchema = {
   "type": "object",
   "properties": {
-    "coverage": coverageAuditSchema,
-    "compactCoverage": compactAuthorCoverageSchema,
     "verdict": {
       "type": "string",
       "enum": [
@@ -281,7 +279,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)

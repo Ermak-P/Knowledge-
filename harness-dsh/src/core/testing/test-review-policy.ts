@@ -121,12 +121,6 @@ export function validateGroundedGreenDiagnosis(task,evidence,input,review,readSo
 // Pre-freeze review requires both a positive witness and a counterexample.
 // Actual RED caused by a scaffold exception does not establish that a
 // correct implementation can satisfy a test's own setup and assertions.
-const verdicts=['pass','rework','blocked']
-export const coverageAuditSchema=record({
-  verdict:enumeration(verdicts),detail:stringSchema,
-  tests:{type:'array',items:record({id:stringSchema,verdict:enumeration(verdicts),positive:stringSchema,negative:stringSchema,anchors})},
-  criteria:{type:'array',items:record({id:stringSchema,status:enumeration(['covered','structural','gap','blocked']),testIds:strings,detail:stringSchema})}
-})
 const ordered=(a,b)=>a<b?-1:a>b?1:0
 // NUnit can put the entire parameterized display name in TestMethod.name.
 // Normalize only a qualified method plus matching, verbatim display suffix.
@@ -165,41 +159,6 @@ export function coverageAuditInput(task,red){
   const reviewCriteria=task.criteria.filter(c=>c.kind==='review'&&(!explicit||c.coverage==='behavior')).map(c=>({id:c.id,target:c.target,coverage:c.coverage??(/\.cs$/i.test(c.target)?'behavior':'structural')}))
   return {tests,criteria:[...requirementCriteria,...reviewCriteria],caseCount:identities.size}
 }
-export function authorCoverageInventory(task,run){
-  if(!task.tdd||!task.requirements?.some(r=>r.kind==='behavior'))return null
-  if(!Array.isArray(run?.failures)||!run.failures.length)return null
-  // Use actual complete failed rows, never the model's expectedFailures.
-  const groups=run.failures.map(row=>({message:row.message,tests:[row]}))
-  return coverageAuditInput(task,{failureEvidence:{failed:run.failures.length,groups}})
-}
-// The author reports semantic coverage only. Runner identities and source
-// evidence are retained by Harness; independent coverageAuditSchema review
-// still verifies the detailed source witnesses before the suite is frozen.
-export const compactAuthorCoverageSchema=record({
-  checkedTestIds:strings,
-  criteria:{type:'array',items:record({id:stringSchema,testIds:strings,positive:stringSchema,negative:stringSchema})}
-})
-export function compactAuthorCoverageIssue(input,coverage){
-  if(!exactKeys(coverage,compactAuthorCoverageSchema.required)||!Array.isArray(coverage.criteria))return 'Invalid compact coverage self-review'
-  const ids=input.tests.map(t=>t.id)
-  if(!exactInventory(coverage.checkedTestIds,ids)||!exactInventory(coverage.criteria.map(c=>c?.id),input.criteria.map(c=>c.id)))return 'Compact coverage self-review omitted, duplicated or invented a test or criterion'
-  for(const c of coverage.criteria){
-    if(!exactKeys(c,['id','testIds','positive','negative'])||!unique(c.testIds)||!c.testIds.length||c.testIds.some(id=>!ids.includes(id))||!bounded(c.positive,600)||!bounded(c.negative,600))return 'Missing or invalid behavioral witness for '+c.id
-  }
-  return null
-}
-export function authorCoverageIssue(task,run,coverage,readSource,compactCoverage){
-  if(!task.tdd||!task.requirements?.some(r=>r.kind==='behavior'))return null
-  const input=authorCoverageInventory(task,run)
-  if(!input)return 'Complete executed RED coverage inventory unavailable'
-  if(compactCoverage!==undefined)return compactAuthorCoverageIssue(input,compactCoverage)
-  if(!coverage)return 'Return coverage self-review as compactCoverage using authorCoverageInventory: all T ids, each requirement/review id, actual testIds and brief correct/violating behavior. Do not copy TRX names or source anchors.'
-  if(coverage.verdict!=='pass')return 'Fix the uncovered requirements or test oracle defects before claiming pass.'
-  if(typeof readSource!=='function')return 'Author coverage source verification unavailable'
-  return validateCoverageAudit(task,input,{structured:coverage,observedPaths:[...task.testFiles,...task.codingFiles]},readSource)
-}
-
-
 export const compactGreenDiagnosisSchema={type:'object',properties:{
   classification:enumeration(classifications),detail:stringSchema,
   locations:{type:'array',items:record({path:stringSchema,line:{type:'integer'}})},repairPath:stringSchema

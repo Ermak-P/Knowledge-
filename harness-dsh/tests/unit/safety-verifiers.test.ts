@@ -33,7 +33,7 @@ for(const ran of [false,true])for(const comparable of [false,true])for(const fai
 }
 
 test('RED intent has exact inclusive size boundaries and rejects malformed selectors',()=>{
-  const entry={name:'N.T.Case',message:'expected'}
+  const entry={name:'N.T.Case'}
   for(const n of [1,256])assert.equal(redExpectationError(Array.from({length:n},(_,i)=>({...entry,name:'Case'+i}))),null)
   assert.match(redExpectationError(Array.from({length:257},(_,i)=>({...entry,name:'Case'+i}))),/256/)
   for(const invalid of [null,undefined,{},[],[null],[{...entry,name:''}],[{...entry,name:'x'.repeat(1001)}]])assert.notEqual(redExpectationError(invalid),null)
@@ -45,7 +45,7 @@ test('RED intent has exact inclusive size boundaries and rejects malformed selec
 })
 
 test('RED recovery accounts for all historical failures and requires actual diagnostic evidence',()=>{
-  const expected=[{name:'a',message:'known'},{name:'b',message:'known'}]
+  const expected=[{name:'a'},{name:'b'}]
   const recovered=expected.map(x=>({...x,message:'prefix known suffix'}))
   assert.equal(redExpectationError(expected,['a','b'],recovered),null)
   assert.match(redExpectationError(expected,['a','b'],[]),/trusted failure evidence/)
