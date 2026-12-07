@@ -729,24 +729,22 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
               const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null,s.resumedTestReview??null]):undefined
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
-                const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
-                if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
-                const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{}) ,executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}
+                const auditInventory=coverageAuditInput(s.task,red)
+                if(!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
+                const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),auditInventory ,executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}
                 let reviewed,invalid,auditAttempts=0
-                for(let audit=0;audit<(strict?2:1);audit++){
+                for(let audit=0;audit<2;audit++){
                   auditAttempts++
                   reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},compactReviewSchema)
-                  if(strict){
-                    if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
-                    invalid=compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths)
-                  }
+                  if(!red.workspaceFingerprint?.available||!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
+                  invalid=compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths)
                   if(invalid)settleReview(reviewed,'rejected',invalid)
                   if(!invalid)break
                 }
                 if(invalid){host.recordTestingAudit?.(s,{accepted:false,attempts:auditAttempts,verdict:'invalid'});throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)}
-                if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint,s.task.id))throw Error('independent test review evidence stale after source binding')
+                if(!host.confirmReviewSnapshot?.(reviewed.fingerprint,s.task.id))throw Error('independent test review evidence stale after source binding')
                 const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
-                if(host.independentGreenDiagnosis&&reviewed.structured.verdict==='pass'){
+                if(reviewed.structured.verdict==='pass'){
                   const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
                   if(production.some(p=>!reviewed.observedPaths?.includes(p)))throw Error('independent test review did not inspect every assigned production C# source')
                   if(!red.failureEvidence?.groups?.length)throw Error('independent test review missing actual RED causes')
@@ -995,7 +993,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             return {...await host.planningDecision(planned.structured,null,planned.fingerprint),planningMetrics}
           }
           plan=result.plan
-          if(host.planAudit){
+          {
             origin='semantic'
             planningMetrics.auditAttempts++
             const audit=await child('verification',null,{mode:'plan-coverage',request,plan},compactPlanReviewSchema)

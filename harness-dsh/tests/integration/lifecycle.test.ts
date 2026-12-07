@@ -111,7 +111,6 @@ async function lifecycleCases(core,check){
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
-      planAudit:!!opts.planAudit,
       independentGreenDiagnosis:!!opts.independentDiagnosis,
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
       ...(opts.reviewedRepair?{recoverReviewedTests:async(state,g,evidence,review,spawn,signal)=>{
@@ -158,7 +157,7 @@ async function lifecycleCases(core,check){
           calls.push('selector-correction:'+s.task.id)
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
-        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit(counts.get(key),extra)}
+        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit?.(counts.get(key),extra)??{verdict:'pass',findings:[]},fingerprint:f.fingerprint()}
         if(role==='planning'){return {structured:{tasks,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
@@ -176,13 +175,10 @@ async function lifecycleCases(core,check){
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
           if(opts.checkActualRed){check.equal(extra.actualRedFailures.groups[0].message,'actual exception');check.equal(Object.hasOwn(extra.expectedFailures[0],'message'),false)}
-          if(opts.strictReview){
-            const fault=opts.strictCoverageFault?.(counts.get(key),extra),verdict=fault==='gap'?'rework':'pass'
-            check.ok(extra.auditInventory.tests.length)
-            const observedPaths=fault==='missing'?s.task.codingFiles:[...s.task.testFiles,...s.task.codingFiles]
-            return {structured:{verdict,detail:'Reviewed actual positive and negative behavior',...(fault==='anchor'?{anchors:[{path:s.task.testFiles[0],line:1,excerpt:'invented line'}]}:{})},observedPaths,fingerprint:f.fingerprint()}
-          }
-          return {structured:{verdict:opts.coverage(s,counts.get(key)),detail:'ordered input and entry point coverage'},observedPaths:opts.coverageMissingReads?[]:s.task.testFiles}
+          const fault=opts.strictCoverageFault?.(counts.get(key),extra),verdict=fault==='gap'?'rework':opts.coverage(s,counts.get(key))
+          check.ok(extra.auditInventory.tests.length)
+          const observedPaths=opts.coverageMissingReads?[]:fault==='missing'?s.task.codingFiles:[...s.task.testFiles,...s.task.codingFiles]
+          return {structured:{verdict,detail:'Reviewed actual positive and negative behavior',...(fault==='anchor'?{anchors:[{path:s.task.testFiles[0],line:1,excerpt:'invented line'}]}:{})},observedPaths,fingerprint:f.fingerprint()}
         }
         if(role==='verification'){
           check.deepEqual(extra.expectedCriterionIds,s.task.criteria.filter(c=>c.kind==='review').map(c=>c.id));check.ok(extra.task.criteria.every(c=>c.kind==='review'));check.ok(extra.missing.every(c=>extra.expectedCriterionIds.includes(c.id)))
@@ -197,12 +193,17 @@ async function lifecycleCases(core,check){
       testQuality:()=>opts.qualitySequence?opts.qualitySequence(qualityRepairs,compileRepairs):opts.quality&&!qualityFixed?[{path:'Tests/aTests.cs',line:1,kind:'broad-exception',detail:'specific exception required'}]:[],
       baseline:async()=>{baselineChecks++;if(opts.baselineCompileSequence&&baselineChecks<=opts.baselineCompileSequence.length)return {comparable:false,reason:'compile_failure',compileErrors:opts.baselineCompileSequence[baselineChecks-1],compileRoute:{owner:'testing',reason:'test-source compiler diagnostic'}};return {comparable:true,newProject:!!(opts.apiCompile||opts.compileRoutes)&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}},rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.selectorScenario){const {expected:original,corrected,rows}=opts.selectorScenario;if(redChecks===1)return {valid:false,reason:'RED parameterized inventory mismatch',repairKind:'selector',correction:{expectedFailures:corrected,replacements:[{original:original[0],entries:corrected,observedCount:rows.length}]},evidence:{results:rows,failures:rows}};check.deepEqual(expected,corrected);return {valid:true,redResults:rows.map(r=>r.name),redCaseInventory:rows.map(r=>JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name])).slice(opts.dropSelectorIdentity?1:0)}}if(opts.observedMismatch&&opts.outcomeMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED test outcome mismatch',repairKind:'test',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest'],failureEvidence:{failed:1,groups:[{message:'actual exception',tests:[{name:'T'}]}]}}};if(opts.compileRoutes&&redChecks<=opts.compileRoutes.length){const owner=opts.compileRoutes[redChecks-1];return {valid:false,reason:'compiler accessibility diagnostic',compileErrors:[{path:'Tests/aTests.cs',code:'CS0122'}],compileRoute:{owner,reason:'fresh diagnostic owner '+owner,...(owner==='coding'?{paths:['a.cs']}: {})}}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}],compileRoute:opts.testBinding||opts.existingBaseline?{owner:'testing',reason:'existing API or test binding unresolved'}:{owner:'coding',reason:'planned qualified API absent',paths:['a.cs']}};if(opts.compilerSequence&&redChecks<=opts.compilerSequence.length)return {valid:false,reason:'compile_failure',compileErrors:opts.compilerSequence[redChecks-1],compileRoute:{owner:'testing',reason:'test-source compiler diagnostic'}};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED',recovered:opts.recovered===true,redDiagnostic:opts.redDiagnostic}},green:async(s)=>{calls.push('green:'+s.task.id);if(opts.greenResult)return opts.greenResult(s);if(opts.captureGreen)await f.capture(s,'pass',{role:'host'});return {status:opts.green?.(s)??'pass',reason:'green',...(opts.exposeSnapshot?{run:{fingerprint:f.fingerprint()}}:{})}},checkTdd:()=>opts.tddCurrent!==false
     }
-    if(opts.strictReview){
+    if(opts.coverage||opts.strictReview){
       const originalRed=host.red
-      host.red=async(...args)=>{const result=await originalRed(...args);return result.valid?{...result,workspaceFingerprint:f.fingerprint(),failureEvidence:result.failureEvidence??{failed:1,groups:[{message:'actual exception',tests:[{name:'T'}]}]},redResults:result.redResults??['T'],redCaseInventory:[opts.strictDropIdentity&&redChecks>1?'replacement':'original']}:result}
-      host.readReviewSource=()=> 'source witness'
+      host.red=async(...args)=>{
+        const result=await originalRed(...args)
+        if(!result.valid)return result
+        const failures=opts.selectorScenario?.rows??[{name:'T'}]
+        return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:result.failureEvidence??{failed:failures.length,groups:[{message:'actual exception',tests:failures}]},redResults:result.redResults??['T'],redCaseInventory:result.redCaseInventory??[opts.strictDropIdentity&&redChecks>1?'replacement':'original']}
+      }
       host.confirmReviewSnapshot=fp=>!opts.strictStaleAfterBinding&&fp.tree===f.fingerprint().tree
     }
+    if(opts.strictReview)host.readReviewSource=()=> 'source witness'
     if(opts.recoveryLimits){
       const policy=createRecoveryPolicy(opts.recoveryLimits),spawn=host.spawn
       host.recoveryPolicy=policy
@@ -279,6 +280,10 @@ async function lifecycleCases(core,check){
     const bad=scenario({tasks:[task],planAudit:()=>({verdict:'rework',findings:[{detail:'missing requirement'}]})})
     check.equal((await bad.execute()).status,'blocked')
     check.equal(bad.counts.get('coding:a'),undefined)
+    const normal=scenario()
+    check.equal((await normal.execute()).status,'completed')
+    check.equal(normal.counts.get('verification:root'),1)
+    check.ok(normal.calls.indexOf('verification:root')<normal.calls.indexOf('coding:a'))
   })
   await run('duplicate tentative criterion IDs are normalized without dropping requirements or stealing original IDs',async()=>{
     const f=fixture(core),task=f.task('a')
@@ -693,7 +698,7 @@ async function lifecycleCases(core,check){
     check.ok(x.calls.indexOf('coverage-repair:a')<x.calls.lastIndexOf('actual-red'))
     check.ok(x.calls.lastIndexOf('actual-red')<x.calls.indexOf('coding:a'))
     const bad=scenario({tasks,coverage:()=> 'pass',coverageMissingReads:true})
-    check.match((await bad.execute()).reason,/did not inspect every assigned test source/)
+    check.match((await bad.execute()).reason,/missing assigned evidence/)
     check.equal(bad.calls.includes('actual-red'),true);check.equal(bad.calls.includes('coding:a'),false)
   })
   await run('transaction repairs trusted post-refactor compiler failure before final review',async()=>{

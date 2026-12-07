@@ -906,7 +906,6 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       assertSupportedJsonSchema:libs.schemaValidator,
       planReady:plan=>handoffJournal.planReady(run.id,plan),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
-      planAudit:true,
       recoveryPolicy:run.recovery,
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);if(p.detail&&/repair|failure|blocked|correction|diagnos|rollback|rejected|validation|no-change/i.test(p.phase))handoffJournal.diagnostic(run.id,{kind:'host-phase',...p});log(run,p)},
       async planningDecision(raw,plan,plannedFingerprint){
@@ -977,7 +976,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         if(resumed&&matched&&Array.isArray(proposal.testFiles)&&!proposal.testFiles.length)proposal={...proposal,testFiles:matched.sources}
         const augmented=conflictScope(task,proposal,hints,path=>extensionFindings(task,path))
         proposal=augmented.proposal
-        const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:host.planAudit,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
+        const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:true,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
         if(!selected.valid)return selected
         const frozen=selected.task.testFiles.find(p=>frozenTestPath(run.book.tasks.values(),p))
         if(frozen)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:frozen,reason:'Test source belongs to an earlier frozen RED; cannot expand scope'}]}
@@ -1008,7 +1007,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         for(const task of architecture){
           if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,run.projectPaths,run.testProjects)))
           else{
-            const selected=materializeExecutionTask(task,null,{requireRequirements:host.planAudit})
+            const selected=materializeExecutionTask(task,null,{requireRequirements:true})
             if(!selected.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(selected.diagnostics))
             const checked=await host.validateDraft({tasks:[selected.task]},snapshot)
             if(!checked.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(checked.diagnostics))
@@ -1331,7 +1330,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
           const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
           const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
           const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. If resumedTestReview is present compare original changed test sources to actual current sources; reject weakened assertions or loss of scenarios. A refreshed baseline is not permission to fit tests to production. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
-          const assignedContract=host.planAudit&&['coding','testing'].includes(role)&&!['scaffold',frozenProposalMode].includes(extra.mode)&&extra.task?.requirements?.length>0
+          const assignedContract=['coding','testing'].includes(role)&&!['scaffold',frozenProposalMode].includes(extra.mode)&&extra.task?.requirements?.length>0
           let payload=extra.mode===frozenProposalMode?extra:{
             ...extra,...(assignedContract?{}:{request}),workspace:root,
             ...(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED'?{task:state.task,registeredScope:true,extensionFindings:state.extensionFindings??[],baseline:{comparable:state.registrationBaseline?.comparable,failures:state.registrationBaseline?.failures??[],recovery:!!state.registrationBaseline?.resumeAuthorGuard}}:{}),
@@ -1506,16 +1505,16 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       const base=state.registrationBaseline
       return {valid:true,task:state.task,extensionFindings:selected.extensionFindings??[],baseline:{comparable:base.comparable,newProject:base.newProject===true,failures:base.failures??[],recoveryFailures:base.recoveryFailures??[],baselineFailureRows:base.baselineFailureRows,reason:base.reason,compileErrors:base.compileErrors,compileRoute:base.compileRoute},sharedRegistration:{files:state.task.sharedFiles??[],projects:registrationProjects(state.task,'testing')},note:base.comparable?'Scope registered. Continue with tests in this activation.':'Baseline unavailable; return blocked for independent repair routing.'}
     }
-    run.requireRequirements=host.planAudit
+    run.requireRequirements=true
     run.validateArchitecture=(raw,internal)=>{
       lock.assertOwned()
-      return validateArchitecture(raw,{request,internal,tddMode,requireRequirements:host.planAudit,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
+      return validateArchitecture(raw,{request,internal,tddMode,requireRequirements:true,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
     }
     run.readAuthorSource=path=>host.readReviewSource(path)
     run.validateAuthorPlan=(raw,snapshot)=>host.validateDraft(raw,snapshot)
     run.validatePlanningDraft=(raw,deferFacts=true)=>{
       lock.assertOwned()
-      return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:host.planAudit,allowOverlappingQuotes:true,prepare:host.preparePlan,
+      return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:true,allowOverlappingQuotes:true,prepare:host.preparePlan,
         scope:plan=>{
           // A tentative read-only plan may name an existing nonstandard
           // test project. This provisional identity never grants writes.
