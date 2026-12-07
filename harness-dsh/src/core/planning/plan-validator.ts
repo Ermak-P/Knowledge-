@@ -108,3 +108,19 @@ export function validateFormalPlan(raw,{prepare=x=>x,scope,request,requireRequir
   catch(error){if(!(error instanceof PlanScopeError))throw error;return {valid:false,diagnostics:error.diagnostics??[planningDiagnostic(error)]}}
   return result
 }
+
+// Do not silently combine distinct tasks or relax the frozen-plan validator.
+export function deduplicateIdenticalTasks(raw,onDuplicate=()=>{}){
+  if(!raw||!Array.isArray(raw.tasks)||raw.tasks.length>32)return raw
+  const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v
+  const seen=new Map()
+  const tasks=raw.tasks.filter((task,index)=>{
+    if(!task||typeof task.id!=='string')return true
+    const key=JSON.stringify(canonical(task))
+    if(seen.get(task.id)?.has(key)){onDuplicate({id:task.id,index});return false}
+    if(!seen.has(task.id))seen.set(task.id,new Set())
+    seen.get(task.id).add(key);return true
+  })
+  return {...raw,tasks}
+}
+
