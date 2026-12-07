@@ -7,8 +7,8 @@ import {fileURLToPath} from 'node:url'
 import {runQualificationProcess} from './qualification-process.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
-const files=['src/reprolab/red-verifier.ts','src/reprolab/green-verifier.ts','src/reprolab/regression-verifier.ts','src/reprolab/types.ts','src/agent-progress.ts','src/fingerprint-recovery.ts','src/test-inventory.ts','tests/fixtures/inventory-oracles.mjs']
-const recoveryDependencies=['src/recovery-policy.ts','src/recovery-coordinator.ts']
+const files=['src/reprolab/red-verifier.ts','src/reprolab/green-verifier.ts','src/reprolab/regression-verifier.ts','src/reprolab/types.ts','src/core/agent-progress.ts','src/fingerprint-recovery.ts','src/test-inventory.ts','tests/fixtures/inventory-oracles.mjs']
+const recoveryDependencies=['src/agent-progress.ts','src/recovery-policy.ts','src/recovery-coordinator.ts','src/core/recovery-policy.ts','src/core/recovery-coordinator.ts']
 const tests=['tests/agent-cycle.test.ts','tests/fingerprint-recovery.test.ts','tests/safety-progress.test.ts','tests/safety-verifiers.test.ts','tests/safety-inventory.test.ts']
 const red=files[0],green=files[1],regression=files[2],progress=files[4],fingerprint=files[5]
 const mutants=[

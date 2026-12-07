@@ -97,16 +97,17 @@ try {
   const consumer = join(temp, 'consumer')
   for (const directory of [source, stage, consumer]) mkdirSync(directory)
 
-  for (const path of ['src', 'package.json', 'package-lock.json', '.npmrc', 'vendor']) {
+  for (const path of ['src', 'tools', 'package.json', 'package-lock.json', '.npmrc', 'vendor']) {
     cpSync(join(root, path), join(source, path), { recursive: true })
   }
   npm(['ci', '--omit=dev', '--offline', '--cache', join(temp, 'source-cache'), ...installOptions], source)
   execFileSync(process.execPath, ['--input-type=module', '-e', smoke, './src/engineering.ts'],
     { cwd: source, stdio: 'inherit' })
 
-  for (const path of ['src', 'README.md', 'INSTALL-WINDOWS.md', 'DEPENDENCIES.csv']) {
+  for (const path of ['src', 'tools', 'README.md', 'INSTALL-WINDOWS.md', 'DEPENDENCIES.csv']) {
     cpSync(join(root, path), join(stage, path), { recursive: true })
   }
+  rmSync(join(stage, 'src', 'adapters', 'opencode'), { recursive: true, force: true })
   const overlay = readFileSync(join(root, 'overlay.example.yml'), 'utf8')
     .replace('/Harness-DSH/src/engineering.ts', '/Harness-DSH/node_modules/harness-dsh/src/engineering.js')
     .replace('src/index.ts', 'src/index.js')
@@ -137,7 +138,7 @@ try {
     engines: manifest.engines,
     main: './src/engineering.js',
     exports: { '.': './src/engineering.js', './observer': './src/index.js' },
-    files: ['src', 'vendor', 'INSTALL-WINDOWS.md', 'DEPENDENCIES.csv', 'overlay.example.yml'],
+    files: ['src', 'tools', 'vendor', 'INSTALL-WINDOWS.md', 'DEPENDENCIES.csv', 'overlay.example.yml'],
     dependencies,
   }
   writeFileSync(join(stage, 'package.json'), JSON.stringify(packaged, null, 2) + '\n')
