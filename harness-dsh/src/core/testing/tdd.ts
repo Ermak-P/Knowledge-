@@ -192,8 +192,7 @@ export function nunitDecimalCaseEdits(source,diagnostics){
   return edits
 }
 
-export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{testQualityMode='blocking',redCausePolicy=undefined,compileIsolation=undefined,verifyShared=undefined,retainRedDiagnostics=undefined,otherTasks=()=>[],testRoots=()=>[],additiveSolutions=()=>[]}={}){
-  if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
+export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{redCausePolicy=undefined,compileIsolation=undefined,verifyShared=undefined,retainRedDiagnostics=undefined,otherTasks=()=>[],testRoots=()=>[],additiveSolutions=()=>[]}={}){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const pathKey=p=>process.platform==='win32'?p.toLowerCase():p
   const inventories=new WeakMap()
@@ -238,8 +237,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     return fingerprint([...s.task.testFiles,...shared].map(p=>'./'+p))
   }
   const inspect=s=>inspectAssignedTests(root,s.task.testFiles,s.task)
-  const quality=s=>testQualityMode==='blocking'?inspect(s):[]
-  const qualityAdvisories=s=>testQualityMode==='advisory'?inspect(s).slice(0,20).map(({path,line,kind,detail})=>({path,line,kind,detail:String(detail??'').slice(0,500)})):[]
+  const quality=inspect
   const readSource=p=>{try{const target=resolve(root,safePath(root,p,'hash'));return existsSync(target)&&statSync(target).size<=131072?readFileSync(target,'utf8'):null}catch{return null}}
   const repairHints=(s,failure)=>{
     if(failure?.classifier!=='test_failure'||!failure.failures?.length)return []
@@ -267,7 +265,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
   const apiIssues=s=>[...accessibilityIssues(s.task,apiFacts(s),friendFacts(s)),...modifierIssues(s)]
   const routeCompile=(s,errors)=>compileOwner(errors,apiFacts(s),s.task.criteria.filter(c=>c.kind==='review'),(p,line)=>readSource(p)?.split(/\r?\n/)[line-1],friendFacts(s))
   return {
-    quality,qualityAdvisories,
+    quality,
     repairHints,
     apiFacts,
     friendFacts,

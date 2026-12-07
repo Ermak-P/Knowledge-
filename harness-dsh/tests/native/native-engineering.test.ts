@@ -183,7 +183,7 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
     assert.ok(checks.some(check=>check.phase===phase&&check.criterion.target===task.testTarget&&check.entries.some(entry=>entry.name.endsWith('.trx'))),'missing raw '+phase+' TRX for '+task.id)
 })
 
-const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery','existing RED recovery with project discovery','advisory RED GREEN and refactor','advisory rejects a wrong oracle']
+const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery','existing RED recovery with project discovery','blocking quality rejects a wrong oracle']
 for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
@@ -198,8 +198,8 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const discoveredFacts=scenario==='existing RED recovery with project discovery'
   const recovery=scenario==='existing RED recovery'||discoveredFacts
   const repeatedErrors=scenario==='repeated tool errors',scopeViolation=scenario==='out-of-scope write'
-  const advisory=scenario.startsWith('advisory '),wrongOracle=scenario==='advisory rejects a wrong oracle'
-  const tdd=scenario==='TDD RED GREEN and refactor'||recovery||advisory
+  const wrongOracle=scenario==='blocking quality rejects a wrong oracle'
+  const tdd=scenario==='TDD RED GREEN and refactor'||recovery||wrongOracle
   const testFile='ArithmeticTests/SumTests.cs'
   const limit=scenario==='repair limit'
   const concludeRootTurn=scenario.startsWith('native conclusion')||scenario==='native terminal conclusion'
@@ -307,12 +307,12 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   ],scenario!=='local route without reasoning capability')
   const rootLifecycle=[]
   let terminalTools
-  let checkedAdvisory=false,checkedDiscovery=false
+  let checkedWrongOracleReview=false,checkedDiscovery=false
   script.inspectRequest=options=>{
     const messages=JSON.stringify(options.messages)
     if(wrongOracle&&messages.includes('TEST COVERAGE REVIEW BEFORE FREEZING RED')){
       assert.match(messages,/broad-exception/)
-      checkedAdvisory=true
+      checkedWrongOracleReview=true
     }
     if(recovery&&messages.includes('Plan only; no mutations.')){
       assert.equal(messages.includes('msbuild-evaluation'),discoveredFacts)
@@ -350,7 +350,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,requirementAudit:false,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,testQualityMode:advisory?'advisory':'blocking',concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,requirementAudit:false,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.definitions().some(tool=>tool.name==='harness_run'))
@@ -410,7 +410,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.match(outcome.fingerprint.lastWorkspaceDifference.detail,/content digest unchanged; .*metadata changed.*\.gitignore/)
     assert.equal(existsSync(join(root,'value.txt')),false)
   }else if(wrongOracle){
-    assert.equal(checkedAdvisory,false,'invalid RED cause must stop before coverage review')
+    assert.equal(checkedWrongOracleReview,false,'invalid RED cause must stop before coverage review')
     assert.equal(outcome.status,'blocked',outcome.reason)
     assert.match(outcome.reason,/RED|exception oracle/i)
     assert.equal(readFileSync(join(root,source),'utf8'),good,'defective RED must not authorize Coding')

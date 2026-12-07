@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {validateFormalPlan,validatePlan} from '../../src/core/planning/plan-validator.ts'
 import {acceptCompactPlanReview} from '../../src/core/planning/requirement-trace.ts'
-import {coverageAuditInput,validateCoverageAudit} from '../../src/core/testing/test-review-policy.ts'
+import {coverageAuditInput} from '../../src/core/testing/test-review-policy.ts'
 import {plannedFramework,PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
 
 const request='Persist atomically. Reject duplicates.'

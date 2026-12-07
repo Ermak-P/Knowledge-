@@ -89,9 +89,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
   if(config.requirementAudit!==undefined&&typeof config.requirementAudit!=='boolean')throw Error('invalid requirementAudit')
   if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
-  // Retained for opt-in historical qualification scenarios pending migration.
-  const testQualityMode=config.testQualityMode??'blocking'
-  if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
+  if(config.testQualityMode!==undefined&&config.testQualityMode!=='blocking')throw Error('Advisory-only test quality is no longer supported; quality checks are mandatory')
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
@@ -883,7 +881,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     }:undefined
     const redDiagnostics=new WeakMap()
     const tdd=tddController(root,run.testProjects,checkRaw,fresh,s.compareFingerprints,semanticCheck,{
-      testQualityMode,redCausePolicy:(rows,task)=>redCauseIssues(rows,task,path=>run.readAuthorSource(path)),
+      redCausePolicy:(rows,task)=>redCauseIssues(rows,task,path=>run.readAuthorSource(path)),
       verifyShared:()=>run.assertShared(),compileIsolation:state=>productionProjectsForTask(state.task,run.projectPaths,run.testProjects),
       otherTasks:state=>[...run.book.tasks.values()].filter(task=>task!==state),testRoots:()=>run.approvedTestRoots??[],
       additiveSolutions:()=>[...(run.additiveSolutions??[])],retainRedDiagnostics:(state,evidence,raw)=>redDiagnostics.set(state,{evidence,raw})
@@ -950,7 +948,6 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       },
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
-      compactReviews:true,
       planReady:plan=>handoffJournal.planReady(run.id,plan),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       requirementAudit:config.requirementAudit!==false,
@@ -1225,7 +1222,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         return result
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,compileRepairSuggestions:tdd.compileRepairSuggestions,
       correctedRedSelectors:tdd.correctedRedSelectors,
-      testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
+      testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
       invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},
@@ -1588,7 +1585,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     const recoverySummary=run.recovery.snapshot()
     if(run.testingAudits?.size)displayResult={...displayResult,testingAuditMetrics:Object.fromEntries(run.testingAudits)}
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
-    displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),requirementAudit:config.requirementAudit!==false,testQualityMode,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:runtime.canConcludeTurn(exec)},hostSummary:formatHarnessSummary(displayResult)}
+    displayResult={...displayResult,runtimeOptions:{discoveredFacts:config.discoveredFacts===true,observedProjects:run.discoveredFacts.map(f=>f.project),requirementAudit:config.requirementAudit!==false,concludeRootTurn:config.concludeRootTurn!==false,nativeConcludeTurnAvailable:runtime.canConcludeTurn(exec)},hostSummary:formatHarnessSummary(displayResult)}
     return JSON.stringify(displayResult)
     }catch(error){
       pendingPlans.delete(sid);blockedTurns.set(sid,seq)

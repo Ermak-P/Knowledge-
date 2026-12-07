@@ -165,36 +165,6 @@ export function coverageAuditInput(task,red){
   const reviewCriteria=task.criteria.filter(c=>c.kind==='review'&&(!explicit||c.coverage==='behavior')).map(c=>({id:c.id,target:c.target,coverage:c.coverage??(/\.cs$/i.test(c.target)?'behavior':'structural')}))
   return {tests,criteria:[...requirementCriteria,...reviewCriteria],caseCount:identities.size}
 }
-export function validateCoverageAudit(task,input,review,readSource){
-  const d=review?.structured
-  if(!input||!exactKeys(d,coverageAuditSchema.required)||!verdicts.includes(d.verdict)||!bounded(d.detail,4000)||!Array.isArray(d.tests)||!Array.isArray(d.criteria))return 'invalid structured RED coverage audit'
-  if(!exactInventory(d.tests.map(x=>x?.id),input.tests.map(x=>x.id))||!exactInventory(d.criteria.map(x=>x?.id),input.criteria.map(x=>x.id)))return 'RED coverage audit omitted, duplicated or invented a test or criterion'
-  const check=sourceAnchorValidator(task,review,readSource),byTest=new Map()
-  for(const row of d.tests){
-    if(!exactKeys(row,['id','verdict','positive','negative','anchors'])||!verdicts.includes(row.verdict)||!bounded(row.positive)||!bounded(row.negative))return 'invalid RED test witness: '+row.id
-    const invalid=check(row.anchors)
-    if(invalid)return invalid
-    if(row.verdict==='pass'){
-      const expected=input.tests.find(t=>t.id===row.id),name=expected.method.split('.').at(-1)
-      const testAnchors=row.anchors.filter(a=>task.testFiles.includes(a.path)&&/\.cs$/i.test(a.path))
-      if(!testAnchors.length)return 'RED witness lacks actual assigned test source: '+row.id
-      // For ordinary named C# methods, cite the method itself. Unknown
-      // display-name conventions are not guessed from a test label.
-      if(/^[A-Za-z_]\w*$/.test(name)&&expected.method.includes('.')&&!testAnchors.some(a=>new RegExp('\\b'+name+'\\b').test(a.excerpt)))return 'RED witness does not cite its test method: '+row.id
-    }
-    byTest.set(row.id,row.verdict)
-  }
-  for(const row of d.criteria){
-    if(!exactKeys(row,['id','status','testIds','detail'])||!['covered','structural','gap','blocked'].includes(row.status)||!bounded(row.detail)||!unique(row.testIds)||row.testIds.some(id=>!byTest.has(id)))return 'invalid RED criterion witness: '+row.id
-    const criterion=input.criteria.find(c=>c.id===row.id)
-    if(row.status==='covered'&&(!row.testIds.length||row.testIds.some(id=>byTest.get(id)!=='pass')))return 'RED criterion lacks passing witnesses: '+row.id
-    if(row.status==='structural'&&(row.testIds.length||criterion.coverage==='behavior'||task.testFiles.includes(criterion.target)&&/\.cs$/i.test(criterion.target)))return 'behavioral/test coverage criterion cannot be waived as structural: '+row.id
-  }
-  const overall=d.tests.some(t=>t.verdict==='blocked')||d.criteria.some(c=>c.status==='blocked')?'blocked':d.tests.some(t=>t.verdict==='rework')||d.criteria.some(c=>c.status==='gap')?'rework':'pass'
-  return overall===d.verdict?null:'RED coverage audit overall verdict contradicts its witnesses'
-}
-
-
 export function authorCoverageInventory(task,run){
   if(!task.tdd||!task.requirements?.some(r=>r.kind==='behavior'))return null
   if(!Array.isArray(run?.failures)||!run.failures.length)return null

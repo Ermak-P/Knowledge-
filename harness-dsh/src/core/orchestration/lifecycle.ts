@@ -7,7 +7,7 @@ import {frozenProposalSchema,compactFrozenProposalSchema,frozenProposalMode} fro
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from '../planning/planning-boundary.ts'
 import { redExpectationError } from '../../reprolab/red-verifier.ts'
 import { consumePublishedRepair, diagnosedRepairPaths, repairedInventoryIssue } from '../testing/controlled-test-repair.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, validateCoverageAudit, compactAuthorCoverageSchema, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
+import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditSchema, coverageAuditInput, compactAuthorCoverageSchema, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
 
 
 // Only compact the model-facing repair payload AFTER the host has checked
@@ -502,7 +502,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
     const strict=typeof host.readReviewSource==='function',diagnosticInventory=strict?groundedGreenInput(evidence):null
     if(strict&&!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
-    const compact=host.compactReviews&&strict&&compactGreenEligible(s.task,evidence)
+    const compact=strict&&compactGreenEligible(s.task,evidence)
     const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
       ...(strict?{diagnosticInventory}:{}),executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
@@ -666,7 +666,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     let correction
     for(let attempt=0;attempt<2;attempt++){
       const result=await child('verification',s,{...prompt,...(correction?{mode:'semantic-correction',correction}: {mode:'semantic'})},verificationSchema)
-      if(host.compactReviews&&result.structured.verdict==='blocked'){
+      if(result.structured.verdict==='blocked'){
         settleReview(result,'blocked',result.structured.detail)
         throw Error('Independent semantic review blocked: '+result.structured.detail)
       }
@@ -879,7 +879,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             if(requiredCaseInventory.length&&(!Array.isArray(red.redCaseInventory)||!preservesTestInventory(red.redCaseInventory,requiredCaseInventory)))throw Error('RED repair removed previously executed test identities')
             // Review only a runnable RED suite. Coding is still blocked until
             // coverage has been independently accepted and the suite frozen.
-            if(host.qualityAdvisories&&s.task.testFiles.some(p=>/\.cs$/i.test(p))&&(!host.coverageReview?.(s)||typeof host.readReviewSource!=='function'||typeof host.checkTdd!=='function'))throw Error('advisory test quality requires independent source-grounded RED review')
             if(s.resumedTestReview?.transitions?.length&&(!host.coverageReview?.(s)||typeof host.readReviewSource!=='function'||!host.checkTdd))throw Error('Changed legacy RED expectations require independent source-grounded coverage review')
             if(host.coverageReview?.(s)){
               const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
@@ -887,14 +886,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
               if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
                 const strict=typeof host.readReviewSource==='function',auditInventory=strict?coverageAuditInput(s.task,red):null
                 if(strict&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
-                const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(host.qualityAdvisories?{testQualityAdvisories:host.qualityAdvisories(s)}:{}),...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{}) ,...(host.compactReviews?{executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}: {})}
+                const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),...(strict?{auditInventory}:{}) ,executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}
                 let reviewed,invalid,auditAttempts=0
                 for(let audit=0;audit<(strict?2:1);audit++){
                   auditAttempts++
-                  reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},strict?coverageAuditSchema:resultSchema)
+                  reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},compactReviewSchema)
                   if(strict){
                     if(book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
-                    invalid=host.compactReviews?compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths):validateCoverageAudit(s.task,auditInventory,reviewed,host.readReviewSource)
+                    invalid=compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths)
                   }
                   if(invalid)settleReview(reviewed,'rejected',invalid)
                   if(!invalid)break
@@ -918,7 +917,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
                   if(!requalifyChangedContract)preserveExpected(expected)
                   if(Array.isArray(red.redResults))preserveInventory(red.redResults.map(name=>({name})))
                   if(Array.isArray(red.redCaseInventory))requiredCaseInventory=[...red.redCaseInventory]
-                  const coverageDetail=strict&&!host.compactReviews?JSON.stringify({summary:reviewed.structured.detail,tests:reviewed.structured.tests.filter(t=>t.verdict!=='pass'),criteria:reviewed.structured.criteria.filter(c=>['gap','blocked'].includes(c.status))}):reviewed.structured.detail
+                  const coverageDetail=reviewed.structured.detail
                   progress('red-test-coverage-repair',s.task,coverageDetail)
                   const repaired=await repairTests({coverageIssues:coverageDetail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
                   if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')

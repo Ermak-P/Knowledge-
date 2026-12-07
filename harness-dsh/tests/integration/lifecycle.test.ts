@@ -123,7 +123,6 @@ async function lifecycleCases(core,check){
       }}:{}),
       ...(opts.proposal?{prepareFrozenTestProposal:async(s,g,evidence,review,request,propose)=>{calls.push('frozen-proposal:'+s.task.id);return opts.proposal(s,g,evidence,review,request,propose)}}:{}),
       coverageReview:()=>!!opts.coverage,
-      ...(opts.advisoryQuality?{qualityAdvisories:()=>opts.advisoryQuality}:{}),
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
       refactorPaths:s=>opts.autoRefactor&&s.task.tdd?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
       async runRefactor(s,red,paths,snapshot,action,signal,recovery){
@@ -166,19 +165,21 @@ async function lifecycleCases(core,check){
           const paths=[...s.task.testFiles,...s.task.codingFiles]
           if(opts.strictReview){
             const fault=opts.strictGreenFault?.(counts.get(key),extra)
-            const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis,analysis={failureIds:extra.diagnosticInventory.map(r=>r.id),diagnostic:fault==='message'?'invented diagnostic':extra.diagnosticInventory[0].diagnostic,classification,criterionIds:[s.task.criteria[0].id],anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:classification==='test-defect'?s.task.testFiles[0]:'',detail:'Observed test and production source compared'}
-            return {structured:{classification,detail:'Independent interpretation',analyses:[analysis]},observedPaths:paths,fingerprint:f.fingerprint()}
+            const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis
+            check.equal(extra.compactDiagnosis,true)
+            const structured={classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}
+            return {structured,observedPaths:paths,fingerprint:f.fingerprint()}
           }
           return {structured:{classification:opts.independentDiagnosis,detail:'Independently checked actual failure against requirement',criterionIds:[s.task.criteria[0].id],testIdentities:extra.actualGreenFailures.failures.map(r=>r.identity),paths},observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
         }
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
-          if(opts.advisoryQuality)check.deepEqual(extra.testQualityAdvisories,opts.advisoryQuality)
           if(opts.checkActualRed){check.equal(extra.actualRedFailures.groups[0].message,'actual exception');check.equal(Object.hasOwn(extra.expectedFailures[0],'message'),false)}
           if(opts.strictReview){
             const fault=opts.strictCoverageFault?.(counts.get(key),extra),verdict=fault==='gap'?'rework':'pass'
-            const tests=extra.auditInventory.tests.map(t=>({id:t.id,verdict,positive:'Correct case traced',negative:'Wrong case fails assertion',anchors:[{path:s.task.testFiles[0],line:1,excerpt:fault==='anchor'?'invented line':'source witness'}]}))
-            return {structured:{verdict,detail:'Structured witnesses',tests:fault==='missing'?[]:tests,criteria:[]},observedPaths:[...s.task.testFiles,...s.task.codingFiles],fingerprint:f.fingerprint()}
+            check.ok(extra.auditInventory.tests.length)
+            const observedPaths=fault==='missing'?s.task.codingFiles:[...s.task.testFiles,...s.task.codingFiles]
+            return {structured:{verdict,detail:'Reviewed actual positive and negative behavior',...(fault==='anchor'?{anchors:[{path:s.task.testFiles[0],line:1,excerpt:'invented line'}]}:{})},observedPaths,fingerprint:f.fingerprint()}
           }
           return {structured:{verdict:opts.coverage(s,counts.get(key)),detail:'ordered input and entry point coverage'},observedPaths:opts.coverageMissingReads?[]:s.task.testFiles}
         }
@@ -796,19 +797,10 @@ async function lifecycleCases(core,check){
     const shadow=make('test-defect',{proposal:async()=>({status:'unverified-proposal',proposalId:'p',directory:'private-journal',path:'Tests/aTests.cs'})});const result=await shadow.execute();check.equal(result.status,'blocked');check.equal(result.lastFailure.testRepairProposal.proposalId,'p');check.equal(shadow.codingCalls.length,1);check.equal(shadow.calls.filter(c=>c==='frozen-proposal:a').length,1)
     const noProposal=make('production-defect',{proposal:async()=>{throw Error('unexpected proposal')}});check.equal((await noProposal.execute()).status,'completed');check.equal(noProposal.calls.some(c=>c.startsWith('frozen-proposal:')),false)
   })
-  await run('quality advisories reach independent review and cannot bypass it',async()=>{
-    const f=fixture(core),tasks=[f.task('a','test',true)],advisoryQuality=[{path:'Tests/aTests.cs',line:1,kind:'lexical-hint',detail:'check the actual assertion'}]
-    const good=scenario({tasks,advisoryQuality,strictReview:true,coverage:()=> 'pass'})
-    check.equal((await good.execute()).status,'completed');check.equal(good.calls.filter(c=>c==='test-coverage:a').length,1)
-    for(const opts of [{coverage:()=> 'pass'},{strictReview:true}]){
-      const bad=scenario({tasks,advisoryQuality,...opts}),r=await bad.execute()
-      check.equal(r.status,'blocked');check.match(r.reason,/requires independent source-grounded RED review/);check.equal(bad.codingCalls.length,0)
-    }
-  })
-  await run('structured RED review corrects malformed witnesses once without rerunning tests or granting write authority',async()=>{
+  await run('compact RED review corrects missing observations once without rerunning tests or granting write authority',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const base={tasks,strictReview:true,coverage:()=> 'pass',trackTestRepair:true}
-    const fixed=scenario({...base,strictCoverageFault:(n,extra)=>{if(n===2)check.match(extra.reviewCorrection,/omitted/);return n===1?'missing':null}})
+    const fixed=scenario({...base,strictCoverageFault:(n,extra)=>{if(n===2)check.match(extra.reviewCorrection,/missing assigned evidence/);return n===1?'missing':null}})
     check.equal((await fixed.execute()).status,'completed')
     check.equal(fixed.calls.filter(c=>c==='actual-red').length,1)
     check.equal(fixed.calls.filter(c=>c==='test-coverage:a').length,2)
@@ -824,7 +816,7 @@ async function lifecycleCases(core,check){
     const lost=scenario({...base,strictCoverageFault:n=>n===1?'gap':null,strictDropIdentity:true}),r=await lost.execute()
     check.equal(r.status,'blocked');check.match(r.reason,/removed previously executed test identities/);check.equal(lost.codingCalls.length,0)
   })
-  await run('structured GREEN review rejects rewritten TRX diagnostics, permits one read-only correction, never writes frozen tests',async()=>{
+  await run('compact GREEN review rejects injected TRX diagnostics, permits one read-only correction, never writes frozen tests',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const make=options=>{
       let x
@@ -832,14 +824,15 @@ async function lifecycleCases(core,check){
       return x
     }
     const bad=make({strictGreenFault:()=> 'message'}),b=await bad.execute()
-    check.equal(b.status,'blocked');check.match(b.reason,/changed the observed diagnostic/)
+    check.equal(b.status,'blocked');check.match(b.reason,/do not copy diagnostics/)
     check.equal(bad.codingCalls.length,1);check.equal(bad.calls.filter(c=>c==='green-diagnosis:a').length,2);check.equal(bad.calls.filter(c=>c==='green:a').length,1)
     check.equal(b.lastFailure.independentDiagnosis,undefined)
-    const fixed=make({strictGreenFault:(n,extra)=>{if(n===2)check.match(extra.reviewCorrection,/changed the observed diagnostic/);return n===1?'message':null}}),r=await fixed.execute()
+    const fixed=make({strictGreenFault:(n,extra)=>{if(n===2)check.match(extra.reviewCorrection,/do not copy diagnostics/);return n===1?'message':null}}),r=await fixed.execute()
     check.equal(r.status,'blocked');check.match(r.reason,/controlled test repair unavailable/)
     check.equal(fixed.codingCalls.length,1);check.equal(fixed.calls.filter(c=>c==='green-diagnosis:a').length,2)
     check.deepEqual(r.lastFailure.independentDiagnosis.repairPaths,['Tests/aTests.cs'])
-    check.equal(r.lastFailure.independentDiagnosis.analyses[0].diagnostic,"The input string '' was not in a correct format.")
+    check.ok(r.lastFailure.independentDiagnosis.anchors.some(a=>a.path==='Tests/aTests.cs'&&a.excerpt==='source witness'))
+    check.ok(r.lastFailure.independentDiagnosis.testIdentities.length===1)
   })
   await run('bounded recovery retries inconclusive independent diagnosis and stops before over-budget activation',async()=>{
     const make=limits=>{
