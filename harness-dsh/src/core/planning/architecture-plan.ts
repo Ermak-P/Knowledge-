@@ -66,7 +66,7 @@ function collector(){
 }
 // Architecture-only output never grants writes or creates a test/build criterion.
 // Revalidate the same shape on approval/resume; no author-selected runtime inputs.
-export function validateArchitecture(raw,{request,requireRequirements=true,internal=false,scope,tddMode='auto'}={}){
+export function validateArchitecture(raw,{request,requireRequirements=true,internal=false,scope,tddMode='auto'}={}):PlanValidation<ArchitectureTask>{
   const {diagnostics,add,paths}=collector()
   const bad=()=>({valid:false,diagnostics})
   if(!exact(raw,['tasks','questions'])||!Array.isArray(raw.tasks)||raw.tasks.length>32){add('PLAN_ARCH_SHAPE','tasks','return architecture tasks, not checks, IDs, or testing commands');return bad()}
@@ -120,7 +120,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
 
 // Testing returns a concrete verification proposal. Harness alone constructs
 // executable criteria and covers links, never arbitrary command fragments.
-export function materializeExecutionTask(task,proposal,{productionTargets=[],requireRequirements=true,isNewTestTarget=()=>false}={}){
+export function materializeExecutionTask(task:ArchitectureTask,proposal,{productionTargets=[],requireRequirements=true,isNewTestTarget=()=>false}={}):ExecutionValidation{
   const {diagnostics,add,paths}=collector(),field='tasks.'+task.id
   const bad=()=>({valid:false,diagnostics})
   const required=requiresExecutableTests(task)

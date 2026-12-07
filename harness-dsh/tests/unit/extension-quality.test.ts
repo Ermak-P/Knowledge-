@@ -23,3 +23,15 @@ test('required membership, uniqueness and still unsupported symbol remain allowe
 test('explicit addition of an operation identifies its old negative case',()=>{
  assert.deepEqual(extensionContract({objective:'Extend the existing Calculator by adding the modulo (%) operation.'}),{enabled:true,symbols:['%']})
 })
+
+ test('explicit fixed cardinality is not specific to a four-operation registry',()=>{
+  for(const count of ['three','six','12','42']){
+    const closed={objective:'The registry is extensible in general, but this request requires exactly '+count+' registered operations.'}
+    // An explicit extensibility requirement still dominates, as before.
+    assert.equal(extensionContract(closed).enabled,true)
+    const exact={objective:'Add a new operation and verify exactly '+count+' registered operations.'}
+    assert.equal(extensionContract(exact).enabled,false)
+    assert.deepEqual(extensionTestFindings(source,exact),[])
+  }
+  assert.equal(extensionContract({objective:'An extensible registry initially has exactly six operations.'}).enabled,true)
+ })
