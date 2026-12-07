@@ -1,17 +1,27 @@
 import { lstatSync, realpathSync, readFileSync, openSync, closeSync, fstatSync, writeSync, ftruncateSync, unlinkSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { resolve, relative } from 'node:path'
 import { safePath } from '../../dotnet/index.ts'
 
 // Only exact, pre-authorized scaffold files. No Git reset, recursive deletion,
 // generated-file edits, or restoration after an unconfirmed native teardown.
 const maxBytes=2*1024*1024
 const stamp=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs,s.nlink].map(String).join(':')
+// Windows may canonicalize drive-letter or directory spelling. Accept only
+// path-equivalent names with a matching regular-file identity; safePath
+// independently rejects symlinks and junctions along the workspace path.
+function canonicalFile(file,before){
+  const actual=realpathSync.native(file)
+  if(actual===file)return true
+  if(process.platform!=='win32'||relative(file,actual)!=='')return false
+  const st=lstatSync(actual,{bigint:true})
+  return st.isFile()&&!st.isSymbolicLink()&&st.nlink===1n&&before.ino!==0n&&st.dev===before.dev&&st.ino===before.ino
+}
 function snapshot(root,path){
   if(safePath(root,path)!==path)throw Error('invalid scaffold transaction path')
   const file=resolve(root,path)
   let before
   try{before=lstatSync(file,{bigint:true})}catch(e){if(e.code==='ENOENT')return null;throw e}
-  if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1n||before.size>BigInt(maxBytes)||realpathSync.native(file)!==file)throw Error('unsafe scaffold transaction file: '+path)
+  if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1n||before.size>BigInt(maxBytes)||!canonicalFile(file,before))throw Error('unsafe scaffold transaction file: '+path+' (regular='+before.isFile()+', symlink='+before.isSymbolicLink()+', links='+before.nlink+', size='+before.size+')')
   const bytes=readFileSync(file),after=lstatSync(file,{bigint:true})
   if(stamp(before)!==stamp(after)||BigInt(bytes.length)!==before.size)throw Error('scaffold file changed during snapshot: '+path)
   return {stamp:stamp(after),bytes}
