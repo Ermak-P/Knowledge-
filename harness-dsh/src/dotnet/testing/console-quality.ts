@@ -1,7 +1,7 @@
 // C# console and BCL text-capture assertion checks. Keep application-specific
 // literal arithmetic recognizers behind the explicit arithmetic contract.
 // Lexical checks are narrow; independent source review remains mandatory.
-import {capturedConsoleStrings,numericStringWriterAssertions} from '../../core/testing/console-oracle.ts'
+import {capturedConsoleStrings,numericStringWriterAssertions} from './console-oracle.ts'
 import {exactArithmeticFinding,directConsoleArithmeticFinding} from './literal-arithmetic-oracle.ts'
 
 function capturedTextBoundaryFinding(code,scenario,task){

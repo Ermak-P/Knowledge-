@@ -154,8 +154,8 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
       }
       if(guardedTddTest){
         if(value.classifier==='test_failure'){
-          const findings=(a.run.authorTestQuality?.(a.state)??[]).filter(i=>i.kind==='incorrect-arithmetic-oracle')
-          if(findings.length){a.codingProgressStopped=true;a.frozenOracleFindings=findings.slice(0,8)}
+          const findings=a.run.suspectedFrozenOracleFindings(a.state)
+          if(findings.length){a.codingProgressStopped=true;a.frozenOracleFindings=findings}
         }
         if(value.outcome==='pass')a.run.failedCodingChecks.delete(a.state)
         else a.run.failedCodingChecks.add(a.state)

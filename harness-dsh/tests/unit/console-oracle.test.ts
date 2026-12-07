@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {inspectTestSource} from '../../src/core/testing/test-quality.ts'
-import {capturedConsoleStrings} from '../../src/core/testing/console-oracle.ts'
+import {capturedConsoleStrings} from '../../src/dotnet/testing/console-oracle.ts'
 const task={testFramework:'nunit',objective:'Console arithmetic application',requirements:[{quote:'Four arithmetic operations: addition (+), subtraction (-), multiplication (*), and division (/).',description:'Correct arithmetic results'},{quote:'Handle invalid input',description:'Print a clear error message'}]}
 function source(expected='4.5',input='1.5\\n-2.5\\n+\\n',assertion='Contain',name='Main_ValidInput_PrintsResult'){
  return 'using NUnit.Framework;\n[Test]\npublic void '+name+'(){\n var stdOut = new MemoryStream();\n Console.SetIn(new StringReader("'+input+'"));\n Console.SetOut(new StreamWriter(stdOut) { AutoFlush = true });\n var exitCode = global::App.Program.Main(Array.Empty<string>());\n stdOut.Position = 0;\n var output = new StreamReader(stdOut).ReadToEnd();\n output.Should().'+assertion+'("'+expected+'");\n}'

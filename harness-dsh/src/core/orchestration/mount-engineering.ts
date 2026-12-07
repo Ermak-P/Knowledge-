@@ -1,3 +1,4 @@
+import {suspectedFrozenOracleFindings} from '../testing/test-quality.ts'
 import type {EngineeringRuntime} from '../../contracts/engineering-runtime.ts'
 import {registerEngineeringTools} from './engineering-tools.ts'
 import {installEngineeringObservers} from './engineering-observers.ts'
@@ -195,6 +196,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       additiveSolutions:()=>[...(run.additiveSolutions??[])],retainRedDiagnostics:(state,evidence,raw)=>redDiagnostics.set(state,{evidence,raw})
     })
     run.authorTestQuality=state=>tdd.quality(state)
+    run.suspectedFrozenOracleFindings=state=>suspectedFrozenOracleFindings(tdd.quality(state))
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
       const g=await tdd.green(state,red,checkSignal,runner)
       // A raw test pass is not acceptance if the frozen TDD inventory or
