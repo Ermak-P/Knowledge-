@@ -3,7 +3,7 @@
 export function extensionContract(task){
   const text=[task?.objective,task?.context,...(task?.requirements??[]).flatMap(r=>[r.quote,r.description]),...(task?.criteria??[]).map(c=>c.desc)].filter(Boolean).join('\n')
   const extensible=/(?:extensib|add(?:ing)?\s+(?:a\s+)?(?:new|additional)\s+operation|extend\b[\s\S]{0,160}\boperation|расширяем|расширь|добав(?:ь|ление)\s+нов)/iu.test(text)
-  const explicitExact=/(?:exactly|only)\s+(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:registered\s+)?operations\b/i.test(text)&&!/\b(?:initially|initial|extensib)\b/i.test(text)
+  const explicitExact=/(?:exactly|only)\s+(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(?:registered\s+)?operations\b/i.test(text)&&!/\b(?:initially|initial|extensible|extensibility)\b/i.test(text)
   const futureSymbols=[...text.matchAll(/(?:such as|for example|e\.g\.|adding the|add(?:ing)?(?: a)? new operation)[^.\r\n]{0,100}?\(([+*/%^&|@#~-])\)/gi)].map(m=>m[1])
   const explicitSymbols=[...text.matchAll(/\b(?:add(?:ing)?|new)\s+(?:the\s+|a\s+)?[^.\r\n]{0,70}?\(([+*/%^&|@#~-])\)\s*(?:operation)?/gi)].map(m=>m[1])
   return {enabled:extensible&&!explicitExact,symbols:[...new Set([...futureSymbols,...explicitSymbols])]}

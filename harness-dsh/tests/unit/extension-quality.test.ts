@@ -34,4 +34,6 @@ test('explicit addition of an operation identifies its old negative case',()=>{
     assert.deepEqual(extensionTestFindings(source,exact),[])
   }
   assert.equal(extensionContract({objective:'An extensible registry initially has exactly six operations.'}).enabled,true)
+  assert.equal(extensionContract({objective:'Ensure extensibility with exactly six registered operations.'}).enabled,true)
+  assert.equal(extensionContract({objective:'Add a new operation; initially exactly six registered operations.'}).enabled,true)
  })
