@@ -13,10 +13,11 @@ import {registrationProjects} from '../../dotnet/discovery/shared-solution.ts'
 // permission decisions are delegated to prompt text.
 export function buildActivationPrompt({role,state,extra,run,root,request,a,writablePaths,correcting,focusedRepair,reusable,compactDiscovery,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings}){
   const scaffold=role==='coding'&&extra.mode==='scaffold'
+  const compactTesting=role==='testing'&&state?.autoTestingScope&&extra.mode==='RED'
   const accessRepair=extra.mode==='RED-repair'&&extra.compileRepair?.errors?.every(e=>e.code==='CS0122')
   const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
   const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
-  const conventions=extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
+  const conventions=!compactTesting&&extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
   const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. If resumedTestReview is present compare original changed test sources to actual current sources; reject weakened assertions or loss of scenarios. A refreshed baseline is not permission to fit tests to production. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
   const assignedContract=['coding','testing'].includes(role)&&!['scaffold',frozenProposalMode].includes(extra.mode)&&extra.task?.requirements?.length>0
   const registration=canRegisterTesting(a)
@@ -28,7 +29,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     ...(['coding','testing'].includes(role)?{
       referencePaths,confirmedProjectConventions:conventions,
       ...(run.discoveredFacts.length&&!(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED')?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project)||state?.architecturePending?.testRoots.some(p=>f.project.startsWith(p+'/')))}:{}),
-      ...(state&&role==='testing'?{publicApiFacts:tdd.apiFacts(state),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
+      ...(state&&role==='testing'?{...(!compactTesting?{publicApiFacts:tdd.apiFacts(state)}:{}),friendAssemblyCandidates:tdd.friendFacts(state)}:{})
     }:{}),
     ...(extra.mode==='plan-coverage'?{discoveredFacts:run.discoveredFacts,planningEvidence:planAuditEvidence(run.planningReads??[])}:{}),
     ...(registration?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64),existingTestSources,existingTestConflicts:existingTestSources.flatMap(h=>h.sources.flatMap(path=>extensionFindings(state.architecturePending,path).map(f=>({path,...f}))))}:{}),
@@ -50,7 +51,12 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     }:{})
   }
   if(role==='testing'&&payload.task&&extra.mode!==frozenProposalMode)payload.task=testingTaskView(payload.task)
-  if(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED')payload=compactRegisteredTestingPayload(payload)
+  if(compactTesting)payload=compactRegisteredTestingPayload(payload)
+  // Compact GREEN binds identities and messages host-side. The full actual
+  // failures already carry both, so the grounded F-id projection is redundant.
+  // Keep the original extra object for independent validation and retain the
+  // projection for the noncompact schema, which explicitly requires it.
+  if(extra.compactDiagnosis===true){const {diagnosticInventory,...rest}=payload;payload=rest}
   const prompt=rolePrompt(role,extra.mode)
     +(role==='testing'&&extra.mode==='RED'?(registration?' Register test scope first.':' Scope is registered by Harness. Do not register again.'):'')
     +(assignedContract?' Follow the assigned task requirements, acceptance criteria and scope.':'')

@@ -693,3 +693,31 @@ test('live RED prompt uses the tested role contract and one current registration
   assert.equal(payload.existingTestSources[0].sources[0],'Tests/Existing.cs')
   assert.equal(inventories,1);assert.equal(conflictReads,1)
 })
+
+test('compact GREEN retains every real failure without the duplicate grounded projection',async()=>{
+  const {buildActivationPrompt}=await import('../../src/core/orchestration/activation-prompt.ts')
+  const failures=Array.from({length:40},(_,i)=>({identity:JSON.stringify(['test.dll','net10.0','Method','Case '+i]),name:'Case '+i,message:'actual failure diagnostic '.repeat(20),stackTrace:'real stack '+i}))
+  const diagnosticInventory=failures.map((f,i)=>({id:'F'+(i+1),identity:f.identity,name:f.name,diagnostic:f.message,truncated:false}))
+  const actualGreenFailures={failed:failures.length,passed:1,classifier:'test_failure',failures}
+  const run={planningReferences:[],projectPaths:[],testProjects:[],discoveredFacts:[],approvedControls:new Set()}
+  const extra={mode:'green-diagnosis',compactDiagnosis:true,actualGreenFailures,diagnosticInventory}
+  const args={role:'verification',extra,run,root:process.cwd(),request:'Original request',a:{},reusable:[],confirmedConventions:()=>[],controlConventions:()=>[]}
+  const compact=buildActivationPrompt(args),grounded=buildActivationPrompt({...args,extra:{...extra,compactDiagnosis:false}})
+  const read=p=>JSON.parse(p.split('\n').at(-1))
+  assert.deepEqual(read(compact).actualGreenFailures,actualGreenFailures)
+  assert.equal(read(compact).diagnosticInventory,undefined)
+  assert.deepEqual(read(grounded).diagnosticInventory,diagnosticInventory)
+  assert.deepEqual(extra.diagnosticInventory,diagnosticInventory)
+  assert.ok(compact.length<grounded.length*.75)
+})
+test('registered compact RED never computes discarded advisory project and API facts',async()=>{
+  const {buildActivationPrompt}=await import('../../src/core/orchestration/activation-prompt.ts')
+  const task={id:'a',objective:'Implement requested behavior',tdd:true,codingFiles:['Src/App.csproj'],testFiles:['Tests/Tests.csproj'],criteria:[{id:'build',kind:'build',target:'Src/App.csproj'}],requirements:[{id:'R1',quote:'Implement',description:'required behavior',kind:'behavior'}]}
+  const state={task,autoTestingScope:true,registrationBaseline:{comparable:true,failures:['T']}}
+  const run={planningReferences:[],projectPaths:[],testProjects:[],discoveredFacts:[],approvedControls:new Set()}
+  const forbidden=()=>{throw Error('discarded advisory inventory was computed')}
+  const p=buildActivationPrompt({role:'testing',state,extra:{mode:'RED',task},run,root:process.cwd(),request:'Implement',a:{role:'testing',mode:'RED',state,authorChecks:new Map()},reusable:[],tdd:{apiFacts:forbidden,friendFacts:()=>[]},confirmedConventions:forbidden,controlConventions:forbidden,existingTestHints:forbidden,extensionFindings:forbidden})
+  const payload=JSON.parse(p.split('\n').at(-1))
+  assert.equal(payload.registeredScope,true);assert.equal(payload.baseline.failureCount,1)
+  assert.deepEqual(payload.task.requirements,task.requirements)
+})
