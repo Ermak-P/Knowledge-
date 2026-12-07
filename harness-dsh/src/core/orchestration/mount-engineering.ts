@@ -1,3 +1,6 @@
+import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
+import {createRootRouting} from './root-routing.ts'
+import {createControlledCheckService} from './controlled-check-service.ts'
 import {resolveEngineeringConfig} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
@@ -22,7 +25,7 @@ import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,p
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../testing/compact-review.ts'
 import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
 import {nunitAuthorGuidance,testingQualityPreflight,testingCompilationObservation,recordTestingAudit,createTestingCheckProgress} from '../testing/testing-author-policy.ts'
-import { safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createWorkspaceFingerprint, createTrxParser, scopedCompileRepair, gitFiles, fingerprintedWorkspacePaths, describeFingerprintDifference, normalizeTentativePlan, productionProjectsForTask } from '../../dotnet/index.ts'
+import { safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createTrxParser, scopedCompileRepair, gitFiles, fingerprintedWorkspacePaths, normalizeTentativePlan, productionProjectsForTask } from '../../dotnet/index.ts'
 import { tddController, greenFailure } from '../testing/tdd.ts'
 import {newPublicClassIssues,publicApiFacts} from '../../dotnet/compiler/compile-routing.ts'
 import {workspaceDiscoveryIssue} from '../workspace/discovery-scope.ts'
@@ -40,7 +43,6 @@ import {extensionTestFindings} from '../testing/extension-quality.ts'
 import {isResumeRequest,recoverOriginalRequest,existingTestSourceHints,createScopeRejectionTracker} from './resume-contract.ts'
 import { continuation, planningReadKey, planningReadDenial, planningTestHints, planningPlacementHints, planningSourceRoots, directChangeRequest, planApprovalResponse, scaffoldDiscoveryDenial, rememberPlanningRead, rememberPlanningSessionReads, cleanPlanningContext, planAuditEvidence } from '../planning/planning-boundary.ts'
 import { blockedResult } from '../recovery/run-failure.ts'
-import { createFingerprintRecovery } from '../recovery/fingerprint-recovery.ts'
 import { createRecoveryPolicy, recoveryActivation } from '../recovery/recovery-policy.ts'
 import { createAgentProgress, agentUsage, recoverableAgentStop, interruptedAgentError, activationRecoveryObjective, toolFailureObservation, projectConventionFacts, compactDiscoveryContext } from '../recovery/agent-progress.ts'
 import { selectProjectFactPaths, applyKnownProjectFacts, nearestProjectControls, existingTestFactTargets, verifiedTestIdentity, testIdentityDiagnostic, literalProjectReferences, projectReferenceIssues } from '../../dotnet/discovery/project-facts.ts'
@@ -55,21 +57,8 @@ export function mountEngineeringCore(runtime,config,libs,xml){
   const {root,checkEvidenceBase,checkpointBase,checkpointLimits,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
   const s=libs.s
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
-  const computeFresh=budget=>createWorkspaceFingerprint(root,s,budget,metrics=>{
-    const run=runs.values().next().value
-    if(!run)return
-    run.fingerprintCount++;run.fingerprintMs+=metrics.totalMs
-    run.lastFingerprint={phase:run.phase,attempt:run.fingerprintCount,...metrics}
-    if(!metrics.available)run.lastFingerprintFailure=run.lastFingerprint
-    if(config.fingerprintMetrics===true||!metrics.available)console.log('[harness-dsh-fingerprint] '+JSON.stringify({runId:run.id,...run.lastFingerprint}))
-  },{strategy:fingerprintStrategy})
-  const primary=computeFresh(budgetMs),recovery=recoveryBudgetMs===budgetMs?primary:computeFresh(recoveryBudgetMs)
-  const fresh=(ignore=[],taskId='@root')=>{
-    const run=runs.values().next().value
-    if(!run)return {available:false,tree:null,reason:'no active workspace lock'}
-    return run.fingerprintRecovery.fresh(ignore,taskId)
-  }
-  const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...(run.lastWorkspaceDifference?{lastWorkspaceDifference:run.lastWorkspaceDifference}:{}),...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
+  const fingerprints=createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config})
+  const {fresh,fingerprintDiagnostic,assertUnchanged}=fingerprints
   const own=agent=>runtime.owns(agent)
   // Native hosts and Windows fixtures can report a short-name, junction
   // or alternate-volume spelling of the already approved working directory.
@@ -91,44 +80,12 @@ export function mountEngineeringCore(runtime,config,libs,xml){
   const isRoot=(agent)=>own(agent)&&inProject(agent)&&runtime.isRoot(agent)
   const blockedThisTurn=agent=>{const sid=sessionId(agent);if(!blockedTurns.has(sid))return false;try{return blockedTurns.get(sid)===basisFor(agent).seq}catch{return true}}
   const assignment=(agent)=>own(agent)?assignments.get(sessionId(agent)):undefined
-  const hiddenRootAgentTools=new Map(),terminalRootMasks=new Map(),rootRoutingSections=new Map()
-  const releaseRootRouting=sid=>{const undo=rootRoutingSections.get(sid);rootRoutingSections.delete(sid);try{undo?.()}catch{}}
-  const releaseTerminalMask=sid=>{const undo=terminalRootMasks.get(sid);terminalRootMasks.delete(sid);if(typeof undo==='function')try{undo()}catch{}}
-  const maskTerminalRoot=agent=>{const sid=sessionId(agent);releaseTerminalMask(sid);try{const undo=runtime.maskTerminal(agent);if(typeof undo==='function')terminalRootMasks.set(sid,undo)}catch{}}
-  runtime.onSessionEvent((session,event)=>{if(event?.type==='turn/end'||event?.type==='turn/start')releaseTerminalMask(String(session.id))})
-  const hideRootAgentTools=agent=>{
-    if(!isRoot(agent))return
-    const sid=sessionId(agent)
-    if(!rootRoutingSections.has(sid))try{const undo=runtime.registerRootRouting(agent);if(undo)rootRoutingSections.set(sid,undo)}catch{}
-    if(hiddenRootAgentTools.has(sid))return
-    const undo=runtime.maskRootTools(agent)
-    if(undo)hiddenRootAgentTools.set(sessionId(agent),undo)
-  }
+  const routing=createRootRouting({runtime,sessionId,isRoot})
+  const {hideRootAgentTools,maskTerminalRoot}=routing
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
   const log=(run,p)=>console.log('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
-  const assertUnchanged=(run,before,after,boundary)=>{
-    if(s.compareFingerprints(before,after)==='same')return
-    const detail=describeFingerprintDifference(before,after,20)
-    run.lastWorkspaceDifference={boundary,detail}
-    console.log('[harness-dsh-workspace-difference] '+JSON.stringify({runId:run.id,...run.lastWorkspaceDifference}))
-    throw Error(boundary+' workspace changed: '+detail)
-  }
   const deny=reason=>'harness-dsh: '+reason
-  const failProcessCleanup=(run,error)=>{
-    run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000)
-    run.abort.abort(error)
-  }
-  const checkWithRecoveryBudget=async(run,agent,state,criterion,signal,reuse=undefined)=>{
-    run.assertShared?.()
-    const taskId=state?.task.id??'@root'
-    const result=await runtime.runCheck(agent,root,criterion,()=>fresh([],taskId),s.compareFingerprints,xml,signal,timeoutMs,
-      error=>failProcessCleanup(run,error),reuse,run.retainedEvidence?.capture,elapsed=>({
-        signal:run.recovery.operationSignal(taskId,signal),timeoutMs:Math.min(timeoutMs,elapsed+run.recovery.boundedMs(taskId,timeoutMs))
-      }))
-    if(!signal.aborted&&!result.cleanupIncomplete)run.recovery.boundedMs(taskId,timeoutMs)
-    run.assertShared?.()
-    return result
-  }
+  const {checkWithRecoveryBudget,failProcessCleanup}=createControlledCheckService({runtime,root,fresh,s,xml,timeoutMs})
   const allowedWrite=(a,agent,args,hostRegistration=false)=>authorizeWorkspaceWrite(root,a,()=>cwdOf(agent),args,hostRegistration)
   runtime.setWriteAuthorizer((agent,args)=>{
     const a=assignment(agent)
@@ -717,19 +674,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
     const recoveryRuntime={signal,onEvent:event=>{console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
     run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})
     run.recovery.bindRuntime(recoveryRuntime)
-    run.fingerprintRecovery=createFingerprintRecovery((ignore,budget,taskId)=>{
-      const bounded=run.recovery.boundedMs(taskId,budget)
-      const scan=bounded===budgetMs?primary:bounded===recoveryBudgetMs?recovery:computeFresh(bounded)
-      const result=scan(ignore)
-      run.recovery.boundedMs(taskId,budget)
-      return result
-    },()=>{
-      run.lock.assertOwned()
-      if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
-    },budgetMs,recoveryBudgetMs,taskId=>{
-      const ticket=run.recovery.reserve({taskId,kind:'transient',role:'host',stage:'fingerprint',signature:'workspace fingerprint timeout'})
-      return outcome=>run.recovery.settle(ticket,'no-model',outcome)
-    })
+    fingerprints.bind(run)
     runs.set(run.id,run)
     if(retainedEvidence)log(run,{phase:'check-evidence-directory',detail:retainedEvidence.directory})
     hideRootAgentTools(parent)
@@ -1541,7 +1486,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       }
     }
   }),{when:({agent})=>isRoot(agent)&&!blockedThisTurn(agent)})
-  runtime.onSessionDisposed(session=>{const sid=String(session.id);releaseTerminalMask(sid);releaseRootRouting(sid);for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid);const undo=hiddenRootAgentTools.get(sid);if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.delete(sid)})
-  runtime.onDispose(()=>{for(const sid of terminalRootMasks.keys())releaseTerminalMask(sid);for(const sid of rootRoutingSections.keys())releaseRootRouting(sid);for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear();for(const undo of hiddenRootAgentTools.values())if(typeof undo==='function')try{undo()}catch{};hiddenRootAgentTools.clear()})
+  runtime.onSessionDisposed(session=>{const sid=String(session.id);routing.releaseSession(sid,()=>{for(const run of runs.values())if(sessionId(run.parent)===sid)run.abort.abort();seenTurns.delete(sid);pendingPlans.delete(sid);blockedTurns.delete(sid)})})
+  runtime.onDispose(()=>routing.dispose(()=>{for(const r of runs.values())r.abort.abort();seenTurns.clear();pendingPlans.clear();blockedTurns.clear()}))
 }
 
