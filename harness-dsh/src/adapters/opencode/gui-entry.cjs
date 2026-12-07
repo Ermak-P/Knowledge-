@@ -13,8 +13,9 @@ function line(parent,tag,text,style){const node=el(tag,text,style);parent.append
 const muted={opacity:'.78',fontSize:'12px',overflowWrap:'anywhere'}
 function time(v){return Number.isFinite(v)?new Date(v).toLocaleTimeString('ru-RU'):''}
 function card(parent,s){
-  const color=colors[tone(s.status)]
-  const node=line(parent,'div',undefined,{border:'1px solid '+color[1],background:color[0],color:color[0]==='transparent'?'inherit':'#f1f5f9',borderRadius:'9px',padding:'9px',margin:'6px 0',overflowWrap:'anywhere'})
+  const kind=tone(s.status)
+  const color=kind==='active'?['#c49a36','#d2b16a']:kind==='good'?['seagreen','#86efac']:kind==='bad'?['maroon','#fda4af']:colors.neutral
+  const node=line(parent,'div',undefined,{border:'1px solid '+color[1],background:color[0],color:kind==='active'||kind==='good'?'#111827':kind==='neutral'?'inherit':'#fff',borderRadius:'9px',padding:'9px',margin:'6px 0',overflowWrap:'anywhere'})
   line(node,'strong',(s.order?'#'+s.order+' · ':'')+s.title+(s.stageAttempt>1?' · попытка '+s.stageAttempt:s.retry?' · повтор':''),{fontSize:'13px'})
   line(node,'div',statusLabel(s.status)+(s.repairAttempt?' · исправление '+s.repairAttempt:'')+(s.startedAt?' · '+time(s.startedAt):''),muted)
   if(s.endedAt!==null&&Number.isFinite(s.endedAt)&&Number.isFinite(s.startedAt))line(node,'div','Длительность: '+Math.max(0,Math.round((s.endedAt-s.startedAt)/1000))+' с',muted)
