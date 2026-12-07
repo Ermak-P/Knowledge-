@@ -1,13 +1,6 @@
 // Host-neutral policies. No model output can confer write permissions.
 // The existing trusted runner and evidence book remain the acceptance oracles.
-export const greenDiagnosisSchema={
-  type:'object',properties:{
-    classification:{type:'string',enum:['production-defect','test-defect','infrastructure','contract-defect','insufficient-evidence']},
-    detail:{type:'string'},criterionIds:{type:'array',items:{type:'string'}},
-    testIdentities:{type:'array',items:{type:'string'}},
-    paths:{type:'array',items:{type:'string'}}
-  },required:['classification','detail','criterionIds','testIdentities','paths'],additionalProperties:false
-}
+const classifications=['production-defect','test-defect','infrastructure','contract-defect','insufficient-evidence']
 const nonblank=v=>typeof v==='string'&&v.trim().length>0
 const unique=a=>Array.isArray(a)&&a.every(nonblank)&&new Set(a).size===a.length
 // Only a trusted failure of assigned production compilation may be routed
@@ -31,7 +24,7 @@ export function greenDiagnosticInput(g){
 }
 export function validateGreenDiagnosis(task,evidence,review){
   const d=review?.structured
-  if(!d||!greenDiagnosisSchema.properties.classification.enum.includes(d.classification)||!nonblank(d.detail)||d.detail.length>8000)return 'invalid independent GREEN diagnosis'
+  if(!d||!classifications.includes(d.classification)||!nonblank(d.detail)||d.detail.length>8000)return 'invalid independent GREEN diagnosis'
   if(!unique(d.criterionIds)||!unique(d.testIdentities)||!unique(d.paths))return 'invalid GREEN diagnosis scope'
   if(d.criterionIds.some(id=>!task.criteria.some(c=>c.id===id))||d.testIdentities.some(id=>!evidence.failures.some(f=>f.identity===id)))return 'unknown GREEN diagnosis criterion or failure identity'
   const all=[...task.codingFiles,...task.testFiles]
@@ -51,7 +44,6 @@ const stringSchema={type:'string'}
 const strings={type:'array',items:stringSchema}
 const record=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false})
 const enumeration=values=>({type:'string',enum:values})
-const classifications=greenDiagnosisSchema.properties.classification.enum
 const anchorSchema=record({path:stringSchema,line:{type:'integer'},excerpt:stringSchema})
 const anchors={type:'array',items:anchorSchema}
 const bounded=(v,max=1200)=>nonblank(v)&&v.length<=max

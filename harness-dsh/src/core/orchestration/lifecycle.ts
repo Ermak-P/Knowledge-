@@ -9,7 +9,7 @@ import {frozenProposalSchema,compactFrozenProposalSchema,frozenProposalMode} fro
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from '../planning/planning-boundary.ts'
 import { redExpectationError } from '../../reprolab/red-verifier.ts'
 import { consumePublishedRepair, diagnosedRepairPaths, repairedInventoryIssue } from '../testing/controlled-test-repair.ts'
-import { greenDiagnosisSchema, classifyGreen, greenDiagnosticInput, validateGreenDiagnosis, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditInput, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
+import { classifyGreen, greenDiagnosticInput, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditInput, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
 
 
 // Only compact the model-facing repair payload AFTER the host has checked
@@ -281,7 +281,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,compactGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -334,9 +334,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
   const repeatedGreen=s=>s.lastGreenFailure?.repeats>=2&&(!host.recoveryPolicy||s.lastGreenFailure.recoveryProgress==='unknown')
   const diagnose=async(s,g)=>{
-    // Production composition opts into this route. Host-neutral historical
-    // fixtures can still exercise the legacy loop without a real TRX oracle.
-    if(!host.independentGreenDiagnosis)return g.reason
     const route=classifyGreen(g,s.task)
     const recovery=host.recoveryPolicy,id=s.task.id
     if(route==='production-defect'||route==='review')recovery?.beginGreenDiagnosis(id,route)
@@ -345,25 +342,24 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const evidence=greenDiagnosticInput(g)
     if(!evidence)throw Error('GREEN diagnosis: incomplete actual failure evidence; '+g.reason)
     if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
-    const strict=typeof host.readReviewSource==='function',diagnosticInventory=strict?groundedGreenInput(evidence):null
-    if(strict&&!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
-    const compact=strict&&compactGreenEligible(s.task,evidence)
+    if(typeof host.readReviewSource!=='function'||typeof host.confirmReviewSnapshot!=='function')throw Error('GREEN diagnosis: source binding capabilities unavailable')
+    const diagnosticInventory=groundedGreenInput(evidence)
+    if(!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
+    const compact=compactGreenEligible(s.task,evidence)
     const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,sourceHints:g.failure.sourceHints??[],
-      ...(strict?{diagnosticInventory}:{}),executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
+      diagnosticInventory,executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
     let reviewed,invalid,diagnosticCorrection
-    for(let attempt=0;attempt<(strict?2:1);attempt++){
-      reviewed=await child('verification',s,{...payload,...(invalid||diagnosticCorrection?{reviewCorrection:invalid??diagnosticCorrection}: {})},compact?compactGreenDiagnosisSchema:strict?groundedGreenDiagnosisSchema:greenDiagnosisSchema)
+    for(let attempt=0;attempt<2;attempt++){
+      reviewed=await child('verification',s,{...payload,...(invalid||diagnosticCorrection?{reviewCorrection:invalid??diagnosticCorrection}: {})},compact?compactGreenDiagnosisSchema:groundedGreenDiagnosisSchema)
       if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale; '+g.reason)
-      if(strict){
-        const validated=compact?compactGreenDiagnosis(s.task,evidence,reviewed,host.readReviewSource):validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
-        invalid=validated.error
-        if(!invalid)reviewed={...reviewed,structured:validated.structured}
-      }else invalid=validateGreenDiagnosis(s.task,evidence,reviewed)
+      const validated=compact?compactGreenDiagnosis(s.task,evidence,reviewed,host.readReviewSource):validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
+      invalid=validated.error
+      if(!invalid)reviewed={...reviewed,structured:validated.structured}
       if(invalid)settleReview(reviewed,'rejected',invalid)
       if(!invalid){
-        if(strict&&attempt===0&&reviewed.structured.classification==='insufficient-evidence'){
+        if(attempt===0&&reviewed.structured.classification==='insufficient-evidence'){
           settleReview(reviewed,'rework','Independent diagnosis was inconclusive; retry with missing evidence.')
           diagnosticCorrection='The first independent diagnosis was inconclusive. Identify missing evidence, reread the actual assigned sources and stack traces, distinguish mixed causes, and return insufficient-evidence again if no safe owner can be established. Do not invent facts or modify files.'
           continue
@@ -372,7 +368,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
     }
     if(invalid)throw Error('GREEN diagnosis evidence rejected: '+invalid+'; '+g.reason)
-    if(strict&&host.confirmReviewSnapshot&&!host.confirmReviewSnapshot(reviewed.fingerprint,id))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
+    if(!host.confirmReviewSnapshot(reviewed.fingerprint,id))throw Error('GREEN diagnosis evidence stale after source binding; '+g.reason)
     const d=reviewed.structured
     settleReview(reviewed,['production-defect','test-defect'].includes(d.classification)?'rework':'completed','Independent diagnosis accepted: '+d.classification+'; '+d.detail)
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
@@ -475,7 +471,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         check()
         if(s.red&&c.kind==='test'&&result?.failure){
           rememberGreen(s,result)
-          if(host.independentGreenDiagnosis&&result.outcome==='fail'){
+          if(result.outcome==='fail'){
             const diagnosed=await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason})
             if(diagnosed?.recoveredGreen)return verify(s,undefined,diagnosed.recoveredGreen.run.fingerprint)
           }
@@ -859,7 +855,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
       // to permit another Coding activation without independent diagnosis.
-      if(s.red&&host.independentGreenDiagnosis&&host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')){
+      if(s.red&&host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')){
         const g=await host.green(s,s.red,signal)
         check()
         if(g.status==='fail'){

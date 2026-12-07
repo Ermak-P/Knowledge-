@@ -111,7 +111,6 @@ async function lifecycleCases(core,check){
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
-      independentGreenDiagnosis:!!opts.independentDiagnosis,
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
       ...(opts.reviewedRepair?{recoverReviewedTests:async(state,g,evidence,review,spawn,signal)=>{
         calls.push('reviewed-repair:'+state.task.id)
@@ -163,14 +162,11 @@ async function lifecycleCases(core,check){
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
           const paths=[...s.task.testFiles,...s.task.codingFiles]
-          if(opts.strictReview){
-            const fault=opts.strictGreenFault?.(counts.get(key),extra)
-            const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis
-            check.equal(extra.compactDiagnosis,true)
-            const structured={classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}
-            return {structured,observedPaths:paths,fingerprint:f.fingerprint()}
-          }
-          return {structured:{classification:opts.independentDiagnosis,detail:'Independently checked actual failure against requirement',criterionIds:[s.task.criteria[0].id],testIdentities:extra.actualGreenFailures.failures.map(r=>r.identity),paths},observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
+          const fault=opts.strictGreenFault?.(counts.get(key),extra)
+          const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis??'production-defect'
+          check.equal(extra.compactDiagnosis,true)
+          const structured={classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}
+          return {structured,observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
         }
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
@@ -191,7 +187,14 @@ async function lifecycleCases(core,check){
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T'}]}}
       },
       testQuality:()=>opts.qualitySequence?opts.qualitySequence(qualityRepairs,compileRepairs):opts.quality&&!qualityFixed?[{path:'Tests/aTests.cs',line:1,kind:'broad-exception',detail:'specific exception required'}]:[],
-      baseline:async()=>{baselineChecks++;if(opts.baselineCompileSequence&&baselineChecks<=opts.baselineCompileSequence.length)return {comparable:false,reason:'compile_failure',compileErrors:opts.baselineCompileSequence[baselineChecks-1],compileRoute:{owner:'testing',reason:'test-source compiler diagnostic'}};return {comparable:true,newProject:!!(opts.apiCompile||opts.compileRoutes)&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}},rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.selectorScenario){const {expected:original,corrected,rows}=opts.selectorScenario;if(redChecks===1)return {valid:false,reason:'RED parameterized inventory mismatch',repairKind:'selector',correction:{expectedFailures:corrected,replacements:[{original:original[0],entries:corrected,observedCount:rows.length}]},evidence:{results:rows,failures:rows}};check.deepEqual(expected,corrected);return {valid:true,redResults:rows.map(r=>r.name),redCaseInventory:rows.map(r=>JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name])).slice(opts.dropSelectorIdentity?1:0)}}if(opts.observedMismatch&&opts.outcomeMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED test outcome mismatch',repairKind:'test',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest'],failureEvidence:{failed:1,groups:[{message:'actual exception',tests:[{name:'T'}]}]}}};if(opts.compileRoutes&&redChecks<=opts.compileRoutes.length){const owner=opts.compileRoutes[redChecks-1];return {valid:false,reason:'compiler accessibility diagnostic',compileErrors:[{path:'Tests/aTests.cs',code:'CS0122'}],compileRoute:{owner,reason:'fresh diagnostic owner '+owner,...(owner==='coding'?{paths:['a.cs']}: {})}}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}],compileRoute:opts.testBinding||opts.existingBaseline?{owner:'testing',reason:'existing API or test binding unresolved'}:{owner:'coding',reason:'planned qualified API absent',paths:['a.cs']}};if(opts.compilerSequence&&redChecks<=opts.compilerSequence.length)return {valid:false,reason:'compile_failure',compileErrors:opts.compilerSequence[redChecks-1],compileRoute:{owner:'testing',reason:'test-source compiler diagnostic'}};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED',recovered:opts.recovered===true,redDiagnostic:opts.redDiagnostic}},green:async(s)=>{calls.push('green:'+s.task.id);if(opts.greenResult)return opts.greenResult(s);if(opts.captureGreen)await f.capture(s,'pass',{role:'host'});return {status:opts.green?.(s)??'pass',reason:'green',...(opts.exposeSnapshot?{run:{fingerprint:f.fingerprint()}}:{})}},checkTdd:()=>opts.tddCurrent!==false
+      baseline:async()=>{baselineChecks++;if(opts.baselineCompileSequence&&baselineChecks<=opts.baselineCompileSequence.length)return {comparable:false,reason:'compile_failure',compileErrors:opts.baselineCompileSequence[baselineChecks-1],compileRoute:{owner:'testing',reason:'test-source compiler diagnostic'}};return {comparable:true,newProject:!!(opts.apiCompile||opts.compileRoutes)&&!opts.existingBaseline,...(opts.existingQuality?{failures:['T'],recoveryFailures:[{name:'T',message:'actual exception'}]}:{})}},rebaselineAfterQualityRepair:async(s,base)=>{calls.push('quality-rebaseline:'+s.task.id);return base},repairScaffold:async(s,baseline,red,paths,repair)=>{apiRepairs++;calls.push('api-repair');check.deepEqual(paths,['a.cs']);await repair();return baseline},red:async(s,base,expected)=>{redChecks++;calls.push('actual-red');if(opts.selectorScenario){const {expected:original,corrected,rows}=opts.selectorScenario;if(redChecks===1)return {valid:false,reason:'RED parameterized inventory mismatch',repairKind:'selector',correction:{expectedFailures:corrected,replacements:[{original:original[0],entries:corrected,observedCount:rows.length}]},evidence:{results:rows,failures:rows}};check.deepEqual(expected,corrected);return {valid:true,redResults:rows.map(r=>r.name),redCaseInventory:rows.map(r=>JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name])).slice(opts.dropSelectorIdentity?1:0)}}if(opts.observedMismatch&&opts.outcomeMismatch&&(redChecks===1||opts.persistentMismatch))return {valid:false,reason:'RED test outcome mismatch',repairKind:'test',evidence:{failures:[{name:'T',message:'actual exception'}],results:[{name:'T',outcome:'Failed'},{name:'OtherPassingTest',outcome:'Passed'}]}};if(opts.observedMismatch){return {valid:true,redResults:opts.dropTest?['T']:['T','OtherPassingTest'],failureEvidence:{failed:1,groups:[{message:'actual exception',tests:[{name:'T'}]}]}}};if(opts.compileRoutes&&redChecks<=opts.compileRoutes.length){const owner=opts.compileRoutes[redChecks-1];return {valid:false,reason:'compiler accessibility diagnostic',compileErrors:[{path:'Tests/aTests.cs',code:'CS0122'}],compileRoute:{owner,reason:'fresh diagnostic owner '+owner,...(owner==='coding'?{paths:['a.cs']}: {})}}};if(opts.apiCompile&&(redChecks===1||opts.persistentApiCompile))return {valid:false,reason:'missing scaffold member',compileErrors:[{path:'Tests/aTests.cs',code:'CS0117'}],compileRoute:opts.testBinding||opts.existingBaseline?{owner:'testing',reason:'existing API or test binding unresolved'}:{owner:'coding',reason:'planned qualified API absent',paths:['a.cs']}};if(opts.compilerSequence&&redChecks<=opts.compilerSequence.length)return {valid:false,reason:'compile_failure',compileErrors:opts.compilerSequence[redChecks-1],compileRoute:{owner:'testing',reason:'test-source compiler diagnostic'}};return opts.testCompile&&(opts.persistentCompile||redChecks===1)?{valid:false,reason:'compiler error',compileErrors:[{path:'Tests/aTests.cs',code:'CS0182'}]}:{valid:opts.red!==false,reason:'invalid RED',recovered:opts.recovered===true,redDiagnostic:opts.redDiagnostic}},green:async(s)=>{calls.push('green:'+s.task.id);if(opts.greenResult){
+        const result=opts.greenResult(s)
+        // Scripted runner observations, not production fallback.
+        if(result.status==='fail'&&!result.run&&result.failure?.classifier==='test_failure'&&Array.isArray(result.failure.failures)){
+          return {...result,run:{classifier:'test_failure',fingerprint:f.fingerprint(),failed:result.failure.failed,passed:result.failure.passed,failures:result.failure.failures}}
+        }
+        return result
+      }if(opts.captureGreen)await f.capture(s,'pass',{role:'host'});return {status:opts.green?.(s)??'pass',reason:'green',...(opts.exposeSnapshot?{run:{fingerprint:f.fingerprint()}}:{})}},checkTdd:()=>opts.tddCurrent!==false
     }
     if(opts.coverage||opts.strictReview){
       const originalRed=host.red
@@ -203,7 +206,8 @@ async function lifecycleCases(core,check){
       }
       host.confirmReviewSnapshot=fp=>!opts.strictStaleAfterBinding&&fp.tree===f.fingerprint().tree
     }
-    if(opts.strictReview)host.readReviewSource=()=> 'source witness'
+    host.readReviewSource=()=> 'source witness'
+    host.confirmReviewSnapshot=fp=>!opts.strictStaleAfterBinding&&fp.tree===f.fingerprint().tree
     if(opts.recoveryLimits){
       const policy=createRecoveryPolicy(opts.recoveryLimits),spawn=host.spawn
       host.recoveryPolicy=policy
@@ -684,7 +688,7 @@ async function lifecycleCases(core,check){
   })
   await run('third implementation attempt still triggers mandatory independent refactor',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
-    const x=scenario({tasks,autoRefactor:true,trackCoding:true,greenResult:state=>state.attempts<3?{status:'fail',reason:'failed attempt '+state.attempts,failure:{signature:'failure-'+state.attempts}}:{status:'pass',reason:'green'}})
+    const x=scenario({tasks,autoRefactor:true,trackCoding:true,greenResult:state=>state.attempts<3?{status:'fail',reason:'failed attempt '+state.attempts,failure:failure('T','failed attempt '+state.attempts,'failure-'+state.attempts)}:{status:'pass',reason:'green'}})
     check.equal((await x.execute()).status,'completed')
     check.equal(x.codingCalls.filter(c=>c.mode==='refactor').length,1)
     check.equal(x.counts.get('refactoring:a'),1)
@@ -980,7 +984,7 @@ test('schema compatibility regression blocks before Planning and before source w
 test('official DSH schema validator is invoked for each registered schema and its rejection is authoritative',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,16)
+  assert.equal(seen.length,15)
   assert.equal(new Set(seen).size,seen.length)
   assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: architecturePlanSchema:.*native unsupported keyword/)
 })

@@ -1078,7 +1078,6 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       apiContractIssues:state=>[...(state.task.requirements?tdd.declaredApiIssues(state):tdd.modifierIssues(state)),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
       apiAdvisories:state=>tdd.modifierIssues(state),
       friendGrantDigest:tdd.friendGrantDigest,
-      independentGreenDiagnosis:true,
       confirmReviewSnapshot(expected,taskId){lock.assertOwned();return s.compareFingerprints(expected,fresh([],taskId))==='same'},
       readReviewSource(path){
         lock.assertOwned()
