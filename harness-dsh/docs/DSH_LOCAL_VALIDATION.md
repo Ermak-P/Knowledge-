@@ -24,7 +24,7 @@ foreach ($Suite in @('test','test:library','test:native','test:acceptance','test
 }
 ```
 
-`DSH_ACCEPTANCE_PWSH_PATH` selects the actual executable for SDK acceptance and the native engineering testkit. In the installed DSH profile also set `pwshPath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'` in the active PowerShell executor configuration for the 5.1 qualification pass. Keep the deployed `workspace-write` policy. Save test output and verify cancellation of a live test host, Unicode project paths, and actual build and test repair. The SDK fixtures use the checked-in local NuGet feed. For the other Windows isolation and process tests follow [the Systematic TDD qualification](qualification/final/README.md#run-windows-qualification-offline).
+`DSH_ACCEPTANCE_PWSH_PATH` selects the actual executable for SDK acceptance and the native engineering testkit. In the installed DSH profile also set `pwshPath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'` in the active PowerShell executor configuration for the 5.1 qualification pass. Keep the deployed `workspace-write` policy. Save test output and verify cancellation of a live test host, Unicode project paths, and actual build and test repair. The SDK fixtures use the checked-in local NuGet feed. For the other Windows isolation and process tests follow [the Systematic TDD qualification](../qualification/final/README.md#run-windows-qualification-offline).
 
 ## Required for production qualification
 

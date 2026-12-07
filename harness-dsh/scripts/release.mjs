@@ -104,7 +104,7 @@ try {
   execFileSync(process.execPath, ['--input-type=module', '-e', smoke, './src/engineering.ts'],
     { cwd: source, stdio: 'inherit' })
 
-  for (const path of ['src', 'tools', 'README.md', 'INSTALL-WINDOWS.md', 'DEPENDENCIES.csv']) {
+  for (const path of ['src', 'tools', 'README.md', 'docs']) {
     cpSync(join(root, path), join(stage, path), { recursive: true })
   }
   rmSync(join(stage, 'src', 'adapters', 'opencode'), { recursive: true, force: true })
@@ -138,7 +138,7 @@ try {
     engines: manifest.engines,
     main: './src/engineering.js',
     exports: { '.': './src/engineering.js', './observer': './src/index.js' },
-    files: ['src', 'tools', 'vendor', 'INSTALL-WINDOWS.md', 'DEPENDENCIES.csv', 'overlay.example.yml'],
+    files: ['src', 'tools', 'vendor', 'docs', 'overlay.example.yml'],
     dependencies,
   }
   writeFileSync(join(stage, 'package.json'), JSON.stringify(packaged, null, 2) + '\n')

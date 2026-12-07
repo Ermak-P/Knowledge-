@@ -1,5 +1,13 @@
 # Harness for DeepSeek Harness (DSH)
 
+## Documentation
+
+- [DSH installation](docs/INSTALL-WINDOWS.md) · [OpenCode installation](docs/INSTALL-OPENCODE.md)
+- [Testing quality](docs/TESTING-QUALITY.md) · [Workspace hardening](docs/WORKSPACE-HARDENING.md)
+- [Local validation](docs/DSH_LOCAL_VALIDATION.md) · [Fingerprint qualification](docs/FINGERPRINT_QUALIFICATION.md)
+- [Dependency audit](docs/DEPENDENCY-AUDIT.md) · [Dependency inventory](docs/DEPENDENCIES.csv)
+- [Historical thin-Harness baseline](docs/THIN-HARNESS-BASELINE.md) · [Historical handoff](docs/THIN-HARNESS-HANDOFF.md)
+
 **Approved scope:** the owner approved the consolidated DSH-01–06 roadmap on 2026-11-26 and authorized mocked validation where the native environment is unavailable. See [the independent acceptance report](https://github.com/Ermak-P/Knowledge-/blob/9e3c58d4682aad81b01d16099e78a717281d0436/harness-dsh/DSH_ACCEPTANCE_REPORT.md) for current native evidence and deployment verdicts.
 
 ## Boundaries
@@ -39,7 +47,7 @@ npm run test:provider
 npm run test:coverage
 ```
 
-From a checkout or ZIP download of the branch, run `npm ci --omit=dev --offline` in `harness-dsh` for production. All locked production and development archives are included under `vendor/`. Run `npm ci --include=dev --offline` for the full test environment, including native testkit and coverage, without an npm registry or pre-populated npm cache. See [Windows installation and upgrades](INSTALL-WINDOWS.md) for source ZIP installation, npm package installation, and release packaging. See [the hardened compatibility matrix](https://github.com/Ermak-P/Knowledge-/blob/9e3c58d4682aad81b01d16099e78a717281d0436/harness-dsh/DSH_ACCEPTANCE_REPORT.md#compatibility-matrix) for the previously qualified DSH releases.
+From a checkout or ZIP download of the branch, run `npm ci --omit=dev --offline` in `harness-dsh` for production. All locked production and development archives are included under `vendor/`. Run `npm ci --include=dev --offline` for the full test environment, including native testkit and coverage, without an npm registry or pre-populated npm cache. See [Windows installation and upgrades](docs/INSTALL-WINDOWS.md) for source ZIP installation, npm package installation, and release packaging. See [the hardened compatibility matrix](https://github.com/Ermak-P/Knowledge-/blob/9e3c58d4682aad81b01d16099e78a717281d0436/harness-dsh/DSH_ACCEPTANCE_REPORT.md#compatibility-matrix) for the previously qualified DSH releases.
 
 ### Native smoke (separate disposable profile/project first)
 
@@ -134,7 +142,7 @@ Existing workflows at the branch baseline do not match feature/deepseek-harness 
 
 Blocked runs return a bounded reason, run identifier, failed stage and diagnostic classification where available. A validated plan is retained in blocked/completed results; successful task entries include the TDD selection, actual RED status (null when not applicable), and final verification/review status. An unrelated continuation message repeats the pending approval plan and commands. `retrySafe` never authorizes an automatic same-turn retry. The managed root guard denies further discovery or execution in the same failed user turn (direct user communication remains possible); submit a new request after correcting the failure. A retained workspace lock requires manual recovery only after confirming that all modifying processes have stopped. Fingerprint unavailability before a read-only delegation prevents launching that agent.
 
-Run `npm run benchmark:fingerprint:scale` for disposable 100/1k/10k/40k tracked-file fixtures in clean and dirty states, or `npm run benchmark:fingerprint:scale -- 1000,10000 5 60000` for a shorter run. The script reports environment metadata, actual Git call counts, and first-run and repeated-sample timings. The benchmark removes the fixtures afterward. The qualification guide includes exact baseline comparisons and read-only timings for an existing repository. [Fingerprint qualification](FINGERPRINT_QUALIFICATION.md)
+Run `npm run benchmark:fingerprint:scale` for disposable 100/1k/10k/40k tracked-file fixtures in clean and dirty states, or `npm run benchmark:fingerprint:scale -- 1000,10000 5 60000` for a shorter run. The script reports environment metadata, actual Git call counts, and first-run and repeated-sample timings. The benchmark removes the fixtures afterward. The qualification guide includes exact baseline comparisons and read-only timings for an existing repository. [Fingerprint qualification](docs/FINGERPRINT_QUALIFICATION.md)
 
 ### Fingerprint timeout recovery and diagnostics
 
@@ -144,7 +152,7 @@ Blocked results include the configured/effective budgets, strategy, attempt coun
 
 ### Selecting the workspace fingerprint strategy
 
-Set `fingerprintStrategy: directory` in the engineering plugin's config to opt in to the fastest measured Windows x64 NTFS implementation. `auto` remains the default and preserves the existing portable behavior. Other accepted values are `legacy`, `native`, `combined`, and `parallel`. An explicitly selected native mode fails closed when its executable or filesystem is unsupported; use `auto` for other platforms. Enable `fingerprintMetrics: true` to inspect the actual strategy and timing in run logs. Validate on a disposable copy of the real workspace before enabling the directory strategy in production. `DSH_FINGERPRINT_STRATEGY=directory` can select it in the native engineering tests. See [FINGERPRINT_QUALIFICATION.md](FINGERPRINT_QUALIFICATION.md).
+Set `fingerprintStrategy: directory` in the engineering plugin's config to opt in to the fastest measured Windows x64 NTFS implementation. `auto` remains the default and preserves the existing portable behavior. Other accepted values are `legacy`, `native`, `combined`, and `parallel`. An explicitly selected native mode fails closed when its executable or filesystem is unsupported; use `auto` for other platforms. Enable `fingerprintMetrics: true` to inspect the actual strategy and timing in run logs. Validate on a disposable copy of the real workspace before enabling the directory strategy in production. `DSH_FINGERPRINT_STRATEGY=directory` can select it in the native engineering tests. See [FINGERPRINT_QUALIFICATION.md](docs/FINGERPRINT_QUALIFICATION.md).
 
 ### Protected files, greenfield TDD and Planning hints
 

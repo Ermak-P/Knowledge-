@@ -100,7 +100,7 @@ function main(){
     assert(!existsSync(join(stage,'node_modules','@deepseek-ai'))&&!existsSync(join(stage,'node_modules','@opencode')),'Unexpected host SDK installed')
     const smoke="import assert from 'node:assert/strict'; const p=await import(process.argv[1]); assert.equal(typeof "+(target==='core'?"p.mountEngineeringCore":"p.default.setup")+",'function'); for(const n of "+JSON.stringify(common)+") await import(n); await import('./src/core/portable-verification.mjs')"
     execFileSync(process.execPath,['--input-type=module','-e',smoke,entry],{cwd:stage,stdio:'inherit'})
-    if(target==='opencode')cpSync(join(root,'INSTALL-OPENCODE.md'),join(stage,'INSTALL-OPENCODE.md'))
+    if(target==='opencode')cpSync(join(root,'docs','INSTALL-OPENCODE.md'),join(stage,'INSTALL-OPENCODE.md'))
     writeFileSync(join(stage,'BUILD.json'),JSON.stringify({commit:git('rev-parse','HEAD'),version:manifest.version,target,offlineInstall:'passed',smoke:'passed'},null,2)+'\n')
     renameSync(stage,final);published=true
     console.log('Built '+final)
