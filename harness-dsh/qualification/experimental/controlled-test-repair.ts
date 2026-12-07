@@ -1,26 +1,12 @@
 // Orchestration for a qualified native adapter. No production role
 // receives live test writes through this module. The adapter owns isolation,
 // actual test execution, source-change comparison and atomic publication.
-import { canonical, validateReplay, validateDefectProof, assertMintedDefectProof } from './systematic-tdd-policy.ts'
-import { redRowKey } from '../../reprolab/red-verifier.ts'
-import { freeze } from '../planning/plan-validator.ts'
+import { canonical, validateReplay, validateDefectProof, assertMintedDefectProof } from '../../src/core/testing/systematic-tdd-policy.ts'
+import { redRowKey } from '../../src/reprolab/red-verifier.ts'
+import { freeze } from '../../src/core/planning/plan-validator.ts'
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const steps=['stage','repair','analyze','red','negative','green','review','dispose']
 const sameSet=(actual,expected)=>Array.isArray(actual)&&actual.every(v=>typeof v==='string')&&canonical([...actual].sort())===canonical([...expected].sort())
-export function diagnosedRepairPaths(state,states,review,caseInsensitive=process.platform==='win32'){
-  const d=review?.structured,task=state?.task,red=state?.red
-  if(!red?.valid||!task||d?.classification!=='test-defect'||!review.producer?.agentId||!review.producer?.sessionId)return []
-  const paths=d.repairPaths??d.paths?.filter(p=>task.testFiles.includes(p))??[]
-  if(!Array.isArray(paths)||!paths.length||paths.length>4||paths.some(p=>typeof p!=='string'))return []
-  const key=p=>caseInsensitive?p.toLowerCase():p
-  if(new Set(paths.map(key)).size!==paths.length)return []
-  const all=[...states]
-  for(const p of paths){
-    if(!task.testFiles.includes(p)||!/\.cs$/i.test(p)||task.codingFiles.some(x=>key(x)===key(p))||!d.paths?.includes(p)||!review.observedPaths?.includes(p))return []
-    if(all.some(s=>s!==state&&s.red?.valid&&[...s.task.testFiles,...(s.task.sharedFiles??[]),...(s.red.testProject?.inputs??[])].some(x=>key(x)===key(p))))return []
-  }
-  return [...paths]
-}
 export function repairedInventoryIssue(before,after){
   const old=before?.results,current=after?.results
   if(before?.classifier!=='test_failure'||!Array.isArray(old)||!old.length||!Array.isArray(current)||current.length!==old.length||after.classifier!=='test_pass'||after.outcome!=='pass'||after.failed!==0||after.passed!==current.length||current.some(r=>r.outcome!=='Passed'))return 'Repair must execute the complete previous GREEN inventory and pass every case.'
@@ -133,7 +119,7 @@ export async function controlledTestRepair({adapter,store,proof,oldContract,live
 }
 
 
-// Host-only seam for the production lifecycle. A qualified replay adapter
+// Qualification-only seam for isolated publication. A qualified replay adapter
 // must map staging identities back to the exact live test project and
 // capture a new executable RED checkpoint. A proposal cannot thaw tests.
 export function consumePublishedRepair(result,{runId,taskId,previousRed,nextRed,paths}){

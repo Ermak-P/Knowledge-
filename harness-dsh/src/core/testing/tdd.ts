@@ -218,13 +218,6 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
     checkTdd(s,red){return frozenDigest(s,red)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
-    recordRevalidatedRedInputs(s,red){
-      if(!otherTasks(s).length)return false
-      const files=new Map(),digest=testDigest(s,red.testProject,files)
-      if(digest!==red.testPatchHash)throw Error('replacement RED input inventory changed before acceptance')
-      inventories.set(s,{hash:digest,files})
-      return true
-    },
     productionBaselineCurrent(s,base){return !!base?.productionFingerprint?.available&&compare(base.productionFingerprint,production(s))==='same'},
     correctedRedSelectors(base,expected){
       const rows=base.baselineFailureRows??[],inventory=base.baselineInventory??[]

@@ -13,7 +13,7 @@ import {frozenProposalSchema,frozenProposalMode} from '../testing/repair-proposa
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import { PlanScopeError, scaffoldTask, planningDiagnostic, plannedFramework } from '../planning/planning-boundary.ts'
 import { redExpectationError } from '../../reprolab/red-verifier.ts'
-import {recoverFrozenGreenFailure} from '../testing/frozen-green-recovery.ts'
+import {blockFrozenGreenFailure} from '../testing/frozen-green-recovery.ts'
 import { classifyGreen, greenDiagnosticInput, groundedGreenDiagnosisSchema, groundedGreenInput, validateGroundedGreenDiagnosis, coverageAuditInput, compactGreenDiagnosisSchema, compactGreenEligible, compactGreenDiagnosis } from '../testing/test-review-policy.ts'
 
 
@@ -95,7 +95,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     const d=reviewed.structured
     settleReview(reviewed,['production-defect','test-defect'].includes(d.classification)?'rework':'completed','Independent diagnosis accepted: '+d.classification+'; '+d.detail)
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
-    if(d.classification==='test-defect')return recoverFrozenGreenFailure({host,book,state:s,green:g,evidence,reviewed,recovery,runId,signal,progress,check,child})
+    if(d.classification==='test-defect')return blockFrozenGreenFailure({host,state:s,green:g,evidence,reviewed,signal,progress,check,child})
     if(d.classification!=='production-defect')throw Error('GREEN '+d.classification+': trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
     recovery.classifyGreenRepair(id,'coding')
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
@@ -134,8 +134,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(s.red&&c.kind==='test'&&result?.failure){
           rememberGreen(s,result)
           if(result.outcome==='fail'){
-            const diagnosed=await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason})
-            if(diagnosed?.recoveredGreen)return verify(s,undefined,diagnosed.recoveredGreen.run.fingerprint)
+            await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason})
           }
           if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+result.reason)
         }
@@ -513,7 +512,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
       const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)
-      let recoveredGreen
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
       // to permit another Coding activation without independent diagnosis.
@@ -521,14 +519,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const g=await host.green(s,s.red,signal)
         check()
         if(g.status==='fail'){
-          s.greenPassed=false;rememberGreen(s,g);const diagnosed=await diagnose(s,g)
-          if(diagnosed?.recoveredGreen)recoveredGreen=diagnosed.recoveredGreen
-          else{reason=diagnosed;if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
+          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
+          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)
+          continue
         }
         if(g.status==='blocked')throw Error(g.reason)
         if(g.status==='pass')recovery.finishGreenAttempt(s.task.id,true)
       }
-      if(!recoveredGreen&&unchanged&&s.red&&!s.greenPassed){
+      if(unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
         if(diagnostic)s.lastGreenFailure=diagnostic
         progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
@@ -536,8 +534,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         reason='Coding made no changes after verified RED. Implement the actual behavior; do not return scaffold completion.'
         continue
       }
-      if(!recoveredGreen&&coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
-      if(!recoveredGreen&&coded.structured.verdict!=='pass'){
+      if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
+      if(coded.structured.verdict!=='pass'){
         throw Error('Coding did not complete: '+coded.structured.detail)
       }
       if(!s.task.tdd&&(s.architecturePending||s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
@@ -554,12 +552,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(s.red){
         progress('green-verification',s.task)
-        let g=recoveredGreen??await host.green(s,s.red,signal)
+        const g=await host.green(s,s.red,signal)
         if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
         if(g.status==='fail'){
-          s.greenPassed=false;rememberGreen(s,g);const diagnosed=await diagnose(s,g)
-          if(diagnosed?.recoveredGreen)g=diagnosed.recoveredGreen
-          else{reason=diagnosed;if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason);continue}
+          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
+          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)
+          continue
         }
         recovery.finishGreenAttempt(s.task.id,true)
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
@@ -758,7 +756,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
         settleReview(reviewed,'pass',r.detail)
-        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),...(s.reviewedTestRepair?{reviewedTestRepair:s.reviewedTestRepair}:{}),verification:'pass',review:'pass'}))}
+        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}
       const affected=new Map()

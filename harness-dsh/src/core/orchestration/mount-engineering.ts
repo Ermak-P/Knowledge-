@@ -41,7 +41,7 @@ import {redCauseIssues} from '../testing/red-cause-policy.ts'
 import { acquireWorkspaceLock } from '../workspace/workspace-lock.ts'
 import {openTddStore} from '../testing/tdd-checkpoint-store.ts'
 import {frozenProposalMode,prepareFrozenTestProposal} from '../testing/repair-proposal.ts'
-import {diagnosedRepairPaths} from '../testing/controlled-test-repair.ts'
+import {diagnosedRepairPaths} from '../testing/repair-scope.ts'
 import {verifyObservedInputs} from '../../dotnet/compiler/observed-input-seal.ts'
 import { handoffJournal, handoffStage } from '../ui/handoff-state.ts'
 import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue,automaticTestingProposal,autoProjectReferenceIssue,testingRoleRetry} from './pre-red-coordination.ts'
@@ -522,9 +522,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
-      invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},
-      freshGreenAfterTestRepair:(state,red,checkSignal)=>greenCheck(state,red,checkSignal,checkRaw),
-      recordRevalidatedRedInputs:tdd.recordRevalidatedRedInputs,
       refactorPaths:state=>tdd.refactorPaths(state).filter(p=>!frozenTestPath(run.book.tasks.values(),p)),
       async runRefactor(state,red,paths,snapshot,action,checkSignal,recovery){
         if(run.refactorPermit)throw Error('nested refactor transaction')

@@ -7,7 +7,9 @@ import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
 import {createRecoveryPolicy,recoveryActivation} from '../../src/core/recovery/recovery-policy.ts'
 import {canonical,mintDefectProof} from '../../src/core/testing/systematic-tdd-policy.ts'
-import {controlledTestRepair} from '../../src/core/testing/controlled-test-repair.ts'
+import {controlledTestRepair} from '../../qualification/experimental/controlled-test-repair.ts'
+import {qualifyFrozenGreenContinuation} from '../../qualification/experimental/frozen-green-continuation.ts'
+import {greenDiagnosticInput} from '../../src/core/testing/test-review-policy.ts'
 
 function fixture(core){
   let version=1,available=true
@@ -249,7 +251,7 @@ async function lifecycleCases(core,check){
       }
     }
     const execute=()=>core.runEngineering(host,f.book,'request',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}],'r','root',signal,opts.maxAttempts??3)
-    return {f,events,calls,counts,codingCalls,recoveryPolicy:host.recoveryPolicy,fingerprintCalls:()=>fingerprintCalls,execute}
+    return {f,host,signal,events,calls,counts,codingCalls,recoveryPolicy:host.recoveryPolicy,fingerprintCalls:()=>fingerprintCalls,execute}
   }
   await run('scaffold compiler failure remains authoritative and invokes rollback before terminal handoff',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
@@ -851,15 +853,32 @@ async function lifecycleCases(core,check){
     check.equal(x.calls.filter(c=>c==='testing:a').length,1) // only the original pre-RED authoring activation
     check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)
   })
-  await run('qualified test repair continues original task only after fresh live GREEN and exact host receipt',async()=>{
+  await run('production rejects even a synthetic publication adapter; qualification retains every publication and live GREEN check',async()=>{
     for(const mode of ['success','forged','inventory','fresh-fail','live-inventory']){
       const task=fixture(core).task('a','test',true);let x
       const failure={name:'T',method:'T',source:'test.dll',framework:'net10.0',outcome:'Failed',message:'wrong oracle'}
       x=scenario({tasks:[task],independentDiagnosis:'test-defect',qualifiedRepair:mode,recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[failure],results:[failure]}})})
-      const r=await x.execute();check.equal(x.codingCalls.length,1,r.reason)
-      if(mode==='success'){check.equal(r.status,'completed',r.reason);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'b'.repeat(64));check.equal(x.calls.filter(c=>c==='fresh-green-after-repair').length,1);check.equal(r.tasks[0].currentRedVerified,true);check.deepEqual(r.tasks[0].reviewedTestRepair,{paths:['Tests/aTests.cs'],redReplayed:true,negativeControlsExecuted:true,verification:'pass'})}
-      else {check.equal(r.status,'blocked',r.reason);check.match(r.reason,mode==='forged'?/not issued/:mode==='inventory'?/changed redCaseInventory/:mode==='live-inventory'?/Test identities or case counts changed/:/fresh GREEN unverified/);check.equal(x.f.book.tasks.get('a').red.testPatchHash,'a'.repeat(64))}
-      check.equal(x.recoveryPolicy.snapshot()[0].recoveryPhase,mode==='success'?'completed':'blocked')
+      const r=await x.execute(),state=x.f.book.tasks.get('a')
+      check.equal(r.status,'blocked',r.reason);check.match(r.reason,/no qualified isolated execution and publication adapter/)
+      check.equal(x.codingCalls.length,1);check.equal(x.calls.includes('qualified-repair'),false)
+      check.equal(state.red.testPatchHash,'a'.repeat(64))
+      const recovery=createRecoveryPolicy({})
+      recovery.beginGreenDiagnosis('a','review')
+      const green=await x.host.green(state,state.red,x.signal)
+      const reviewed={structured:r.lastFailure.independentDiagnosis,producer:{agentId:'v',sessionId:'v'},observedPaths:[...state.task.codingFiles,...state.task.testFiles]}
+      let result,error
+      try{result=await qualifyFrozenGreenContinuation({host:x.host,book:x.f.book,state,green,evidence:greenDiagnosticInput(green),reviewed,recovery,runId:'r',signal:x.signal,progress:()=>{},check:()=>x.signal.throwIfAborted(),child:()=>{throw Error('unexpected child')}})}
+      catch(e){error=e;recovery.endGreen('a','INFRASTRUCTURE_FAILURE',String(e))}
+      if(mode==='success'){
+        check.equal(error,undefined,String(error));check.equal(result.recoveredGreen.status,'pass')
+        check.equal(state.red.testPatchHash,'b'.repeat(64));check.equal(x.calls.filter(c=>c==='fresh-green-after-repair').length,1)
+        check.deepEqual(state.reviewedTestRepair,{paths:['Tests/aTests.cs'],redReplayed:true,negativeControlsExecuted:true,verification:'pass'})
+        check.equal((await x.f.book.evaluate(state)).status,'pass')
+      }else{
+        check.ok(error);check.match(String(error),mode==='forged'?/not issued/:mode==='inventory'?/changed redCaseInventory/:mode==='live-inventory'?/Test identities or case counts changed/:/fresh GREEN unverified/)
+        check.equal(state.red.testPatchHash,'a'.repeat(64))
+      }
+      check.equal(recovery.snapshot()[0].recoveryPhase,mode==='success'?'completed':'blocked')
     }
   })
   return cases

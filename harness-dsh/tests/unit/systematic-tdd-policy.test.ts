@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../../src/core/testing/systematic-tdd-policy.ts'
 import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput} from '../../src/core/testing/test-review-policy.ts'
 import {compactReviewIssue} from '../../src/core/testing/compact-review.ts'
-import {controlledTestRepair,consumePublishedRepair,diagnosedRepairPaths,repairedInventoryIssue} from '../../src/core/testing/controlled-test-repair.ts'
+import {controlledTestRepair,consumePublishedRepair,repairedInventoryIssue} from '../../qualification/experimental/controlled-test-repair.ts'
+import {diagnosedRepairPaths} from '../../src/core/testing/repair-scope.ts'
 // Explicit deterministic test double for the injected digest function.
 // The disk-store tests exercise real SHA-256.
 const h=s=>{let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619)>>>0;return n.toString(16).padStart(8,'0').repeat(8)}
