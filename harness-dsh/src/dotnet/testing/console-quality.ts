@@ -52,7 +52,7 @@ function consoleContract(task){
   return {separate:!/\b(?:single.expression|single (?:input )?line|one (?:input )?line)\b/i.test(text)&&/\b(?:prompt.before.read|each prompt position|separate (?:input )?lines)\b/i.test(text)&&/\b(?:two (?:decimal |numeric )?operands|two numbers)\b/i.test(text),
     formatFlexible:/\b(?:any equivalent|equivalent (?:decimal|numeric|representations?)|formatting (?:is )?unspecified|label(?:led)? or bare)\b/i.test(text)&&!/\b(?:must|shall|required to)\s+(?:use|include|start with)\s+["']?Result:/i.test(text)}
 }
-export function createConsoleQualityChecks(code,task,add,tests){
+export function createConsoleQualityChecks(code,task,add){
   // Recognize local console-capture helpers (including try/finally). Restrict
   // hard findings to explicit Console.SetOut and StringWriter data flow.
   const captureMethods=[...code.matchAll(/\b(?:private|internal|public)\s+static\s+(?:string|int|void)\s+(\w+)\s*\([^()]*\)\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g)].map(m=>{
@@ -93,7 +93,7 @@ export function createConsoleQualityChecks(code,task,add,tests){
     for(const m of numericStringWriterAssertions(code))add(m,'numeric-substring','Numeric string parameters in captured output require parsing the actual result and comparing its value, not Contain(expected).')
   }
     },
-    scenarios(){
+    scenarios(tests){
   const contract=consoleContract(task),pinnedHelpers=culturePinnedHelpers(code)
   if(contract.formatFlexible){
     const prefix=/=>\s*\w+\s*\.\s*(?:StartsWith|Equals)\s*\(\s*"Result:"(?:\s*,\s*StringComparison\.\w+)?\s*\)\s*(?=\))/g

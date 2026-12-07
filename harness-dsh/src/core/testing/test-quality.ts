@@ -21,7 +21,7 @@ export function inspectTestSource(path,source,task){
   const add=(match,kind,detail)=>{positions.push(match.index);issues.push({path,line:code.slice(0,match.index).split('\n').length,kind,detail})}
   for(const finding of extensionTestFindings(source,task))add({index:finding.index},finding.kind,finding.detail)
   for(const finding of helperAssertionFindings(source))add({index:finding.index},finding.kind,finding.detail)
-  const consoleChecks=createConsoleQualityChecks(code,task,add,[])
+  const consoleChecks=createConsoleQualityChecks(code,task,add)
   consoleChecks.captureHelpers()
   // Mask literal contents before checking attribute arguments.
   const masked=code.replace(/@"(?:[^"]|"")*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,m=>m.replace(/[^\r\n]/g,' '))
@@ -94,7 +94,7 @@ export function inspectTestSource(path,source,task){
     add(m,'foreign-assertion-api','Assert.That / Is / Does belong to NUnit, not '+active+'. Use the chosen framework assertion API without weakening the oracle.')
   if(active==='nunit')for(const m of code.matchAll(/\bAssert\s*\.\s*(?:AreEqual|AreNotEqual|IsNotNull|IsTrue|IsFalse)\s*\(/g))
     if(framework==='nunit'&&/\busing\s+Microsoft\.VisualStudio\.TestTools\.UnitTesting\s*;/.test(code))add(m,'foreign-assertion-api','Use the selected NUnit assertion API; do not mix MSTest.')
-  createConsoleQualityChecks(code,task,add,tests).scenarios()
+  consoleChecks.scenarios(tests)
   // Stable identity ignores line movement during repair. Same-method same-kind
   // findings are counted, not mistaken for new findings when shifted.
   for(let i=0;i<issues.length;i++)issues[i].scope=testAt(positions[i])
