@@ -15,15 +15,19 @@ From a clean, committed harness-dsh source directory:
 
 The two release scripts generate independent, offline-installed directories
 from the same source. They verify SHA-256 and locked SHA-512 archives, install
-only the common library dependency closure (no DeepSeek/OpenCode SDK), and
-run a module import smoke test before publishing. Failed packaging does not
+only the common library dependency closure (no DeepSeek/OpenCode SDK).
+The exact pure verification sections are generated from the pinned upstream
+archive; their equality is checked at release time. Both packages run a module
+import smoke test before publishing.
+Failed packaging does not
 publish a completed release. Existing DSH release command remains separate.
 
 For Desktop, put the following entry in the global opencode.json(c) plugins
 array (do not overwrite other settings). Desktop discovers GUI entries from
 its background server, not cli.json. Use a disposable test workspace; remove
 the entry after qualification if desired. For server/TUI only, a workspace
-configuration also works:
+configuration also works. Outside the configured workspace, the globally
+loaded server plugin is inert and grants no engineering authority:
 
     {
       "package": "C:/LLM/Releases/harness-opencode-0.2.3",

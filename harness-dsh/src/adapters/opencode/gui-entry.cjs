@@ -56,14 +56,14 @@ function setup(ctx){
   ctx.add(Panel,{id:'handoffs',region:'side',width:420,list:input=>input.open.includes(tab.id)?[tab]:[],render:props=>{
     const panel=el('section',undefined,{height:'100%',overflow:'auto',padding:'14px',boxSizing:'border-box',fontSize:'13px'})
     panel.setAttribute('aria-label','Передача работ — Harness')
-    const header=line(panel,'h3','Передача работ',{fontSize:'15px',margin:'0 0 8px'})
+    line(panel,'h3','Передача работ',{fontSize:'15px',margin:'0 0 8px'})
     const selector=line(panel,'select',undefined,{width:'100%',marginBottom:'8px',color:'inherit',background:'transparent'})
     selector.setAttribute('aria-label','Запуск Harness')
     const connection=line(panel,'div','Подключение…',{...muted,marginBottom:'8px'});connection.setAttribute('role','status')
     const content=line(panel,'div')
     createEffect(()=>{
       const session=props.session
-      const key=session.key,id=session.id,directory=session.directory,client=session.server.client
+      const id=session.id,directory=session.directory,client=session.server.client,serverKey=session.key
       const expanded=new Map()
       let selected='',last=null,signature='',timer,stopped=false,controller=null
       selector.replaceChildren(new Option('Последний запуск',''));selector.value=''
@@ -85,15 +85,15 @@ function setup(ctx){
           connection.textContent='Подключено · журнал Harness'
           const options=JSON.stringify(payload.runs)
           if(selector.dataset.signature!==options){
-            selector.replaceChildren(new Option('Последний запуск',''),...payload.runs.map(r=>new Option(new Date(r.startedAt).toLocaleString('ru-RU')+' · '+statusLabel(r.status),r.id)))
+            selector.replaceChildren(new Option('Последний запуск',''),...payload.runs.map(r=>new Option(new Date(r.startedAt).toLocaleString('ru-RU')+' · '+(r.status==='completed'?'Завершено':statusLabel(r.status)),r.id)))
             selector.dataset.signature=options;selector.value=selected
           }
-          const next=run?run.id+':'+run.revision:'empty'
+          const persisted=run?null:persistedResult(session.server.data.session.message.list(id))
+          const next=run?serverKey+':'+run.id+':'+run.revision:'empty:'+JSON.stringify(persisted)
           if(signature!==next){
             signature=next;content.replaceChildren()
             if(run)showRun(content,run,expanded)
             else{
-              const persisted=persistedResult(session.server.data.session.message.list(id))
               line(content,'div',requested?'Запуск больше не хранится в журнале.':persisted?'История этапов недоступна; сохранён результат Host.':'В этой сессии ещё нет запусков Harness.')
               if(persisted)line(content,'div',statusLabel(persisted.status)+'\n'+persisted.summary,{whiteSpace:'pre-wrap',overflowWrap:'anywhere'})
             }

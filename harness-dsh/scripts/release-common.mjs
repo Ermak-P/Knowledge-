@@ -32,9 +32,8 @@ export function commonLock(lock,name,version){
       visit(n)
     }
     for(const n of Object.keys(entry.optionalDependencies??{}))visit(n,true)
-    // dsh-verification declares DSH peers for its optional plugin entry point.
-    // The smoke import below proves whether the library entry point is usable
-    // without these peers. Never install an agent SDK in the common package.
+    // The pure verification library is extracted from the pinned upstream
+    // archive separately. Never install an agent SDK in the common package.
   }
   for(const n of common){visit(n);deps[n]=packages['node_modules/'+n].resolved}
   return {name,version,lockfileVersion:3,requires:true,packages:{'':{name,version,dependencies:deps},...packages}}
@@ -86,6 +85,7 @@ function main(){
       assert.equal('sha512-'+digest(source,'sha512','base64'),e.integrity,'vendor integrity mismatch')
       if(!archives.has(filename)){cpSync(source,join(stage,'vendor',filename));archives.add(filename)}
     }
+    archives.add('dsh-verification-1.0.0.tgz')
     writeFileSync(join(stage,'vendor','SHA256SUMS'),[...archives].sort().map(f=>sums.get(f)+'  '+f).join('\n')+'\n')
     for(const path of ['LICENSE-APACHE-2.0.txt','LICENSE-stalegreen-MIT.txt','LICENSE-nodable-entities-MIT.txt','THIRD_PARTY_NOTICES.md','UPSTREAM.md'])cpSync(join(root,'vendor',path),join(stage,'vendor',path))
     // Retain the original upstream archive for provenance, not installation.

@@ -74,3 +74,18 @@ test('single-file GUI bundle loads in main process without touching DOM, registe
   defs.get(MenuItem)().run();defs.get(Command)().run()
   assert.deepEqual(calls,[['harness-opencode:handoffs',session],['harness-opencode:handoffs',session]])
 })
+
+test('Desktop global plugin loads without mounting engineering outside configured workspace',async t=>{
+  const {mkdtempSync,realpathSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {execFileSync}=await import('node:child_process')
+  const {default:plugin}=await import('../src/adapters/opencode/plugin.mjs')
+  const workspace=realpathSync.native(mkdtempSync(join(tmpdir(),'harness-desktop-config-')))
+  const elsewhere=realpathSync.native(mkdtempSync(join(tmpdir(),'harness-desktop-other-')))
+  t.after(()=>{rmSync(workspace,{recursive:true,force:true});rmSync(elsewhere,{recursive:true,force:true})})
+  execFileSync('git',['init','-q'],{cwd:workspace})
+  // No tools, RPC or agent services are supplied: mounting here is a failure.
+  const dispose=await plugin.setup({options:{workspace},location:{directory:elsewhere}})
+  assert.equal(typeof dispose,'function');await dispose()
+})

@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { registerHandoffRpc } from './handoff-rpc-server.mjs'
 import { mountEngineeringCore } from '../../core/engineering.ts'
 import { createTrxParser, projectRoot } from '../../dotnet.ts'
@@ -11,6 +12,10 @@ export default {
     const config={...ctx.options}
     if(!config.workspace)throw Error('harness-opencode requires an explicit workspace')
     config.workspace=projectRoot(config.workspace)
+    // Desktop discovers GUI from its own globally configured background
+    // server. Other locations must load the package successfully without
+    // mounting engineering tools or granting any workspace authority.
+    if(realpathSync.native(ctx.location.directory)!==config.workspace)return ()=>{}
     const [v,e,s,xml]=await Promise.all([import('../../core/portable-verification.mjs'),import('@bpc-oss/dsh-evidence'),import('stalegreen'),import('fast-xml-parser')])
     const runtime=createOpenCodeEngineeringRuntime(ctx,config)
     mountEngineeringCore(runtime,config,{v,e,s,schemaValidator:assertStructuredSchema},createTrxParser(xml))
