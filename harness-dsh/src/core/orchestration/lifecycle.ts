@@ -1,4 +1,4 @@
-import {planCoverageSchema,requirementTrace,compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
+import {compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewIssue} from '../testing/compact-review.ts'
 import {architecturePlanSchema,planConfirmationSchema,testingScopeSchema,needsTestingScope} from '../planning/architecture-plan.ts'
 import {freeze,validatePlan,validateFormalPlan,planError} from '../planning/plan-validator.ts'
@@ -82,96 +82,6 @@ export function compilerRepairGuidance(errors,framework){
   if(codes.has('CS0122'))hints.push('Check both the declaring type and member accessibility. Do not use reflection, add friend grants or change production from Testing; report a proven frozen-contract or production defect.')
   return hints
 }
-const planSchema = {
-  "type": "object",
-  "properties": {
-    "questions": {"type":"array","items":{"type":"string"}},
-    "tasks": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "objective": {
-            "type": "string"
-          },
-          "codingFiles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "testFiles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "tdd": {
-            "type": "boolean"
-          },
-            "refactor": {"type":"boolean"},
-          "testApi":{"type":"array","description":"Direct cross-assembly test calls; empty for process-only. Assigned production source, fully qualified type and member.","items":{"type":"object","properties":{"path":{"type":"string"},"type":{"type":"string"},"member":{"type":"string","description":"One unqualified member identifier only, e.g. Execute. No modifiers, return type, parentheses, arguments, multiple members or exception prose."}},"required":["path","type","member"],"additionalProperties":false}},
-          "testFramework":{"type":"string","enum":["nunit","mstest","xunit"]},
-          "consoleInput":{"type":"string","description":"Legacy optional domain context; put behavior in requirements."},
-          "requirements":{"type":"array","description":"User requirements, separate from checks. Each has an exact source quote, description, unique local ID and explicit kind.","items":{"type":"object","properties":{"id":{"type":"string"},"quote":{"type":"string"},"description":{"type":"string"},"kind":{"type":"string","enum":["behavior","structural"]}},"required":["id","quote","description","kind"],"additionalProperties":false}},
-          "context": {"type":"string","description":"Optional repository facts only; aim for 600 characters; author validation rejects more than 2000. No repeated plan narration or contradictory API decisions."},
-          "criteria": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "desc": {
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "build",
-                    "test",
-                    "file",
-                    "review"
-                  ]
-                },
-                "target": {
-                  "type": "string"
-                },
-                "coverage":{"type":"string","enum":["behavior","structural"],"description":"Optional explicit classification for a review criterion."},
-                "covers":{"type":"array","description":"Local requirement IDs this check covers. A test check may cover multiple behavioral requirements.","items":{"type":"string"}}
-              },
-              "required": [
-                "id",
-                "desc",
-                "kind",
-                "target"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "id",
-          "objective",
-          "codingFiles",
-          "testFiles",
-          "tdd",
-          "criteria"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  "required": [
-    "tasks"
-  ],
-  "additionalProperties": false
-}
-
 const resultSchema = {
   "type": "object",
   "properties": {
@@ -371,7 +281,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({planSchema,architecturePlanSchema,testingScopeSchema,planConfirmationSchema,planCoverageSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,greenDiagnosisSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,coverageAuditSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)
@@ -1227,7 +1137,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const defects=new Set(),maxPlanCorrections=1
       for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
         planningMetrics.activations++
-        const planned=await child('planning',null,{request,...(correction?{correction}:{})},host.compactPlanning?planConfirmationSchema:planSchema)
+        const planned=await child('planning',null,{request,...(correction?{correction}:{})},planConfirmationSchema)
         plan=undefined
         let origin='formal'
         try{
@@ -1244,9 +1154,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(host.requirementAudit){
             origin='semantic'
             planningMetrics.auditAttempts++
-            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},host.compactPlanning?compactPlanReviewSchema:planCoverageSchema)
+            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},compactPlanReviewSchema)
             try{
-              plan=freeze(host.compactPlanning?acceptCompactPlanReview(plan,audit.structured):requirementTrace(request,plan,audit.structured))
+              plan=freeze(acceptCompactPlanReview(plan,audit.structured))
               settleReview(audit,'pass','Independent plan review accepted')
             }catch(error){settleReview(audit,audit.structured.verdict==='rework'?'rework':audit.structured.verdict==='blocked'?'blocked':'rejected',String(error));throw error}
             progress('planning',null,'Requirement trace verified')
@@ -1369,4 +1279,4 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
 }
 
-export { freeze, validatePlan, planSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }
+export { freeze, validatePlan, architecturePlanSchema, planConfirmationSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }

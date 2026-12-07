@@ -2,17 +2,14 @@
 // from the SAME checked-in source and vendor archives as DSH.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {createHash} from 'node:crypto'
-import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs'
+import {cpSync,existsSync,mkdirSync,mkdtempSync,realpathSync,renameSync,rmSync,writeFileSync} from 'node:fs'
 import {verifyPortableVerification} from './portable-verification.mjs'
 import {buildDesktopGui} from './build-desktop-gui.mjs'
-import {stripTypeScriptTypes} from 'node:module'
 import {join,resolve,relative,isAbsolute} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {json,readVendorSums,verifyLockedArchive,compileDistributionSources} from './release-support.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
-const json=p=>JSON.parse(readFileSync(p,'utf8'))
-const digest=(p,algorithm,encoding)=>createHash(algorithm).update(readFileSync(p)).digest(encoding)
 const common=['@bpc-oss/dsh-evidence','stalegreen','fast-xml-parser','xstate']
 export function commonLock(lock,name,version){
   const packages={},deps={}
@@ -63,26 +60,14 @@ function main(){
     rmSync(join(stage,'src','adapters','dsh'),{recursive:true,force:true})
     if(target==='core')rmSync(join(stage,'src','adapters'),{recursive:true,force:true})
     for(const p of ['engineering.ts','index.ts','handoffs.ts'])rmSync(join(stage,'src',p),{force:true})
-    for(const path of readdirSync(join(stage,'src'),{recursive:true})){
-      if(!/\.(?:ts|mjs|js)$/.test(path))continue
-      const input=join(stage,'src',path),source=readFileSync(input,'utf8')
-      const javascript=(path.endsWith('.ts')?stripTypeScriptTypes(source):source)
-        .replace(/((?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)[\"']\.{1,2}\/[^\"']+)\.ts([\"'])/g,'$1.js$2')
-      const dest=path.endsWith('.ts')?input.slice(0,-3)+'.js':input
-      writeFileSync(dest,javascript)
-      if(dest!==input)rmSync(input)
-    }
+    compileDistributionSources(stage)
     if(target==='opencode')buildDesktopGui(join(stage,'src','adapters','opencode'),join(stage,'dist','gui-experimental.cjs'))
     mkdirSync(join(stage,'vendor'))
-    const sums=new Map(readFileSync(join(root,'vendor','SHA256SUMS'),'utf8').trim().split(/\r?\n/).map(line=>{
-      const match=/^([a-f0-9]{64}) {2}([\w.-]+\.tgz)$/.exec(line);assert(match);return [match[2],match[1]]
-    }))
+    const sums=readVendorSums(root)
     const archives=new Set()
     for(const [key,e] of Object.entries(reduced.packages)){
       if(!key)continue
-      const filename=e.resolved.slice('file:vendor/'.length),source=join(root,'vendor',filename)
-      assert.equal(digest(source,'sha256','hex'),sums.get(filename),'vendor SHA-256 mismatch')
-      assert.equal('sha512-'+digest(source,'sha512','base64'),e.integrity,'vendor integrity mismatch')
+      const {filename,source}=verifyLockedArchive(root,sums,e)
       if(!archives.has(filename)){cpSync(source,join(stage,'vendor',filename));archives.add(filename)}
     }
     archives.add('dsh-verification-1.0.0.tgz')

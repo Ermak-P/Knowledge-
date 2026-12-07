@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import {
-  cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
   renameSync, rmSync, writeFileSync,
 } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {json,digest,readVendorSums,verifyLockedArchive,compileDistributionSources} from './release-support.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const npmCli = process.env.npm_execpath
@@ -20,14 +19,6 @@ function git(args, cwd = root) {
 
 function npm(args, cwd) {
   execFileSync(process.execPath, [npmCli, ...args], { cwd, stdio: 'inherit' })
-}
-
-function json(path) {
-  return JSON.parse(readFileSync(path, 'utf8'))
-}
-
-function digest(path, algorithm = 'sha256', encoding = 'hex') {
-  return createHash(algorithm).update(readFileSync(path)).digest(encoding)
 }
 
 const repo = git(['rev-parse', '--show-toplevel'])
@@ -51,12 +42,7 @@ assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies)
 assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies)
 
 const companionNames = ['@bpc-oss/dsh-evidence', '@bpc-oss/dsh-verification', 'stalegreen']
-const sums = new Map(readFileSync(join(root, 'vendor/SHA256SUMS'), 'utf8').trim()
-  .split(/\r?\n/).map(line => {
-    const match = /^([a-f0-9]{64}) {2}([\w.-]+\.tgz)$/.exec(line)
-    assert(match, 'Invalid vendor checksum line')
-    return [match[2], match[1]]
-  }))
+const sums = readVendorSums(root)
 for (const name of companionNames) {
   const spec = manifest.dependencies[name]
   assert.equal(lock.packages['node_modules/' + name].resolved, spec)
@@ -64,14 +50,8 @@ for (const name of companionNames) {
 const lockedArchives = new Set()
 for (const [path, entry] of Object.entries(lock.packages)) {
   if (!path) continue
-  assert(entry.integrity, 'Missing integrity: ' + path)
-  const spec = entry.resolved
-  assert.match(spec, /^file:vendor\/[\w.-]+\.tgz$/)
-  const file = spec.slice('file:vendor/'.length)
-  lockedArchives.add(file)
-  const archive = join(root, 'vendor', file)
-  assert.equal(digest(archive), sums.get(file))
-  assert.equal('sha512-' + digest(archive, 'sha512', 'base64'), entry.integrity)
+  const {filename}=verifyLockedArchive(root,sums,entry)
+  lockedArchives.add(filename)
 }
 assert.deepEqual(lockedArchives, new Set(sums.keys()))
 for (const path of ['vendor/LICENSE-APACHE-2.0.txt', 'vendor/LICENSE-stalegreen-MIT.txt',
@@ -122,14 +102,7 @@ try {
 
   // Node cannot strip TypeScript under node_modules. The deployed package uses
   // the same source and relative module graph compiled to JavaScript.
-  for (const path of readdirSync(join(stage, 'src'), { recursive: true })) {
-    if (!path.endsWith('.ts')) continue
-    const input = join(stage, 'src', path)
-    const javascript = stripTypeScriptTypes(readFileSync(input, 'utf8'))
-      .replace(/(\bfrom\s+['"]\.{1,2}\/[^'"]+)\.ts(['"])/g, '$1.js$2')
-    writeFileSync(input.replace(/\.ts$/, '.js'), javascript)
-    rmSync(input)
-  }
+  compileDistributionSources(stage)
   const dependencies = Object.fromEntries(Object.keys(manifest.dependencies).map(name =>
     [name, lock.packages['node_modules/' + name].version]))
   const packaged = {

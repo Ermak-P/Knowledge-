@@ -76,6 +76,6 @@ Use the same approach for an npm-project upgrade after installing the replacemen
 
 ## Local acceptance and release
 
-Run `npm ci --include=dev --offline`, `npm test`, `npm run test:library` and the Windows procedures in [DSH_LOCAL_VALIDATION.md](DSH_LOCAL_VALIDATION.md). Qualify the deployed DSH Desktop profile, PowerShell execution, real read-only Knowledge MCP and Qwen/llama.cpp before production rollout.
+Run `npm ci --include=dev --offline`, `npm test`, `npm run test:library` and the Windows procedures in [DSH_LOCAL_VALIDATION.md](https://github.com/Ermak-P/Knowledge-/blob/main/harness-dsh/docs/DSH_LOCAL_VALIDATION.md). Qualify the deployed DSH Desktop profile, PowerShell execution, real read-only Knowledge MCP and Qwen/llama.cpp before production rollout.
 
 From the committed Harness directory, developers can run `npm run release -- C:\Temp\HarnessRelease`. The script validates the vendor archives and metadata, performs fresh production and npm-consumer installs with the configured registry, and emits a versioned source ZIP, npm tarball and SHA-256 manifest outside the checkout. It performs no publication.

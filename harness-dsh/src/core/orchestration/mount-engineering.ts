@@ -89,8 +89,9 @@ export function mountEngineeringCore(runtime,config,libs,xml){
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
   if(config.requirementAudit!==undefined&&typeof config.requirementAudit!=='boolean')throw Error('invalid requirementAudit')
   if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
-  if(config.testQualityMode!==undefined&&config.testQualityMode!=='blocking')throw Error('testQualityMode must be blocking; advisory-only testing is no longer supported by the production Harness')
-  const testQualityMode='blocking'
+  // Retained for opt-in historical qualification scenarios pending migration.
+  const testQualityMode=config.testQualityMode??'blocking'
+  if(!['blocking','advisory'].includes(testQualityMode))throw Error('invalid testQualityMode')
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
   const maxAttempts=config.maxAttempts??3
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>10)throw Error('invalid maxAttempts')
@@ -910,7 +911,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         if(!draft.valid||draft.clarification)return draft
         // Normal development evaluates the exact existing test targets,
         // even when broad advisory discovery is disabled.
-        if(host.requirementAudit||host.compactPlanning){
+        {
           const targets=existingTestFactTargets(draft.plan,run.projectPaths)
           if(targets.length>16)throw Error('too many existing test projects for bounded plan qualification')
           const diagnostics=[]
@@ -949,7 +950,6 @@ export function mountEngineeringCore(runtime,config,libs,xml){
       },
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
-      compactPlanning:true,
       compactReviews:true,
       planReady:plan=>handoffJournal.planReady(run.id,plan),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
@@ -1225,7 +1225,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         return result
       },repairScaffold:tdd.repairScaffold,checkTdd:tdd.checkTdd,codingInputDigest:tdd.codingInputDigest,testSourceDigest:tdd.testSourceDigest,compileRepairSuggestions:tdd.compileRepairSuggestions,
       correctedRedSelectors:tdd.correctedRedSelectors,
-      testQuality:tdd.quality,repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
+      testQuality:tdd.quality,...(testQualityMode==='advisory'?{qualityAdvisories:tdd.qualityAdvisories}:{}),repairTests:tdd.repairTests,rebaselineExtensionRecovery:(...args)=>tdd.rebaselineExtensionRecovery(...args),rebaselineAfterQualityRepair:(state,base,signal)=>base.resumeAuthorGuard?tdd.rebaselineExtensionRecovery(state,base,signal):tdd.rebaselineAfterQualityRepair(state,base,signal),
       green:greenCheck,
       // Available only to a future qualified adapter; bypass cached Coding receipts.
       invalidateRepairReceipts(){lock.assertOwned();run.checkReceipts.clear();return true},
@@ -1571,7 +1571,7 @@ export function mountEngineeringCore(runtime,config,libs,xml){
         scope:plan=>{
           // A tentative read-only plan may name an existing nonstandard
           // test project. This provisional identity never grants writes.
-          const candidates=deferFacts&&(host.requirementAudit||host.compactPlanning)?existingTestFactTargets(plan,run.projectPaths):[]
+          const candidates=deferFacts?existingTestFactTargets(plan,run.projectPaths):[]
           validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
         }})
     }

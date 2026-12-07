@@ -267,14 +267,14 @@ async function lifecycleCases(core,check){
   })
   await run('independent plan coverage repair runs before any writable role',async()=>{
     const f=fixture(core),base=f.task('a'),task={...base,requirements:[{id:'R1',quote:'request',description:'request',kind:'structural'}],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
-    const x=scenario({tasks:[task],requirementAudit:n=>n===1?{verdict:'rework',detail:'missing requirement',requirements:[]}:{verdict:'pass',detail:'mapped request',requirements:[{quote:'request',kind:'structural',criteria:[{taskId:'a',criterionId:'ac'}]}]}})
+    const x=scenario({tasks:[task],requirementAudit:n=>n===1?{verdict:'rework',findings:[{detail:'missing requirement'}]}:{verdict:'pass',findings:[]}})
     const result=await x.execute()
     check.equal(result.status,'completed')
     check.equal(x.counts.get('planning:root'),2)
     check.equal(x.counts.get('verification:root'),2)
     check.equal(result.plan[0].requirements[0].quote,'request')
     check.ok(x.calls.lastIndexOf('verification:root')<x.calls.indexOf('coding:a'))
-    const bad=scenario({tasks:[task],requirementAudit:()=>({verdict:'rework',detail:'missing requirement',requirements:[]})})
+    const bad=scenario({tasks:[task],requirementAudit:()=>({verdict:'rework',findings:[{detail:'missing requirement'}]})})
     check.equal((await bad.execute()).status,'blocked')
     check.equal(bad.counts.get('coding:a'),undefined)
   })
@@ -935,7 +935,7 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
       if(key==='oneOf')value.forEach((child,i)=>walk(child,path+'.oneOf.'+i))
     }
   }
-  for(const name of ['planSchema','resultSchema','verificationSchema','testingSchema','reviewSchema'])walk(core[name],name)
+  for(const name of ['architecturePlanSchema','planConfirmationSchema','resultSchema','verificationSchema','testingSchema','reviewSchema'])walk(core[name],name)
   core.assertEngineeringSchemas()
   const caseCount=core.testingSchema.properties.expectedFailures.items.properties.caseCount
   assert.equal(caseCount.type,'integer')
@@ -987,9 +987,9 @@ test('schema compatibility regression blocks before Planning and before source w
 test('official DSH schema validator is invoked for each registered schema and its rejection is authoritative',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,19)
+  assert.equal(seen.length,17)
   assert.equal(new Set(seen).size,seen.length)
-  assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: planSchema:.*native unsupported keyword/)
+  assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: architecturePlanSchema:.*native unsupported keyword/)
 })
 
 
