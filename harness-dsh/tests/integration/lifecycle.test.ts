@@ -392,6 +392,15 @@ async function lifecycleCases(core,check){
     const x=scenario({review:n=>n===1?{verdict:'rework',detail:'defect',issues:[{taskId:'b',detail:'fix issue'}]}:{verdict:'pass',detail:'ok',issues:[]}})
     check.equal((await x.execute()).status,'completed');check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('coding:b'),2);check.equal(x.counts.get('reviewing:root'),2)
   })
+  await run('first queued repair skips only the discarded pre-repair batch fingerprint pair',async()=>{
+    const x=scenario({review:n=>n===1?{verdict:'rework',detail:'fix first task',issues:[{taskId:'a',detail:'repair a'}]}:{verdict:'pass',detail:'approved',issues:[]}})
+    const original=x.f.book.evaluateMany.bind(x.f.book),batches=[]
+    x.f.book.evaluateMany=async(states,required)=>{if(states.length>1)batches.push({a:x.counts.get('coding:a'),b:x.counts.get('coding:b'),review:x.counts.get('reviewing:root')??0,postReview:!!required});return original(states,required)}
+    const result=await x.execute()
+    check.equal(result.status,'completed',result.reason)
+    check.equal(batches.some(b=>b.a===1&&b.review===1),false,'the discarded pre-repair pair must not run')
+    check.equal(batches.some(b=>b.a===2&&b.review===2&&b.postReview),true,'fresh final acceptance remains mandatory')
+  })
   await run('five tasks refresh a regressed dependency before the next reversed review finding',async()=>{
     const f=fixture(core),tasks=['a','b','c','d','e'].map(id=>f.task(id))
     const x=scenario({

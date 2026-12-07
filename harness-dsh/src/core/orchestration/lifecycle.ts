@@ -717,7 +717,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // If any task needs work, refresh each affected task and recheck the whole
       // group afterward. Never retain a pass across a check or repair.
       let repaired=false,refreshed=false
-      const initial=states.length>1?await book.evaluateMany(states):null
+      // A queued repair of the first task immediately invalidates the batch.
+      // No previous dependency needs refreshing, so scanning here cannot
+      // contribute to any verdict. The repair and final gate still qualify
+      // their own inputs. Later queued repairs keep the full prefix check.
+      const initial=states.length>1&&!pendingReviewRepairs.has(states[0])?await book.evaluateMany(states):null
       for(let i=0;i<states.length;i++){
         const s=states[i]
         activeState=s

@@ -91,3 +91,7 @@ The primary, bounded recovery and extended recovery calls use one fingerprint en
 ### Batched Git index hashing
 
 Every tracked Git index record is still validated and hashed in its original enumeration order, including records outside the requested ignore projection. The SHA-256 stream and domain separator are unchanged; batches of 512 NUL-terminated records replace one native hash update per record. Unit checks compare against the original algorithm for empty, boundary and multi-batch inventories, including Unicode paths; staged-only and concurrent index mutation regressions remain active. `sealIndexHashBatches` records the number of hash batches across both seals. This reduces hash-call overhead, not Git invocations or acceptance checks. Real IPM wall-clock improvement is not yet measured.
+
+### Skip a discarded pre-repair batch
+
+When final review has queued the first delivery task for repair, the pre-repair multi-task evidence batch is not used by any decision and would immediately become stale. Skip exactly that batch (two complete Fingerprints). All frozen RED contracts are still checked, the repair qualifies its own inputs, later dependencies are refreshed in delivery order, and the final post-review batch retains both fresh Fingerprints. A regression asserts that the unused batch is absent and the final required snapshot check remains present.
