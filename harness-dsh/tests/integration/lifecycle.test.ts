@@ -378,7 +378,8 @@ async function lifecycleCases(core,check){
     const x=scenario();const r=await x.execute();check.equal(r.status,'completed')
     check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('coding:b'),1)
     check.equal(x.calls.filter(c=>c==='check:a').length,2)
-    check.equal(x.calls.filter(c=>c.startsWith('verification:')).length,0)
+    check.equal(x.counts.get('verification:root'),1)
+    check.equal(x.calls.filter(c=>c.startsWith('verification:')&&c!=='verification:root').length,0)
     check.equal(x.counts.get('reviewing:root'),1)
   })
   await run('targeted failed task repair and bounded attempts',async()=>{
