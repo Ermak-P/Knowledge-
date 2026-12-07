@@ -21,7 +21,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   libs.s.pathIgnorer=()=>()=>false
   libs.s.computeFingerprint=()=>({available:true,tree:'tree-'+version})
   const exec=(agent,name,args={})=>({agent,name,arguments:args,callId:'call-'+(++seq),signal})
-  const deny=(a,n,args={})=>guards.some(g=>!!g(exec(a,n,args)))
+  const deny=(a,n,args={})=>{const call=exec(a,n,args);const reasons=guards.map(g=>g(call)).filter(Boolean);if(reasons.length)console.log('[fixture-guard]',n,JSON.stringify(args),String(reasons[0]));return reasons.length>0}
   const emit=(call,value)=>{for(const l of listeners.get('tools/result')??[])l(call,{isError:false,value})}
   const ctx={
     agents:{get:id=>agents.get(id)},shell:{},
