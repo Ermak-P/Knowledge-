@@ -54,7 +54,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     return next
   }
   let initialTesting=null,baseline=restart?s.redBaseline:undefined
-  if(restart&&!baseline?.comparable)throw Error('Testing restart has no original comparable pre-RED baseline')
+  if(restart&&(!baseline?.comparable||!host.coverageReview?.(s)))throw Error('Testing restart requires an original comparable RED baseline and independent coverage review')
   if(s.architecturePending&&host.autoRegisterTesting){
     const automatic=await host.autoRegisterTesting(s,signal)
     if(automatic)baseline=s.registrationBaseline
@@ -147,7 +147,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
   const initialQuality=host.testQuality?.(s)??[]
   // Existing unfinished tests can be repaired directly, without an extra
   // authoring agent or blindly reusing the old failing contract.
-  if(!initialTesting&&!s.autoTestingScope&&initialQuality.length&&baseline.recoveryFailures?.length){
+  if(!restart&&!initialTesting&&!s.autoTestingScope&&initialQuality.length&&baseline.recoveryFailures?.length){
     registerQuality(initialQuality)
     progress('red-test-quality-repair',s.task,JSON.stringify(initialQuality.slice(0,8)))
     const repaired=await repairTests({qualityIssues:initialQuality,expectedFailures:baseline.recoveryFailures,baselineFailures:baseline.failures,recoveryFailures:baseline.recoveryFailures})

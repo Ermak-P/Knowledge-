@@ -1,3 +1,4 @@
+import {sameOwnedRollbackContent} from '../../dotnet/workspace-fingerprint.ts'
 import {createAgentActivation} from './agent-activation.ts'
 import {createActivationRecovery} from './activation-recovery.ts'
 import {suspectedFrozenOracleFindings} from '../testing/test-quality.ts'
@@ -255,7 +256,8 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         const rolled=record.transaction.rollback()
         if(rolled.status!=='restored')throw Error('task-local Coding rollback conflict: '+JSON.stringify(rolled.conflicts))
         run.codingTransactions.delete(state)
-        if(s.compareFingerprints(state.red.workspaceFingerprint,fresh([],state.task.id))!=='same'||!tdd.productionBaselineCurrent(state,state.redBaseline)||!tdd.checkTdd(state,state.red))throw Error('task-local Coding rollback did not restore the original RED inputs')
+        if(!sameOwnedRollbackContent(state.red.workspaceFingerprint,fresh([],state.task.id))||s.compareFingerprints(record.outside,fresh(record.paths.map(p=>'./'+p),state.task.id))!=='same'||!tdd.checkTdd(state,state.red))throw Error('task-local Coding rollback did not restore the original RED inputs')
+        state.redBaseline=tdd.rebaseAfterOwnedRollback(state,state.redBaseline)
         run.checkReceipts.clear();run.failedCodingChecks.clear();redDiagnostics.delete(state)
         log(run,{taskId:state.task.id,phase:'testing-restart',detail:JSON.stringify({restored:rolled.restored,paths:repair.paths})})
       },

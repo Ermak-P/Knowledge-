@@ -28,7 +28,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
     const compact=compactGreenEligible(s.task,evidence)
     const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,
-      diagnosticInventory,executionContext:{checkpointHash:s.red.checkpoint?.checkpointHash??null,commandHash:s.red.commandHash,
+      diagnosticInventory,executionContext:{commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
     let reviewed,invalid,diagnosticCorrection

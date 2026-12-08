@@ -1,3 +1,4 @@
+import {sameOwnedRollbackContent} from '../../dotnet/workspace-fingerprint.ts'
 import { createHash } from 'node:crypto'
 import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from '../../reprolab/red-verifier.ts'
 import { verifyGreen } from '../../reprolab/green-verifier.ts'
@@ -104,6 +105,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
     checkTdd(s,red){return frozenDigest(s,red)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     productionBaselineCurrent(s,base){return !!base?.productionFingerprint?.available&&compare(base.productionFingerprint,production(s))==='same'},
+    rebaseAfterOwnedRollback(s,base){
+      const current=production(s)
+      if(!sameOwnedRollbackContent(base?.productionFingerprint,current))throw Error('restored production inputs do not match original RED baseline')
+      return {...base,productionFingerprint:current}
+    },
     correctedRedSelectors(base,expected){
       const rows=base.baselineFailureRows??[],inventory=base.baselineInventory??[]
       if(!base.resumeAuthorGuard||!rows.length||!inventory.length)return expected

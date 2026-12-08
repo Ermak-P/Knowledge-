@@ -114,3 +114,20 @@ test('canonical workspace aliases do not relax scaffold hardlink or junction pro
   assert.equal(verified.rollback().status,'restored')
   assert.equal(readFileSync(join(root,'App.cs'),'utf8'),'before')
 })
+
+
+test('task-local rollback checks every captured file before any restoration',t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'coding-rollback-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  writeFileSync(join(root,'App.cs'),'pre-Coding bytes')
+  writeFileSync(join(root,'Other.cs'),'existing user bytes')
+  const tx=createScaffoldTransaction(root,['App.cs','Other.cs','New.cs'],()=>{},{captureAll:true})
+  tx.begin('App.cs','a',{name:'write',args:{content:'implementation'}});writeFileSync(join(root,'App.cs'),'implementation');tx.settle('a',true)
+  tx.begin('New.cs','b',{name:'write',args:{content:'new'}});writeFileSync(join(root,'New.cs'),'new');tx.settle('b',true)
+  tx.assertRestorable()
+  writeFileSync(join(root,'Other.cs'),'concurrent user edit')
+  assert.throws(()=>tx.assertRestorable(),/rollback conflict/)
+  assert.equal(readFileSync(join(root,'App.cs'),'utf8'),'implementation')
+  assert.equal(readFileSync(join(root,'Other.cs'),'utf8'),'concurrent user edit')
+  assert.equal(existsSync(join(root,'New.cs')),true)
+})

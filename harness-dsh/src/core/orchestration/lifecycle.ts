@@ -53,8 +53,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       const restartingTesting=!!s.testingRepair
       if(restartingTesting){
-        check();await host.restartTesting(s,s.testingRepair,signal);check()
         await book.invalidateAfterTestRepair()
+        check();await host.restartTesting(s,s.testingRepair,signal);check()
         s.red=null;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
         s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
       }

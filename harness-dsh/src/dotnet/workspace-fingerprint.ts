@@ -17,6 +17,16 @@ const sealDetails=new WeakMap()
 export function fingerprintedWorkspacePaths(snapshot){
   return sealDetails.get(snapshot)?.seal.paths.slice()
 }
+// Only an authorized, byte-verified task-local rollback may use this
+// comparison. Normal build/test/review freshness requires the full seal.
+// Git membership and index entries must still match.
+export function sameOwnedRollbackContent(before,after){
+  if(!before?.available||!after?.available)return false
+  const a=sealDetails.get(before),b=sealDetails.get(after)
+  if(!a||!b||a.content!==b.content)return false
+  const x=a.seal,y=b.seal
+  return x.paths.length===y.paths.length&&x.paths.every((p,i)=>p===y.paths[i]&&x.membership?.[i]===y.membership?.[i]&&x.indexEntries?.get(p)===y.indexEntries?.get(p))
+}
 const sealReadFlags=fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW??0)|(fsConstants.O_NONBLOCK??0)
 export function describeSealChanges(before,after,limit=5){
   if(!before||!after)return ''

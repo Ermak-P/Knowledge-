@@ -43,7 +43,7 @@ export class EvidenceBook {
     state.attemptStart=this.seq
     state.semantic.clear()
   }
-  // Publication changes the test contract for every potentially dependent
+  // A Testing restart changes evidence for every potentially dependent
   // task. Invalidate the entire run conservatively, before any source write.
   // No previously accepted semantic review or deterministic receipt survives.
   async invalidateAfterTestRepair(){
