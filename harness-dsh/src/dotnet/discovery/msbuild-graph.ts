@@ -4,7 +4,7 @@
 import {createHash} from 'node:crypto'
 import {lstatSync,realpathSync,readFileSync} from 'node:fs'
 import {relative,isAbsolute,sep,basename} from 'node:path'
-import {canonical} from '../../core/testing/systematic-tdd-policy.ts'
+import {canonical} from '../../core/evidence/canonical-json.ts'
 
 const sha=x=>createHash('sha256').update(x).digest('hex')
 const fields=['Compile','EmbeddedResource','AdditionalFiles','AnalyzerConfigFiles','ProjectReference','Reference','Analyzer','PackageReference']

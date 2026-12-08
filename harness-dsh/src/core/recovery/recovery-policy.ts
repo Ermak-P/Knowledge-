@@ -88,15 +88,15 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(route==='production-defect')classifyGreenRepair(id,'coding',{deterministic:true})
     else step(s,'CLASSIFICATION_AMBIGUOUS',{confidence:'unknown'})
   }
-  function classifyGreenRepair(id,role,{deterministic=false,requiresPublication=false}={}){
+  function classifyGreenRepair(id,role,{deterministic=false}={}){
     const s=task(id),{failure}=s.coordinator.context
-    const decision={decisionId:failure.failureId+':'+role,failureId:failure.failureId,role,requiresPublication,requiresDefectProof:requiresPublication}
+    const decision={decisionId:failure.failureId+':'+role,failureId:failure.failureId,role}
     if(deterministic)step(s,'CLASSIFICATION_DETERMINISTIC',{confidence:'high',decision})
     else step(s,'VERIFICATION_CLASSIFIED',{decision,evidenceValidated:true})
   }
   function finishGreenAttempt(id,verified){
     const s=tasks.get(id)
-    if(s?.coordinator?.state!=='repair_in_progress'||s.coordinator.context.decision.requiresPublication)return
+    if(s?.coordinator?.state!=='repair_in_progress')return
     const {attemptId}=s.coordinator.context
     step(s,'ATTEMPT_APPLIED',{attemptId})
     step(s,verified?'VERIFICATION_PASSED':'VERIFICATION_FAILED',{attemptId,verified})
@@ -108,10 +108,6 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   function endGreen(id,type,reason){
     const s=tasks.get(id)
     if(s?.coordinator&&!['completed','blocked','cancelled'].includes(s.coordinator.state))step(s,type,{reason})
-  }
-  function frozenStep(id,type,data={}){
-    const s=task(id),{attemptId}=s.coordinator.context
-    step(s,type,{...data,attemptId})
   }
   function assertRemaining(id){
     if(signal?.aborted)throw Error('recovery cancelled')
@@ -128,7 +124,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
     if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw exhausted('transient retry',taskId)
     if(kind==='repair'&&(s.byDefect.get(signature)??0)>=limits.maxRepairAttemptsPerDefect)throw exhausted('defect',taskId)
-    const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&['RED-repair','frozen-test-recovery'].includes(stage))
+    const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&stage==='RED-repair')
     const decision=coordinatedRepair?s.coordinator.context.decision:null
     if(decision&&role!==decision.role)throw Error('recovery role differs from verified route')
     if(s.started===null)s.started=clock()
@@ -201,7 +197,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     assertRemaining(id)
     return Math.min(maxMs,Math.max(1,Math.floor(limits.maxRecoveryWallTimeMs-elapsed(s))))
   }
-  return {limits,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,frozenStep,
+  return {limits,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,
     operationSignal,boundedMs,snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
 }
 // Map only explicit corrective activations. Normal first-pass roles do not
@@ -215,7 +211,6 @@ export function recoveryActivation(role,extra,state){
   if(mode==='scaffold'&&extra.scaffoldRepair)return {kind:'repair',signature:'scaffold compilation or API'}
   if(mode==='RED-repair')return {kind:'repair',signature:extra.compileRepair?'test compilation:'+JSON.stringify([...new Set(extra.compileRepair.errors.map(e=>e.code))].sort()):extra.qualityIssues?'test quality:'+JSON.stringify([...new Set(extra.qualityIssues.map(e=>e.kind))].sort()):extra.coverageIssues?'coverage':'RED outcome'}
   if(mode==='refactor'&&extra.repairEvidence)return {kind:'repair',signature:'refactor regression'}
-  if(mode==='frozen-test-proposal')return {kind:'repair',signature:'frozen test proposal'}
   if(role==='coding'&&mode==='repair'&&(state?.attempts>1||state?.lastGreenFailure?.source==='GREEN'||state?.red?.recovered===true))return {kind:'repair',signature:state.lastGreenFailure?.recoverySignature??state.lastGreenFailure?.signature??'implementation or review'}
   if(role==='coding'&&mode==='scaffold'&&extra.repairEvidence)return {kind:'repair',signature:'scaffold recovery'}
   return null

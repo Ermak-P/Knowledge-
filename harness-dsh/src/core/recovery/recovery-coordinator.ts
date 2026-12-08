@@ -3,18 +3,14 @@
 // The shared recovery policy owns budgets, this machine owns one recovery
 // episode's phase only. A transition is never authorization to edit files.
 const text=v=>typeof v==='string'&&v.trim().length>0
-const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
 const validDecision=d=>d&&text(d.decisionId)&&text(d.failureId)&&
-  ['planning','coding','testing','verification','reviewing','host'].includes(d.role)&&typeof d.requiresPublication==='boolean'&&
-  (!d.requiresPublication||d.role==='testing'&&d.requiresDefectProof===true)
+  ['planning','coding','testing','verification','reviewing','host'].includes(d.role)
 export function createRecoveryMachine({setup,assign}){
   if(typeof setup!=='function'||typeof assign!=='function')throw Error('actual XState v5 setup and assign required')
   const begin=assign({failure:({event})=>Object.freeze({...event.failure})})
   const decision=assign({decision:({event})=>Object.freeze({...event.decision})})
   const attempt=assign({attemptId:({event})=>event.attemptId,usedAttemptIds:({context,event})=>[...context.usedAttemptIds,event.attemptId]})
-  const resetAttempt=assign({decision:()=>null,attemptId:()=>null,candidateHash:()=>null,liveFingerprint:()=>null})
-  const candidate=assign({candidateHash:({event})=>event.candidateHash})
-  const live=assign({liveFingerprint:({event})=>event.workspaceFingerprint})
+  const resetAttempt=assign({decision:()=>null,attemptId:()=>null})
   const error=assign({reason:({event})=>event.reason??event.type})
   return setup({guards:{
     failure:({event})=>event.failure&&text(event.failure.failureId)&&text(event.failure.taskId),
@@ -24,13 +20,9 @@ export function createRecoveryMachine({setup,assign}){
     canDiagnose:({context,event})=>!context.diagnosticUsed&&event.budgetReserved===true,
     reserved:({context,event})=>event.budgetReserved===true&&text(event.attemptId)&&!context.usedAttemptIds.includes(event.attemptId)&&event.decisionId===context.decision?.decisionId,
     currentAttempt:({context,event})=>event.attemptId===context.attemptId,
-    ordinaryVerified:({context,event})=>event.attemptId===context.attemptId&&event.verified===true&&context.decision?.requiresPublication===false,
-    frozenVerified:({context,event})=>event.attemptId===context.attemptId&&event.verified===true&&context.decision?.requiresPublication===true&&hex(event.candidateHash)&&event.red===true&&event.negative===true&&event.green===true&&event.independentReview===true,
-    published:({context,event})=>event.attemptId===context.attemptId&&event.candidateHash===context.candidateHash&&event.receiptConfirmed===true&&event.receiptsInvalidated===true,
-    liveGreen:({context,event})=>event.attemptId===context.attemptId&&event.candidateHash===context.candidateHash&&event.verified===true&&text(event.workspaceFingerprint),
-    contractAccepted:({context,event})=>event.attemptId===context.attemptId&&event.candidateHash===context.candidateHash&&event.workspaceFingerprint===context.liveFingerprint&&event.contractAccepted===true
+    ordinaryVerified:({context,event})=>event.attemptId===context.attemptId&&event.verified===true
   }}).createMachine({
-    id:'recovery',initial:'idle',context:{failure:null,decision:null,attemptId:null,usedAttemptIds:[],candidateHash:null,liveFingerprint:null,diagnosticUsed:false,reason:null},
+    id:'recovery',initial:'idle',context:{failure:null,decision:null,attemptId:null,usedAttemptIds:[],diagnosticUsed:false,reason:null},
     // All active phases handle cancellation, interference and unavailable
     // infrastructure. Final states reject further events in the wrapper.
     on:{
@@ -59,23 +51,8 @@ export function createRecoveryMachine({setup,assign}){
         ATTEMPT_FAILED:{target:'repairing',guard:'currentAttempt',actions:assign({attemptId:()=>null})}
       }},
       verifying:{on:{
-        VERIFICATION_PASSED:[
-          {target:'publishing',guard:'frozenVerified',actions:candidate},
-          {target:'completed',guard:'ordinaryVerified'}
-        ],
+        VERIFICATION_PASSED:{target:'completed',guard:'ordinaryVerified'},
         VERIFICATION_FAILED:{target:'classifying',guard:'currentAttempt',actions:resetAttempt}
-      }},
-      publishing:{on:{
-        PUBLICATION_CONFIRMED:{target:'live_green',guard:'published'},
-        PUBLICATION_INDETERMINATE:{target:'blocked',actions:error}
-      }},
-      live_green:{on:{
-        LIVE_GREEN_CONFIRMED:{target:'accepting_contract',guard:'liveGreen',actions:live},
-        LIVE_GREEN_FAILED:{target:'blocked',actions:error}
-      }},
-      accepting_contract:{on:{
-        CONTRACT_ACCEPTED:{target:'completed',guard:'contractAccepted'},
-        CONTRACT_REJECTED:{target:'blocked',actions:error}
       }},
       completed:{type:'final'},blocked:{type:'final'},cancelled:{type:'final'}
     }

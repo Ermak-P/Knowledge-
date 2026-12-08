@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../../src/dotnet/index.ts'
 import {assertKnownEngineeringSettings} from '../../src/core/orchestration/config.ts'
 import {readOnlyRole,canCheck} from '../../src/core/orchestration/role-policy.ts'
-import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools, restrictFrozenProposalTools } from '../../src/engineering.ts'
+import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools } from '../../src/engineering.ts'
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
 import { handoffJournal } from '../../src/core/ui/handoff-state.ts'
@@ -634,7 +634,7 @@ test('Testing receives only executable build/test IDs without losing semantic re
 })
 
 
-test('plan audit visibility and guard allow only source discovery and disposition; frozen proposal remains output-only',()=>{
+test('plan audit visibility and guard allow only source discovery and disposition',()=>{
   const globals=['read','grep','glob','read_image','write','edit','bash','pwsh','harness_run_check','harness_validate_plan','mcp__knowledge__knowledge_context','mcp__knowledge__knowledge_capabilities']
   const make=()=>{
     let visible=[...globals,'structured_output']
@@ -645,9 +645,6 @@ test('plan audit visibility and guard allow only source discovery and dispositio
   restrictPlanAuditTools(audit.ctx,audit.agent)
   assert.deepEqual(audit.names(),['read','grep','glob','structured_output'])
   for(const name of [...globals,'structured_output','unknown_tool'])assert.equal(planAuditToolAllowed(name),audit.names().includes(name))
-  const frozen=make()
-  restrictFrozenProposalTools(frozen.ctx,frozen.agent)
-  assert.deepEqual(frozen.names(),['structured_output'])
   const leaked=make()
   leaked.ctx.tools.definitions=()=>[...leaked.names(),'local_mutation'].map(name=>({name}))
   assert.throws(()=>restrictPlanAuditTools(leaked.ctx,leaked.agent),/unexpected tools/)

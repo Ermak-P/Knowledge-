@@ -44,7 +44,7 @@ async function setup(options={}){
   const root=realpathSync.native('.'),f=fakeOpenCode(root,undefined,options)
   const runtime=createOpenCodeEngineeringRuntime(f.ctx,{workspace:root,trustedLocalExecution:true},{makeWorkspaceTools:()=>[],makeShell:()=>({})})
   const created=[];const observed=[]
-  runtime.onAgentCreated(({agent})=>{created.push(agent);if(!agent.root)runtime.restrictFrozenProposal(agent)})
+  runtime.onAgentCreated(({agent})=>{created.push(agent);if(!agent.root)runtime.restrictPlanAudit(agent)})
   runtime.onSessionEvent(()=>{});runtime.onSessionDisposed(()=>{});runtime.onAssistantFrame(()=>{})
   runtime.guardTool(()=>undefined);runtime.aroundTool((c,next)=>next());runtime.onToolResult((c,r)=>observed.push([c.name,r.isError]));runtime.setWriteAuthorizer(()=>{})
   runtime.registerTool({name:'harness_run',description:'run',parameters:{type:'object',properties:{},additionalProperties:false},execute:async()=> 'root'})

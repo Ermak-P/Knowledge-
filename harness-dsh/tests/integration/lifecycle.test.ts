@@ -993,7 +993,7 @@ test('schema compatibility regression blocks before Planning and before source w
 test('official DSH schema validator is invoked for each registered schema and its rejection is authoritative',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,15)
+  assert.equal(seen.length,13)
   assert.equal(new Set(seen).size,seen.length)
   assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: architecturePlanSchema:.*native unsupported keyword/)
 })

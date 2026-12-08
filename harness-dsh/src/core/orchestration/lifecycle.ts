@@ -136,7 +136,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     check()
     assertEngineeringSchemas(host.assertSupportedJsonSchema)
     if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
-    for(const name of ['recordGreenFailure','shouldStopUnprovenGreen','beginGreenDiagnosis','classifyGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining','frozenStep'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
+    for(const name of ['recordGreenFailure','shouldStopUnprovenGreen','beginGreenDiagnosis','classifyGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
     if(typeof host.beginArchitectureExecution!=='function')throw Error('Missing required Host capability: beginArchitectureExecution')
     const resumed=await host.resumePlan?.()
     let plan=resumed

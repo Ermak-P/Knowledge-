@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {lstatSync,readFileSync,realpathSync} from 'node:fs'
 import {dirname,isAbsolute,relative,resolve,sep} from 'node:path'
 import {observedInputInventory,verifyObservedInputs} from './observed-input-seal.ts'
-import {canonical} from '../../core/testing/systematic-tdd-policy.ts'
+import {canonical} from '../../core/evidence/canonical-json.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const inside=(root,p)=>{const rel=relative(root,p);return rel!==''&&rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel)}
