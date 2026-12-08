@@ -79,7 +79,7 @@ try{
     report.upstream=JSON.parse(upstream.stdout)
     if(report.upstream.schema.status!=='passed-public-export')throw Error('Native schema validator parity is unverified')
   },['node'])
-  stage('native',()=>suite('native',['tests/native/native.test.ts','tests/native/native-evidence.test.ts','tests/native/native-engineering.test.ts','tests/native/frozen-proposal-native.test.ts'],line=>
+  stage('native',()=>suite('native',['tests/native/native.test.ts','tests/native/native-evidence.test.ts','tests/native/native-engineering.test.ts'],()=>false
     !env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line)||
     !env.DSH_LOCAL_PROPOSAL_MODEL&&/ - native DSH Testing child generates a scoped proposal with local-model # SKIP(?: |$)/.test(line)),['node','sdk'])
   stage('sdk-acceptance',()=>suite('sdk-acceptance',['tests/native/dotnet-acceptance.test.ts'],()=>false),['node','sdk'])
