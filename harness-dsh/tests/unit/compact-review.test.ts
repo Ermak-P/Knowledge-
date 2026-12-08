@@ -18,6 +18,11 @@ test('normal review handoffs do not copy runner inventories or criterion IDs',()
   assert.match(compactReviewIssue('semantic',{task},output,[]),/App.cs/)
   assert.deepEqual(compactReviewHandoff('final',{plan:[task],changes:{paths:['App.cs']}},output,['App.cs']).structured.issues,[])
   assert.deepEqual(compactReviewHandoff('final',{plan:[task]},{verdict:'rework',detail:'Incorrect behavior'},[]).structured.issues,[{taskId:'one',detail:'Incorrect behavior'}])
+  const regression={verdict:'rework',detail:'uncovered behavior',issues:[{taskId:'one',detail:'missing combined case',regressionTestPath:'Tests.cs'}]}
+  const extra={plan:[{...task,tdd:true}]}
+  assert.deepEqual(compactReviewHandoff('final',extra,regression,['Tests.cs']).structured,regression)
+  assert.match(compactReviewIssue('final',extra,regression,[]),/observed assigned/)
+  assert.match(compactReviewIssue('final',{plan:[task]},regression,['Tests.cs']),/observed assigned/)
   assert.match(compactReviewIssue('final',{plan:[task,{id:'two'}]},{verdict:'rework',detail:'Incorrect behavior'},[]),/multi-task/)
 })
 test('same task cycle has distinct stage attempts; rejected response is not green',()=>{

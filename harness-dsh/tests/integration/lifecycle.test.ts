@@ -133,6 +133,7 @@ async function lifecycleCases(core,check){
         calls.push('restart-testing:'+s.task.id)
         check.equal(repair.red,s.red);check.deepEqual(repair.paths,s.task.testFiles)
         if(opts.testingRestart==='rollback-conflict')throw Error('task-local rollback conflict')
+        if(repair.regression){check.ok(opts.reviewRegression);s.redBaseline={comparable:true,failures:[],baselineInventory:[{key:'original',outcome:'Passed'}]};repair.originalSources=[{path:repair.paths[0],source:'original tests'}]}
       }}:{}),
       coverageReview:()=>!!opts.coverage,
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
@@ -173,7 +174,7 @@ async function lifecycleCases(core,check){
         calls.push(role+':'+(s?.task.id??'root'))
         if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);const original=opts.scaffoldPaths??['a.cs'];const expected=opts.scaffoldCompile&&scaffoldChecks===1?[...new Set((opts.scaffoldErrors??[{path:'a.cs'}]).map(e=>e.path))]:opts.accessIssues&&scaffoldChecks===1?[...new Set(opts.accessIssues(1).map(i=>i.path))]:original;check.deepEqual(extra.writablePaths,expected);check.deepEqual(extra.task.codingFiles,expected);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>['file','review'].includes(c.kind)&&original.includes(c.target)))}
         const key=role+':'+(s?.task.id??'root');counts.set(key,(counts.get(key)??0)+1)
-        if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(opts.testingCheckFailure){s.lastTestingCheck=opts.testingCheckFailure;return {structured:{verdict:'blocked',detail:'quality repair blocked'}}}if(extra.coverageIssues){if(opts.testingRestart!=='unchanged-test')testVersion++;calls.push('coverage-repair:'+s.task.id);return {structured:{verdict:'pass',detail:'coverage repaired',expectedFailures:[{name:'T'}]}}}if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.baselineCompileRepair||extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T'}]}}}
+        if(role==='testing'&&extra.mode==='RED-repair'){calls.push('red-repair:'+s.task.id);if(opts.testingCheckFailure){s.lastTestingCheck=opts.testingCheckFailure;return {structured:{verdict:'blocked',detail:'quality repair blocked'}}}if(extra.coverageIssues){if(opts.testingRestart!=='unchanged-test')testVersion++;calls.push('coverage-repair:'+s.task.id);return {structured:{verdict:'pass',detail:'coverage repaired',expectedFailures:[{name:s.testingRepair?.regression?'Regression':'T'}]}}}if(extra.compileRepair){compileRepairs++;if(!opts.noTestChange)testVersion++;calls.push('compile-repair:'+s.task.id);check.ok(extra.compileRepair.errors.length>0);check.ok(extra.baselineCompileRepair||extra.expectedFailures?.length>0)}else{qualityRepairs++;qualityFixed=!opts.persistentQuality}return {structured:{verdict:'pass',detail:'repaired',expectedFailures:[{name:'T'}]}}}
         if(role==='testing'&&extra.mode==='RED-contract'&&extra.selectorCorrection){
           calls.push('selector-correction:'+s.task.id)
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
@@ -205,7 +206,7 @@ async function lifecycleCases(core,check){
           const normal={verdict:'pass',detail:'reviewed',criteria}
           return {structured:opts.semanticResponse?.(normal,counts.get(key),extra)??normal,observedPaths:opts.semanticPaths?.(extra)??extra.task.criteria.map(c=>c.target),fingerprint:f.fingerprint(),producer:{agentId:'verifier'}}
         }
-        if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint()}}
+        if(role==='reviewing'){const verdict=opts.review?.(counts.get(key),f)??{verdict:'pass',detail:'approved',issues:[]};return {structured:verdict,fingerprint:f.fingerprint(),observedPaths:tasks.flatMap(t=>t.testFiles),producer:{agentId:'reviewer',sessionId:'reviewer'}}}
         if(role==='testing'&&extra.mode==='RED'&&opts.selectorScenario)return {structured:{verdict:'pass',detail:'incorrect class selector',expectedFailures:opts.selectorScenario.expected}}
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T'}]}}
       },
@@ -225,6 +226,7 @@ async function lifecycleCases(core,check){
         const result=await originalRed(...args)
         if(opts.testingRestart==='invalid-red'&&redChecks>1)return {valid:false,reason:'invalid fresh RED'}
         if(!result.valid)return result
+        if(opts.reviewRegression&&redChecks>1)return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:{failed:1,groups:[{message:'actual assertion',tests:[{name:'Regression'}]}]},redResults:['T','Regression'],redCaseInventory:['original','regression']}
         const failures=opts.selectorScenario?.rows??[{name:'T'}]
         return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:result.failureEvidence??{failed:failures.length,groups:[{message:'actual exception',tests:failures}]},redResults:result.redResults??['T'],redCaseInventory:result.redCaseInventory??[(opts.strictDropIdentity||opts.testingRestart==='lost-inventory')&&redChecks>1?'replacement':'original']}
       }
@@ -855,6 +857,18 @@ async function lifecycleCases(core,check){
     check.equal(x.codingCalls.length,1)
     check.equal(x.calls.filter(c=>c==='testing:a').length,1) // only the original pre-RED authoring activation
     check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)
+  })
+  await run('review regression requires new RED before Coding and fresh final acceptance',async()=>{
+    const task=fixture(core).task('a','test',true)
+    for(const variant of ['success','invalid-red','unchanged-test']){
+      const x=scenario({tasks:[task],strictReview:true,coverage:()=> 'pass',trackTestRepair:true,reviewRegression:true,testingRestart:variant,
+        review:n=>n===1?{verdict:'rework',detail:'uncovered required behavior',issues:[{taskId:'a',detail:'missing case',regressionTestPath:task.testFiles[0]}]}:{verdict:'pass',detail:'approved',issues:[]}})
+      const result=await x.execute()
+      check.equal(result.status,variant==='success'?'completed':'blocked',variant+': '+result.reason)
+      check.equal(x.calls.filter(c=>c==='restart-testing:a').length,1)
+      check.equal(x.calls.filter(c=>c==='coding:a').length,variant==='success'?2:1)
+      if(variant==='success')check.ok(x.calls.indexOf('restart-testing:a')<x.calls.lastIndexOf('actual-red')&&x.calls.lastIndexOf('actual-red')<x.calls.lastIndexOf('coding:a')&&x.calls.lastIndexOf('coding:a')<x.calls.lastIndexOf('reviewing:root'))
+    }
   })
   await run('verified test defect restarts Testing before Coding and accepts only a fresh RED and GREEN',async()=>{
     for(const variant of ['success','rollback-conflict','unchanged-test','lost-inventory','invalid-red']){

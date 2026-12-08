@@ -1,4 +1,5 @@
 import {canReturnBuildFailureToCoding} from '../recovery/compile-repair.ts'
+import {observedRepairPaths} from '../testing/repair-scope.ts'
 import {prepareRed} from './prepare-red.ts'
 import {createTaskVerification} from './task-verification.ts'
 import {runPostGreenRefactoring} from './post-green-refactoring.ts'
@@ -59,7 +60,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
       }
       if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt})
-      if(restartingTesting){s.testingRepair=undefined;s.lastGreenFailure=null;reason=''}
+      if(restartingTesting){if(!s.testingRepair.regression)reason='';s.testingRepair=undefined;s.lastGreenFailure=null}
       if(s.red)await host.beginCoding?.(s,s.red,signal)
       const priorFailure=s.lastGreenFailure??(s.red?.recovered&&s.red.redDiagnostic?{...s.red.redDiagnostic,source:'recovered-RED'}:null)
       const mode=!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
@@ -233,7 +234,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const s=states[i]
         activeState=s
         if(pendingReviewRepairs.has(s)){
-          await execute(s,pendingReviewRepairs.get(s))
+          const repair=pendingReviewRepairs.get(s)
+          if(repair.testingRepair)s.testingRepair=repair.testingRepair
+          await execute(s,repair.detail)
           pendingReviewRepairs.delete(s)
           repaired=true
           break
@@ -252,7 +255,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
         if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
       }
-      if(repaired)continue
+      if(repaired){if([...pendingReviewRepairs.values()].some(r=>r.testingRepair))pendingReviewRepairs.clear();continue}
       if(initial&&refreshed){
         const refreshedGates=await book.evaluateMany(states)
         const invalid=refreshedGates.flatMap((g,i)=>g.status==='pass'?[]:[{taskId:states[i].task.id,status:g.status,details:g.details}])
@@ -271,7 +274,19 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}
       const affected=new Map()
-      for(const issue of r.issues){const s=book.tasks.get(issue.taskId);if(!s||typeof issue.detail!=='string'||!issue.detail.trim())throw Error('invalid review finding');affected.set(s,(affected.get(s)??'')+'\n'+issue.detail)}
+      for(const issue of r.issues){
+        const s=book.tasks.get(issue.taskId)
+        if(!s||typeof issue.detail!=='string'||!issue.detail.trim())throw Error('invalid review finding')
+        const repair=affected.get(s)??{detail:''}
+        repair.detail+='\n'+issue.detail
+        if(issue.regressionTestPath!==undefined){
+          const paths=observedRepairPaths(s,states,reviewed,[...new Set([...(repair.testingRepair?.paths??[]),issue.regressionTestPath])])
+          if(!paths.length||!host.restartTesting||!host.coverageReview?.(s)||!reviewed.fingerprint?.available)throw Error('controlled regression test repair unavailable: '+s.task.id)
+          repair.testingRepair={red:s.red,paths,diagnosis:{detail:repair.detail},reviewSnapshot:reviewed.fingerprint,regression:true}
+        }
+        if(repair.testingRepair)repair.testingRepair.diagnosis.detail=repair.detail
+        affected.set(s,repair)
+      }
       settleReview(reviewed,'rework',r.detail)
       // Sweep in delivery order. A repair can regress an earlier dependency
       // of the next queued task, so refresh preceding gates before its repair.

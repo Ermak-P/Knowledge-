@@ -36,6 +36,7 @@ import {EvidenceBook} from '../evidence/evidence-book.ts'
 import {recordTestingAudit} from '../testing/testing-author-policy.ts'
 import {safePath,discoverProjects,hashFiles,controlFiles,isControlFile,productionProjectsForTask} from '../../dotnet/index.ts'
 import {tddController} from '../testing/tdd.ts'
+import {preservesTestInventory} from '../testing/test-result-inventory.ts'
 
 import {redCauseIssues} from '../testing/red-cause-policy.ts'
 import { acquireWorkspaceLock } from '../workspace/workspace-lock.ts'
@@ -245,18 +246,28 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         await Promise.allSettled([...run.checks]);await run.book.drain()
         lock.assertOwned();checkSignal.throwIfAborted()
         const record=run.codingTransactions.get(state)
-        if(run.teardownFailed||!record?.transaction||record.red!==state.red||repair.red!==state.red||!state.redBaseline?.comparable||!tdd.checkTdd(state,state.red))throw Error('controlled test repair unavailable: '+(record?.reason??'safe task-local rollback evidence unavailable'))
+        if(run.teardownFailed||!state.red?.valid||repair.red!==state.red||!state.redBaseline?.comparable||!tdd.checkTdd(state,state.red)||!repair.regression&&(!record?.transaction||record.red!==state.red))throw Error('controlled test repair unavailable: '+(record?.reason??'safe task-local rollback evidence unavailable'))
         run.assertShared()
         if(!repair.reviewSnapshot?.available||s.compareFingerprints(repair.reviewSnapshot,fresh([],state.task.id))!=='same')throw Error('controlled test repair unavailable: diagnosis snapshot changed')
-        if(s.compareFingerprints(record.outside,fresh(record.paths.map(p=>'./'+p),state.task.id))!=='same')throw Error('controlled test repair unavailable: workspace outside Coding scope changed')
-        record.transaction.assertRestorable()
-        const rolled=record.transaction.rollback()
-        if(rolled.status!=='restored')throw Error('task-local Coding rollback conflict: '+JSON.stringify(rolled.conflicts))
+        let restored=[]
+        if(repair.regression){
+          const base=await tdd.baseline(state,checkSignal)
+          if(!base.comparable||base.failures.length||!base.baselineInventory?.length||base.baselineInventory.some(r=>r.outcome!=='Passed')||!preservesTestInventory(base.baselineCaseInventory,state.red.redCaseInventory??[]))throw Error('regression repair requires current GREEN baseline')
+          repair.originalSources=repair.paths.map(path=>({path,source:host.readReviewSource(path)}))
+          if(repair.originalSources.reduce((n,r)=>n+r.source.length,0)>64000||!host.confirmReviewSnapshot(repair.reviewSnapshot,state.task.id))throw Error('regression repair source evidence unavailable or stale')
+          state.redBaseline=base
+        }else{
+          if(s.compareFingerprints(record.outside,fresh(record.paths.map(p=>'./'+p),state.task.id))!=='same')throw Error('controlled test repair unavailable: workspace outside Coding scope changed')
+          record.transaction.assertRestorable()
+          const rolled=record.transaction.rollback()
+          restored=rolled.restored
+          if(rolled.status!=='restored')throw Error('task-local Coding rollback conflict: '+JSON.stringify(rolled.conflicts))
+          if(!sameOwnedRollbackContent(state.red.workspaceFingerprint,fresh([],state.task.id))||s.compareFingerprints(record.outside,fresh(record.paths.map(p=>'./'+p),state.task.id))!=='same'||!tdd.checkTdd(state,state.red))throw Error('task-local Coding rollback did not restore the original RED inputs')
+          state.redBaseline=tdd.rebaseAfterOwnedRollback(state,state.redBaseline)
+        }
         run.codingTransactions.delete(state)
-        if(!sameOwnedRollbackContent(state.red.workspaceFingerprint,fresh([],state.task.id))||s.compareFingerprints(record.outside,fresh(record.paths.map(p=>'./'+p),state.task.id))!=='same'||!tdd.checkTdd(state,state.red))throw Error('task-local Coding rollback did not restore the original RED inputs')
-        state.redBaseline=tdd.rebaseAfterOwnedRollback(state,state.redBaseline)
         run.checkReceipts.clear();run.failedCodingChecks.clear();redDiagnostics.delete(state)
-        log(run,{taskId:state.task.id,phase:'testing-restart',detail:JSON.stringify({restored:rolled.restored,paths:repair.paths})})
+        log(run,{taskId:state.task.id,phase:'testing-restart',detail:JSON.stringify({restored,paths:repair.paths,regression:!!repair.regression})})
       },
       reviewProductionPaths:state=>state.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
       hasFailedCodingCheck:state=>run.failedCodingChecks.has(state),

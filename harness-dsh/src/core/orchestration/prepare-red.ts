@@ -139,7 +139,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
   }
   if(restart){
     const before=host.testSourceDigest?.(s)
-    const repaired=await repairTests({coverageIssues:'Verification confirmed a test defect: '+restart.diagnosis.detail,greenDiagnosis:restart.diagnosis,expectedFailures:(restart.red.redExpected??[]).map(name=>({name})),baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[],instruction:'Correct the diagnosed test oracle only. Preserve all original requirements, valid assertions and executed case identities. Do not edit production or fit the test to the prior implementation. Obtain a fresh valid RED.'})
+    const repaired=await repairTests({coverageIssues:restart.diagnosis.detail,...(restart.regression?{instruction:'Add only new regression cases for the uncovered required behavior. Preserve existing test source, assertions and passing cases. Obtain a genuine failing test on current unchanged production.'}:{greenDiagnosis:restart.diagnosis,instruction:'Correct the diagnosed test oracle only. Preserve all original requirements, valid assertions and executed case identities. Do not edit production or fit the test to the prior implementation. Obtain a fresh valid RED.'}),expectedFailures:restart.regression?[]:(restart.red.redExpected??[]).map(name=>({name})),baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
     if(repaired.structured.verdict!=='pass'||before!==undefined&&before===host.testSourceDigest?.(s))throw Error('Testing restart made no verified test correction')
     expectedAfterScaffold=repaired.structured.expectedFailures
     if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
@@ -202,6 +202,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       // coverage has been independently accepted and the suite frozen.
       if(s.resumedTestReview?.transitions?.length&&(!host.coverageReview?.(s)||typeof host.readReviewSource!=='function'||!host.checkTdd))throw Error('Changed legacy RED expectations require independent source-grounded coverage review')
       if(host.coverageReview?.(s)){
+        if(restart?.regression)s.resumedTestReview={originalSources:restart.originalSources,originalCaseCount:baseline.baselineInventory.length,currentCaseCount:red.redCaseInventory.length,transitions:[]}
         const digest=host.testSourceDigest?.(s),apiDigest=host.codingInputDigest?.(s)
         const reviewKey=digest!==undefined&&apiDigest!==undefined?JSON.stringify([digest,apiDigest,red.workspaceFingerprint??null,red.fingerprint??null,red.failureEvidence??null,red.semanticCompilation?.facts??null,s.resumedTestReview??null]):undefined
         if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){

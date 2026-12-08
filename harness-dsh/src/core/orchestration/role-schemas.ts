@@ -136,47 +136,7 @@ export const testingSchema = {
   "additionalProperties": false
 }
 
-export const reviewSchema = {
-  "type": "object",
-  "properties": {
-    "verdict": {
-      "type": "string",
-      "enum": [
-        "pass",
-        "rework",
-        "blocked"
-      ]
-    },
-    "detail": {
-      "type": "string"
-    },
-    "issues": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "properties": {
-          "taskId": {
-            "type": "string"
-          },
-          "detail": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "taskId",
-          "detail"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  "required": [
-    "verdict",
-    "detail",
-    "issues"
-  ],
-  "additionalProperties": false
-}
+export const reviewSchema = {...compactFinalReviewSchema,required:['verdict','detail','issues']}
 
 // DSH Desktop accepts a deliberately small JSON Schema dialect. Validate
 // every stage before Planning or any write, not only when a child is launched.

@@ -135,7 +135,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const extensionGuard=recovery&&extensionPaths.length?{paths:[...extensionPaths],outsideHash:hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(run.testProject?.inputs??[])].filter(p=>!extensionPaths.includes(p)))}:undefined
       const recoveryEvidence=recovery?{...(resumeAuthorGuard?{resumeAuthorGuard}:{}),...(extensionGuard?{extensionGuard}:{}),recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
       const compileErrors=!signal.aborted&&run.classifier==='compile_failure'&&run.fingerprint?.available&&run.fingerprint.tree&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))?scopedCompileRepair(run.compileErrors,s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))):[]
-      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...(s.resumeTestAuthoring?{baselineInventory:(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome}))}:{}),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...(s.resumeTestAuthoring||s.testingRepair?.regression?{baselineInventory:(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome}))}:{}),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
     },
     expandTestingBaseline(s,base,nextTask,signal){
       const additions=nextTask.testFiles.filter(p=>!s.task.testFiles.includes(p))
@@ -164,6 +164,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(!before?.available||!before.tree)throw Error('RED test-source repair fingerprint unavailable')
       const result=await repair()
       if(signal.aborted||compare(before,outside())!=='same')throw Error('inputs outside assigned test-source repair changed')
+      if(s.testingRepair?.regression)for(const {path,source} of s.testingRepair.originalSources){
+        const original=source.split(/\r?\n/);let i=0
+        for(const line of readSource(path)?.split(/\r?\n/)??[])if(line===original[i])i++
+        if(i!==original.length)throw Error('regression repair changed existing test source: '+path)
+      }
       return result
     },
     async rebaselineExtensionRecovery(s,base,signal){
@@ -256,6 +261,10 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       }
       const failures=run.failures??[]
       if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
+      if(s.testingRepair?.regression){
+        const issue=resumedInventoryIssue(base.baselineInventory,(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome})))
+        if(issue)return {valid:false,reason:'regression RED: '+issue}
+      }
       if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)||hash(methodInventory(run))!==hash(base.baselineCaseInventory??methodInventory(run))))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
       const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
       if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash,testProject}

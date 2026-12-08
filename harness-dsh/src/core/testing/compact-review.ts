@@ -4,7 +4,7 @@ export const compactReviewSchema={
   type:'object',properties:{verdict:{type:'string',enum:['pass','rework','blocked']},detail:{type:'string'}},
   required:['verdict','detail'],additionalProperties:false
 }
-export const compactFinalReviewSchema={...compactReviewSchema,properties:{...compactReviewSchema.properties,issues:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'}},required:['taskId','detail'],additionalProperties:false}}}}
+export const compactFinalReviewSchema={...compactReviewSchema,properties:{...compactReviewSchema.properties,issues:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},regressionTestPath:{type:'string'}},required:['taskId','detail'],additionalProperties:false}}}}
 export function compactReviewKind(role,mode){
   if(role==='reviewing')return 'final'
   if(role!=='verification')return null
@@ -15,7 +15,8 @@ export function compactReviewIssue(kind,extra,output,observedPaths){
   if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!bounded(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues']:[])].includes(k)))return 'Return only verdict and a short nonempty detail (issues only for final multi-task repair).'
   if(kind==='final'){
     const issues=output.issues??[]
-    if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!bounded(i.detail,2000)))return 'Final review issues must name an existing task and a concrete defect.'
+    if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail','regressionTestPath'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!bounded(i.detail,2000)))return 'Final review issues must name an existing task and a concrete defect.'
+    if(issues.some(i=>i.regressionTestPath!==undefined&&(!extra.plan.some(t=>t.id===i.taskId&&t.tdd&&t.testFiles.includes(i.regressionTestPath))||typeof i.regressionTestPath!=='string'||!/\.cs$/i.test(i.regressionTestPath)||!observedPaths?.includes(i.regressionTestPath))))return 'A regression test path must be an observed assigned C# test source of the affected TDD task.'
     if(output.verdict==='pass'&&issues.length)return 'A pass cannot contain repair issues.'
     if(output.verdict==='rework'&&!issues.length&&extra.plan?.length!==1)return 'For a multi-task repair, name only the affected task IDs and their defects in issues.'
   }
