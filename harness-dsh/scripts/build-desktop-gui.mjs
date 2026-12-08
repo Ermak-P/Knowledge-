@@ -5,8 +5,8 @@ import {join,dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {Script} from 'node:vm'
 export function bundleDesktopGui(sourceDir){
-  const wrap=name=>'(function(){const module={exports:{}};const exports=module.exports;\n'+readFileSync(join(sourceDir,name),'utf8')+'\nreturn module.exports})()'
-  const source="'use strict';\nconst view="+wrap('handoff-desktop-model.cjs')+";\nconst rpc="+wrap('handoff-rpc.cjs')+";\n"+readFileSync(join(sourceDir,'gui-entry.cjs'),'utf8')
+  const wrap=(name,prelude='')=>'(function(){const module={exports:{}};const exports=module.exports;\n'+prelude+'\n'+readFileSync(join(sourceDir,name),'utf8')+'\nreturn module.exports})()'
+  const source="'use strict';\nconst createHandoffView="+wrap('../../core/ui/handoff-view.cjs')+";\nconst view="+wrap('handoff-desktop-model.cjs',"const require=name=>{if(name!=='../../core/ui/handoff-view.cjs')throw Error('Unexpected GUI dependency: '+name);return createHandoffView};")+";\nconst rpc="+wrap('handoff-rpc.cjs')+";\n"+readFileSync(join(sourceDir,'gui-entry.cjs'),'utf8')
   new Script(source,{filename:'gui-experimental.cjs'})
   return source
 }

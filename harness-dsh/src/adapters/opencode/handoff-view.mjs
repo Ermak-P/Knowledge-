@@ -1,8 +1,9 @@
 // Bounded display-only projection. Never infer run acceptance from native idle.
-const labels={planning:'Планирование','plan-correction':'Исправление плана','plan-coverage-review':'Проверка плана',scaffold:'Подготовка каркаса','scaffold-repair':'Исправление каркаса','test-authoring':'Написание тестов и RED','red-repair':'Исправление новых тестов','coverage-review':'Независимое ревью тестов',implementation:'Реализация','coding-repair':'Исправление реализации',refactor:'Рефакторинг',verification:'Проверка критериев',reviewing:'Финальное ревью','green-diagnosis':'Диагностика GREEN','frozen-test-proposal':'Подготовка исправления тестов'}
+import createHandoffView from '../../core/ui/handoff-view.cjs'
+const {stageTitle}=createHandoffView()
 const clean=(value,n=100)=>String(value??'').replace(/[\x00-\x1f\x7f]/g,' ').slice(0,n)
 export function handoffProgress(run){
-  const steps=(run.steps??[]).slice(-8).map(s=>({task:clean(s.taskId),stage:labels[s.stage]??clean(s.stage),status:clean(s.status),attempt:s.stageAttempt??1}))
+  const steps=(run.steps??[]).slice(-8).map(s=>({task:clean(s.taskId),stage:clean(stageTitle(s)),status:clean(s.status),attempt:s.stageAttempt??1}))
   return 'Harness: '+clean(run.phase)+(run.taskId?' / '+clean(run.taskId):'')+' | handoffs '+JSON.stringify(steps)
 }
 export function readHandoffProgress(status){

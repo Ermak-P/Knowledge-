@@ -7,9 +7,9 @@ import {fileURLToPath} from 'node:url'
 import {runQualificationProcess} from './qualification-process.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
-const files=['src/reprolab/red-verifier.ts','src/reprolab/green-verifier.ts','src/reprolab/regression-verifier.ts','src/reprolab/types.ts','src/core/agent-progress.ts','src/fingerprint-recovery.ts','src/test-inventory.ts','tests/fixtures/inventory-oracles.mjs']
-const recoveryDependencies=['src/agent-progress.ts','src/recovery-policy.ts','src/recovery-coordinator.ts','src/core/recovery-policy.ts','src/core/recovery-coordinator.ts']
-const tests=['tests/agent-cycle.test.ts','tests/fingerprint-recovery.test.ts','tests/safety-progress.test.ts','tests/safety-verifiers.test.ts','tests/safety-inventory.test.ts']
+const files=['src/reprolab/red-verifier.ts','src/reprolab/green-verifier.ts','src/reprolab/regression-verifier.ts','src/reprolab/types.ts','src/core/recovery/agent-progress.ts','src/core/recovery/fingerprint-recovery.ts','src/dotnet/testing/test-inventory.ts','tests/fixtures/inventory-oracles.mjs']
+const recoveryDependencies=['src/core/recovery/recovery-policy.ts','src/core/recovery/recovery-coordinator.ts']
+const tests=['tests/unit/agent-cycle.test.ts','tests/unit/fingerprint-recovery.test.ts','tests/unit/safety-progress.test.ts','tests/unit/safety-verifiers.test.ts','tests/unit/safety-inventory.test.ts']
 const red=files[0],green=files[1],regression=files[2],progress=files[4],fingerprint=files[5]
 const mutants=[
   ['RED accepts missing failure fingerprint',red,'facts.classifier.fingerprint !== null','true'],
@@ -29,7 +29,7 @@ const mutants=[
   ['indexed RED duplicates a row matching name and method',red,'if(r.method!==r.name)singletonRows.get(r.method)?.push(i)','singletonRows.get(r.method)?.push(i)'],
   ['indexed RED loses exact method aliases',red,'if(r.method!==r.name)singletonRows.get(r.method)?.push(i)','if(false)singletonRows.get(r.method)?.push(i)'],
   ['indexed method selector uses display name',red,'methodRows.get(r.method)?.push(i)','methodRows.get(r.name)?.push(i)'],
-  ['test path classifier accepts non-directory prefixes','src/test-inventory.ts','directories.has(p.slice(0,i))','[...directories].some(d=>p.startsWith(d))']
+  ['test path classifier accepts non-directory prefixes','src/dotnet/testing/test-inventory.ts','directories.has(p.slice(0,i))','[...directories].some(d=>p.startsWith(d))']
 ]
 const dir=mkdtempSync(join(tmpdir(),'dsh-safety-mutants-'))
 let preserve=false

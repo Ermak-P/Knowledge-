@@ -3,8 +3,8 @@ import { readFileSync, lstatSync } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 import * as xml from 'fast-xml-parser'
-import { createTrxParser,summarizeTrx,bindTrxToProject } from '../src/dotnet.ts'
-import { redMismatch } from '../src/tdd.ts'
+import { createTrxParser,summarizeTrx,bindTrxToProject } from '../src/dotnet/index.ts'
+import { redMismatch } from '../src/core/testing/tdd.ts'
 import { redExpectationError } from '../src/reprolab/red-verifier.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 try{

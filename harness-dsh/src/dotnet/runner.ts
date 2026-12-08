@@ -1,553 +1,43 @@
-import {isTestPath,createTestPathMatcher} from '../test-inventory.ts'
-export {isTestPath} from '../test-inventory.ts'
-import { redRowKey } from '../reprolab/red-verifier.ts'
+import {availableFingerprint,cacheableCheck} from '../contracts/execution-contract.ts'
+import type {CheckReceipt,CheckCriterion,WorkspaceFingerprint,FingerprintComparison} from '../contracts/execution-contract.ts'
+import {safePath,gitFiles,gitContainsPath} from './discovery/workspace-paths.ts'
+export {safePath,gitFiles,gitContainsPath,projectRoot,discoverProjects,discoverTests,isControlFile,testInputFiles,controlFiles,plannedTestProjects,productionProjectsForTask,newTestLayoutIssues,testOwnershipIssues,validateTaskPaths,hashFiles} from './discovery/workspace-paths.ts'
+import {evaluatedFrameworks,evaluatedCompileInputs,compileInputOverlap,evaluatedTestProject,bindTrxToProject} from './discovery/evaluated-test-project.ts'
+export {evaluatedFrameworks,evaluatedCompileInputs,compileInputOverlap,evaluatedTestProject,bindTrxToProject} from './discovery/evaluated-test-project.ts'
+import {classifyTest,sdkFailureDiagnostics,compileInventoryDiagnosis,compilerDiagnostics,testDiagnosticSummary,infrastructureFailure} from './compiler/check-diagnostics.ts'
+export {classifyTest,sdkFailureDiagnostics,compileInventoryDiagnosis,compilerDiagnostics,scopedCompileRepair,testDiagnosticSummary} from './compiler/check-diagnostics.ts'
+import {describeFingerprintDifference} from './workspace-fingerprint.ts'
+export {fingerprintedWorkspacePaths,describeSealChanges,describeFingerprintDifference,describeInputChanges,createWorkspaceFingerprint} from './workspace-fingerprint.ts'
+import {summarizeTrx} from './testing/trx.ts'
+export {trxNotificationText,trxDiagnosticText,summarizeTrx,createTrxParser} from './testing/trx.ts'
+export {isTestPath} from './testing/test-inventory.ts'
 // Trusted .NET verification. No agent-supplied shell fragments.
-import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants as fsConstants, existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, openSync, closeSync } from 'node:fs'
+import {existsSync,lstatSync,readFileSync,realpathSync,readdirSync,mkdtempSync,mkdirSync,rmSync,copyFileSync} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
-import { Worker } from 'node:worker_threads'
-import { budgetError, contentTimeout, fingerprintTimeout } from '../fingerprint-recovery.ts'
-import {sealInventory} from '../seal-inventory.ts'
-import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from '../windows-job.ts'
-import { createWorkspaceCheckTemp } from '../workspace-check-temp.ts'
-import { windowsProcessFailure } from '../run-failure.ts'
-import {sealCompiledOutputs,validatePreparedCompilation} from '../compiled-output-seal.ts'
-import {assertDefaultSemanticHooks,prepareSemanticFacts,semanticBuildArgument} from '../semantic-build.ts'
-import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from '../msbuild-graph.ts'
-import {observedInputInventory,verifyObservedInputs} from '../observed-input-seal.ts'
-import {compilerComparison,sealCompilerObservation} from '../compiler-provenance.ts'
-import { PlanScopeError } from '../planning-boundary.ts'
-import { projectFactsFromEvaluation,needsTestIdentityRestore,testIdentityDiagnostic } from '../project-facts.ts'
-import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
+import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from './process/windows-job.ts'
+import { createWorkspaceCheckTemp } from './process/workspace-check-temp.ts'
+import {readCheckArtifact,observedSdkBuildFiles} from './compiler/check-artifacts.ts'
+import {sealCompiledOutputs,validatePreparedCompilation} from './compiler/compiled-output-seal.ts'
+import {assertDefaultSemanticHooks,prepareSemanticFacts,semanticBuildArgument} from './compiler/semantic-build.ts'
+import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from './discovery/msbuild-graph.ts'
+import {observedInputInventory,verifyObservedInputs} from './compiler/observed-input-seal.ts'
+import {compilerComparison,sealCompilerObservation} from './compiler/compiler-provenance.ts'
+import { PlanScopeError } from '../core/planning/planning-boundary.ts'
+import {createProjectFactPathNormalizer} from './discovery/project-fact-paths.ts'
+import { projectFactsFromEvaluation,needsTestIdentityRestore,testIdentityDiagnostic } from './discovery/project-facts.ts'
+import {resolve,relative,basename,isAbsolute,sep,join} from 'node:path'
 
-export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
-  // Hashing existing Git paths uses filesystem APIs, never a shell. Legal names containing apostrophes, %, & etc must not block the entire TDD seal. Command/write paths retain the stricter policy.
-  if(typeof value !== 'string'||!value.trim()||/[\0\r\n]/.test(value)||(purpose!=='hash'&&/[*?<>|"'$&;!%^\x60]/.test(value)))throw Error('unsafe path ('+purpose+'): '+String(JSON.stringify(value)).slice(0,500))
-  const target=resolve(root,value), rel=relative(root,target)
-  if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))throw Error('path outside workspace')
-  const parts=rel.split(sep)
-  if(parts.some(p=>p.includes(':')||p.endsWith('.')||p.endsWith(' ')||/^(\.git|\.knowledge|\.harness|\.maintenance|\.dsh|node_modules|bin|obj)$/i.test(p)))throw Error('protected path')
-  let cur=root
-  for(const part of parts){cur=join(cur,part);try{if(lstatSync(cur).isSymbolicLink())throw Error('symlink/junction path denied')}catch(e){if(e.code!=='ENOENT')throw e}}
-  return rel.split(sep).join('/')
-}
-export function gitFiles(root: string): string[] {
-  return [...new Set(execFileSync('git',['ls-files','-z','--cached','--others','--exclude-standard'],{cwd:root,maxBuffer:64*1024*1024,timeout:30000}).toString('utf8').split('\0').filter(Boolean))]
-}
-// A single criterion never needs a complete worktree listing.
-export function gitContainsPath(root: string, path: string) {
-  return execFileSync('git',['--literal-pathspecs','ls-files','-z','--cached','--others','--exclude-standard','--',path],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0').includes(path)
-}
-export function projectRoot(path: string) {
-  const root=realpathSync.native(path)
-  const git=realpathSync.native(execFileSync('git',['rev-parse','--show-toplevel'],{cwd:root,timeout:30000}).toString('utf8').trim())
-  if(root!==git){
-    // Windows may return different spellings of the same directory. Check
-    // filesystem identity as well as path equivalence; never accept a child.
-    const a=statSync(root,{bigint:true}), b=statSync(git,{bigint:true})
-    if(process.platform!=='win32'||relative(root,git)!==''||a.ino===0n||a.dev!==b.dev||a.ino!==b.ino)throw Error('workspace must be repository root')
-  }
-  return root
-}
-export function discoverProjects(root: string) {
-  return gitFiles(root).filter(p=>/\.csproj$/i.test(p)&&existsSync(resolve(root,p))).sort()
-}
-export function discoverTests(root: string) {
-  return discoverProjects(root).filter(p=>/Tests\.csproj$/i.test(p))
-}
-export function isControlFile(p: string) {
-  return /(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
-}
-// Narrow Git's inventory before transferring thousands of irrelevant paths.
-// Preserve tracked/deleted and untracked nonignored paths, then apply the
-// original authoritative predicates. Fall back for unsupported pathspecs.
-export function testInputFiles(root,projects,{full=false,roots=[]}={}){
-  const matchesTestPath=createTestPathMatcher(projects)
-  const approvedRoots=roots.map(p=>p.toLowerCase()+'/')
-  const filter=paths=>paths.filter(p=>matchesTestPath(p)||isControlFile(p)||approvedRoots.some(dir=>p.toLowerCase().startsWith(dir)))
-  const all=()=>filter(gitFiles(root))
-  if(full||roots.some(p=>!/^[\w. /-]+$/.test(p)))return all()
-  const patterns=['test/**','tests/**','test.csproj','tests.csproj','.props','.targets','.runsettings','.sln','.slnx'].map(s=>':(glob,icase)**/*'+s)
-    .concat(['Directory.Build.*','Directory.Packages.props','global.json','NuGet.Config','.gitignore','.gitattributes','.gitmodules'].map(s=>':(glob,icase)**/'+s))
-    .concat(roots.map(p=>':(glob,icase)'+p+'/**'))
-  for(const project of projects){
-    // Avoid assumptions about Unicode case folding or command-line limits.
-    if(typeof project!=='string'||/[^\x20-\x7e]|\\/.test(project)||project.split('/').some(s=>!s||s==='.'||s==='..'))return all()
-    const dir=dirname(project).replaceAll('\\','/')
-    if(dir==='.')return all()
-    // Git icase and JavaScript Unicode lowercasing may disagree for arbitrary
-    // parent paths. The suffix pathspecs are safe for conventional test dirs.
-    if(!isTestPath(dir+'/__inventory_probe__.cs',[]))return all()
-  }
-  const specs=[...new Set(patterns)]
-  if(specs.length>128||specs.join(' ').length>12000)return all()
-  try{
-    const paths=execFileSync('git',['ls-files','-z','--cached','--others','--exclude-standard','--',...specs],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0').filter(Boolean)
-    return filter([...new Set(paths)])
-  }catch{return all()}
-}
-export function controlFiles(plan): string[] {
-  return [...new Set(plan.flatMap(t=>[...t.codingFiles,...t.testFiles,...(t.sharedFiles??[])]).filter(isControlFile))].sort() as string[]
-}
-export function plannedTestProjects(plan): string[] {
-  return [...new Set(plan.flatMap(t=>t.testFiles).filter(p=>/\.csproj$/i.test(p)))].sort() as string[]
-}
-// SDK projects normally recursively include *.cs under their own directory.
-// Do not infer safe custom Compile exclusions or change the write guard to
-// accommodate overlapping new production/test trees.
-export function productionProjectsForTask(task,knownProjects=[],testProjects=[]){
-  const key=p=>p.replaceAll('\\','/').toLowerCase()
-  const dir=p=>key(p).split('/').slice(0,-1).join('/')
-  const contains=(a,b)=>a===''||a===b||b.startsWith(a+'/')
-  const tests=new Set([...testProjects,...task.criteria.filter(c=>c.kind==='test').map(c=>c.target),...task.testFiles.filter(p=>/\.csproj$/i.test(p))].map(key))
-  return [...new Set([...task.codingFiles,...task.criteria.filter(c=>c.kind==='build').map(c=>c.target),
-    ...knownProjects.filter(p=>task.codingFiles.some(file=>/\.cs$/i.test(file)&&contains(dir(p),dir(file))))
-  ].filter(p=>/\.csproj$/i.test(p)&&!tests.has(key(p))&&!/Tests\.csproj$/i.test(p)))].sort()
-}
-export function newTestLayoutIssues(plan,isNew,knownProjects=[]){
-  const key=p=>p.replaceAll('\\','/').toLowerCase()
-  const dir=p=>key(p).split('/').slice(0,-1).join('/')
-  const contains=(a,b)=>a===''||a===b||b.startsWith(a+'/')
-  const tests=new Set([...plannedTestProjects(plan),...plan.flatMap(t=>t.criteria.filter(c=>c.kind==='test').map(c=>c.target))].map(key))
-  const production=[...new Set([
-    ...plan.flatMap(t=>[...t.codingFiles,...t.criteria.filter(c=>c.kind==='build').map(c=>c.target)]),
-    ...knownProjects.filter(p=>plan.some(t=>t.codingFiles.some(file=>/\.cs$/i.test(file)&&contains(dir(p),dir(file)))))
-  ].filter(p=>/\.csproj$/i.test(p)&&!tests.has(key(p))&&!/Tests\.csproj$/i.test(p)))]
-  const issues=[]
-  for(const task of plan){
-    const assigned=task.testFiles.filter(p=>/\.csproj$/i.test(p))
-    const targets=[...new Set([...assigned,...(task.tdd?task.criteria.filter(c=>c.kind==='test').map(c=>c.target):[])])]
-    for(const test of targets){
-      const testDir=dir(test)
-      const collisions=production.filter(app=>contains(dir(app),testDir)||contains(testDir,dir(app)))
-      // Existing projects can also be unsafe (e.g. after an interrupted run).
-      // Do not assume custom Compile exclusions; never permit a workaround
-      // by hiding tests behind conditional compilation.
-      if(collisions.length)issues.push('task '+task.id+': test project '+test+' overlaps production project directory '+collisions.join(', ')+'; use separate non-nested sibling project directories')
-      if(assigned.includes(test)&&isNew(test)&&!task.testFiles.some(p=>/\.cs$/i.test(p)&&contains(testDir,dir(p))))issues.push('task '+task.id+': new test project '+test+' has no planned test source file; list exact .cs test files in testFiles')
-    }
-  }
-  return issues
-}
-export function testOwnershipIssues(plan){
-  const owners=new Map(),issues=[]
-  for(const task of plan)for(const path of task.testFiles){
-    const k=path.replaceAll('\\','/').toLowerCase(),previous=owners.get(k)
-    if(previous&&(previous.tdd||task.tdd))issues.push('test file '+path+' is writable in both '+previous.id+' and '+task.id+'; consolidate shared tests in one task or assign disjoint files; frozen RED inputs cannot be rewritten by another task')
-    if(!previous)owners.set(k,task)
-  }
-  return issues
-}
-export function normalizeTentativePlan(raw,testProjects=[]){
-  if(!Array.isArray(raw?.tasks)||raw.tasks.some(t=>!Array.isArray(t?.codingFiles)||!Array.isArray(t?.testFiles)||[...t.codingFiles,...t.testFiles].some(p=>typeof p!=='string')))return raw
-  const tests=[...testProjects,...plannedTestProjects(raw.tasks)]
-  return {...raw,tasks:raw.tasks.map(t=>{
-    const testFiles=new Set(t.testFiles)
-    return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
-  })}
-}
-export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = [], {architectureOnly=false}={}) {
-  const diagnostics=[],add=(code,path,detail)=>diagnostics.push({code,path,reason:detail})
-  const reject=()=>{
-    if(!diagnostics.length)return
-    const first=diagnostics[0],error=new PlanScopeError(diagnostics.map(row=>row.reason).join('; '),first.code,first.path)
-    error.diagnostics=diagnostics
-    throw error
-  }
-  const authorized=new Set(approvedControls),discovered=new Set(testProjects)
-  const availableBuilds=new Set<string>(),availableTests=new Set<string>(),availableFiles=new Set<string>()
-  const planned=plannedTestProjects(plan),allTests=[...new Set([...testProjects,...planned])]
-  const paths=[...new Set(plan.flatMap(task=>[...task.codingFiles,...task.testFiles,...(task.sharedFiles??[]),...(task.testRoots??[]),...task.criteria.map(c=>c.target)]))]
-  for(const path of paths)try{if(safePath(root,path)!==path)throw Error('plan paths must be canonical repo-relative: '+path)}catch(error){add('PLAN_PATH','tasks.files',String(error))}
-  reject() // No Git or filesystem evaluation with unsafe paths.
-  const ignored=spawnSync('git',['check-ignore','--stdin','-z'],{cwd:root,input:paths.join('\0')+'\0',timeout:30000,encoding:'utf8',windowsHide:true})
-  if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
-  if(ignored.status===0)for(const path of ignored.stdout.split('\0').filter(Boolean))add('PLAN_IGNORED_PATH','tasks.files','plan path is Git-ignored: '+path)
-  for(const detail of newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p),knownProjects))add('PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles','invalid new test project layout: '+detail)
-  for(const detail of testOwnershipIssues(plan))add('PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles','PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+detail)
-  const key=p=>process.platform==='win32'?p.toLowerCase():p
-  for(const task of plan){
-    const field='tasks.'+task.id,owned=[...task.codingFiles,...task.testFiles,...(task.sharedFiles??[])]
-    if(new Set(owned.map(key)).size!==owned.length)add('PLAN_FILE_SCOPE',field,'overlapping file scopes')
-    for(const p of owned){
-      if(isControlFile(p)&&!authorized.has(p))add('PLAN_CONTROL_APPROVAL',field,'build/test control file requires separate approval: '+p)
-      if(task.codingFiles.includes(p)&&isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.codingFiles','Coding scope contains tests: '+p+' (task '+task.id+')')
-      if(task.testFiles.includes(p)&&!isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.testFiles','Testing scope contains production file: '+p+' (task '+task.id+')')
-      if(task.testFiles.includes(p)&&/\.csproj$/i.test(p)&&existsSync(resolve(root,p))&&!discovered.has(p))add('PLAN_TEST_PROJECT_IDENTITY',field+'.testFiles','existing project is not established as a test project: '+p+'; use evaluated project facts before granting test write scope')
-      if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))add('PLAN_TRACKED_PROJECT_MISSING',field,'tracked project is missing: '+p)
-    }
-    for(const p of task.sharedFiles??[]){if(!/\.sln$/i.test(p)||!existsSync(resolve(root,p))||!lstatSync(resolve(root,p)).isFile())add('PLAN_SHARED_SCOPE',field+'.sharedFiles','shared registration requires an existing solution file: '+p);else availableBuilds.add(p)}
-    for(const rootPath of task.testRoots??[]){
-      const matching=knownProjects.filter(p=>p.toLowerCase().startsWith(rootPath.toLowerCase()+'/'))
-      if(matching.some(p=>!allTests.some(x=>x.toLowerCase()===p.toLowerCase())&&task.codingFiles.some(x=>x.toLowerCase().startsWith(rootPath.toLowerCase()+'/'))))add('PLAN_TEST_ROOT',field+'.testRoots','test root overlaps production project: '+rootPath)
-      if(existsSync(resolve(root,rootPath))&&!lstatSync(resolve(root,rootPath)).isDirectory())add('PLAN_TEST_ROOT',field+'.testRoots','test root must be a directory: '+rootPath)
-    }
-    for(const p of task.codingFiles)if(/\.(csproj|sln|slnx)$/i.test(p))availableBuilds.add(p)
-    for(const p of task.testFiles)if(/\.csproj$/i.test(p)){availableTests.add(p);availableBuilds.add(p)}
-    for(const p of owned)availableFiles.add(p)
-    for(const c of task.criteria){
-      const at=field+'.criteria.'+c.id
-      if((c.kind==='review'||c.kind==='file')&&!availableFiles.has(c.target)&&!existsSync(resolve(root,c.target)))add('PLAN_TARGET',at,'criterion target does not exist or belong to the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
-      // Read-only review of an existing protected file does not grant write
-      // permission. Changes still require scope and explicit user approval.
-      if(c.kind==='build'&&(!/\.(csproj|sln|slnx)$/i.test(c.target)||(!existsSync(resolve(root,c.target))&&!availableBuilds.has(c.target))))add('PLAN_BUILD_TARGET',at,'build target must exist or be created in the current or earlier task: '+c.target+' (task '+task.id+', criterion '+c.id+')')
-      if(c.kind==='test'&&!discovered.has(c.target)&&!availableTests.has(c.target))add('PLAN_TEST_TARGET',at,'test target is not a discovered or planned test project: '+c.target+' (task '+task.id+', criterion '+c.id+')')
-    }
-    if(!architectureOnly&&owned.some(p=>/\.(cs|csproj)$/i.test(p))){
-      if(!task.criteria.some(c=>c.kind==='build'))add('PLAN_BUILD_REQUIRED',field,'C# changes require a build criterion (task '+task.id+')')
-      if(!task.criteria.some(c=>c.kind==='test'))add('PLAN_TEST_REQUIRED',field,'C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
-    }
-  }
-  reject()
-}
-function arr(v){return v===undefined||v===null?[]:Array.isArray(v)?v:[v]}
-function integer(v){const n=typeof v==='number'?v:typeof v==='string'&&/^\d+$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n)||n<0)throw Error('invalid TRX counter');return n}
-// TRX method identity comes from TestDefinitions, not adapter-generated GUIDs
-// or a guessed namespace. Preserve the actual binary path (including any
-// TFM-specific output directory). No filesystem lookup or path suffix matching.
-function trxSource(value){
-  if(typeof value!=='string'||!value.trim()||/[\0\r\n]/.test(value))return null
-  if(/^(?:[A-Za-z]:[\\/]|\\\\)/.test(value))return value.replaceAll('\\','/').replace(/^[A-Z]:/,drive=>drive.toLowerCase())
-  if(value.startsWith('/'))return value
-  return null
-}
-// xunit.runner.visualstudio 3.1.4 writes one Error RunInfo per failed
-// display name (observed native TRX, 2026-12-01). That notification is
-// not a separate run-level fault. Correlate it one-to-one; never ignore
-// arbitrary Error messages, other adapters, or infrastructure counters.
-// The XML parser leaves entities unexpanded. Compare a single decoded
-// representation without enabling arbitrary XML entity processing.
-export function trxNotificationText(value){
-  return value.replace(/&(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[0-9a-fA-F]{1,6});/g,entity=>{
-    const named={'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'"}
-    if(Object.hasOwn(named,entity))return named[entity]
-    const cp=entity.startsWith('&#x')?parseInt(entity.slice(3,-1),16):Number(entity.slice(2,-1))
-    if(cp<1||cp>0x10ffff||cp>=0xd800&&cp<=0xdfff)throw Error('invalid TRX character reference')
-    return String.fromCodePoint(cp)
-  })
-}
-export function trxDiagnosticText(value){
-  return typeof value==='string'?trxNotificationText(value).replace(/\r\n?/g,'\n'):undefined
-}
-function validateTrxRunInfos(summary,rows,requireIdentity){
-  const fatal=arr(summary.RunInfos?.RunInfo).filter(info=>['Error','Aborted','Timeout','NotRunnable','Disconnected'].includes(info?.['@_outcome']))
-  if(!fatal.length)return
-  const counters=summary.Counters
-  const complete=requireIdentity&&summary['@_outcome']==='Failed'&&rows.every(r=>['Passed','Failed'].includes(r.outcome))&&
-    ['error','timeout','aborted','notRunnable','disconnected','inProgress','pending'].every(k=>counters['@_'+k]!==undefined&&integer(counters['@_'+k])===0)&&
-    counters['@_executed']!==undefined&&integer(counters['@_executed'])===rows.length
-  const byName=new Map(),matched=new Set()
-  if(complete)for(const row of rows){
-    const key=row.name
-    if(!byName.has(key))byName.set(key,[])
-    byName.get(key).push(row)
-  }
-  const unexpected=fatal.filter(info=>{
-    if(!complete||info['@_outcome']!=='Error'||typeof info.Text!=='string'||info.Message!==undefined||info.Exception!==undefined||info.StackTrace!==undefined)return true
-    const match=/^\[xUnit\.net \d{2}:\d{2}:\d{2}\.\d{2}\][ \t]+([^\r\n]+) \[FAIL\]$/.exec(trxNotificationText(info.Text).trim())
-    if(!match)return true
-    const candidates=byName.get(match[1])
-    if(candidates?.length!==1)return true
-    const row=candidates[0]
-    if(row.outcome!=='Failed'||row.adapter!=='executor://xunit/VsTestRunner3/netcore/'||!row.method||!row.source||!row.message.trim()||matched.has(row))return true
-    matched.add(row)
-    return false
-  })
-  if(unexpected.length){
-    const details=unexpected.slice(0,3).map(info=>({outcome:info['@_outcome'],text:typeof info.Text==='string'?info.Text.slice(0,600):undefined}))
-    throw Error('TRX run-level infrastructure error: '+JSON.stringify(details))
-  }
-}
-export function summarizeTrx(documents,{requireIdentity=false}={}){
-  const executedIdentities=new Set()
-  if(!documents.length)throw Error('no fresh TRX results')
-  const results=[]
-  let total=0,passed=0,failed=0,skipped=0
-  for(const doc of documents){
-    const run=doc.TestRun
-    const counters=run?.ResultSummary?.Counters
-    if(!counters)throw Error('missing TRX counters')
-    const summaryOutcome=run.ResultSummary['@_outcome']
-    if(summaryOutcome!==undefined&&!['Completed','Passed','Failed'].includes(summaryOutcome))throw Error('TRX incomplete run summary: '+summaryOutcome)
-    const rows=arr(run.Results?.UnitTestResult)
-    const definitions=new Map()
-    for(const d of arr(run.TestDefinitions?.UnitTest)){
-      const id=d['@_id'],method=d.TestMethod,cls=method?.['@_className'],name=method?.['@_name']
-      if(typeof id==='string'&&id.trim()&&typeof cls==='string'&&cls.trim()&&typeof name==='string'&&name.trim()){
-        const storage=trxSource(d['@_storage']),source=trxSource(method?.['@_codeBase'])??storage
-        const adapter=method?.['@_adapterTypeName']
-        const fact={method:trxNotificationText(cls)+'.'+trxNotificationText(name),...(source?{source}:{}),...(storage&&storage!==source?{storage}:{}),...(typeof adapter==='string'&&adapter.trim()?{adapter}:{})}
-        if(definitions.has(id)&&JSON.stringify(definitions.get(id))!==JSON.stringify(fact))throw Error('conflicting TRX test definitions')
-        definitions.set(id,fact)
-      }
-    }
-    const n=integer(counters['@_total']),p=integer(counters['@_passed']),f=integer(counters['@_failed'])
-    const local=rows.map(row=>{
-      const rawName=row['@_testName'],name=typeof rawName==='string'?trxNotificationText(rawName):rawName,outcome=row['@_outcome']
-      if(typeof name!=='string'||!name||!['Passed','Failed','NotExecuted','Skipped'].includes(outcome))throw Error('unsupported or incomplete test result')
-      const msg=trxDiagnosticText(row.Output?.ErrorInfo?.Message),stack=trxDiagnosticText(row.Output?.ErrorInfo?.StackTrace)
-      const fact=definitions.get(row['@_testId'])
-      const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(typeof stack==='string'&&stack.trim()?{stackTrace:stack.slice(0,4000)}:{}),...(typeof msg==='string'&&msg.length>2000||typeof stack==='string'&&stack.length>4000?{diagnosticTruncated:true}:{}),...fact}
-      if(requireIdentity&&['Passed','Failed'].includes(outcome)){
-        if(!fact?.method||!fact.source||!fact.adapter)throw Error('TRX executed test lacks exact method, binary source or adapter identity: '+name)
-        const key=redRowKey(result)
-        if(executedIdentities.has(key))throw Error('ambiguous duplicate TRX executed identity: '+name)
-        executedIdentities.add(key)
-      }
-      return result
-    })
-    for(const k of ['error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','disconnected','inProgress','pending'])if(counters['@_'+k]!==undefined&&integer(counters['@_'+k])!==0)throw Error('TRX infrastructure/incomplete outcome: '+k)
-    const s=local.filter(x=>['NotExecuted','Skipped'].includes(x.outcome)).length
-    if(n!==local.length||p!==local.filter(x=>x.outcome==='Passed').length||f!==local.filter(x=>x.outcome==='Failed').length||p+f+s!==n)throw Error('TRX counters do not match actual test rows')
-    // Do not allow a successful constituent report to hide an empty target,
-    // a failed summary with no test failure, or inconsistent counters.
-    if(requireIdentity&&documents.length>1&&n===0)throw Error('empty TRX constituent run')
-    if(requireIdentity&&summaryOutcome==='Failed'&&f===0)throw Error('TRX failed summary without an executed test failure')
-    if(requireIdentity&&summaryOutcome==='Passed'&&f!==0)throw Error('TRX passed summary contradicts actual result rows')
-    if(requireIdentity&&counters['@_executed']!==undefined&&s===0&&integer(counters['@_executed'])!==p+f)throw Error('TRX executed counter mismatch')
-    if(requireIdentity&&counters['@_notExecuted']!==undefined&&integer(counters['@_notExecuted'])>0&&s===0)throw Error('TRX notExecuted counter mismatch')
-    validateTrxRunInfos(run.ResultSummary,local,requireIdentity)
-    total+=n;passed+=p;failed+=f;skipped+=s;results.push(...local)
-  }
-  return {total,passed,failed,skipped,failures:results.filter(x=>x.outcome==='Failed'),results}
-}
-// MSBuild evaluates the actual project and its inner framework builds. Never
-// derive output assembly identity or linked source files from naming conventions.
-export function evaluatedFrameworks(doc){
-  const p=doc?.Properties
-  if(!p||typeof p.TargetFrameworks!=='string'||typeof p.TargetFramework!=='string')throw Error('missing MSBuild framework properties')
-  const values=p.TargetFrameworks.trim()?p.TargetFrameworks.split(';').map(x=>x.trim()):[p.TargetFramework.trim()||('legacy:'+String(p.TargetFrameworkVersion??'').trim())]
-  if(!values.length||values.length>16||new Set(values).size!==values.length||values.some(x=>!(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)||/^legacy:v\d+(?:\.\d+){1,3}$/.test(x))))throw Error('unsupported or ambiguous MSBuild framework inventory')
-  return values
-}
-// Compare evaluated Compile items, not directory names or guessed SDK globs.
-export function evaluatedCompileInputs(frameworks,docs,project,canonical){
-  if(frameworks.length!==docs.length||!docs.length)throw Error('incomplete Compile item evaluation')
-  const inputs=new Set()
-  for(const [i,doc] of docs.entries()){
-    const p=doc?.Properties,framework=frameworks[i]
-    if(!p||(framework.startsWith('legacy:')?'legacy:'+p.TargetFrameworkVersion!==framework:p.TargetFramework!==framework)||canonical(p.MSBuildProjectFullPath)!==canonical(project))throw Error('Compile item project/framework identity unavailable')
-    if(!Array.isArray(doc.Items?.Compile))throw Error('missing evaluated Compile items')
-    for(const item of doc.Items.Compile)inputs.add(canonical(item.FullPath))
-  }
-  return [...inputs].sort()
-}
-export function compileInputOverlap(testInputs,productionInputs){
-  const production=new Set(productionInputs)
-  return [...new Set(testInputs.filter(p=>production.has(p)))].sort()
-}
-export function evaluatedTestProject(root,frameworks,docs,tracked=gitFiles(root),requestedProject=undefined){
-  root=realpathSync.native(root)
-  if(frameworks.length!==docs.length)throw Error('incomplete MSBuild inner framework evaluation')
-  const targets=[],inputs=new Set(),known=new Set(tracked)
-  const inside=path=>{
-    if(typeof path!=='string'||!isAbsolute(path))throw Error('MSBuild path is not absolute')
-    const real=realpathSync.native(path),rel=relative(root,real)
-    if(!rel||rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)||!statSync(real).isFile())throw Error('MSBuild input/output outside workspace or not a file: '+path)
-    return {real,rel:rel.split(sep).join('/')}
-  }
-  for(const [i,doc] of docs.entries()){
-    const p=doc?.Properties,framework=frameworks[i]
-    if(!p||String(p.IsTestProject).toLowerCase()!=='true'||(framework.startsWith('legacy:')?'legacy:'+p.TargetFrameworkVersion!==framework:p.TargetFramework!==framework))throw Error('MSBuild test-project/inner-framework identity unavailable: '+framework)
-    if(requestedProject&&inside(p.MSBuildProjectFullPath).rel!==requestedProject)throw Error('MSBuild evaluated another project')
-    const source=trxSource(inside(p.TargetPath).real)
-    if(!source||targets.some(t=>t.source===source))throw Error('ambiguous shared test assembly output across frameworks')
-    targets.push({framework,source})
-    for(const kind of ['Compile','EmbeddedResource','AdditionalFiles','AnalyzerConfigFiles']){
-      const items=doc.Items?.[kind]
-      if(!Array.isArray(items))throw Error('missing MSBuild item inventory: '+kind)
-      for(const item of items){
-        const {rel}=inside(item.FullPath)
-        if(safePath(root,item.FullPath,'hash')!==rel||safePath(root,rel,'hash')!==rel||!known.has(rel))throw Error('evaluated test input outside tracked workspace scope: '+rel)
-        inputs.add(rel)
-      }
-    }
-  }
-  return {targets:targets.sort((a,b)=>a.framework.localeCompare(b.framework)),inputs:[...inputs].sort()}
-}
-// Use native filesystem identity to canonicalize ordinary Windows case aliases,
-// without lowercasing distinct files on case-sensitive directories.
-export function bindTrxToProject(trx,project,canonical=path=>trxSource(realpathSync.native(path))){
-  const expected=new Map(project.targets.map(t=>[t.source,t.framework])),seen=new Set(),keys=new Set(),aliases=new Map()
-  const canonicalOnce=path=>{
-    if(!aliases.has(path)){
-      try{aliases.set(path,canonical(path))}catch(error){if(error.code!=='ENOENT')throw error;aliases.set(path,null)}
-    }
-    return aliases.get(path)
-  }
-  const results=trx.results.map(row=>{
-    if(!row.source)throw Error('test result missing binary source')
-    const source=canonicalOnce(row.source),framework=expected.get(source)
-    if(!framework)throw Error('TRX test assembly does not belong to evaluated project: '+row.source)
-    if(row.storage){
-      // VSTest lowercases UnitTest storage metadata. The independently bound
-      // codeBase is required, and an existing storage path must agree with it.
-      const storage=canonicalOnce(row.storage)
-      if(storage!==source&&!(storage===null&&row.storage===row.source.toLowerCase()))throw Error('conflicting TRX storage and codebase')
-    }
-    const {storage,...rest}=row
-    const bound={...rest,source,framework}
-    const key=redRowKey(bound)
-    if(keys.has(key))throw Error('ambiguous duplicate canonical test identity')
-    keys.add(key)
-    if(['Passed','Failed'].includes(row.outcome))seen.add(framework)
-    return bound
-  })
-  if(project.targets.some(t=>!seen.has(t.framework)))throw Error('missing executed tests for evaluated target framework')
-  return {...trx,results,failures:results.filter(x=>x.outcome==='Failed'),testProject:project,testAliases:[...aliases]}
-}
-export function classifyTest(shell, trx){
-  if(shell.aborted)return 'cancelled'
-  if(shell.timedOut)return 'timed_out'
-  if(shell.signal)return 'crashed'
-  if(infrastructureFailure(shell))return 'infra_failure'
-  if(!trx)return 'infra_failure'
-  if(trx.passed+trx.failed===0)return 'not_discovered'
-  if(trx.skipped>0)return 'infra_failure'
-  if(shell.exitCode===0&&trx.failed===0&&trx.passed>0)return 'test_pass'
-  if(shell.exitCode!==0&&trx.failed>0)return 'test_failure'
-  return 'infra_failure'
-}
-// Repair eligibility requires located C# errors in the assigned scope.
-export function sdkFailureDiagnostics(text){
-  const rows=[],seen=new Set()
-  for(const line of String(text).split(/\r?\n/)){
-    const match=/\berror\s+((?:CS|MSB|NETSDK|NU)\d+)\s*:/i.exec(line)
-    if(!match)continue
-    const message=line.trim().slice(0,1000),code=match[1].toUpperCase()
-    if(seen.has(message))continue
-    seen.add(message)
-    if(rows.length<100)rows.push({code,message})
-  }
-  return rows
-}
-export function compileInventoryDiagnosis(project,inputs){
-  const counts=new Map()
-  for(const p of inputs)counts.set(p,(counts.get(p)??0)+1)
-  const unique=[...counts.keys()]
-  const repeated=unique.filter(p=>counts.get(p)>1).slice(0,20)
-  const generated=unique.filter(p=>/(?:^|[\\/])(?:obj|bin)(?:[\\/]|$)|(?:\.AssemblyInfo|\.AssemblyAttributes|\.GlobalUsings|\.g)\.cs$/i.test(p)).slice(0,30)
-  return {project,kind:'evaluated-compile-items',compileCount:inputs.length,repeated,generated,
-    conclusion:repeated.length?'repeated evaluated Compile items':generated.length?'generated-looking files are explicitly present in evaluated Compile; inspect provenance/exclusion rules':'evaluation found no repeated/generated-looking Compile items; actual compiler target inputs may differ'}
-}
-export function compilerDiagnostics(text,normalize){
-  const found=new Map(),warnings=new Map(),entryErrors=new Map()
-  const projectOf=message=>{
-    const project=/\s+\[([^\]\r\n]+\.csproj)\]\s*$/i.exec(message)?.[1]
-    if(!project)return null
-    try{return normalize(project)||undefined}catch{return undefined}
-  }
-  for(const line of String(text).split(/\r?\n/)){
-    const warning=/^\s*(.+?\.cs)\((\d+)(?:,(\d+))?(?:,\d+){0,2}\)\s*:\s*warning\s+CS0028\s*:\s*(.+)$/i.exec(line)
-    if(warning){
-      let path;try{path=normalize(warning[1].trim())}catch{continue}
-      const project=projectOf(warning[4])
-      if(!path||project===undefined)continue
-      const row={path,line:Number(warning[2]),column:Number(warning[3]??1),project,message:warning[4].trim().slice(0,400)}
-      warnings.set(JSON.stringify(row),row)
-      continue
-    }
-    if(!/\berror\s+[A-Z]+\d+\s*:/i.test(line))continue
-    const unlocated=/^\s*CSC\s*:\s*error\s+CS5001\s*:\s*(.+)$/i.exec(line)
-    if(unlocated){
-      const project=projectOf(unlocated[1]);if(!project)return []
-      const row={project,message:unlocated[1].trim().slice(0,400)}
-      entryErrors.set(JSON.stringify(row),row);continue
-    }
-    const match=/^\s*(.+?\.cs)\((\d+)(?:,(\d+))?(?:,\d+){0,2}\)\s*:\s*error\s+(CS\d+)\s*:\s*(.+)$/i.exec(line)
-    if(!match)return []
-    let path
-    try{path=normalize(match[1].trim())}catch{return []}
-    if(!path)return []
-    const item={path,line:Number(match[2]),column:Number(match[3]??1),code:match[4].toUpperCase(),message:match[5].trim().slice(0,400)}
-    found.set(JSON.stringify(item),item)
-    // The bounded SDK output has already been checked for truncation. Keep all
-    // unique locations, including errors beyond the old 30-row limit.
-  }
-  // Do not guess the location of an unlocated error. Only the unique
-  // located warning from the same project can authorize an exact source repair.
-  for(const e of entryErrors.values()){
-    const candidates=[...warnings.values()].filter(w=>w.project===e.project)
-    if(candidates.length!==1)return []
-    const w=candidates[0]
-    const item={path:w.path,line:w.line,column:w.column,code:'CS5001',message:e.message,relatedCode:'CS0028',relatedMessage:w.message,...(w.project?{project:w.project}:{})}
-    found.set(JSON.stringify(item),item)
-  }
-  return [...found.values()]
-}
-export function scopedCompileRepair(errors,paths){
-  return Array.isArray(errors)&&errors.length>0&&errors.every(e=>typeof e.path==='string'&&paths.includes(e.path))?errors:[]
-}
-// Real errors take precedence over warnings even when SDK output is very noisy.
-// Keep the diagnostic useful through the tighter RED and blocked-result limits.
-export function testDiagnosticSummary(parseError,classifier,trx,exitCode,text,shell={}){
-  const counts='exitCode='+exitCode+'; '+classifier+'; TRX='+(trx?'parsed':parseError?'unavailable':'unknown')+'; passed='+(trx?.passed??0)+' failed='+(trx?.failed??0)+' skipped='+(trx?.skipped??0)
-  if(!parseError&&classifier!=='infra_failure'&&classifier!=='not_discovered')return counts
-  const lines=[...new Set(String(text).split(/\r?\n/).map(l=>l.trim()).filter(Boolean))]
-  const warnings=lines.filter(l=>/\bwarning\b/i.test(l)&&!/\berror\s+(?:[A-Z]+\d+\s*:|:)/i.test(l))
-  const warningSet=new Set(warnings)
-  const rest=lines.filter(l=>!warningSet.has(l))
-  const fatal=rest.filter(l=>/\berror\b|exception|denied|failed|not found|no test|abort|crash/i.test(l)&&!/\b0\s+Error\(s\)/i.test(l))
-  const flags=[shell.sandbox?.denied?'sandbox denied':'',shell.sandbox?.runnerFailed?'sandbox runner failed':'',shell.signal?'signal='+shell.signal:'',shell.stdout?.truncated?'stdout truncated':'',shell.stderr?.truncated?'stderr truncated':''].filter(Boolean)
-  const auditCount=warnings.filter(l=>/\bNU1900\b/.test(l)).length
-  const notes=[...flags, ...(warnings.length?['distinct warnings='+warnings.length+(auditCount?' (NU1900='+auditCount+')':'')]:[])]
-  const detail=(fatal.length?fatal:rest.slice(-8)).map(l=>l.slice(0,550)).join('\n').slice(0,950)
-  return [windowsProcessFailure(text),counts,parseError&&String(parseError).slice(0,180),...notes,detail||(!fatal.length?'No fatal diagnostic captured in SDK output.':''),!fatal.length&&warnings.length?'Example warning: '+warnings.at(-1).slice(0,240):''].filter(Boolean).join('\n').slice(0,1500)
-}
-function infrastructureFailure(shell){
-  return shell.aborted||shell.timedOut||shell.signal||shell.sandbox?.denied||shell.sandbox?.runnerFailed||
-    !Number.isInteger(shell.exitCode)||[126,127].includes(shell.exitCode)||
-    /\bCommandNotFoundException\b/.test(String(shell.stderr?.text??''))
-}
 function quote(p: string){if(/[\r\n"$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isSymbolicLink()?[]:e.isDirectory()?trxFiles(join(dir,e.name)):/\.trx$/i.test(e.name)?[join(dir,e.name)]:[])}
-function readCheckArtifact(file,maxBytes){
-  const st=lstatSync(file,{bigint:true})
-  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1n||st.size>BigInt(maxBytes)||realpathSync.native(file)!==file)throw Error('invalid MSBuild check artifact: '+basename(file))
-  const bytes=readFileSync(file),after=lstatSync(file,{bigint:true})
-  if(BigInt(bytes.length)!==st.size||['dev','ino','size','mtimeNs','ctimeNs','nlink'].some(key=>after[key]!==st[key]))throw Error('MSBuild check artifact changed during read: '+basename(file))
-  return bytes
-}
-function observedSdkBuildFiles(graph,root){
-  const files=new Set(),sdkDirectories=new Set()
-  for(let dir=root;;dir=dirname(dir)){
-    const global=join(dir,'global.json')
-    if(existsSync(global)){files.add(global);break}
-    if(dirname(dir)===dir)break
-  }
-  for(const node of graph.nodes){
-    const directory=dirname(node.project),properties=node.properties
-    const projectName=basename(node.project).replace(/\.csproj$/i,'')
-    const locks=properties.NuGetLockFilePath?[properties.NuGetLockFilePath]:['packages.lock.json','packages.'+projectName+'.lock.json']
-    for(const file of [properties.ProjectAssetsFile,...locks])if(file)files.add(resolve(directory,file))
-    if(properties.MSBuildToolsPath&&isAbsolute(properties.MSBuildToolsPath))sdkDirectories.add(properties.MSBuildToolsPath)
-  }
-  for(const directory of sdkDirectories){
-    for(const file of ['.version','MSBuild.dll','Microsoft.Build.dll','Microsoft.Build.Framework.dll'])files.add(join(directory,file))
-    for(const file of ['csc.dll','csc.deps.json','csc.runtimeconfig.json','Microsoft.CodeAnalysis.dll','Microsoft.CodeAnalysis.CSharp.dll'])files.add(join(directory,'Roslyn','bincore',file))
-  }
-  return [...files].filter(existsSync)
-}
-export function hashFiles(root: string, paths: string[], snapshot?: Map<string,string>) {
-  const hash=createHash('sha256')
-  for(const p of [...new Set(paths)].sort()){
-    try{safePath(root,p,'hash')}catch(error){throw Error('cannot hash workspace input '+String(JSON.stringify(p)).slice(0,500)+': '+String(error))}hash.update(JSON.stringify(p))
-    const path=resolve(root,p)
-    if(existsSync(path)){const st=lstatSync(path);if(!st.isFile())throw Error('not a file: '+p);const bytes=createHash('sha256').update(readFileSync(path)).digest();hash.update(bytes);snapshot?.set(p,bytes.toString('hex'))}
-    else {hash.update('missing');snapshot?.set(p,'missing')}
-  }
-  return hash.digest('hex')
-}
 // The receipt is private, run-local and was created by a trusted SDK call.
 // A missing/stale seal, different criterion/policy or cancellation is a miss.
-export function reusableCheck(receipt,criterion,policyMode,before,compare,signal){
-  if(signal.aborted||!before?.available||!before.tree||receipt?.criterion!==JSON.stringify(criterion)||receipt.policyMode!==policyMode)return undefined
+export function reusableCheck(receipt:CheckReceipt|undefined,criterion:CheckCriterion,policyMode:string|null,before:WorkspaceFingerprint,compare:FingerprintComparison,signal:Pick<AbortSignal,'aborted'>){
+  if(signal.aborted||!availableFingerprint(before)||receipt?.criterion!==JSON.stringify(criterion)||receipt.policyMode!==policyMode)return undefined
   const value=receipt.value
-  if(!value||value.kind!==criterion.kind||!['pass','fail'].includes(value.outcome)||!value.fingerprint?.available||!value.fingerprint.tree||compare(value.fingerprint,before)!=='same')return undefined
-  if(criterion.kind==='test'&&!(value.classifier==='test_pass'&&value.outcome==='pass'||value.classifier==='test_failure'&&value.outcome==='fail'))return undefined
+  if(!cacheableCheck(criterion,value)||compare(value.fingerprint,before)!=='same')return undefined
   return {...value,fingerprint:before,reused:true}
 }
 export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal,timeoutMs=300000,onCleanupFailure=undefined,reuse=undefined,retainEvidence=undefined,recoveryScope=undefined){
@@ -636,7 +126,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     else if(criterion.kind==='test')command+=(prepared?' --no-build --no-restore':'')+' --logger trx --results-directory '+quote(temp)
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:256*1024,...(policy?{sandboxPolicy:policy}:{})}
     let evaluationIndex=0
-    let discoverySettled=false,discoveryFailure
+    let discoverySettled=false,discoveryFailure,discoveryDiagnostic
     const evaluate=async(framework,graph=undefined,discovery=false,evaluationTarget=path)=>{
         if(discovery)discoverySettled=false
         const evaluationTimeout=remaining()
@@ -665,7 +155,11 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
           }
         }else if(interrupted||incomplete)throw Error('MSBuild evaluation failed or incomplete: '+String(result.stderr?.text??'').slice(0,500))
         if(graph)return graph.output
-        return JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())
+        const stdout=String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim()
+        try{return JSON.parse(stdout)}catch(error){
+          if(discovery)discoveryDiagnostic={code:'MSBUILD_JSON_INVALID',empty:stdout.length===0,startsWithObject:stdout.startsWith('{'),endsWithObject:stdout.endsWith('}'),replacementCharacter:stdout.includes('\uFFFD'),firstRunBanner:/Welcome to .NET|installed an ASP.NET Core HTTPS development certificate/i.test(stdout)}
+          throw error
+        }
     }
     const evaluateVariants=async(discovery=false,evaluationTarget=path)=>{
       const outer=await evaluate(undefined,undefined,discovery,evaluationTarget),frameworks=evaluatedFrameworks(outer)
@@ -713,13 +207,8 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       let facts,restoreAttempted=false
       const evaluateFacts=async()=>{
         const {frameworks,docs}=await evaluateVariants(true)
-        const known=new Set(gitFiles(root))
-        return projectFactsFromEvaluation(target,frameworks,docs,value=>{
-          if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
-          const relativePath=safePath(root,value,'hash'),real=realpathSync.native(value)
-          if(!known.has(relativePath)||safePath(root,real,'hash')!==relativePath||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
-          return relativePath
-        })
+        discoveryDiagnostic={code:'MSBUILD_FACTS_INVALID'}
+        return projectFactsFromEvaluation(target,frameworks,docs,createProjectFactPathNormalizer(root))
       }
       try{
         facts=await evaluateFacts()
@@ -744,12 +233,18 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       }catch(error){
         if(error instanceof WindowsJobCleanupError)throw error
         // MSBuild errors and invalid JSON can contain evaluated paths or secrets.
+        if(discoverySettled&&!discoveryFailure&&!discoveryDiagnostic)discoveryDiagnostic={code:'MSBUILD_FRAMEWORK_OR_JSON_INVALID'}
+        if(discoveryDiagnostic?.code==='MSBUILD_FACTS_INVALID'){
+          const reason=String(error?.message??'')
+          // Only fixed classifications, not raw evaluated values, paths or exceptions.
+          discoveryDiagnostic={code:reason==='evaluated project identity differs from requested project'?'MSBUILD_PROJECT_IDENTITY':reason==='project facts item inventory unavailable or too large'?'MSBUILD_ITEM_INVENTORY':reason==='MSBuild project is outside sealed workspace scope'?'MSBUILD_PROJECT_SCOPE':reason.startsWith('MSBuild project path cannot be resolved: ')?'MSBUILD_PATH_NOT_FOUND_'+reason.slice('MSBuild project path cannot be resolved: '.length):reason==='MSBuild canonical project path is outside approved root'?'MSBUILD_CANONICAL_SCOPE':reason==='MSBuild raw project path is unsafe'?'MSBUILD_RAW_SCOPE':reason==='MSBuild path is not absolute'?'MSBUILD_PATH_INVALID':reason==='project reference lacks evaluated FullPath'?'MSBUILD_REFERENCE_PATH':'MSBUILD_FACTS_INVALID'}
+        }
         discoveryFailure??=discoverySettled?'MSBuild discovery returned invalid or incomplete facts':'MSBuild discovery did not confirm normal process completion'
       }
       const after=fresh()
       if(signal.aborted||remaining()<=0)return unknown('project facts cancelled or timed out')
       if(!after?.available||!after.tree||compare(before,after)!=='same')return {...unknown('workspace changed or fingerprint unavailable during project facts: '+describeFingerprintDifference(before,after)),workspaceChanged:true}
-      if(discoveryFailure)return {...unknown(discoveryFailure),restoreAttempted,...(facts?{identityDiagnostic:testIdentityDiagnostic(facts)}:{}),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
+      if(discoveryFailure)return {...unknown(discoveryFailure+(discoveryDiagnostic?' ('+JSON.stringify(discoveryDiagnostic)+')':'')),restoreAttempted,...(facts?{identityDiagnostic:testIdentityDiagnostic(facts)}:{}),...(discoverySettled?{advisoryFallbackSafe:true}:{})}
       diagnosticPhase='project-facts';diagnosticSummary='MSBuild evaluated '+facts.variants.length+' framework(s)'
       return {kind:'project-facts',outcome:'pass',summary:diagnosticSummary,exitCode:0,fingerprint:after,facts,restoreAttempted,identityDiagnostic:testIdentityDiagnostic(facts)}
     }
@@ -894,245 +389,3 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
   finally{if(criterion.kind!=='file'&&!retainTemp)retain();try{for(const release of releases.reverse())release?.()}finally{if(temp&&!retainTemp)rmSync(temp,{recursive:true,force:true})}}
 }
 
-export function createTrxParser(xml) {
-  const parser=new xml.XMLParser({ignoreAttributes:false,attributeNamePrefix:'@_',parseAttributeValue:false,parseTagValue:false,processEntities:false,removeNSPrefix:true})
-  return (text: string)=>{
-    if(/<!DOCTYPE|<!ENTITY/i.test(text)||xml.XMLValidator.validate(text)!==true)throw Error('invalid or unsafe TRX XML')
-    return parser.parse(text)
-  }
-}
-
-// Supplement stalegreen's Git-content snapshot with file identity and change times.
-// Git can hide changes to assume-unchanged and skip-worktree entries.
-// Retain only run-local, weakly referenced diagnostic data. Never serialize
-// per-file metadata into a public receipt or reuse it as acceptance evidence.
-const sealDetails=new WeakMap()
-// Reuse membership from the exact verified snapshot when capturing evidence.
-export function fingerprintedWorkspacePaths(snapshot){
-  return sealDetails.get(snapshot)?.seal.paths.slice()
-}
-const sealReadFlags=fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW??0)|(fsConstants.O_NONBLOCK??0)
-export function describeSealChanges(before,after,limit=5){
-  if(!before||!after)return ''
-  if(before.strategy!==after.strategy)return 'seal strategy changed'
-  const changes=[]
-  let i=0,j=0,count=0
-  const fields=['presence','volume','file identity','attributes','size','creation time','write time','change time']
-  const membership=code=>code==='H'?'tracked':code==='?'?'untracked':''
-  const pathChange=(action,code,path)=>[action,membership(code)].filter(Boolean).join(' ')+': '+path
-  while(i<before.paths.length||j<after.paths.length){
-    const a=before.paths[i],b=after.paths[j]
-    let change
-    if(a===undefined||b!==undefined&&b<a){change=pathChange('added',after.membership?.[j],b);j++}
-    else if(b===undefined||a<b){change=pathChange('removed',before.membership?.[i],a);i++}
-    else{
-      let metadata
-      if(before.records instanceof Uint8Array&&after.records instanceof Uint8Array){
-        const x=before.records.subarray(i*64,i*64+64),y=after.records.subarray(j*64,j*64+64)
-        const changed=[]
-        for(let k=0;k<8;k++)if(!x.subarray(k*8,k*8+8).every((v,n)=>v===y[k*8+n]))changed.push(fields[k])
-        if(changed.length)metadata='metadata changed ('+changed.join(', ')+')'
-      }else if(before.records[i]!==after.records[j])metadata='metadata changed'
-      const previous=membership(before.membership?.[i]),current=membership(after.membership?.[j])
-      const gitChange=previous&&current&&previous!==current?'Git membership changed ('+previous+' to '+current+')':null
-      const indexChange=!gitChange&&before.indexEntries?.get(a)!==after.indexEntries?.get(a)?'Git index changed':null
-      if(gitChange||indexChange||metadata)change=[gitChange,indexChange,metadata].filter(Boolean).join(', ')+': '+a
-      i++;j++
-    }
-    if(change){count++;if(changes.length<limit)changes.push(change)}
-  }
-  return count?count+' path(s): '+changes.join('; ')+(count>changes.length?'; more omitted':''):''
-}
-export function describeFingerprintDifference(before,after,limit=5){
-  if(!before?.available||!before.tree||!after?.available||!after.tree)return 'fingerprint unavailable: '+String(!before?.available?before?.reason??'before snapshot':after?.reason??'after snapshot').slice(0,1200)
-  if(before.tree===after.tree)return 'comparison rejected identical tree digests'
-  const a=sealDetails.get(before),b=sealDetails.get(after)
-  if(a&&b){
-    const content=a.content!==b.content?'content digest changed':'content digest unchanged'
-    const paths=describeSealChanges(a.seal,b.seal,limit)
-    return content+(paths?'; '+paths:a.seal.digest!==b.seal.digest?'; metadata seal changed (path detail unavailable)':a.content!==b.content?'; metadata unchanged; per-path content evidence unavailable':'')
-  }
-  return 'tree digest changed (per-path evidence unavailable)'
-}
-export function describeInputChanges(before,after,limit=5){
-  const paths=[...new Set([...before.keys(),...after.keys()])].sort()
-  const differences=[]
-  for(const path of paths){
-    const a=before.get(path),b=after.get(path)
-    if(a===b)continue
-    differences.push((a===undefined||a==='missing'?'added: ':b===undefined||b==='missing'?'removed: ':'content changed: ')+path)
-  }
-  return differences.length?differences.length+' path(s): '+differences.slice(0,limit).join('; ')+(differences.length>limit?'; more omitted':''):'digest changed (path detail unavailable)'
-}
-function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy,previous=undefined){
-  const checkBudget=()=>{
-    const remaining=budgetMs-(performance.now()-started)
-    if(remaining<1)throw budgetError()
-    return Math.ceil(remaining)
-  }
-  const git=args=>{
-    metrics.operation=args.includes('--ignored')?'git-ignored':'git-index'
-    metrics.sealGitCommands++
-    const start=performance.now()
-    try{return execFileSync('git',args,{cwd:root,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true}).toString('utf8').split('\0').filter(Boolean)}
-    finally{metrics.sealGitMs+=performance.now()-start}
-  }
-  const dotnetInputs=['*.cs','*.fs','*.vb','*.*proj','*.props','*.targets','*.sln','*.slnx','*.runsettings','global.json','NuGet.Config']
-  const generatedDirs=['bin','obj','node_modules','TestResults']
-  const hiddenArgs=['ls-files','--others','--ignored','--exclude-standard','-z','--',
-    ...dotnetInputs.map(pattern=>':(glob,icase)**/'+pattern),
-    ...generatedDirs.map(dir=>':(exclude,glob,icase)**/'+dir+'/**'),
-  ]
-  const helper=fileURLToPath(new URL('../native/workspace-seal-win-x64-v3.exe',import.meta.url))
-  const hasNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&existsSync(helper)
-  const parallel=['parallel','directory'].includes(strategy)||strategy==='auto'&&hasNative
-  let hiddenWorker,control,output
-  const hiddenStarted=performance.now()
-  if(parallel){
-    control=new SharedArrayBuffer(12);output=new SharedArrayBuffer(4096)
-    hiddenWorker=new Worker(new URL('../native/hidden-input-scan.mjs',import.meta.url),{
-      workerData:{root,args:hiddenArgs,budget:checkBudget(),control,output},execArgv:[]
-    })
-    hiddenWorker.on('error',()=>{}) // timeout or missing result remains fail-closed
-    hiddenWorker.unref()
-    metrics.sealGitCommands++
-  }
-  const finishHidden=()=>{
-    if(!parallel)return
-    const state=new Int32Array(control)
-    metrics.operation='hidden-input-wait'
-    if(Atomics.load(state,0)===0)Atomics.wait(state,0,0,checkBudget())
-    const status=Atomics.load(state,0)
-    metrics.sealHiddenGitMs+=Atomics.load(state,2)
-    metrics.sealHiddenWallMs+=performance.now()-hiddenStarted
-    if(status!==1){
-      if(!status||status===4)throw budgetError('hidden input Git scan unavailable or timed out')
-      throw Error(Buffer.from(output,0,Atomics.load(state,1)).toString('utf8'))
-    }
-  }
-  try{
-  const paths=new Map()
-  const indexEntries=new Map()
-  const indexHash=createHash('sha256').update('dsh-git-index-v1\0')
-  const excluded=pathIgnorer(ignore)
-  for(const entry of git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])){
-    if(entry.startsWith('? ')){
-      const path=entry.slice(2)
-      if(!excluded(path))paths.set(path,'?')
-      continue
-    }
-    const separator=entry.indexOf('\t')
-    const path=entry.slice(separator+1)
-    const index=entry.slice(0,separator)
-    if(separator<0||!/^H [0-7]{6} [a-f0-9]{40}(?:[a-f0-9]{24})? 0$/.test(index))throw Error('unsupported Git index state: '+path)
-    // Keep staging independent from worktree content. A dirty worktree can
-    // mask a staged change in Stalegreen's content digest.
-    indexEntries.set(path,index)
-    indexHash.update(entry+'\0')
-    if(!excluded(path))paths.set(path,'H')
-  }
-  const indexDigest=indexHash.digest()
-  if(!parallel){
-    const hidden=git(hiddenArgs)
-    if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
-  }
-  const inventory=sealInventory(paths,previous),sorted=inventory.paths,membership=inventory.membership
-  if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
-  const explicitNative=['native','combined','parallel','directory'].includes(strategy)
-  const useNative=hasNative&&(explicitNative||sorted.length>=1000)
-  if(explicitNative&&!useNative)throw Error('native workspace seal helper v3 unavailable; update the complete checkout, including src/native/workspace-seal-win-x64-v3.exe')
-  if(useNative){
-    metrics.operation='native-seal'
-    metrics.sealStrategy=strategy==='auto'?'directory':strategy
-    const start=performance.now()
-    const input=inventory.reused&&previous?.encodedPaths?previous.encodedPaths:Buffer.from(sorted.length?sorted.join('\0')+'\0':'','utf8')
-    const mode=metrics.sealStrategy==='directory'?'directory':['combined','parallel'].includes(strategy)?'combined':null
-    let result
-    try{result=spawnSync(helper,[root,...(mode?[mode]:[])],{input,timeout:checkBudget(),maxBuffer:64*1024*1024,windowsHide:true,shell:false})}
-    finally{metrics.sealNativeMs+=performance.now()-start}
-    // Unsupported local filesystem: keep the original conservative implementation.
-    // Never fall back after a metadata/read/path/canonicalization error.
-    if(result.error)throw Object.assign(new Error('native workspace seal failed: '+String(result.error)),{code:result.error.code})
-    if(result.status===0){
-      if(result.stdout.length!==sorted.length*64)throw Error('invalid native workspace seal response')
-      metrics.sealPathsInspected+=sorted.length
-      finishHidden()
-      checkBudget()
-      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,encodedPaths:input}
-    }
-    if(result.status!==3||explicitNative)throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
-  }
-  metrics.sealStrategy='legacy'
-  metrics.operation='legacy-seal'
-  const hash=createHash('sha256'),records=[]
-  for(const path of sorted){
-    checkBudget()
-    metrics.sealPathsInspected++
-    const file=resolve(root,path)
-    let stat
-    try{stat=lstatSync(file,{bigint:true})}catch(error){
-      if(error.code!=='ENOENT')throw error
-    }
-    if(stat){
-      if(!stat.isFile()||relative(root,realpathSync.native(file)).split(sep).join('/')!==path)throw Error('workspace input is not a regular in-tree file: '+path)
-      // Git may trust the index when a tracked file has not changed. Open
-      // the working input explicitly so unreadable inputs always fail closed.
-      closeSync(openSync(file,sealReadFlags))
-    }
-    const record=JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])])
-    records.push(record);hash.update(record)
-  }
-  finishHidden()
-  checkBudget()
-  return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries}
-  }finally{
-    if(hiddenWorker){
-      // An early failure in the native seal can race the worker's Git
-      // process, which holds the workspace as its cwd on Windows. Let the
-      // remaining fingerprint budget settle that command before teardown.
-      const state=new Int32Array(control)
-      const remaining=Math.max(0,budgetMs-(performance.now()-started))
-      if(Atomics.load(state,0)===0&&remaining>0)Atomics.wait(state,0,0,remaining)
-      void hiddenWorker.terminate().catch(()=>{})
-    }
-  }
-}
-
-export function createWorkspaceFingerprint(root,stalegreen,budgetMs=5000,onMetrics=undefined,options={}){
-  // Cache only sorted path names, membership and encoding, never a seal or metadata.
-  let previousInventory
-  return (ignore=[])=>{
-    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
-    const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
-    try{
-      // Windows temp paths may contain DOS 8.3 names, junctions or alternate spelling.
-      // Resolve the root before comparing native real paths of its descendants.
-      const canonicalRoot=realpathSync.native(root)
-      metrics.stage='seal-before'
-      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,previousInventory))
-      metrics.stage='content';metrics.operation='stalegreen'
-      const remaining=Math.floor(budgetMs-(performance.now()-started))
-      if(remaining<1)throw budgetError()
-      const fp=timed('stalegreenMs',()=>stalegreen.computeFingerprint(canonicalRoot,{budgetMs:remaining,ignore,maxRehashFiles:100000,maxRehashBytes:1024*1024*1024}))
-      if(!fp?.available||!fp.tree){
-        metrics.reason=String(fp?.reason??'fingerprint content unavailable').slice(0,2000)
-        metrics.retryableTimeout=contentTimeout(fp?.reason)
-        return {...fp,available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
-      }
-      metrics.stage='seal-after'
-      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,seal))
-      metrics.stage='compare';metrics.operation='compare-seals'
-      if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
-      if(performance.now()-started>=budgetMs)throw budgetError()
-      metrics.stage='complete';metrics.available=true
-      const result={...fp,tree:fp.tree+':'+seal.digest}
-      previousInventory={paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths}
-      sealDetails.set(result,{content:fp.tree,seal:after})
-      return result
-    }catch(error){
-      metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)
-      return {available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
-    }
-    finally{const totalMs=performance.now()-started;try{onMetrics?.({...metrics,totalMs,remainingMs:Math.max(0,budgetMs-totalMs)})}catch{}}
-  }
-}

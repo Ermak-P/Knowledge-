@@ -44,11 +44,15 @@ def main():
         with http_provider(d) as endpoint:
             c=configuration(endpoint,recipe_seconds=240,elapsed_seconds=1200,tool_bytes=10000,context_bytes=48000)
             c['recipes']={'build':dict(kind='build',argv=[str(sdk),'build',unit,'--no-restore','-m:1','-p:UseSharedCompilation=false','-p:LibraryRestore=false'],result=dict(format='exit',path=''),rerun_safe=True,env=extra),'test':dict(kind='test',argv=[str(sdk),'test',unit,'--no-build','--no-restore','-m:1','--logger','trx;LogFileName=after.trx','--results-directory','{artifacts}'],result=dict(format='trx',path='{artifacts}/after.trx'),rerun_safe=True,env=extra)}
-            configure(root,c,True);result=start(root,t);report=status(root,result['run_id']);save(out/'run.json',report);save(out/'review-inputs.json',[b for b in d.requests if loads(b['messages'][0]['content'])['runtime_role']=='Reviewing'])
+            configure(root,c,True)
+            from qualification_capture import initialize_observations,assert_delivered
+            initialize_observations(root,out/'observation-baseline.json')
+            result=start(root,t);report=status(root,result['run_id']);save(out/'run.json',report);save(out/'review-inputs.json',[b for b in d.requests if loads(b['messages'][0]['content'])['runtime_role']=='Reviewing'])
             for key,action in report['actions'].items():
                 if action.get('process_spec'):
                     src=Path(action['process_spec']['log']).parent;shutil.copytree(src,out/'artifacts'/key)
             assert result['ok'],result
+            assert_delivered(root,report,BASKET)
         tests=[a['result'] for a in report['actions'].values() if a['tool']=='recipe' and a['args']['name']=='test'];assert any(not x['ok'] and x.get('returncode')!=0 for x in tests);assert report['run']['gates']['test']['counts']['passed']==50
         assert (root/NEW_TEST).read_text()==OVERFLOW_TEST and (root/BASKET).read_text()==desired
         final=source_snapshot(Project(root));assert all(final.get(k)==v for k,v in before.items() if k.startswith('tests/') and k!=NEW_TEST)

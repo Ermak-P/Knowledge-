@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as xml from 'fast-xml-parser'
-import { createTrxParser, summarizeTrx, bindTrxToProject, trxNotificationText } from '../src/dotnet.ts'
+import { createTrxParser, summarizeTrx, bindTrxToProject, trxNotificationText } from '../src/dotnet/index.ts'
 import { redRowKey } from '../src/reprolab/red-verifier.ts'
 const root=fileURLToPath(new URL('../',import.meta.url))
 const work=mkdtempSync(join(tmpdir(),'dsh-vstest-probe-'))

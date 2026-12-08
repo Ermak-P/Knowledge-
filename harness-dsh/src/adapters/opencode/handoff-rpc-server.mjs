@@ -1,7 +1,7 @@
 import {realpathSync} from 'node:fs'
 import rpc from './handoff-rpc.cjs'
 import view from './handoff-desktop-model.cjs'
-import {handoffJournal} from '../../handoff-state.ts'
+import {handoffJournal} from '../../core/ui/handoff-state.ts'
 
 // Scope to the actual local root session and this plugin location. No model
 // tool or caller-supplied filesystem path is accepted.

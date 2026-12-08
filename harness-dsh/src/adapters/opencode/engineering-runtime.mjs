@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { createGuardedToolRegistry } from '../../contracts/tool-registry.mjs'
 import { assertStructuredSchema } from '../../contracts/structured-result.mjs'
-import { readOnlyToolNames,commandTool,planAuditToolAllowed } from '../../core/role-policy.ts'
-import { workspaceTools } from '../../core/workspace-tools.ts'
-import { handoffJournal } from '../../handoff-state.ts'
-import { runCheck } from '../../dotnet.ts'
+import { readOnlyToolNames,commandTool,planAuditToolAllowed } from '../../core/orchestration/role-policy.ts'
+import { workspaceTools } from '../../core/workspace/workspace-tools.ts'
+import { handoffJournal } from '../../core/ui/handoff-state.ts'
+import { runCheck } from '../../dotnet/index.ts'
 import { createLocalCheckShell } from './local-check-shell.mjs'
 import { handoffProgress } from './handoff-view.mjs'
 import { inspectOpenCodeResult } from './session-result.mjs'
@@ -171,12 +171,12 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
       throw error
     }
   }
+  /** @type {import('../../contracts/engineering-runtime.ts').EngineeringRuntime & {install():Promise<unknown>,dispose():Promise<void>}} */
   const runtime={
     sessionId:a=>a?.id,sessionEvents:a=>a.events,agentEvents:a=>a?.events??[],
     owns,cwd:()=>root,isRoot:a=>a.root===true,getAgent:id=>agents.get(id),
     maskTerminal:a=>{a.terminal=true;return ()=>{a.terminal=false}},
     registerRootRouting:()=>stop,maskRootTools:a=>restrict(a,rootTools),
-    restrictFrozenProposal:a=>restrict(a,['structured_output']),
     restrictPlanAudit:a=>restrict(a,registry.definitions().map(d=>d.name).filter(planAuditToolAllowed)),
     restrictReadOnly(a,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
       const names=readOnlyToolNames(registry.definitions(),trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic)

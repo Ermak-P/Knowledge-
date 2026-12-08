@@ -1,6 +1,9 @@
 name: Harness universal qualification
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
   push:
     branches: [main, DshOpencode]
     paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
@@ -19,6 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
+      - name: Strict shared-contract typecheck
+        run: npm exec --yes --package=typescript@5.8.3 -- tsc --project tsconfig.contracts.json
       - name: Install offline
         id: install
         run: npm ci --offline --no-audit --no-fund
@@ -36,6 +41,36 @@ jobs:
         run: npm run test:native
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:library
+  sdk-acceptance:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: harness-dsh
+        shell: pwsh
+    env:
+      DSH_DOTNET_ACCEPTANCE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.404'
+      - name: Install offline
+        id: install
+        run: npm ci --offline --no-audit --no-fund
+      - name: Real SDK and DSH shell acceptance
+        run: npm run test:acceptance
+      - name: Native DSH end-to-end scripted-agent scenarios
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node --experimental-strip-types --test tests/native/native-engineering.test.ts
+      - name: Fingerprint benchmark (synthetic clean and dirty 38000 tracked inputs)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
   distributions:
     runs-on: windows-latest
     timeout-minutes: 10

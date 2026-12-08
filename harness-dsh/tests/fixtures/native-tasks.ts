@@ -1,6 +1,6 @@
 // Build from checked-in sources, against the actual local SDK. No downloads,
 // no PowerShell execution-policy modifications, and no writes to the project.
-import {cpSync,existsSync,mkdirSync,writeFileSync,realpathSync,lstatSync,readFileSync} from 'node:fs'
+import {cpSync,mkdirSync,writeFileSync,realpathSync,lstatSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createHash} from 'node:crypto'
@@ -26,16 +26,10 @@ export function buildNativeTasks(base){
   const project=join(root,'NativeTasks.csproj'),out=join(root,'bin-out')
   run(['restore',project,'--configfile',config,'--source',empty,'-p:NuGetAudit=false'])
   run(['build',project,'--no-restore','--disable-build-servers','-o',out])
-  const assembly=realpathSync.native(join(out,'Harness.NativeTasks.dll')),probe=join(root,'PublishProbe.proj')
-  if(!lstatSync(assembly).isFile()||!existsSync(probe))throw Error('native SDK task build output incomplete')
-  const digest=sha(readFileSync(assembly)),probeDigest=sha(readFileSync(probe))
-  return {assembly,probe,sdk,assertUnchanged(){
-    if(sha(readFileSync(assembly))!==digest||sha(readFileSync(probe))!==probeDigest)throw Error('Native SDK task helper changed')
+  const assembly=realpathSync.native(join(out,'Harness.NativeTasks.dll'))
+  if(!lstatSync(assembly).isFile())throw Error('native SDK task build output incomplete')
+  const digest=sha(readFileSync(assembly))
+  return {assembly,sdk,assertUnchanged(){
+    if(sha(readFileSync(assembly))!==digest)throw Error('Native SDK task helper changed')
   }}
-}
-export function nativePublishArgs(helper,args){
-  helper.assertUnchanged()
-  const values={HarnessNativeTaskAssembly:helper.assembly,HarnessDestination:args.target,HarnessReplacement:args.replacement,HarnessBackup:args.backup,HarnessExpectedHash:args.expectedHash,HarnessCandidateHash:args.candidateHash}
-  for(const [k,v] of Object.entries(values))if(typeof v!=='string'||/[\0\r\n;,%$@'"*?]/.test(v))throw Error('unsupported native publication argument '+k)
-  return ['msbuild',helper.probe,'-nologo','-nodeReuse:false','-t:Publish',...Object.entries(values).map(([k,v])=>'-p:'+k+'='+v)]
 }

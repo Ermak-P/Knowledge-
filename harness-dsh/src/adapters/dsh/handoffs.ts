@@ -1,7 +1,8 @@
 // Optional DSH Desktop/Web observer. Uses the existing listener; no extra server.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { handoffJournal } from '../../handoff-state.ts'
+import { handoffJournal } from '../../core/ui/handoff-state.ts'
 import { mountHandoffPanel } from './handoff-client.js'
+import createHandoffView from '../../core/ui/handoff-view.cjs'
 
 export const name='harness-dsh-handoffs'
 export const inject=['webServer']
@@ -21,7 +22,7 @@ export function mountHandoffs(ctx,journal=handoffJournal){
     res.end(JSON.stringify(journal.snapshot()))
   }}))
   ctx.on('webserver/index-inject',table=>{
-    table.push({kind:'script',placement:'body',text:'('+mountHandoffPanel.toString()+')('+JSON.stringify({path,token})+');'})
+    table.push({kind:'script',placement:'body',text:'(function(options){('+mountHandoffPanel.toString()+')(options,('+createHandoffView.toString()+')());})('+JSON.stringify({path,token})+');'})
   })
 }
 

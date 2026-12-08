@@ -1,0 +1,150 @@
+import {randomUUID} from 'node:crypto'
+import {existsSync} from 'node:fs'
+import {resolve} from 'node:path'
+import {applyKnownProjectFacts,existingTestFactTargets} from '../../dotnet/discovery/project-facts.ts'
+import {controlFiles,plannedTestProjects,hashFiles,productionProjectsForTask,safePath,gitContainsPath,validateTaskPaths} from '../../dotnet/index.ts'
+import {planApprovalResponse} from '../planning/planning-boundary.ts'
+import {validateFormalPlan,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
+import {validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
+import {automaticTestingProposal,conflictScope} from './pre-red-coordination.ts'
+import {frozenTestPath} from './role-policy.ts'
+
+// Own the approved architecture and the materialization of execution contracts.
+export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,log,resumed,pending,root,baseline,readShared,readReviewSource,existingTestHints,extensionFindings,qualifyExecutionContracts}){
+  const planHost={
+    preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
+    validateDraft(raw){return run.validateArchitecture(raw,true)},
+    validateExecutionContracts:qualifyExecutionContracts,
+    async planningDecision(raw,plan,plannedFingerprint){
+      if(signal.aborted)throw Error('cancelled')
+      const questions=raw.questions??[]
+      if(questions.length){
+        const token=randomUUID()
+        pendingPlans.set(sid,{kind:'clarification',request,basis,token,requireApproval,questions,recovery:run.recovery})
+        return {status:'awaiting_clarification',questions,answerCommand:'ANSWER '+token+' <answers>',cancelCommand:'CANCEL '+token}
+      }
+      if(approved)return null
+      const protectedFiles=controlFiles(plan)
+      if(approval!=='auto'&&(requireApproval||protectedFiles.length)){
+        const token=randomUUID(),snapshot=plannedFingerprint
+        if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
+        pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,discoveredFacts:[...run.discoveredFacts],requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
+        return planApprovalResponse(pendingPlans.get(sid))
+      }
+      // Automatic acceptance is not unrestricted permission: only the
+      // exact audited plan's controls, on its unchanged workspace, qualify.
+      lock.assertOwned()
+      if(!plannedFingerprint?.available||!plannedFingerprint.tree)throw Error('cannot establish proposed plan freshness')
+      const now=fresh()
+      if(!now?.available||!now.tree)throw Error('cannot establish automatic plan acceptance freshness')
+      assertUnchanged(run,plannedFingerprint,now,'automatically accepted plan')
+      run.approvedArchitectureSnapshot=now
+      run.approvedControls=new Set(protectedFiles)
+      log(run,{phase:'plan-auto-accepted',detail:JSON.stringify({mode:approval,protectedFiles,tddTasks:plan.filter(t=>t.tdd).map(t=>t.id)})})
+      return null
+    },
+    async resumePlan(){
+      if(resumed?.plan){
+        const now=fresh();if(!now?.available||!now.tree)throw Error('resume workspace fingerprint unavailable')
+        run.approvedArchitectureSnapshot=now
+        log(run,{phase:'resume-contract',detail:'Original audited architecture restored from direct user event '+resumed.originalSeq+'; all current evidence must be revalidated'})
+        return resumed.plan
+      }
+      if(!approved)return null
+      const now=fresh();assertUnchanged(run,pending.snapshot,now,'approved plan')
+      run.approvedArchitectureSnapshot=now
+      return pending.plan
+    },
+    async acceptPlan(plan){
+      run.classVisibilityBaseline??=new Map()
+      for(const path of new Set(plan.flatMap(t=>t.codingFiles).filter(p=>/\.cs$/i.test(p)))){
+        if(run.classVisibilityBaseline.has(path))continue
+        try{run.classVisibilityBaseline.set(path,existsSync(resolve(root,path))?readReviewSource(path):null)}catch{run.classVisibilityBaseline.set(path,undefined)}
+      }
+      if(plan.every(t=>t.architectureOnly===true))return
+      run.testProjects.push(...plannedTestProjects(plan).filter(p=>!run.testProjects.includes(p)))
+      for(const path of new Set(plan.flatMap(t=>t.sharedFiles??[])))if(!run.sharedSeals.has(path))run.sharedSeals.set(path,readShared(path))
+      for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles,t.sharedFiles??[]))))if(!baseline.has(p))baseline.set(p,hashFiles(root,[p]))
+    },
+    async autoRegisterTesting(state,checkSignal){
+      if(!state.architecturePending)return null
+      const task=state.architecturePending,hints=existingTestHints(task)
+      const proposal=automaticTestingProposal(task,run.projectPaths,hints,productionProjectsForTask(task,run.projectPaths,run.testProjects),{resumed:!!resumed})
+      if(!proposal)return null
+      const result=await run.registerTesting(state,proposal,checkSignal,true)
+      log(run,{taskId:task.id,phase:'testing-auto-scope',detail:result.valid?'Host qualified '+result.task.testFiles.length+' exact test files in '+proposal.testTarget:JSON.stringify(result.diagnostics).slice(0,2000)})
+      return result.valid?result:null
+    },
+    async prepareExecutionTask(task,proposal,previous,architecture,snapshot){
+      const hints=existingTestHints(task)
+      // Recovery may reuse the exact discovered files of the explicitly selected existing project.
+      // All normal ownership, project-layout, evaluated-identity and preflight gates still run.
+      const matched=hints.find(x=>x.project===proposal?.testTarget)
+      if(resumed&&matched&&Array.isArray(proposal.testFiles)&&!proposal.testFiles.length)proposal={...proposal,testFiles:matched.sources}
+      const augmented=conflictScope(task,proposal,hints,path=>extensionFindings(task,path))
+      proposal=augmented.proposal
+      const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:true,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
+      if(!selected.valid)return selected
+      const frozen=selected.task.testFiles.find(p=>frozenTestPath(run.book.tasks.values(),p))
+      if(frozen)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:frozen,reason:'Test source belongs to an earlier frozen RED; cannot expand scope'}]}
+      const candidate=[...previous,selected.task]
+      // Reject cross-task production/test ownership before granting writes.
+      const overlaps=architecture.filter(t=>t.id!==task.id).flatMap(t=>t.codingFiles).filter(p=>selected.task.testFiles.some(x=>x.toLowerCase()===p.toLowerCase()))
+      if(overlaps.length)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:task.id,reason:'test files overlap another task production scope: '+overlaps.join(', ')}]}
+      const target=selected.task.criteria.find(c=>c.kind==='test')?.target
+      if(target){
+        const frozenOwner=[...run.book.tasks.values()].find(s=>s.red?.valid&&s.task.criteria.some(c=>c.kind==='test'&&c.target.toLowerCase()===target.toLowerCase()))
+        if(frozenOwner)return {valid:false,diagnostics:[{code:'TEST_PROJECT_FROZEN',path:target,reason:'Test project already has a frozen RED for '+frozenOwner.task.id+'; select a separate project in the approved test scope.'}]}
+        const dir=p=>p.toLowerCase().split('/').slice(0,-1).join('/'),selectedDir=dir(target)
+        const colliding=run.projectPaths.filter(p=>p.toLowerCase()!==target.toLowerCase()).find(p=>{const other=dir(p);return !other||!selectedDir||other===selectedDir||other.startsWith(selectedDir+'/')||selectedDir.startsWith(other+'/')})
+        if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}
+      }
+      const checked=await planHost.validateExecutionContracts({tasks:candidate},snapshot,true)
+      return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[],extensionFindings:augmented.findings}:checked
+    },
+    async beginArchitectureExecution(architecture){
+      const snapshot=run.approvedArchitectureSnapshot??run.planningSnapshot
+      if(!snapshot?.available||!snapshot.tree)throw Error('approved architectural snapshot unavailable')
+      assertUnchanged(run,snapshot,fresh(),'approved architecture before execution')
+      run.architectureTasks=architecture
+      if(architecture.length>1)run.approvedTestRoots=[...new Set(architecture.flatMap(task=>task.testRoots))]
+      const firstTdd=architecture.findIndex(task=>task.tdd)
+      run.additiveSolutions=new Set(firstTdd<0?[]:architecture.slice(firstTdd+1).flatMap(task=>task.sharedFiles))
+      const provisional=[]
+      for(const task of architecture){
+        if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,run.projectPaths,run.testProjects)))
+        else{
+          const selected=materializeExecutionTask(task,null,{requireRequirements:true})
+          if(!selected.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(selected.diagnostics))
+          const checked=await planHost.validateExecutionContracts({tasks:[selected.task]},snapshot)
+          if(!checked.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(checked.diagnostics))
+          provisional.push(checked.plan[0])
+        }
+      }
+      assertUnchanged(run,snapshot,fresh(),'approved architecture after production qualification')
+      await planHost.acceptPlan(provisional)
+      return provisional
+    },
+  }
+  return planHost
+}
+
+// The runtime keeps only the validated architecture and execution contract entry points.
+export function installPlanValidation({run,lock,root,request,tddMode,preparePlan,readReviewSource}){
+  run.requireRequirements=true
+  run.validateArchitecture=(raw,internal)=>{
+    lock.assertOwned()
+    return validateArchitecture(raw,{request,internal,tddMode,requireRequirements:true,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
+  }
+  run.readAuthorSource=readReviewSource
+  run.validateExecutionContracts=(raw,deferFacts=true)=>{
+    lock.assertOwned()
+    return validateFormalPlan(deduplicateIdenticalTasks(raw),{request,requireRequirements:true,allowOverlappingQuotes:true,prepare:preparePlan,
+      scope:plan=>{
+        // Internal execution qualification may name an existing nonstandard
+        // test project. Its provisional identity never grants writes.
+        const candidates=deferFacts?existingTestFactTargets(plan,run.projectPaths):[]
+        validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
+      }})
+  }
+}

@@ -21,6 +21,10 @@ def main():
    command('install-rc3',[sys.executable,old/'install.py','install','--env',env]);root=project(base/'project');c=configuration(endpoint);cfile=base/'runner.json';cfile.write_text(json.dumps(c),encoding='utf-8');tfile=base/'task.json';tfile.write_text(json.dumps(task()),encoding='utf-8')
    command('configure-rc3',[py,'-I','-m','harness.run_cli','configure','--root',root,'--input',cfile,'--init-knowledge'])
    command('interrupted-rc3',[py,'-I','-X','utf8','-B',ROOT/'tests/integrated_cli_worker.py','--die',phase,'--','run','--root',root,'--input',tfile],73)
+   # The interrupted rc3 process is gone. Explicitly migrate its runtime paths
+   # using the current installed qualification interpreter before reading state.
+   migrated=json.loads(command('runtime-migration',[sys.executable,'-I','-m','knowledge.maintain_cli','runtime-migrate','--root',root,'--offline']))
+   assert migrated['ok'] and not migrated['maintenance_recovery_required'],migrated
    j=Journal(root);r=j.runs()[0];rid=r['id'];before=dict(source=source_snapshot(j.project),requests=r['requests'],actions=j.actions(rid),http=len(d.requests),outbox=j.outbox(rid),records=Store(root).export()['records'])
    command('install-correction',[sys.executable,kit/'install.py','install','--env',env]);command('doctor',[sys.executable,kit/'install.py','doctor','--env',env])
    outcome=json.loads(command('delivery-retry',[py,'-I','-m','harness.run_cli','capture-retry','--root',root,'--run-id',rid],1 if phase=='before-first-patch' else 0))

@@ -1,0 +1,293 @@
+import {canReturnBuildFailureToCoding} from '../recovery/compile-repair.ts'
+import {prepareRed} from './prepare-red.ts'
+import {createTaskVerification} from './task-verification.ts'
+import {runPostGreenRefactoring} from './post-green-refactoring.ts'
+export {compactCompileDiagnostics,createCompileRepairHistory,compilerRepairGuidance} from '../recovery/compile-repair.ts'
+import {resultSchema,verificationSchema,testingSchema,reviewSchema,assertEngineeringSchemas} from './role-schemas.ts'
+export {authorTestingSchema,assertDshSchema,assertEngineeringSchemas} from './role-schemas.ts'
+export {deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
+import {EvidenceBook} from '../evidence/evidence-book.ts'
+export {semanticVerdictError} from '../evidence/evidence-book.ts'
+import {compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
+import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '../planning/architecture-plan.ts'
+import {freeze,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
+import {activationPhase} from './activation-phase.ts'
+// Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
+import {PlanScopeError,planningDiagnostic} from '../planning/planning-boundary.ts'
+
+
+async function runEngineering(host,book,request,basis,runId,sessionId,signal,maxAttempts=3){
+  let stage='setup',acceptedPlan,activeState
+  const planningMetrics={activations:0,formalAttempts:0,formalRejected:0,auditAttempts:0,auditRejected:0,corrections:0,diagnosticCodes:{}}
+  const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
+  const check=()=>{if(signal.aborted)throw Error('cancelled')}
+  const child=async(role,state,extra,schema)=>{
+    check();progress(activationPhase(role,extra),state?.task)
+    const result=await host.spawn(role,state,extra,schema,signal)
+    check()
+    if(!result||!result.structured)throw Error(role+' returned no validated structured result')
+    // Trust the actual controlled check, not a child summary. In particular,
+    // a blocked quality repair must not relabel absent TRX or a production
+    // compilation failure as an assertion-quality failure.
+    if(role==='testing'&&state){
+      const receipt=state.lastTestingCheck
+      if(!state.pendingScaffoldRepair&&(receipt?.outcome==='unverified'&&receipt.classifier!=='compile_failure'||receipt?.classifier==='compile_failure'&&result.structured.verdict!=='pass'&&!canReturnBuildFailureToCoding(state.task,receipt,result.structured.verdict))){
+        state.lastTestingFailure={...receipt,source:'Testing'}
+        throw Error('Testing check '+(receipt.classifier??'infra_failure')+': '+String(receipt.summary??'controlled check unavailable').slice(0,3000))
+      }
+    }
+    return result
+  }
+  const settleReview=(result,status,detail)=>host.settleReview?.(result,status,detail)
+  // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
+  const taskPrompt=(s)=>({task:s.task})
+  const recovery=host.recoveryPolicy
+  const {rememberGreen,repeatedGreen,diagnose,verify}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
+  const execute=async(s,reason)=>{
+    activeState=s
+    while(s.attempts<maxAttempts){
+      check();s.attempts++
+      recovery.retryUnverifiedGreenRepair(s.task.id)
+      let greenSnapshot
+      book.beginAttempt(s)
+      if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
+      const restartingTesting=!!s.testingRepair
+      if(restartingTesting){
+        await book.invalidateAfterTestRepair()
+        check();await host.restartTesting(s,s.testingRepair,signal);check()
+        s.red=null;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
+        s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
+      }
+      if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt})
+      if(restartingTesting){s.testingRepair=undefined;s.lastGreenFailure=null;reason=''}
+      if(s.red)await host.beginCoding?.(s,s.red,signal)
+      const priorFailure=s.lastGreenFailure??(s.red?.recovered&&s.red.redDiagnostic?{...s.red.redDiagnostic,source:'recovered-RED'}:null)
+      const mode=!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
+      const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
+      const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
+      const unchanged=before!==undefined&&before===host.codingInputDigest(s)
+      // A non-pass model verdict must not bypass trusted GREEN routing. In
+      // particular, rework and no-change exits after a failed child test used
+      // to permit another Coding activation without independent diagnosis.
+      if(s.red&&host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')){
+        const g=await host.green(s,s.red,signal)
+        check()
+        if(g.status==='fail'){
+          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
+          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)
+          continue
+        }
+        if(g.status==='blocked')throw Error(g.reason)
+        if(g.status==='pass')recovery.finishGreenAttempt(s.task.id,true)
+      }
+      if(unchanged&&s.red&&!s.greenPassed){
+        const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
+        if(diagnostic)s.lastGreenFailure=diagnostic
+        progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
+        if(s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
+        reason='Coding made no changes after verified RED. Implement the actual behavior; do not return scaffold completion.'
+        continue
+      }
+      if(coded.structured.verdict==='rework'){reason=coded.structured.detail;continue}
+      if(coded.structured.verdict!=='pass'){
+        throw Error('Coding did not complete: '+coded.structured.detail)
+      }
+      if(!s.task.tdd&&(s.architecturePending||s.task.testFiles.length||s.task.criteria.some(c=>c.kind==='test'))){
+        const tested=await child('testing',s,{...taskPrompt(s),mode:'test and assess coverage',...(s.architecturePending?{registerTesting:true}:{})},testingSchema)
+        if(s.architecturePending)throw Error('Testing did not register a qualified execution contract: '+tested.structured.detail)
+        if(tested.structured.verdict==='rework'){
+          const receipt=s.lastTestingCheck
+          reason='Testing self-check: '+tested.structured.detail
+          if(canReturnBuildFailureToCoding(s.task,receipt,'rework')){
+            reason+='; controlled compiler diagnostics: '+JSON.stringify(receipt.compileErrors).slice(0,3000)
+            progress('coding-repair',s.task,reason)
+          }
+          continue
+        }
+        if(tested.structured.verdict!=='pass')throw Error('Testing did not accept test quality: '+tested.structured.detail)
+      }
+      const apiContradictions=host.apiContractIssues?.(s)??[]
+      if(apiContradictions.length){
+        reason='Explicit API contract mismatch: '+JSON.stringify(apiContradictions)
+        progress('api-contract-repair',s.task,reason)
+        continue
+      }
+      if(s.red){
+        progress('green-verification',s.task)
+        const g=await host.green(s,s.red,signal)
+        if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
+        if(g.status==='fail'){
+          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
+          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)
+          continue
+        }
+        recovery.finishGreenAttempt(s.task.id,true)
+        s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
+        greenSnapshot=await runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,progress,check,child,settleReview,taskPrompt,rememberGreen})
+      }
+      const gate=await verify(s,undefined,greenSnapshot)
+      if(gate.status==='pass'){s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task);return}
+      if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
+      reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
+    }
+    throw Error('repair limit reached for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:reason?'; last diagnostic: '+String(reason).slice(0,1200):''))
+  }
+  try{
+    check()
+    assertEngineeringSchemas(host.assertSupportedJsonSchema)
+    if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
+    for(const name of ['recordGreenFailure','shouldStopUnprovenGreen','beginGreenDiagnosis','classifyGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
+    if(typeof host.beginArchitectureExecution!=='function')throw Error('Missing required Host capability: beginArchitectureExecution')
+    const resumed=await host.resumePlan?.()
+    let plan=resumed
+    if(!plan){
+      // Never mutate a frozen/approved plan. Repair only tentative read-only output.
+      // Exactly one bounded correction, using the same validator as draft submission.
+      let correction
+      const defects=new Set(),maxPlanCorrections=1
+      for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
+        planningMetrics.activations++
+        const planned=await child('planning',null,{request,...(correction?{correction}:{})},planConfirmationSchema)
+        plan=undefined
+        let origin='formal'
+        try{
+          planningMetrics.formalAttempts++
+          const normalized=deduplicateIdenticalTasks(planned.structured,change=>progress('planning',null,'PLAN_IDENTICAL_TASK_REMOVED '+JSON.stringify(change)))
+          const result=await host.validateDraft(normalized,planned.fingerprint)
+          if(!result.valid)throw planError(result.diagnostics)
+          if(result.clarification){
+            if(!host.planningDecision)throw Error('planning clarification unavailable')
+            return {...await host.planningDecision(planned.structured,null,planned.fingerprint),planningMetrics}
+          }
+          plan=result.plan
+          if(!Array.isArray(plan)||!plan.length||!plan.every(t=>t.architectureOnly===true&&Array.isArray(t.criteria)&&!t.criteria.length&&Array.isArray(t.testFiles)&&!t.testFiles.length))throw planError([{code:'PLAN_ARCH_TASK',path:'tasks',reason:'Planning may return only an architectural contract; execution criteria belong to the Host and Testing'}])
+          {
+            origin='semantic'
+            planningMetrics.auditAttempts++
+            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},compactPlanReviewSchema)
+            try{
+              plan=freeze(acceptCompactPlanReview(plan,audit.structured))
+              settleReview(audit,'pass','Independent plan review accepted')
+            }catch(error){settleReview(audit,audit.structured.verdict==='rework'?'rework':audit.structured.verdict==='blocked'?'blocked':'rejected',String(error));throw error}
+            progress('planning',null,'Requirement trace verified')
+          }
+        }catch(error){
+          if(!(error instanceof PlanScopeError))throw error
+          check()
+          const diagnostics=error.diagnostics??[planningDiagnostic(error)],diagnostic=diagnostics[0]
+          if(origin==='formal')planningMetrics.formalRejected++
+          else planningMetrics.auditRejected++
+          for(const row of diagnostics)planningMetrics.diagnosticCodes[row.code]=(planningMetrics.diagnosticCodes[row.code]??0)+1
+          const defect=JSON.stringify(diagnostics)
+          progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
+          if(origin==='formal'||attempt===maxPlanCorrections||defects.has(defect))throw error
+          defects.add(defect);planningMetrics.corrections++
+          correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:planned.authorDraft?.tasks??plan??planned.structured.tasks,instruction:'Repair only identified architecture/requirement defects and dependent fields. Keep valid scope and expectations. task-N means the Nth delivery task. Validate the corrected compact candidate; return only the new planId. Do not repeat discovery. Ask only genuinely unresolved questions.'}
+          progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))
+          continue
+        }
+        await host.acceptPlan?.(plan)
+        acceptedPlan=plan
+        const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
+        if(decision)return {...decision,planningMetrics}
+        break
+      }
+    }else {
+      // Approved plan is immutable. Revalidate its structural scope without
+      // altering already-audited requirement identities or re-running the LLM.
+      const validated=await host.validateDraft({tasks:plan})
+      if(!validated.valid)throw planError(validated.diagnostics)
+      if(!Array.isArray(plan)||!plan.length||!plan.every(t=>t.architectureOnly===true&&Array.isArray(t.criteria)&&!t.criteria.length&&Array.isArray(t.testFiles)&&!t.testFiles.length))throw planError([{code:'PLAN_ARCH_TASK',path:'tasks',reason:'Approval requires an architectural contract'}])
+      if(JSON.stringify(validated.plan)!==JSON.stringify(plan))throw Error('approved plan validation would change the frozen contract; obtain a new approval')
+      await host.acceptPlan?.(plan);acceptedPlan=plan
+    }
+    host.planReady?.(plan)
+    const architecture=plan
+    const provisional=await host.beginArchitectureExecution(architecture)
+    if(!Array.isArray(provisional)||provisional.length!==architecture.length||provisional.some((t,i)=>t.id!==architecture[i].id||t.architectureOnly===true))throw Error('Host did not materialize the approved architecture')
+    if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
+    const states=provisional.map((t,i)=>{
+      const state=book.add(t,runId,sessionId,basis)
+      if(needsTestingScope(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
+      return state
+    })
+    for(const s of states)await execute(s,'')
+    if(states.some(s=>s.architecturePending))throw Error('unqualified Testing contract cannot enter final verification')
+    plan=freeze(states.map(s=>s.task));acceptedPlan=plan
+    let pendingReviewRepairs=new Map()
+    // A review round can queue work and the next round can execute it. Each
+    // repair still consumes one of the original per-task attempts.
+    for(let round=0;round<=2*maxAttempts*states.length;round++){
+      check();progress('final-verification',null)
+      for(const s of states)if(s.red&&host.checkTdd&&!host.checkTdd(s,s.red))throw Error('frozen TDD inputs changed: '+s.task.id)
+      // Fast path: all tasks already have fresh independent acceptance evidence.
+      // If any task needs work, refresh each affected task and recheck the whole
+      // group afterward. Never retain a pass across a check or repair.
+      let repaired=false,refreshed=false
+      // A queued repair of the first task immediately invalidates the batch.
+      // No previous dependency needs refreshing, so scanning here cannot
+      // contribute to any verdict. The repair and final gate still qualify
+      // their own inputs. Later queued repairs keep the full prefix check.
+      const initial=states.length>1&&!pendingReviewRepairs.has(states[0])?await book.evaluateMany(states):null
+      for(let i=0;i<states.length;i++){
+        const s=states[i]
+        activeState=s
+        if(pendingReviewRepairs.has(s)){
+          await execute(s,pendingReviewRepairs.get(s))
+          pendingReviewRepairs.delete(s)
+          repaired=true
+          break
+        }
+        if(initial&&!refreshed&&initial[i].status==='pass')continue
+        // This is only scheduling the read-only final reviewer. A prior task
+        // pass cannot authorize completion; the fresh post-review gate below
+        // always verifies every receipt against current inputs.
+        if(round===0&&states.length===1&&s.lastAcceptedSnapshot?.available&&s.lastAcceptedSnapshot.tree){
+          await book.drain()
+          const advisory=await book.evaluateAt(s,s.lastAcceptedSnapshot)
+          if(advisory.status==='pass')continue
+        }
+        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined)
+        refreshed=true
+        if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
+        if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
+      }
+      if(repaired)continue
+      if(initial&&refreshed){
+        const refreshedGates=await book.evaluateMany(states)
+        const invalid=refreshedGates.flatMap((g,i)=>g.status==='pass'?[]:[{taskId:states[i].task.id,status:g.status,details:g.details}])
+        if(invalid.length)throw Error('final verification evidence changed during refresh: '+JSON.stringify(invalid).slice(0,4000))
+      }
+      const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)
+      const r=reviewed.structured
+      progress('review-outcome',null,r.verdict)
+      if(r.verdict==='pass'&&Array.isArray(r.issues)&&!r.issues.length){
+        if(!reviewed.fingerprint?.available||!reviewed.fingerprint.tree)throw Error('review snapshot stale')
+        const gates=await book.evaluateMany(states,reviewed.fingerprint)
+        if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
+        check()
+        settleReview(reviewed,'pass',r.detail)
+        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
+      }
+      if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}
+      const affected=new Map()
+      for(const issue of r.issues){const s=book.tasks.get(issue.taskId);if(!s||typeof issue.detail!=='string'||!issue.detail.trim())throw Error('invalid review finding');affected.set(s,(affected.get(s)??'')+'\n'+issue.detail)}
+      settleReview(reviewed,'rework',r.detail)
+      // Sweep in delivery order. A repair can regress an earlier dependency
+      // of the next queued task, so refresh preceding gates before its repair.
+      pendingReviewRepairs=affected
+    }
+    throw Error('final review repair limit reached')
+  }catch(error){
+    const status=signal.aborted?'cancelled':'blocked',failedStage=stage
+    let rollback
+    if(activeState&&host.rollbackScaffold)try{rollback=await host.rollbackScaffold(activeState)}catch(restoreError){rollback={status:'unavailable',reason:String(restoreError)}}
+    const scaffoldFailure=activeState?.lastScaffoldFailure
+    const reason=scaffoldFailure&&!/^Error: Scaffold check /.test(String(error))?'Scaffold check '+scaffoldFailure.classifier+': '+scaffoldFailure.summary+'; handoff: '+String(error):String(error)
+    if(activeState)recovery.endGreen(activeState.task.id,signal.aborted?'CANCELLED':error?.code==='BUDGET_EXHAUSTED'?'BUDGET_EXHAUSTED':'INFRASTRUCTURE_FAILURE',String(error))
+    progress(status,null,reason)
+    return {status,failedStage,reason,planningMetrics,...(rollback?{rollback}:{}),...(error instanceof PlanScopeError?{planningDiagnostic:planningDiagnostic(error),...(error.diagnostics?{planningDiagnostics:error.diagnostics}:{})}:{}),...(activeState?.lastGreenFailure||activeState?.lastTestingFailure||scaffoldFailure?{lastFailure:activeState.lastGreenFailure??activeState.lastTestingFailure??scaffoldFailure}:{}),...(acceptedPlan?{plan:acceptedPlan}: {})}
+  }
+}
+
+export { freeze, architecturePlanSchema, planConfirmationSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }

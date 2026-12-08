@@ -22,6 +22,8 @@ def main():
    command('new-solution',[sdk,'new','sln','--format','sln','--name','Suite']);command('solution-projects',[sdk,'sln','Suite.sln','add','src/App/App.csproj',*PROJECTS[:2]])
    configfile=base/'runner.json';configfile.write_text(json.dumps(c),encoding='utf-8');taskfile=root/'task.json';taskfile.write_text(json.dumps(task()),encoding='utf-8')
    command('configure',[sys.executable,'-I','-m','harness.run_cli','configure','--root',root,'--input',configfile,'--init-knowledge'])
+   from qualification_capture import initialize_observations
+   initialize_observations(root,out/(case+'-observation-baseline.json'))
    inspection=json.loads(command('inspect',[sys.executable,'-I','-m','harness.run_cli','discover-tests','--root',root]));assert inspection['ok'] and inspection['count']==3
    if case=='tamper':
     def remove_report():
@@ -49,6 +51,8 @@ def main():
         await session.initialize();inventory=await session.call_tool('harness_discover_tests',{});assert json.loads(inventory.content[0].text)['count']==3;r=await session.call_tool('harness_run',dict(task_name='approved_task'));return json.loads(r.content[0].text)
     result=asyncio.run(execute())
    report=status(root,result['run_id']);(out/(case+'-status.json')).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');assert result['ok'],result
+   from qualification_capture import assert_delivered
+   assert_delivered(root,report,FEATURE)
    assert report['run']['version']==3
    run=report['run'];auto=run['automatic_tests'];gate=run['gates']['@automatic-tests'];assert gate['ok'] and gate['count']==3 and gate['counts']['executed']==(4 if case=='cli' else 3);assert all(p['status']=='PASS' for p in gate['projects'].values());assert d.inventory and len(d.requests)==report['metrics']['requests'];assert not Store(root).export()['records']['claims'] and Store(root).status()['queue']
    paths=[]

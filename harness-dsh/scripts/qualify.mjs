@@ -1,3 +1,4 @@
+import {suites,validateInventory} from './run-tests.mjs'
 // Strict, repeatable local qualification. No package installation or live LLM.
 import { runQualificationProcess, qualificationVerdict } from './qualification-process.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs'
@@ -68,21 +69,19 @@ try{
   })
   const linuxSkip=line=>process.platform!=='win32'&&/(?:NTFS seal rejects|directory batching preserves|Windows workspace-write check uses)/.test(line)
   stage('unit',()=>{
-    const pkg=JSON.parse(readFileSync(join(root,'package.json'),'utf8'))
-    const unitFiles=pkg.scripts.test.split(/\s+/).filter(x=>/^tests\/[\w./-]+\.test\.ts$/.test(x))
-    if(!unitFiles.length)throw Error('No unit files selected from package.json')
+    validateInventory()
+    const unitFiles=suites.test
     suite('unit',unitFiles,linuxSkip)
   },['node'])
-  stage('upstream-libraries',()=>suite('upstream-libraries',['tests/library.test.ts'],()=>false),['node'])
+  stage('upstream-libraries',()=>suite('upstream-libraries',['tests/integration/library.test.ts'],()=>false),['node'])
   stage('upstream-api',()=>{
     const upstream=command('upstream-api-probe',process.execPath,['--experimental-strip-types','scripts/probe-upstream.mjs'])
     report.upstream=JSON.parse(upstream.stdout)
     if(report.upstream.schema.status!=='passed-public-export')throw Error('Native schema validator parity is unverified')
   },['node'])
-  stage('native',()=>suite('native',['tests/native.test.ts','tests/native-evidence.test.ts','tests/native-engineering.test.ts','tests/frozen-proposal-native.test.ts'],line=>
-    !env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line)||
-    !env.DSH_LOCAL_PROPOSAL_MODEL&&/ - native DSH Testing child generates a scoped proposal with local-model # SKIP(?: |$)/.test(line)),['node','sdk'])
-  stage('sdk-acceptance',()=>suite('sdk-acceptance',['tests/dotnet-acceptance.test.ts'],()=>false),['node','sdk'])
+  stage('native',()=>suite('native',['tests/native/native.test.ts','tests/native/native-evidence.test.ts','tests/native/native-engineering.test.ts'],line=>
+    !env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line)),['node','sdk'])
+  stage('sdk-acceptance',()=>suite('sdk-acceptance',['tests/native/dotnet-acceptance.test.ts'],()=>false),['node','sdk'])
   stage('msbuild-evaluation',()=>{
     const evaluated=command('msbuild-evaluation','dotnet',['msbuild',join(root,'fixtures','dotnet','App','App.csproj'),'-getProperty:TargetFramework,OutputType,AssemblyName','-getItem:Compile','-nologo']).stdout
     const values=JSON.parse(evaluated)

@@ -8,7 +8,7 @@
         workspace: 'C:/Temp/DSH-Smoke'
         maxAttempts: 3
         # auto | always | on-request; prefix a request with PLAN APPROVAL: to opt in.
-        planApproval: on-request
+        planApproval: auto
         # auto is portable; directory is the fastest measured Windows x64 NTFS mode.
         # Use directory only after benchmarking the actual workspace on NTFS.
         fingerprintStrategy: auto
@@ -18,9 +18,8 @@
         fingerprintRecoveryBudgetMs: 60000
         fingerprintMetrics: false
         checkTimeoutMs: 300000
-        # Thin Harness qualification switches. Change one setting per comparison.
+        # Optional project-facts discovery. Test quality is blocking.
         discoveredFacts: false
-        testQualityMode: blocking
         # Conclude completed/blocked runs through the native API when available.
         # Set false for legacy comparison; older DSH builds use the guarded report.
         concludeRootTurn: true
@@ -33,8 +32,6 @@
         # nativeTaskAssembly: 'C:/LLM/HarnessTools/Harness.NativeTasks.dll'
         # semanticFactsAnalyzer requires experimentalEvaluatedGraph and SDK-default MSBuild hooks.
         # semanticFactsAnalyzer: 'C:/LLM/HarnessTools/Harness.SemanticFacts.dll'
-        # experimentalCheckpointDirectory: 'C:/LLM/HarnessState'
-        # experimentalFrozenTestProposal: true
         # off requests off only if the route advertises it; otherwise inherit.
         subagentReasoningEffort: 'off'
         # Optional overrides; these are the current defaults (tokens per model response).

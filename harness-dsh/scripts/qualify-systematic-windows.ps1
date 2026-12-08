@@ -77,8 +77,8 @@ function Get-SourceIdentity([switch]$Recheck) {
         if ($LASTEXITCODE -ne 0) { throw 'Could not determine checkout state.' }
         return @{ sourceMode = 'git'; gitRevision = $revision; workingTree = if ($state.Count -eq 0) { 'clean' } else { 'dirty' } }
     }
-    $files = @('package.json', 'package-lock.json', '.npmrc', 'overlay.example.yml', 'README.md', 'INSTALL-WINDOWS.md') | ForEach-Object { Join-Path $harness $_ }
-    foreach ($directory in @('src', 'scripts', 'tests', 'fixtures', 'qualification', 'tools', 'vendor')) {
+    $files = @('package.json', 'package-lock.json', '.npmrc', 'overlay.example.yml', 'README.md') | ForEach-Object { Join-Path $harness $_ }
+    foreach ($directory in @('src', 'scripts', 'tests', 'fixtures', 'qualification', 'tools', 'vendor', 'docs')) {
         $directoryPath = Join-Path $harness $directory
         $directoryItem = Get-Item -LiteralPath $directoryPath -Force
         if (-not $directoryItem.PSIsContainer -or ($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -171,7 +171,7 @@ try {
     # inherits this worker marker through npm and suppresses nested test runs.
     Set-RunVariable 'NODE_TEST_CONTEXT' $null
     Set-RunVariable 'NODE_OPTIONS' '--test-reporter=tap'
-    foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_SYSTEMATIC_PUBLISH', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_NUNIT_PACKAGE_CACHE', 'DSH_STRYKER_EXE', 'DSH_LOCAL_PROPOSAL_MODEL')) {
+    foreach ($variable in @('DSH_SYSTEMATIC_FRAMEWORK', 'DSH_QUALIFICATION_EVIDENCE', 'DSH_FSCHECK_NUNIT_VERSION', 'DSH_NUNIT_PACKAGE_CACHE', 'DSH_STRYKER_EXE')) {
         Set-RunVariable $variable $null
     }
     New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
@@ -186,27 +186,25 @@ try {
 
     Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation') $false '"status":"pilot-passed"' 1 0
     Set-RunVariable 'DSH_DOTNET_ACCEPTANCE' '1'
-    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:recovery', 'test:recovery-fsm', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:native-publication-recovery', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical', 'test:coverage:publication')) {
-        # The Knowledge MCP integration and real local model smoke are optional offline.
-        $skipBudget = if ($target -eq 'test:native') { 2 } else { 0 }
+    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:recovery', 'test:recovery-fsm', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical')) {
+        # The Knowledge MCP integration is optional offline.
+        $skipBudget = if ($target -eq 'test:native') { 1 } else { 0 }
         Invoke-Suite ($target.Replace(':', '-')) @('run', $target) -MaximumSkips $skipBudget
     }
-    Invoke-Suite 'systematic-native-xunit' @('run', 'test:systematic-native') $false 'synthetic native replay; no live publication' 6 0
+    Invoke-Suite 'systematic-native-xunit' @('run', 'test:systematic-native') $false 'live disposable fixture RED/GREEN and negative control' 6 0
 
     if ($cleanupUnconfirmed) {
-        Add-Result 'systematic-native-nunit-publication' 'NOT RUN' 'Earlier native cleanup is unconfirmed.'
+        Add-Result 'systematic-native-nunit' 'NOT RUN' 'Earlier native cleanup is unconfirmed.'
     }
     elseif ($NUnitCache -and -not (Test-Path -LiteralPath $NUnitCache -PathType Container)) {
-        Add-Result 'systematic-native-nunit-publication' 'BLOCKED' 'Local NUnit package cache is unavailable.'
+        Add-Result 'systematic-native-nunit' 'BLOCKED' 'Local NUnit package cache is unavailable.'
     }
     else {
         if ($NUnitCache) { Set-RunVariable 'DSH_NUNIT_PACKAGE_CACHE' (Resolve-Path -LiteralPath $NUnitCache).Path }
         Set-RunVariable 'DSH_SYSTEMATIC_FRAMEWORK' 'nunit'
-        Set-RunVariable 'DSH_SYSTEMATIC_PUBLISH' '1'
-        Invoke-Suite 'systematic-native-nunit-publication' @('run', 'test:systematic-native') $false 'synthetic native replay and atomic fixture publication' 6 0
+        Invoke-Suite 'systematic-native-nunit' @('run', 'test:systematic-native') $false 'live disposable fixture RED/GREEN and negative control' 6 0
     }
 
-    Set-RunVariable 'DSH_SYSTEMATIC_PUBLISH' $null
     if (-not $FsCheckVersion) {
         Add-Result 'fscheck' 'OPTIONAL SKIPPED' 'No exact local FsCheck.NUnit version was selected.'
     }
@@ -274,7 +272,7 @@ finally {
         }
         $index = 0
         foreach ($file in Get-ChildItem -LiteralPath $evidenceDirectory -Filter '*-receipt.json' -File -Recurse | Sort-Object FullName) {
-            if ($file.Name -notin 'appcontainer-receipt.json', 'publication-receipt.json' -or $file.Length -gt 64KB -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            if ($file.Name -notin 'appcontainer-receipt.json' -or $file.Length -gt 64KB -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
             $index++
             Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $archiveDirectory ('{0:D4}-{1}' -f $index, $file.Name))
         }

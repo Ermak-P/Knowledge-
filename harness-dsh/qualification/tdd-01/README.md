@@ -1,6 +1,6 @@
-# Systematic TDD — qualification checkpoint
+# Systematic TDD — historical analyzer matrix
 
-Status: **TDD-01 in progress; runtime qualification NOT completed**.
+Historical analyzer matrix. The active runtime contract is in [SYSTEMATIC-TDD-IMPLEMENTATION.md](SYSTEMATIC-TDD-IMPLEMENTATION.md); the original plan below is retained as historical evidence, not a list of current requirements.
 Architecture reviewed and approved (R-01 through R-10). This branch starts
 at a5df8b1b737f0ba8616f8512c46f1022a95ecf35. No production behavior is
 changed by the TDD-01 experiment. Do not start custom semantic rules or
@@ -16,7 +16,7 @@ versions or mark unavailable packages as a coverage gap.
 
 From harness-dsh (PowerShell):
 
-    node --test tests/tdd01-qualification.test.mjs
+    node --test tests/qualification/tdd01-qualification.test.mjs
     node scripts/qualify-tdd01.mjs --out (Join-Path $env:TEMP ("dsh-tdd01-" + [guid]::NewGuid().ToString("N")))
 
 The script uses the existing NuGet package cache and a local empty feed by
@@ -70,9 +70,9 @@ experiment is not itself the production semantic gate.
 | Component | Observed evidence | Decision / remaining qualification |
 |---|---|---|
 | Existing Harness RED/GREEN | src/reprolab/red-verifier.ts, green-verifier.ts, tdd.ts; exact selector inventory and frozen test/command hashes | Preserve; no duplicate gate. |
-| Existing trusted runner | src/dotnet.ts: real TRX parsing, evaluated project inputs, native DSH shell and freshness checks | Preserve. Investigate consuming compiler diagnostics from the same build rather than adding a second build. |
+| Existing trusted runner | src/dotnet/index.ts: real TRX parsing, evaluated project inputs, native DSH shell and freshness checks | Preserve. Investigate consuming compiler diagnostics from the same build rather than adding a second build. |
 | Existing DSH evidence/verification and stalegreen | package.json vendor packages, engineering.ts and README | Preserve existing receipt and freshness boundaries. |
-| Existing workspace lock | src/workspace-lock.ts | Reuse cooperative lock; qualify crash recovery without automatically stealing it. |
+| Existing workspace lock | src/core/workspace/workspace-lock.ts | Reuse cooperative lock; qualify crash recovery without automatically stealing it. |
 | dsh-reprolab upstream | https://github.com/yuttfu/dsh-reprolab (README documents control/candidate worktrees and frozen test patches). Existing repo vendors pure verifiers under MIT. | Upstream README lists DSH 0.1.0-rc.6, unlike current 0.2.3-alpha.2. Do not install full plugin or claim compatibility yet. Need actual pinned API/source and Windows replay of uncommitted/new/deleted inputs plus evaluated MSBuild closure, cancellation and recovery. |
 | dsh-red-green | https://github.com/LIghtJUNction/dsh-red-green (public listing found; repository contents not retrieved) | Unverified; no dependency or replacement authorized. Need exact source/version/API and comparative tests. |
 | Roslyn MCP | Existing project policy supports explicit read-only MCP tool allowlists. Actual installed server/tool schema and project compilation provenance not accessible in this environment. | Probe actual local tools and compare compilation inputs. Tool availability alone is not trusted compiler evidence. |
@@ -86,25 +86,6 @@ It checks public exports and schema compatibility, not worktree replay.
 Exact upstream revisions, actual installed Roslyn MCP tool definitions,
 licensing and offline execution require additional native evidence.
 
-## Implementation gate and acceptance register
+## Implementation gate
 
-| ID | State | Evidence required |
-|---|---|---|
-| TDD-01 / R-01, R-09 | In progress | Complete experimental matrix on real SDK and packages, analyzer canaries, rule selectivity, licensing, offline run, native upstream API comparisons and independent review. |
-| TDD-02 / R-03 | Not started | Qualified analyzer gate before RED, fail-closed required evidence, optional absence not blocking, reuse of compilation. |
-| TDD-03 | Not started | Existing Verification evaluates exact requirements, expected values, assertion semantics and actual RED causes, bound to complete evidence. |
-| TDD-04 | Not started | Formal routing of product, test, infrastructure and insufficient-evidence outcomes. |
-| TDD-05 / R-04, R-06 | Not started | Persistent complete task-scoped checkpoint, isolated replay of dirty inputs, exact dependency closure and crash/cancel tests. |
-| TDD-06 / R-02, R-05, R-10 | Not started | Host-authenticated evidenceHash, expiry AND freshness, atomic persisted single-use authorization, restricted repair, re-RED/re-review, maximum two cycles, safe commit/rollback and dependent receipt invalidation. |
-| TDD-07 / R-07 | Not started | Cache identity covers all compilation inputs, versions, options and references; invalidation tests and measured savings. |
-| TDD-08 | Not started | Optional mutation after trusted GREEN, bounded scope/time, missing tool nonblocking. |
-| TDD-09 / R-08 | Not started | Optional requirement-derived properties/oracles, independent tautology review. |
-| TDD-10 | Not started (fixtures begin in TDD-01) | Multi-task .NET qualification, comparable end-to-end benchmarks, real Windows and offline acceptance, independent implementation review. |
-
-Current execution environment: Node 22.16.0; no dotnet executable or
-NuGet package cache found; network/DNS GitHub checkout and SDK metadata
-download unsuccessful. Therefore the analyzer matrix has no measured
-results yet. Seven isolated JavaScript tests of the checked-in qualification
-logic passed (143 assertions); the Node native test runner and actual SDK
-experiment have not been executed here. No claim of TDD-01 completion or
-Windows compatibility.
+The historical [acceptance register](https://github.com/Ermak-P/Knowledge-/blob/501e78ba6bfa63f2965286f87058c28aad01a4a5/harness-dsh/qualification/tdd-01/README.md) is preserved at its prior revision. Current remaining gates are maintained in [qualification/README.md](../README.md).
