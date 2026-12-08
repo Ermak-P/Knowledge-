@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {solutionRegistrationIssue,solutionProjectPaths,registrationProjects,missingSolutionProjects} from '../../src/dotnet/discovery/shared-solution.ts'
+import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from '../../src/dotnet/discovery/shared-solution.ts'
+import {fixtureSolutionMembers} from '../fixtures/solution-members.ts'
 const solution='IPM/Src/Ipm.sln'
 const folder='{11111111-1111-1111-1111-111111111111}',existing='{22222222-2222-2222-2222-222222222222}',app='{33333333-3333-3333-3333-333333333333}',tests='{44444444-4444-4444-4444-444444444444}'
 const type='{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}'
@@ -18,7 +19,7 @@ test('Coding and Testing register their separate projects sequentially in the sa
  assert.equal(solutionRegistrationIssue(solution,before,appBlock,[prod]),null)
  assert.equal(solutionRegistrationIssue(solution,appBlock,appDone,[prod]),null)
  assert.equal(solutionRegistrationIssue(solution,appDone,bothDone,[testProject]),null)
- assert.deepEqual(solutionProjectPaths(solution,bothDone),['IPM/Src/Existing/Existing.csproj',prod,testProject])
+ assert.deepEqual(fixtureSolutionMembers(solution,bothDone),['IPM/Src/Existing/Existing.csproj',prod,testProject])
  assert.deepEqual(missingSolutionProjects(task,'testing',()=>bothDone),[])
  assert.equal(missingSolutionProjects(task,'coding',()=>appBlock)[0].reason,'project configuration missing')
  assert.equal(missingSolutionProjects(task,'testing',()=>appDone)[0].reason,'project entry missing')

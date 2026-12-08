@@ -37,9 +37,6 @@ export function projectRoot(path: string) {
 export function discoverProjects(root: string) {
   return gitFiles(root).filter(p=>/\.csproj$/i.test(p)&&existsSync(resolve(root,p))).sort()
 }
-export function discoverTests(root: string) {
-  return discoverProjects(root).filter(p=>/Tests\.csproj$/i.test(p))
-}
 export function isControlFile(p: string) {
   return /(?:^|\/)(?:Directory\.Build\..*|Directory\.Packages\.props|global\.json|NuGet\.Config|\.gitignore|\.gitattributes|\.gitmodules|[^/]*\.(?:props|targets|runsettings|sln|slnx))$/i.test(p)
 }

@@ -27,7 +27,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { restrictReadOnlyTools } from '../../src/engineering.ts'
 import {dependentOrderRequest,orderSolution,orderTasks,prepareDependentOrder} from '../fixtures/dependent-order.ts'
 import {nunitVersions,nunitOfflineSettings,initializeNunitFixture} from '../fixtures/nunit-offline.ts'
-import {solutionProjectPaths} from '../../src/dotnet/discovery/shared-solution.ts'
+import {fixtureSolutionMembers} from '../fixtures/solution-members.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
 
 const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected,kind:'structural'}]})
@@ -90,7 +90,7 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
   prepareDependentOrder(root)
-  const initialMembers=solutionProjectPaths(orderSolution,readFileSync(join(root,orderSolution),'utf8'))
+  const initialMembers=fixtureSolutionMembers(orderSolution,readFileSync(join(root,orderSolution),'utf8'))
   const harness=await mountRuntime(ctx,tmp)
   const write=(file_path,content)=>['write',{file_path,content}]
   const read=file_path=>['read',{file_path}]
@@ -162,7 +162,7 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
   assert.equal(script.steps.length,0)
   assert.deepEqual(denied.map(result=>result.isError),[true,true])
   assert.ok(failedChecks.some(check=>[...(check.sdkDiagnostics??[]),...(check.compileErrors??[])].some(d=>/^CS\d+$/.test(d.code))),'missing actual task-2 compiler failure')
-  const members=solutionProjectPaths(orderSolution,readFileSync(join(root,orderSolution),'utf8'))
+  const members=fixtureSolutionMembers(orderSolution,readFileSync(join(root,orderSolution),'utf8'))
   assert.deepEqual(members,[...initialMembers,...orderTasks.flatMap(task=>[task.production,task.testTarget])])
   for(const task of orderTasks)assert.equal(readFileSync(join(root,task.testSource),'utf8'),task.tests)
   const journal=handoffJournal.snapshot().runs.find(run=>run.workspace===root)

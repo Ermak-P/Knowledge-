@@ -13,7 +13,7 @@ import LocalPowerShell from '@deepseek-ai/dsh-pwsh-local'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import * as xml from 'fast-xml-parser'
 import * as stalegreen from 'stalegreen'
-import { createTrxParser, createWorkspaceFingerprint, discoverTests, runCheck } from '../../src/dotnet/index.ts'
+import { createTrxParser, createWorkspaceFingerprint, discoverProjects, runCheck } from '../../src/dotnet/index.ts'
 
 const mountShell=async ctx=>{
   await ctx.plugin(LocalSubprocess)
@@ -89,8 +89,10 @@ test('real DSH shell, SDK build/test, discovery and TRX with a Unicode workspace
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(root,{recursive:true,force:true})}})
   copyOfflineDotnetFixture(root)
   execFileSync('git',['init','-q'],{cwd:root})
-  const projects=discoverTests(root)
-  assert.deepEqual(projects,['ArithmeticTests/ArithmeticTests.csproj','BehaviorTests/BehaviorTests.csproj'])
+  const projects=['ArithmeticTests/ArithmeticTests.csproj','BehaviorTests/BehaviorTests.csproj']
+  const discovered=discoverProjects(root)
+  for(const target of projects)assert.ok(discovered.includes(target),'missing discovered test project: '+target)
+  assert.ok(discovered.includes('App/App.csproj'),'missing discovered production project')
   await mountShell(ctx)
   const parser=createTrxParser(xml)
   const fresh=createWorkspaceFingerprint(root,stalegreen,60000)

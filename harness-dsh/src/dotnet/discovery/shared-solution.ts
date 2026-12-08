@@ -56,9 +56,6 @@ function parseSolution(solution,text){
   if(current||section||global||!ended)throw Error('incomplete solution structure')
   return {lines,projects,sections,configurations}
 }
-export function solutionProjectPaths(solution,text){
-  return [...parseSolution(solution,text).projects.values()].filter(p=>p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)).map(p=>p.path)
-}
 export function solutionRegistrationIssue(solution,before,after,allowedProjects){
   try{
     const old=parseSolution(solution,before),next=parseSolution(solution,after)
