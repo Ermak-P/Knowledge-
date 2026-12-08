@@ -44,6 +44,9 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       const retained=redDiagnostics.get(state)
       if(retained&&retained.evidence===extra.actualRedFailures)a.redDiagnostics=retained.raw
     }
+    if(role==='verification'&&extra.mode==='green-diagnosis'&&state&&Array.isArray(extra.actualGreenFailures?.failures)){
+      a.redDiagnostics=new Map(extra.actualGreenFailures.failures.map((row,i)=>['F'+(i+1),row]))
+    }
     a.reviewKind=compactReviewKind(role,extra.mode)
     a.compactDiagnosis=role==='verification'&&extra.compactDiagnosis===true
     if(role==='refactoring'||a.reviewKind||a.compactDiagnosis){

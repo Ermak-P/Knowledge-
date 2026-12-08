@@ -9,7 +9,7 @@ export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
 export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
   const before=ctx.tools.definitions(agent)
-  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic).filter(n=>(!focused||['read','write','edit',commandTool].includes(n))&&(!allowedNames||allowedNames(n)))
+  const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic).filter(n=>(!focused||['read','write','edit',commandTool,redDiagnosticTool].includes(n))&&(!allowedNames||allowedNames(n)))
   const scope=agent.ctx.tools
   try{scope.restrict({allow})}catch(error){
     if(!String(error).includes('tools.restrict() names unknown global tool'))throw error

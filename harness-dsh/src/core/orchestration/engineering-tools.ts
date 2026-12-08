@@ -14,12 +14,12 @@ import {renderAuthorCheck} from './author-check-feedback.ts'
 // The controlled tools share one registration and execution contract for DSH
 // and OpenCode. Their guards and trusted settlement remain separate.
 export function registerEngineeringTools({runtime,assignment,stopAuthor,referenceIssues,autoRegisterShared,checkMembership,root,controlledCheck}){
-  runtime.registerTool(defineTool(redDiagnosticTool,'Read the original runner message and stack trace for one failed RED case by its F id, only when needed. Read-only; no repository access.',object({id:{type:'string'}},['id']),async(args,exec)=>{
+  runtime.registerTool(defineTool(redDiagnosticTool,'Read retained test diagnostics without executing tests or accessing files. D ids: latest author test check; F ids: assigned independent review. Default detail includes message/stack. Use field=message, stackTrace or cases with returned offset; id=list pages groups. inputsEdited=true means historical. diagnosticTruncated is qualification status; fullDiagnosticAvailable indicates original text is retained.',object({id:{type:'string'},field:{type:'string',enum:['detail','message','stackTrace','cases']},offset:{type:'integer'}},['id']),async(args,exec)=>{
     const a=assignment(exec.agent)
-    if(!canReadRedDiagnostic(a)||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('RED diagnostic unavailable outside active review')
-    const row=readRedDiagnostic(a.redDiagnostics,args.id)
-    if(!row)throw Error('Unknown RED failure id: '+String(args.id).slice(0,40))
-    return JSON.stringify(row)
+    if(!canReadRedDiagnostic(a)||a.attemptSignal.aborted||a.run.signal.aborted||exec.signal.aborted)throw Error('Test diagnostics unavailable outside active assigned author or review')
+    const row=readRedDiagnostic(a.redDiagnostics,args.id,args.field,args.offset)
+    if(!row)throw Error('Unknown or superseded test diagnostic id/page: '+String(args.id).slice(0,40))
+    return JSON.stringify({...row,...(a.diagnosticCheck?{checkId:a.diagnosticCheck.checkId,criterionId:a.diagnosticCheck.criterionId,inputsEdited:a.diagnosticCheck.authorRevision!==(a.authorRevision??0)}:{})})
   }),{when:({agent})=>canReadRedDiagnostic(assignment(agent))})
   runtime.registerTool(defineTool(planTool,'Validate and save one compact architecture plan. On success return only planId via structured_output; no write permission is granted.',architecturePlanSchema,async(args,exec)=>{
     const a=assignment(exec.agent)

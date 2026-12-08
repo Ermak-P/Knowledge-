@@ -14,6 +14,9 @@ export type UnavailableFingerprint={available:false;tree:null;reason?:string;ret
 export type WorkspaceFingerprint=AvailableFingerprint|UnavailableFingerprint
 export type FingerprintComparison=(a:WorkspaceFingerprint,b:WorkspaceFingerprint)=>string
 export interface CheckCriterion {kind:'build'|'test'|'file'|'project-facts';target:string;id?:string;[option:string]:unknown}
+// Original long TRX text remains on the existing runner row, never in JSON
+// summaries or acceptance evidence. The bounded qualification view is unchanged.
+export const retainedTestDiagnostic=Symbol('retainedTestDiagnostic')
 export interface CheckResult {kind:CheckCriterion['kind'];outcome:'pass'|'fail'|'unverified';fingerprint:WorkspaceFingerprint;classifier?:string;policyMode?:string|null;cleanupIncomplete?:boolean;[detail:string]:unknown}
 export interface CheckReceipt {criterion:string;policyMode:string|null;value:CheckResult}
 export function availableFingerprint(value:unknown):value is AvailableFingerprint{

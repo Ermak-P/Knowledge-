@@ -1,5 +1,6 @@
-// Host-owned RED evidence. Raw runner diagnostics never enter the default
-// review payload. This module does not classify a failure as valid RED.
+import {retainedTestDiagnostic} from '../../contracts/execution-contract.ts'
+// Host-owned test evidence. Raw runner stacks stay out of default agent
+// payloads. This module does not classify a failure as valid RED.
 const identity=row=>JSON.stringify([row.source??null,row.storage??null,row.adapter??null,row.framework??null,row.method??null,row.name])
 const normalize=p=>String(p).replaceAll('\\','/').toLowerCase()
 const exceptionHeader=/^\s*(?:--->\s*)?((?:[A-Za-z_]\w*\.)*(?:[A-Za-z_]\w*)?Exception)\s*:/
@@ -62,9 +63,63 @@ export function redEvidenceView(evidence){
   })
   return {failed:evidence.failed,identities,groups}
 }
-// Read only a retained row by activation-local ID; no filesystem access.
-export function readRedDiagnostic(raw,id){
-  if(!(raw instanceof Map)||typeof id!=='string'||!raw.has(id))return null
+// Bound the escaped JSON, not just the source character count. Offsets refer
+// to the original string, so later requests can recover every retained byte.
+function textPage(value,offset=0,budget=1400){
+  const source=String(value??'')
+  if(!Number.isSafeInteger(offset)||offset<0||offset>source.length)return null
+  let end=Math.min(source.length,offset+budget)
+  while(JSON.stringify(source.slice(offset,end)).length>budget)end=offset+Math.floor((end-offset)*.8)
+  return {text:source.slice(offset,end),nextOffset:end<source.length?end:null}
+}
+const preview=(value,budget)=>textPage(value,0,budget).text
+const casesFor=row=>row.cases??[row]
+// Use exact retained diagnostics for grouping; never group on clipped previews.
+// IDs increase across executed test checks in the same activation, so a stale
+// D id cannot accidentally identify a different check.
+export function buildCheckDiagnostics(failures,causes=[],start=1){
+  const byDiagnostic=new Map()
+  const priority=cause=>cause==='not-implemented'?2:cause==='fluent-assertion'?1:0
+  for(const [i,row] of failures.entries()){
+    const cause=causes[i]?.cause??'test-failure'
+    // Clipped qualification views cannot establish identical diagnostics.
+    const key=row.diagnosticTruncated?i:JSON.stringify([cause,row.message,row.stackTrace])
+    const group=byDiagnostic.get(key)
+    if(group)group.cases.push(row)
+    else byDiagnostic.set(key,{...row,cause,cases:[row]})
+  }
+  const raw=new Map([...byDiagnostic.values()].sort((a,b)=>priority(a.cause)-priority(b.cause)).map((row,i)=>['D'+(start+i),row]))
+  return {raw,nextId:start+raw.size}
+}
+export function diagnosticPage(raw,offset=0){
+  if(!(raw instanceof Map)||!Number.isSafeInteger(offset)||offset<0||offset>raw.size)return null
+  const diagnostics=[...raw].slice(offset,offset+6).map(([id,row])=>({id,cause:preview(row.cause??'test-failure',90),caseCount:casesFor(row).length,name:preview(row.name,120),messagePreview:preview(row.message,180),diagnosticTruncated:row.diagnosticTruncated===true}))
+  return {diagnosticCount:raw.size,diagnostics,nextOffset:offset+diagnostics.length<raw.size?offset+diagnostics.length:null}
+}
+// One read-only reader for the original RED F ids, GREEN F ids and author D
+// groups. Page long messages/stacks instead of losing their middle to pruning.
+export function readRedDiagnostic(raw,id,field='detail',offset=0){
+  if(!(raw instanceof Map)||typeof id!=='string'||!Number.isSafeInteger(offset)||offset<0)return null
+  if(id==='list')return field==='detail'?diagnosticPage(raw,offset):null
   const row=raw.get(id)
-  return {id,name:row.name,message:row.message,stackTrace:row.stackTrace??'',diagnosticTruncated:row.diagnosticTruncated===true}
+  if(!row)return null
+  const cases=casesFor(row),source=row[retainedTestDiagnostic]??row
+  const base={id,caseCount:cases.length,diagnosticTruncated:row.diagnosticTruncated===true,fullDiagnosticAvailable:row.diagnosticTruncated!==true||!!row[retainedTestDiagnostic]}
+  if(field==='message'||field==='stackTrace'){
+    const page=textPage(source[field],offset,2200)
+    return page?{...base,field,offset,value:page.text,nextOffset:page.nextOffset}:null
+  }
+  if(field==='cases'){
+    if(offset>=cases.length)return null
+    const names=[]
+    for(const item of cases.slice(offset,offset+6)){
+      const name=item.name
+      if(names.length&&JSON.stringify([...names,name]).length>2400)break
+      names.push(name)
+    }
+    return {...base,field,offset,cases:names,nextOffset:offset+names.length<cases.length?offset+names.length:null}
+  }
+  if(field!=='detail'||offset!==0)return null
+  const message=textPage(source.message),stack=textPage(source.stackTrace)
+  return {...base,name:preview(row.name,160),message:message.text,stackTrace:stack.text,nextMessageOffset:message.nextOffset,nextStackTraceOffset:stack.nextOffset}
 }

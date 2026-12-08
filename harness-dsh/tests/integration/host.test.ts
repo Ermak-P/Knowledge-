@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { projectRoot } from '../../src/dotnet/index.ts'
 import {assertKnownEngineeringSettings} from '../../src/core/orchestration/config.ts'
-import {readOnlyRole,canCheck} from '../../src/core/orchestration/role-policy.ts'
+import {readOnlyRole,canCheck,redDiagnosticTool,canReadRedDiagnostic} from '../../src/core/orchestration/role-policy.ts'
 import { mountEngineering, testingTaskView, childReasoningOptions, inject, rolePrompt, reserveCodingCheck, maskRootAgentTools, formatHarnessSummary, readOnlyToolNames, frozenTestPath, registerRootRoutingSection, concludeRootIfSupported, planAuditToolAllowed, restrictPlanAuditTools } from '../../src/engineering.ts'
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
@@ -660,7 +660,7 @@ test('live RED prompt uses the tested role contract and one current registration
   assert.equal(inventories,1);assert.equal(conflictReads,1)
 })
 
-test('compact GREEN retains every real failure without the duplicate grounded projection',async()=>{
+test('GREEN review uses one failure inventory and no raw stacks in either prompt',async()=>{
   const {buildActivationPrompt}=await import('../../src/core/orchestration/activation-prompt.ts')
   const failures=Array.from({length:40},(_,i)=>({identity:JSON.stringify(['test.dll','net10.0','Method','Case '+i]),name:'Case '+i,message:'actual failure diagnostic '.repeat(20),stackTrace:'real stack '+i}))
   const diagnosticInventory=failures.map((f,i)=>({id:'F'+(i+1),identity:f.identity,name:f.name,diagnostic:f.message,truncated:false}))
@@ -670,11 +670,14 @@ test('compact GREEN retains every real failure without the duplicate grounded pr
   const args={role:'verification',extra,run,root:process.cwd(),request:'Original request',a:{},reusable:[],confirmedConventions:()=>[],controlConventions:()=>[]}
   const compact=buildActivationPrompt(args),grounded=buildActivationPrompt({...args,extra:{...extra,compactDiagnosis:false}})
   const read=p=>JSON.parse(p.split('\n').at(-1))
-  assert.deepEqual(read(compact).actualGreenFailures,actualGreenFailures)
+  assert.deepEqual(read(compact).actualGreenFailures.failures,failures.map(({stackTrace,...f},i)=>({...f,id:'F'+(i+1)})))
   assert.equal(read(compact).diagnosticInventory,undefined)
   assert.deepEqual(read(grounded).diagnosticInventory,diagnosticInventory)
+  assert.equal(read(grounded).actualGreenFailures.failures,undefined)
   assert.deepEqual(extra.diagnosticInventory,diagnosticInventory)
-  assert.ok(compact.length<grounded.length*.75)
+  assert.deepEqual(extra.actualGreenFailures,actualGreenFailures)
+  assert.doesNotMatch(compact,/real stack/)
+  assert.doesNotMatch(grounded,/real stack/)
 })
 test('registered compact RED never computes discarded advisory project and API facts',async()=>{
   const {buildActivationPrompt}=await import('../../src/core/orchestration/activation-prompt.ts')
@@ -686,4 +689,54 @@ test('registered compact RED never computes discarded advisory project and API f
   const payload=JSON.parse(p.split('\n').at(-1))
   assert.equal(payload.registeredScope,true);assert.equal(payload.baseline.failureCount,1)
   assert.deepEqual(payload.task.requirements,task.requirements)
+})
+
+test('Testing and Coding can read retained D6 without another runner call; ids cannot cross activations',async()=>{
+  const {registerEngineeringTools}=await import('../../src/core/orchestration/engineering-tools.ts')
+  const {renderAuthorCheck}=await import('../../src/core/orchestration/author-check-feedback.ts')
+  const registered=new Map(),assignments=new Map(),controller=new AbortController(),signal=controller.signal
+  const runtime={registerTool:(definition,options)=>registered.set(definition.name,{definition,options})}
+  registerEngineeringTools({runtime,assignment:agent=>assignments.get(agent.id),controlledCheck:()=>{throw Error('diagnostic read must never run a check')}})
+  const {definition,options}=registered.get(redDiagnosticTool)
+  const read=(id,args)=>definition.execute(args,{agent:{id},signal})
+  const task={id:'a',tdd:true,codingFiles:[],testFiles:[],criteria:[]}
+  const value={kind:'test',outcome:'fail',classifier:'test_failure',failed:8,passed:1,failures:Array.from({length:8},(_,i)=>({name:'Case '+i,message:'Expected '+i+' actual '+(i+1),stackTrace:'stack '+i}))}
+  value.results=value.failures
+  const c={id:'test',kind:'test'}
+  for(const [role,mode] of [['testing','RED'],['coding','implementation']]){
+    const a={role,mode,state:{task},run:{signal},attemptSignal:signal,authorRevision:0}
+    assignments.set(role,a)
+    assert.equal(options.when({agent:{id:role}}),true)
+    await assert.rejects(()=>read(role,{id:'D6'}),/Unknown or superseded/)
+    const rendered=renderAuthorCheck({a,c,value,guardedTddTest:role==='coding',causes:value.failures.map(()=>({cause:'fluent-assertion'}))})
+    assert.ok(rendered.length<4000)
+    const summary=JSON.parse(rendered).observedTests
+    assert.equal(summary.diagnostics[5].id,'D6')
+    assert.doesNotMatch(rendered,/stack 5/)
+    const detail=JSON.parse(await read(role,{id:'D6'}))
+    assert.equal(detail.message,value.failures[5].message);assert.equal(detail.stackTrace,'stack 5')
+    assert.equal(detail.checkId,1);assert.equal(detail.inputsEdited,false)
+    a.authorRevision++
+    assert.equal(JSON.parse(await read(role,{id:'D6'})).inputsEdited,true)
+    renderAuthorCheck({a,c,value,causes:value.failures.map(()=>({cause:'fluent-assertion'}))})
+    await assert.rejects(()=>read(role,{id:'D6'}),/Unknown or superseded/)
+    assert.equal(JSON.parse(await read(role,{id:'D14'})).checkId,2)
+  }
+  await assert.rejects(()=>read('other',{id:'D14'}),/outside active/)
+  assert.equal(canReadRedDiagnostic({role:'planning',state:{task}}),false)
+  assert.equal(canReadRedDiagnostic({role:'verification',mode:'plan-coverage',state:{task}}),false)
+  const review={role:'verification',mode:'green-diagnosis',state:{task},run:{signal},attemptSignal:signal,redDiagnostics:new Map([['F1',value.failures[0]]])}
+  assignments.set('review',review)
+  assert.equal(JSON.parse(await read('review',{id:'F1'})).stackTrace,'stack 0')
+  await assert.rejects(()=>read('review',{id:'D14'}),/Unknown or superseded/)
+  controller.abort()
+  await assert.rejects(()=>read('review',{id:'F1'}),/outside active/)
+})
+test('test minimalism is required by author and coverage reviewer without restricting coverage',()=>{
+ for(const [role,mode] of [['testing','RED'],['testing','RED-repair'],['verification','test-coverage']]){
+   const prompt=rolePrompt(role,mode)
+   assert.match(prompt,/Reuse existing helpers and framework facilities/)
+   assert.match(prompt,/simpler equivalent preserves coverage/)
+   assert.match(prompt,/real expected values/)
+ }
 })

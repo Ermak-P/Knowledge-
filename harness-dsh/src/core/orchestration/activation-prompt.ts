@@ -1,7 +1,7 @@
 import {existsSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {rolePrompt} from './role-prompts.ts'
-import {canRegisterTesting,testingTaskView} from './role-policy.ts'
+import {canRegisterTesting,testingTaskView,redDiagnosticTool,canReadRedDiagnostic} from './role-policy.ts'
 import {redEvidenceView} from '../evidence/red-evidence.ts'
 import {compactRegisteredTestingPayload} from './pre-red-coordination.ts'
 import {planningTestHints,planningPlacementHints,planningSourceRoots,planAuditEvidence} from '../planning/planning-boundary.ts'
@@ -24,7 +24,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
   let payload={
     ...extra,...(assignedContract?{}:{request}),workspace:root,
     ...(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED'?{task:state.task,registeredScope:true,extensionFindings:state.extensionFindings??[],baseline:{comparable:state.registrationBaseline?.comparable,failures:state.registrationBaseline?.failures??[],recovery:!!state.registrationBaseline?.resumeAuthorGuard}}:{}),
-    ...(a.redDiagnostics?{actualRedFailures:redEvidenceView(extra.actualRedFailures)}:{}),
+    ...(a.redDiagnostics&&extra.actualRedFailures?{actualRedFailures:redEvidenceView(extra.actualRedFailures)}:{}),
     ...(['coding','testing'].includes(role)?{
       referencePaths,confirmedProjectConventions:conventions,
       ...(run.discoveredFacts.length&&!(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED')?{discoveredFacts:run.discoveredFacts.filter(f=>assignedProjects.includes(f.project)||referencePaths.includes(f.project)||state?.architecturePending?.testRoots.some(p=>f.project.startsWith(p+'/')))}:{}),
@@ -51,11 +51,15 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
   }
   if(['testing','coding'].includes(role)&&payload.task)payload.task=testingTaskView(payload.task,role,extra.mode)
   if(compactTesting)payload=compactRegisteredTestingPayload(payload)
-  // Compact GREEN binds identities and messages host-side. The full actual
-  // failures already carry both, so the grounded F-id projection is redundant.
-  // Keep the original extra object for independent validation and retain the
-  // projection for the noncompact schema, which explicitly requires it.
-  if(extra.compactDiagnosis===true){const {diagnosticInventory,...rest}=payload;payload=rest}
+  // Keep one GREEN inventory and no raw stacks in either review prompt.
+  // The host still validates against the unchanged complete evidence in extra.
+  if(extra.mode==='green-diagnosis'&&extra.actualGreenFailures){
+    const {failures,...summary}=extra.actualGreenFailures
+    if(extra.compactDiagnosis===true){
+      const {diagnosticInventory,...rest}=payload
+      payload={...rest,actualGreenFailures:{...summary,failures:failures.map(({stackTrace,...row},i)=>({...row,id:'F'+(i+1)}))}}
+    }else payload.actualGreenFailures=summary
+  }
   // Complete case identities already contain display names; keep host-owned
   // inventories unchanged and omit the redundant projection from the prompt.
   if(extra.auditInventory&&Array.isArray(payload.executedCaseInventory)&&payload.executedCaseInventory.length){
@@ -69,7 +73,8 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
     +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
     +(role==='verification'&&extra.mode==='test-coverage'&&extra.resumedTestReview?' Compare original changed test sources with current sources. For each listed Passed-to-Failed transition verify the exact method change follows an explicit user requirement, not an accidental regression; prefer separate new cases while preserving legacy expectations. Reject removed scenarios, weakened assertions or invented behavior; independently assess every executed case.':'')
-    +(a.redDiagnostics?' Actual RED groups retain every failed case. identityRef indexes the shared identity table. Production/test locations are observed stack locations, not a model diagnosis. If needed, call harness_read_red_diagnostic with a case F id to inspect its original runner stack. Do not request all stacks routinely.':'')
+    +(a.redDiagnostics&&extra.actualRedFailures?' Actual RED groups retain every failed case. identityRef indexes the shared identity table. Production/test locations are observed stack locations, not a model diagnosis.':'')
+    +(canReadRedDiagnostic(a)?' Read needed retained test messages/stacks via '+redDiagnosticTool+' using D ids from the latest test check or F ids from this review. Read further pages using returned offsets; do not rerun tests or search TRX for details.':'')
     +evidenceInstructions+'\n'+JSON.stringify(payload)
   return prompt
 }

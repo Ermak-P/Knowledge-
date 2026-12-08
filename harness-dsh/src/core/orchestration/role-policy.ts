@@ -4,8 +4,10 @@ export const discoveryTools=new Set(['mcp__knowledge__knowledge_capabilities'])
 export const roles=['planning','coding','testing','refactoring','verification','reviewing']
 export const validCodingMode=mode=>mode===undefined||['scaffold','implementation','repair'].includes(mode)
 export const commandTool='harness_run_check'
-export const redDiagnosticTool='harness_read_red_diagnostic'
-export const canReadRedDiagnostic=a=>a?.role==='verification'&&a.mode==='test-coverage'&&a.redDiagnostics instanceof Map&&a.redDiagnostics.size>0
+export const redDiagnosticTool='harness_read_test_diagnostic'
+// Authors need tool visibility before their first test check. Only the
+// activation's own retained evidence can actually be read.
+export const canReadRedDiagnostic=a=>!!a?.state&&(a.role==='testing'&&a.mode!=='RED-contract'||a.role==='coding'&&validCodingMode(a.mode)&&a.mode!=='scaffold'||a.role==='verification'&&['test-coverage','green-diagnosis'].includes(a.mode)&&a.redDiagnostics instanceof Map&&a.redDiagnostics.size>0)
 // Expose only executable IDs to authors; the full
 // internal contract remains unchanged for the independent host gates.
 export function authorCheckCriteria(task,role,mode){

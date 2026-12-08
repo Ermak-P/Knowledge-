@@ -120,7 +120,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     if(a?.greenCheckRunning&&['write','edit',commandTool].includes(exec.name))return deny('controlled check in progress; wait for the result before another mutation or check')
     if(exec.name===planTool&&a?.role==='planning')return undefined
     if(exec.name===testingScopeTool&&(canRegisterTesting(a)||canExpandTesting(a)))return undefined
-    if(exec.name===redDiagnosticTool)return canReadRedDiagnostic(a)?undefined:deny('RED diagnostic is scoped to the active independent test review')
+    if(exec.name===redDiagnosticTool)return canReadRedDiagnostic(a)?undefined:deny('Test diagnostic is scoped to the active assigned author or independent test review')
     if(exec.name===commandTool&&canCheck(a)){
       const criteria=authorCheckCriteria(a.state.task,a.role,a.mode)
       if(!criteria.some(c=>c.id===exec.arguments?.criterion_id))return deny('Use only executable criterion IDs: '+(criteria.map(c=>c.id).join(', ')||'(none)')+'. Semantic review is Host-owned; do not run it.')
@@ -130,7 +130,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
       try{if(allowedWrite(a,exec.agent,exec.arguments)){
         const path=safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path))
         const pending=a.state.task.sharedFiles?.includes(path)?proposedSharedWrite(a,path,exec):null
-        if(a.authorChecks){a.authorChecks.clear();a.authorRevision++}
+        a.authorChecks?.clear();a.authorRevision=(a.authorRevision??0)+1
         const transaction=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):['coding','refactoring'].includes(a.role)?a.run.codingTransactions?.get(a.state)?.transaction:undefined
         transaction?.begin(path,exec.token??exec.callId,{name:exec.name,args:exec.arguments})
         if(pending)a.sharedPending=pending

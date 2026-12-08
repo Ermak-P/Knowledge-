@@ -1,4 +1,5 @@
 import {redRowKey} from '../../reprolab/red-verifier.ts'
+import {retainedTestDiagnostic} from '../../contracts/execution-contract.ts'
 
 function arr(v){return v===undefined||v===null?[]:Array.isArray(v)?v:[v]}
 function integer(v){const n=typeof v==='number'?v:typeof v==='string'&&/^\d+$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n)||n<0)throw Error('invalid TRX counter');return n}
@@ -87,7 +88,8 @@ export function summarizeTrx(documents,{requireIdentity=false}={}){
       if(typeof name!=='string'||!name||!['Passed','Failed','NotExecuted','Skipped'].includes(outcome))throw Error('unsupported or incomplete test result')
       const msg=trxDiagnosticText(row.Output?.ErrorInfo?.Message),stack=trxDiagnosticText(row.Output?.ErrorInfo?.StackTrace)
       const fact=definitions.get(row['@_testId'])
-      const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(typeof stack==='string'&&stack.trim()?{stackTrace:stack.slice(0,4000)}:{}),...(typeof msg==='string'&&msg.length>2000||typeof stack==='string'&&stack.length>4000?{diagnosticTruncated:true}:{}),...fact}
+      const truncated=typeof msg==='string'&&msg.length>2000||typeof stack==='string'&&stack.length>4000
+      const result={name,outcome,message:typeof msg==='string'?msg.slice(0,2000):'',...(typeof stack==='string'&&stack.trim()?{stackTrace:stack.slice(0,4000)}:{}),...(truncated?{diagnosticTruncated:true,...(outcome==='Failed'?{[retainedTestDiagnostic]:{message:msg??'',stackTrace:stack??''}}:{})}:{}),...fact}
       if(requireIdentity&&['Passed','Failed'].includes(outcome)){
         if(!fact?.method||!fact.source||!fact.adapter)throw Error('TRX executed test lacks exact method, binary source or adapter identity: '+name)
         const key=redRowKey(result)

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { createGuardedToolRegistry } from '../../contracts/tool-registry.mjs'
 import { assertStructuredSchema } from '../../contracts/structured-result.mjs'
-import { readOnlyToolNames,commandTool,planAuditToolAllowed } from '../../core/orchestration/role-policy.ts'
+import { readOnlyToolNames,commandTool,redDiagnosticTool,planAuditToolAllowed } from '../../core/orchestration/role-policy.ts'
 import { workspaceTools } from '../../core/workspace/workspace-tools.ts'
 import { handoffJournal } from '../../core/ui/handoff-state.ts'
 import { runCheck } from '../../dotnet/index.ts'
@@ -180,7 +180,7 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
     restrictPlanAudit:a=>restrict(a,registry.definitions().map(d=>d.name).filter(planAuditToolAllowed)),
     restrictReadOnly(a,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
       const names=readOnlyToolNames(registry.definitions(),trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic)
-        .filter(n=>(!focused||['read','write','edit',commandTool].includes(n))&&(!allowedNames||allowedNames(n)))
+        .filter(n=>(!focused||['read','write','edit',commandTool,redDiagnosticTool].includes(n))&&(!allowedNames||allowedNames(n)))
       return restrict(a,[...names,'structured_output'])
     },
     onSessionEvent:fn=>{sessionEvent=fn},onAgentCreated:fn=>{created=fn},guardTool:fn=>{guard=fn},

@@ -1,3 +1,4 @@
+import {retainedTestDiagnostic} from '../../contracts/execution-contract.ts'
 // Host-neutral policies. No model output can confer write permissions.
 // The existing trusted runner and evidence book remain the acceptance oracles.
 const classifications=['production-defect','test-defect','infrastructure','contract-defect','insufficient-evidence']
@@ -17,7 +18,7 @@ export function classifyGreen(g,task){
 export function greenDiagnosticInput(g){
   const rows=g.run?.failures
   if(!Array.isArray(rows)||!rows.length||g.run.failed!==rows.length||rows.length>256)return null
-  const failures=rows.map(r=>({identity:JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name]),name:r.name,message:r.message,...(r.stackTrace?{stackTrace:r.stackTrace}:{}),...(r.diagnosticTruncated?{diagnosticTruncated:true}:{})}))
+  const failures=rows.map(r=>({identity:JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name]),name:r.name,message:r.message,...(r.stackTrace?{stackTrace:r.stackTrace}:{}),...(r.diagnosticTruncated?{diagnosticTruncated:true}:{ }),...(r[retainedTestDiagnostic]?{[retainedTestDiagnostic]:r[retainedTestDiagnostic]}:{})}))
   if(failures.some(f=>!nonblank(f.name)||!nonblank(f.message))||new Set(failures.map(f=>f.identity)).size!==failures.length)return null
   const evidence={classifier:g.run.classifier,failures,passed:g.run.passed,failed:g.run.failed,signature:g.failure.signature}
   return JSON.stringify(evidence).length<=64000?evidence:null
