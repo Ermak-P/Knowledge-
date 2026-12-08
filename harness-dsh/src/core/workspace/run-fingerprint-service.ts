@@ -28,12 +28,7 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
     throw Error(boundary+' workspace changed: '+detail)
   }
   const bind=run=>{
-    run.fingerprintRecovery=createFingerprintRecovery((ignore,budget,taskId)=>{
-      const bounded=run.recovery.boundedMs(taskId,budget)
-      const result=scan(ignore,bounded)
-      run.recovery.boundedMs(taskId,budget)
-      return result
-    },()=>{
+    run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>scan(ignore,budget),()=>{
       run.lock.assertOwned()
       if(run.signal.aborted||run.teardownFailed)throw Error('fingerprint cancelled or cleanup unconfirmed')
     },budgetMs,recoveryBudgetMs,taskId=>{
