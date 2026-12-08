@@ -1,3 +1,5 @@
+import {sameOwnedRollbackContent} from '../../src/dotnet/workspace-fingerprint.ts'
+import {createScaffoldTransaction} from '../../src/core/workspace/scaffold-transaction.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
@@ -1876,3 +1878,34 @@ test('numeric string TestCase parameters in captured writer output require value
   assert.equal(createCheckReceipt(criterion,value).criterion,JSON.stringify(criterion))
   for(const patch of [{cleanupIncomplete:true},{outcome:'unverified'},{classifier:'infra_failure'},{fingerprint:{available:true,tree:''}},{kind:'build'}])assert.equal(createCheckReceipt(criterion,{...value,...patch}),undefined)
  })
+
+
+test('owned source rollback restores RED content without accepting stale metadata or a staged change',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'harness-owned-rollback-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:root,stdio:'pipe'})
+  git('init','-q')
+  const file=join(root,'App.cs')
+  writeFileSync(file,'original scaffold')
+  git('add','App.cs')
+  const fresh=createWorkspaceFingerprint(root,stalegreen,60000,undefined,{strategy:'legacy'})
+  const before=fresh()
+  assert.equal(before.available,true,before.reason)
+  const tx=createScaffoldTransaction(root,['App.cs'],()=>{},{captureAll:true})
+  tx.begin('App.cs','a',{name:'write',args:{content:'correct implementation'}})
+  writeFileSync(file,'correct implementation')
+  tx.settle('a',true)
+  const changed=fresh()
+  assert.equal(changed.available,true,changed.reason)
+  assert.equal(sameOwnedRollbackContent(before,changed),false)
+  tx.assertRestorable()
+  assert.equal(tx.rollback().status,'restored')
+  const restored=fresh()
+  assert.equal(restored.available,true,restored.reason)
+  assert.equal(readFileSync(file,'utf8'),'original scaffold')
+  assert.equal(sameOwnedRollbackContent(before,restored),true)
+  assert.notEqual(stalegreen.compareFingerprints(before,restored),'same')
+  assert.equal(sameOwnedRollbackContent({...before},restored),false)
+  writeFileSync(file,'staged different content');git('add','App.cs');writeFileSync(file,'original scaffold')
+  assert.equal(sameOwnedRollbackContent(before,fresh()),false)
+})

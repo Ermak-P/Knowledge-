@@ -33,7 +33,7 @@ export function failureClass(reason) {
   if(/^(?:Error: )?repair limit reached for .*; last trusted failure:/i.test(text))return 'green-repair-limit'
   if(/^(?:Error: )?recovery (?:attempt|defect|time|token|agent restart|diagnosis|transient retry) budget exhausted:/i.test(text))return 'recovery-budget-exhausted'
   if(/^(?:Error: )?GREEN diagnosis evidence rejected:/i.test(text))return 'green-diagnosis-evidence-rejected'
-  if(/^(?:Error: )?GREEN test-defect:/i.test(text))return 'green-test-defect'
+  if(/^(?:Error: )?(?:GREEN test-defect:|controlled test repair unavailable:|task-local Coding rollback)/i.test(text))return 'green-test-defect'
   if(/^(?:Error: )?GREEN contract-defect:/i.test(text))return 'green-contract-defect'
   if(/^(?:Error: )?GREEN insufficient-evidence:/i.test(text))return 'green-insufficient-evidence'
   if(/^(?:Error: )?GREEN test_failure;/i.test(text))return 'green-test-failure'

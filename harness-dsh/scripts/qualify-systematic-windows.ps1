@@ -187,8 +187,8 @@ try {
     Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation') $false '"status":"pilot-passed"' 1 0
     Set-RunVariable 'DSH_DOTNET_ACCEPTANCE' '1'
     foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:recovery', 'test:recovery-fsm', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical')) {
-        # The Knowledge MCP integration and real local model smoke are optional offline.
-        $skipBudget = if ($target -eq 'test:native') { 2 } else { 0 }
+        # The Knowledge MCP integration is optional offline.
+        $skipBudget = if ($target -eq 'test:native') { 1 } else { 0 }
         Invoke-Suite ($target.Replace(':', '-')) @('run', $target) -MaximumSkips $skipBudget
     }
     Invoke-Suite 'systematic-native-xunit' @('run', 'test:systematic-native') $false 'live disposable fixture RED/GREEN and negative control' 6 0

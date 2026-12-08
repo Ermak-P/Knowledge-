@@ -57,7 +57,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
       const paths=diagnosedRepairPaths(s,book.tasks.values(),reviewed)
       if(!paths.length||typeof host.restartTesting!=='function')throw Error('controlled test repair unavailable: no safe task-local Testing restart; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
       recovery.classifyGreenRepair(id,'testing')
-      s.testingRepair={red:s.red,paths,diagnosis:d,reason:g.reason}
+      s.testingRepair={red:s.red,paths,diagnosis:d,reason:g.reason,reviewSnapshot:reviewed.fingerprint}
       progress('testing-restart',s.task,d.detail)
       return 'Independent Verification identified a test defect: '+d.detail
     }

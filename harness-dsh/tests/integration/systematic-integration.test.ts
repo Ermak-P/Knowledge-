@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,realpathSync,existsSync,copyFileSync,renameSync,readdirSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareSemanticFacts,semanticBuildArgument,validateAnalyzerPath} from '../../src/dotnet/compiler/semantic-build.ts'
@@ -10,7 +10,7 @@ const sha=data=>createHash('sha256').update(data).digest('hex')
 function dirs(t){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'systematic-integration-')))
   t.after(()=>rmSync(base,{recursive:true,force:true}))
-  const paths=Object.fromEntries(['workspace','staging','tool','scratch','journal'].map(n=>[n,join(base,n)]))
+  const paths=Object.fromEntries(['workspace','tool','scratch'].map(n=>[n,join(base,n)]))
   for(const p of Object.values(paths))mkdirSync(p)
   return paths
 }
