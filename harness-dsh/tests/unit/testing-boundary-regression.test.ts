@@ -6,6 +6,8 @@ import {createTestingCheckProgress} from '../../src/core/testing/testing-author-
 import {proposeSolutionRegistration,solutionRegistrationIssue,missingSolutionProjects} from '../../src/dotnet/discovery/shared-solution.ts'
 import {redFailureCause} from '../../src/core/testing/red-cause-policy.ts'
 import {preservesTestInventory,mergeTestInventory} from '../../src/core/testing/test-result-inventory.ts'
+import {activationPhase} from '../../src/core/orchestration/activation-phase.ts'
+import {frozenProposalMode} from '../../src/core/testing/repair-proposal.ts'
 import {canReturnBuildFailureToCoding} from '../../src/core/recovery/compile-repair.ts'
 
 test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
@@ -103,4 +105,9 @@ test('test inventory comparison and merge retain duplicate execution identities'
   assert.equal(preservesTestInventory(['A','B'],['A','A']),false)
   assert.equal(preservesTestInventory(['A','A'],['B']),false)
   assert.deepEqual(mergeTestInventory(['A','A','B'],[{name:'A'},{name:'B'},{name:'B'},{name:'C'}]),['A','A','B','B','C'])
+})
+
+test('activation phases preserve role-specific repair precedence',()=>{
+  const cases=[['planning',{},'planning'],['verification',{mode:'plan-coverage'},'plan-coverage-review'],['verification',{mode:'green-diagnosis'},'green-diagnosis'],['verification',{mode:'test-coverage'},'test-coverage'],['refactoring',{mode:'refactor'},'refactor'],['refactoring',{mode:'refactor',repairEvidence:{}},'refactor-repair'],['coding',{mode:'scaffold'},'scaffold'],['coding',{mode:'scaffold',scaffoldRepair:true},'scaffold-repair'],['testing',{mode:frozenProposalMode},'frozen-test-proposal'],['testing',{mode:'RED-repair',compileRepair:{},baselineCompileRepair:true,qualityIssues:[]},'baseline-compile-repair'],['testing',{mode:'RED-repair',compileRepair:{},qualityIssues:[]},'red-compile-repair'],['testing',{mode:'RED-repair',qualityIssues:[],coverageIssues:[]},'red-test-quality-repair'],['testing',{mode:'RED-repair',coverageIssues:[],observedRed:{}},'red-test-coverage-repair'],['testing',{mode:'RED-repair',observedRed:{}},'red-test-outcome-repair'],['testing',{mode:'RED-repair'},'testing'],['reviewing',{},'reviewing']]
+  for(const [role,extra,expected] of cases)assert.equal(activationPhase(role,extra),expected)
 })

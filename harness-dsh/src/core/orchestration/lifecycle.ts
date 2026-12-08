@@ -11,7 +11,7 @@ export {semanticVerdictError} from '../evidence/evidence-book.ts'
 import {compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
 import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '../planning/architecture-plan.ts'
 import {freeze,validatePlan,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
-import {frozenProposalMode} from '../testing/repair-proposal.ts'
+import {activationPhase} from './activation-phase.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import {PlanScopeError,planningDiagnostic} from '../planning/planning-boundary.ts'
 
@@ -22,7 +22,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const progress=(phase,task,detail='')=>{stage=phase;host.progress({phase,taskId:task?.id??null,detail})}
   const check=()=>{if(signal.aborted)throw Error('cancelled')}
   const child=async(role,state,extra,schema)=>{
-    check();progress(role==='verification'&&extra.mode==='plan-coverage'?'plan-coverage-review':role==='refactoring'&&extra.mode==='refactor'?(extra.repairEvidence?'refactor-repair':'refactor'):role==='coding'&&extra.mode==='scaffold'?(extra.scaffoldRepair?'scaffold-repair':'scaffold'):role==='verification'&&extra.mode==='green-diagnosis'?'green-diagnosis':role==='verification'&&extra.mode==='test-coverage'?'test-coverage':role==='testing'&&extra.mode===frozenProposalMode?'frozen-test-proposal':role==='testing'&&extra.mode==='RED-repair'?(extra.compileRepair?(extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'):extra.qualityIssues?'red-test-quality-repair':extra.coverageIssues?'red-test-coverage-repair':extra.observedRed?'red-test-outcome-repair':'testing'):role,state?.task)
+    check();progress(activationPhase(role,extra),state?.task)
     const result=await host.spawn(role,state,extra,schema,signal)
     check()
     if(!result||!result.structured)throw Error(role+' returned no validated structured result')
