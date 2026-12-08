@@ -4,19 +4,9 @@ import {createDshAgentHost} from './agent-host.ts'
 import {runCheck,createTrxParser} from '../../dotnet/index.ts'
 import {probeNativeSandbox} from '../../core/workspace/sandbox-preflight.ts'
 import {readOnlyToolNames,commandTool,planTool,testingScopeTool,redDiagnosticTool,planAuditToolAllowed,discoveryTools} from '../../core/orchestration/role-policy.ts'
-import {proposalToolAllowed} from '../../core/testing/repair-proposal.ts'
 export * from '../../core/orchestration/mount-engineering.ts'
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
-// Use the actual child view, not the global catalogue. Preset contributions
-// are inherited by the child, while structured_output is registered locally.
-// DSH scope-local tools are not masked by inherited restrictions. Fail
-// closed unless the sole visible tool is the local structured output.
-export function restrictFrozenProposalTools(ctx,agent){
-  agent.ctx.tools.restrict({allow:[]})
-  const names=ctx.tools.definitions(agent).map(t=>t.name)
-  if(names.length!==1||!proposalToolAllowed(names[0]))throw Error('frozen proposal agent exposes unexpected tools')
-}
 export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
   const before=ctx.tools.definitions(agent)
   const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic).filter(n=>(!focused||['read','write','edit',commandTool].includes(n))&&(!allowedNames||allowedNames(n)))
@@ -38,7 +28,7 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
   for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),...(allowPlan?[]:[planTool]),...(allowTestingScope?[]:[testingScopeTool]),...(allowRedDiagnostic?[]:[redDiagnosticTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
   if(localOnly&&[...after].some(name=>name.startsWith('mcp__')||trustedReads.has(name)||discoveryTools.has(name)))throw Error('planning correction exposes a scope-local external discovery tool')
 }
-// Plan audit is read-only, not a frozen replacement proposal. Use the
+// Plan audit is read-only. Use the
 // same visibility/guard allowlist; never expose shell, writes or MCP.
 export function restrictPlanAuditTools(ctx,agent){
   restrictReadOnlyTools(ctx,agent,new Set(),false,false,false,true,false,false,planAuditToolAllowed)
@@ -103,7 +93,6 @@ export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
     maskTerminal:agent=>agent.ctx?.tools?.restrict({allow:[]}),
     registerRootRouting:registerRootRoutingSection,
     maskRootTools:agent=>maskRootAgentTools(ctx,agent),
-    restrictFrozenProposal:agent=>restrictFrozenProposalTools(ctx,agent),
     restrictPlanAudit:agent=>restrictPlanAuditTools(ctx,agent),
     restrictReadOnly:(agent,...args)=>restrictReadOnlyTools(ctx,agent,...args),
     onSessionEvent:fn=>ctx.on('session/event',fn),

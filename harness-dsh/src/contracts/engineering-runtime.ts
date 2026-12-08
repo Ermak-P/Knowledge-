@@ -46,7 +46,6 @@ export interface EngineeringRuntime<A extends AgentHandle=AgentHandle>{
   maskTerminal(agent:A):Undo|void
   registerRootRouting(agent:A):Undo|void
   maskRootTools(agent:A):Undo|void
-  restrictFrozenProposal(agent:A):void|Undo
   restrictPlanAudit(agent:A):void|Undo
   restrictReadOnly(agent:A,trustedReads:ReadonlySet<string>,allowCheck?:boolean,allowWrite?:boolean,focused?:boolean,localOnly?:boolean,allowPlan?:boolean,allowTestingScope?:boolean,allowedNames?:((name:string)=>boolean)|null,allowRedDiagnostic?:boolean):void|Undo
   onSessionEvent(fn:(session:SessionHandle,event:SessionEvent)=>void):unknown
@@ -68,7 +67,7 @@ export interface EngineeringRuntime<A extends AgentHandle=AgentHandle>{
 }
 export const engineeringRuntimeMethods=[
   'sessionId','sessionEvents','agentEvents','owns','cwd','isRoot','getAgent',
-  'maskTerminal','registerRootRouting','maskRootTools','restrictFrozenProposal',
+  'maskTerminal','registerRootRouting','maskRootTools',
   'restrictPlanAudit','restrictReadOnly','onSessionEvent','onAgentCreated','guardTool',
   'aroundTool','onAssistantFrame','onToolResult','registerTool','onSessionDisposed',
   'onDispose','runCheck','preflight','startAgent','reasoningEffort',

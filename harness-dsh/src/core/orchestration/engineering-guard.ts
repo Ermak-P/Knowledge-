@@ -1,13 +1,11 @@
 import {realpathSync,statSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,refactorInspectionIssue} from './role-policy.ts'
-import {frozenProposalMode,proposalToolAllowed} from '../testing/repair-proposal.ts'
 import {knowledgeTool,knowledgeUnavailable} from './host-protocol.ts'
 import {workspaceDiscoveryIssue} from '../workspace/discovery-scope.ts'
 import {safePath} from '../../dotnet/discovery/workspace-paths.ts'
 import {planningReadKey,planningReadDenial,directChangeRequest,scaffoldDiscoveryDenial} from '../planning/planning-boundary.ts'
 import {isResumeRequest} from './resume-contract.ts'
-import {inspectTestSource} from '../testing/test-quality.ts'
 import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
 import {compactReviewIssue} from '../testing/compact-review.ts'
 
@@ -21,9 +19,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     const a=assignment(agent)
     if(!a){hideRootAgentTools(agent);return}
     const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing','refactoring'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
-    if(a.mode===frozenProposalMode){
-      runtime.restrictFrozenProposal(agent)
-    }else if(a.mode==='plan-coverage'){
+    if(a.mode==='plan-coverage'){
       runtime.restrictPlanAudit(agent)
     }else runtime.restrictReadOnly(agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a)||canExpandTesting(a),null,canReadRedDiagnostic(a))
     a.visibilityRestricted=true
@@ -34,7 +30,6 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     if(!own(exec.agent))return deny('unknown agent')
     if(a?.attemptSignal?.aborted)return deny('agent activation stopped')
     if(a?.sharedPending&&['write','edit',commandTool,'structured_output'].includes(exec.name))return deny('wait for settled shared solution mutation')
-    if(a?.mode===frozenProposalMode&&!proposalToolAllowed(exec.name))return deny('frozen test proposal is structured-output only')
     if(a?.mode==='plan-coverage'&&!planAuditToolAllowed(exec.name))return deny('plan audit: only read, grep, glob and structured_output are allowed')
     if(a?.run.teardownFailed&&['write','edit',commandTool].includes(exec.name))return deny('process cleanup unconfirmed; workspace remains locked')
     if(isRoot(exec.agent)&&blockedThisTurn(exec.agent))return deny('FINAL RESPONSE ONLY. The Harness result is already authoritative. Do not read files, call tools, investigate, or ask questions in this turn. Report failedStage, failureClass and exact reason. Stop.')
@@ -85,11 +80,6 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
         }
       }
       return undefined
-    }
-    if(a?.mode===frozenProposalMode&&a.reviewOutputGuard&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'){
-      const replacement=exec.arguments.replacement
-      const issues=typeof replacement==='string'&&replacement.length<=48*1024?inspectTestSource(a.reviewExtra.scope.path,replacement,a.state.task):[{detail:'Supply a bounded complete test-source replacement.'}]
-      if(issues.length){const issue='Candidate test quality rejected: '+JSON.stringify(issues.slice(0,8)).slice(0,3000);rejectReviewOutput(a,exec,issue);return deny(issue+' Correct the candidate here; no live file writes.')}
     }
     if(a?.compactDiagnosis&&exec.name==='structured_output'){
       const {error:issue}=compactGreenDiagnosis(a.state.task,a.reviewExtra.actualGreenFailures,{structured:exec.arguments,observedPaths:[...a.observed]},p=>a.run.readAuthorSource(p))

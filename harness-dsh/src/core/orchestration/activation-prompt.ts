@@ -2,7 +2,6 @@ import {existsSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {rolePrompt} from './role-prompts.ts'
 import {canRegisterTesting,testingTaskView} from './role-policy.ts'
-import {frozenProposalMode} from '../testing/repair-proposal.ts'
 import {redEvidenceView} from '../evidence/red-evidence.ts'
 import {compactRegisteredTestingPayload} from './pre-red-coordination.ts'
 import {planningTestHints,planningPlacementHints,planningSourceRoots,planAuditEvidence} from '../planning/planning-boundary.ts'
@@ -17,12 +16,12 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
   const accessRepair=extra.mode==='RED-repair'&&extra.compileRepair?.errors?.every(e=>e.code==='CS0122')
   const referencePaths=(run.planningReferences??[]).filter(p=>!scaffold||!run.testProjects.includes(p)&&!/(?:^|[./_-])(?:Tests|UnitTests|IntegrationTests)\.csproj$/i.test(p)&&!/(?:^|\/)Directory\.Packages\.props$/i.test(p)).filter(p=>!accessRepair||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)||/\.props$/i.test(p))
   const assignedProjects=state?[...new Set([...state.task.codingFiles,...state.task.testFiles,...state.task.criteria.filter(c=>['build','test'].includes(c.kind)).map(c=>c.target)])].filter(p=>/\.csproj$/i.test(p)):[]
-  const conventions=!compactTesting&&extra.mode!==frozenProposalMode&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
+  const conventions=!compactTesting&&['coding','testing'].includes(role)?[...new Map([...confirmedConventions(p=>referencePaths.includes(p)||assignedProjects.includes(p)||writablePaths?.includes(p)||state?.task.codingFiles.includes(p)||state?.task.testFiles.includes(p)),...controlConventions(assignedProjects)].map(f=>[f.path,f])).values()].map(f=>scaffold?{...f,packages:[]}:f):[]
   const evidenceInstructions=extra.compactDiagnosis?' Return classification and brief detail for the entire failure inventory. Mixed/unproven causes: insufficient-evidence. Cite only actual source locations (path and line) on both sides; for test-defect include repairPath. Harness binds actual diagnostic, identities and test criterion. Never copy IDs or excerpts. Trace actual input/output including prompt concatenation, parsing and exceptions; do not invent framework semantics.':extra.auditInventory?' Independently assess every supplied requirement and every executed case, including passing cases. If resumedTestReview is present compare original changed test sources to actual current sources; reject weakened assertions or loss of scenarios. A refreshed baseline is not permission to fit tests to production. Read actual assigned test and production sources. Reason through correct and violating implementations and actual failure causes. Return only verdict and brief detail; for defects identify concrete source and behavior, not an inventory of successful witnesses. Do not copy test/criterion IDs or source excerpts.':extra.diagnosticInventory?' Return every F id exactly once; group only identical causes. Copy diagnostic verbatim. Cite exact source path, line and excerpt on both sides. repairPath must identify the defective assigned test for test-defect, otherwise empty.': ''
-  const assignedContract=['coding','testing'].includes(role)&&!['scaffold',frozenProposalMode].includes(extra.mode)&&extra.task?.requirements?.length>0
+  const assignedContract=['coding','testing'].includes(role)&&extra.mode!=='scaffold'&&extra.task?.requirements?.length>0
   const registration=canRegisterTesting(a)
   const existingTestSources=registration?existingTestHints(state.architecturePending):[]
-  let payload=extra.mode===frozenProposalMode?extra:{
+  let payload={
     ...extra,...(assignedContract?{}:{request}),workspace:root,
     ...(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED'?{task:state.task,registeredScope:true,extensionFindings:state.extensionFindings??[],baseline:{comparable:state.registrationBaseline?.comparable,failures:state.registrationBaseline?.failures??[],recovery:!!state.registrationBaseline?.resumeAuthorGuard}}:{}),
     ...(a.redDiagnostics?{actualRedFailures:redEvidenceView(extra.actualRedFailures)}:{}),
@@ -50,7 +49,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
       approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p)||state.task.sharedFiles?.includes(p))
     }:{})
   }
-  if(role==='testing'&&payload.task&&extra.mode!==frozenProposalMode)payload.task=testingTaskView(payload.task)
+  if(role==='testing'&&payload.task)payload.task=testingTaskView(payload.task)
   if(compactTesting)payload=compactRegisteredTestingPayload(payload)
   // Compact GREEN binds identities and messages host-side. The full actual
   // failures already carry both, so the grounded F-id projection is redundant.

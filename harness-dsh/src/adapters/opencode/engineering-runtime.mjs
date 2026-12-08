@@ -177,7 +177,6 @@ export function createOpenCodeEngineeringRuntime(ctx,config,{makeWorkspaceTools=
     owns,cwd:()=>root,isRoot:a=>a.root===true,getAgent:id=>agents.get(id),
     maskTerminal:a=>{a.terminal=true;return ()=>{a.terminal=false}},
     registerRootRouting:()=>stop,maskRootTools:a=>restrict(a,rootTools),
-    restrictFrozenProposal:a=>restrict(a,['structured_output']),
     restrictPlanAudit:a=>restrict(a,registry.definitions().map(d=>d.name).filter(planAuditToolAllowed)),
     restrictReadOnly(a,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
       const names=readOnlyToolNames(registry.definitions(),trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic)

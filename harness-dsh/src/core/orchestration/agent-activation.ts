@@ -10,7 +10,6 @@ import {compactReviewKind,compactReviewSchema,compactFinalReviewSchema,compactRe
 import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
 import {authorTestingSchema} from './role-schemas.ts'
 import {createTestingCheckProgress} from '../testing/testing-author-policy.ts'
-import {frozenProposalMode} from '../testing/repair-proposal.ts'
 import {handoffJournal,handoffStage} from '../ui/handoff-state.ts'
 import {buildActivationPrompt} from './activation-prompt.ts'
 
@@ -47,12 +46,12 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     }
     a.reviewKind=compactReviewKind(role,extra.mode)
     a.compactDiagnosis=role==='verification'&&extra.compactDiagnosis===true
-    if(role==='refactoring'||a.reviewKind||a.compactDiagnosis||role==='testing'&&extra.mode===frozenProposalMode){
+    if(role==='refactoring'||a.reviewKind||a.compactDiagnosis){
       a.reviewExtra=extra
       a.reviewOutputGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:5})
       a.stopAuthor=reason=>localAbort.abort(Error(reason))
     }
-    if(role==='testing'&&!['RED-contract',frozenProposalMode].includes(extra.mode)){
+    if(role==='testing'&&extra.mode!=='RED-contract'){
       a.scopeRejections=createScopeRejectionTracker()
       a.authorChecks=new Map()
       a.authorRevision=0
@@ -136,7 +135,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
         const prior=extra.correction||extra.agentRecovery?run.planningReferences??[]:[]
         run.planningReferences=[...new Set([...prior,...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)||/(?:^|\/)NuGet\.Config$/i.test(p)))].slice(0,16)
       }
-      if(extra.mode!==frozenProposalMode&&['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
+      if(['planning','coding','testing'].includes(role))rememberConventions([...a.observed,...(role==='coding'&&extra.mode==='scaffold'?writablePaths??[]:[])])
       if(role==='reviewing'&&result.structured.verdict==='pass'&&!extra.changes.paths.every(p=>a.observed.has(p)))throw Error('review did not inspect every changed planned file')
       if(role==='refactoring'&&result.structured.verdict==='pass'){
         const issue=refactorInspectionIssue(writablePaths,a.observed)

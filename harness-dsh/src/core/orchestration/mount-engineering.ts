@@ -26,7 +26,7 @@ import {createExecutionPlanHost,installPlanValidation} from './execution-plan-ho
 import {installTestingScope} from './testing-scope-host.ts'
 import {createScaffoldTransaction} from '../workspace/scaffold-transaction.ts'
 import { createCheckEvidence } from '../evidence/check-evidence.ts'
-import { randomUUID, createHash } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {realpathSync,existsSync,readFileSync,lstatSync} from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
@@ -39,7 +39,6 @@ import {tddController} from '../testing/tdd.ts'
 
 import {redCauseIssues} from '../testing/red-cause-policy.ts'
 import { acquireWorkspaceLock } from '../workspace/workspace-lock.ts'
-import {openTddStore} from '../testing/tdd-checkpoint-store.ts'
 
 import {handoffJournal} from '../ui/handoff-state.ts'
 
@@ -55,7 +54,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const sessionId=agent=>runtime.sessionId(agent)
   const basisFor=agent=>userBasis(runtime.sessionEvents(agent),sessionId(agent))
   for(const role of roles)rolePrompt(role)
-  const {root,checkEvidenceBase,checkpointBase,checkpointLimits,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
+  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
   const s=libs.s
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const fingerprints=createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config})
@@ -139,9 +138,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     const signal=AbortSignal.any([exec.signal,abort.signal])
     const projectPaths=discoverProjects(root)
     const retainedEvidence=createCheckEvidence(checkEvidenceBase)
-    const tddStore=checkpointBase?openTddStore(resolve(checkpointBase,'harness-tdd-'+createHash('sha256').update(root).digest('hex').slice(0,32)),lock.assertOwned,checkpointLimits):null
-    const unfinished=tddStore?.pendingRepairs(root)[0]
-    if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),scaffoldTransactions:new Map(),codingTransactions:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',planValidationCalls:0,planValidationRejected:0,planValidationCodes:Object.create(null),book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:resumed?.plan?controlFiles(resumed.plan):[])}
     const recoveryRuntime={signal,onEvent:event=>{console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
     run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})

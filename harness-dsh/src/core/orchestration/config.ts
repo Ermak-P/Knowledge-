@@ -7,7 +7,7 @@ import {roleOutputLimits,defaultAgentTextLimit} from '../recovery/agent-progress
 import {roles} from './role-policy.ts'
 
 // Settings consumed by the shared runtime or its two platform adapters.
-const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalCheckpointDirectory","checkpointMaxFiles","checkpointMaxBytes","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","experimentalFrozenTestProposal","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
+const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
 export function assertKnownEngineeringSettings(config){
   if(!config||typeof config!=='object'||Array.isArray(config))throw Error('invalid engineering settings')
   const unknown=Object.keys(config).filter(key=>!supportedSettings.has(key)).sort()
@@ -20,9 +20,6 @@ export function resolveEngineeringConfig(config){
   if(typeof config?.workspace!=='string'||!config.workspace)throw Error('harness-dsh requires an explicit workspace repository root')
   const root=projectRoot(config.workspace)
   const checkEvidenceBase=evidenceBase(root,config.checkEvidenceDirectory)
-  const checkpointBase=evidenceBase(root,config.experimentalCheckpointDirectory)
-  const checkpointLimits={maxFiles:config.checkpointMaxFiles??20000,maxBytes:config.checkpointMaxBytes??128*1024*1024}
-  if(!Number.isSafeInteger(checkpointLimits.maxFiles)||checkpointLimits.maxFiles<1||checkpointLimits.maxFiles>100000||!Number.isSafeInteger(checkpointLimits.maxBytes)||checkpointLimits.maxBytes<1||checkpointLimits.maxBytes>2*1024*1024*1024)throw Error('invalid checkpoint budgets')
   if(config.experimentalSemanticCompilation!==undefined&&typeof config.experimentalSemanticCompilation!=='boolean')throw Error('invalid experimentalSemanticCompilation')
   const semanticAnalyzer=config.semanticFactsAnalyzer===undefined?undefined:validateAnalyzerPath(root,config.semanticFactsAnalyzer)
   if(semanticAnalyzer&&config.experimentalSemanticCompilation!==true)throw Error('semanticFactsAnalyzer requires experimentalSemanticCompilation: true')
@@ -30,7 +27,6 @@ export function resolveEngineeringConfig(config){
   if(config.experimentalEvaluatedGraph!==undefined&&typeof config.experimentalEvaluatedGraph!=='boolean'||config.experimentalEvaluatedGraph===true&&config.experimentalSemanticCompilation!==true)throw Error('experimentalEvaluatedGraph requires experimentalSemanticCompilation: true')
   if(config.experimentalCompilerProvenance!==undefined&&typeof config.experimentalCompilerProvenance!=='boolean'||config.experimentalCompilerProvenance===true&&config.experimentalEvaluatedGraph!==true)throw Error('experimentalCompilerProvenance requires experimentalEvaluatedGraph: true')
   const nativeTaskAssembly=config.experimentalEvaluatedGraph===true?validateNativeTaskAssembly(root,config.nativeTaskAssembly):undefined
-  if(config.experimentalFrozenTestProposal!==undefined&&typeof config.experimentalFrozenTestProposal!=='boolean')throw Error('invalid experimentalFrozenTestProposal')
   if(config.discoveredFacts!==undefined&&typeof config.discoveredFacts!=='boolean')throw Error('invalid discoveredFacts')
   if(config.concludeRootTurn!==undefined&&typeof config.concludeRootTurn!=='boolean')throw Error('invalid concludeRootTurn')
   const recoveryConfig=recoveryLimits(config.recoveryLimits??{})
@@ -60,5 +56,5 @@ export function resolveEngineeringConfig(config){
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
   const tddMode=config.tddMode??'auto'
   if(!['auto','off'].includes(tddMode))throw Error('invalid tddMode')
-  return {root,checkEvidenceBase,checkpointBase,checkpointLimits,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
+  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
 }

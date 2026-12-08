@@ -2,7 +2,6 @@ import {handoffJournal} from '../ui/handoff-state.ts'
 import {recoveryActivation} from '../recovery/recovery-policy.ts'
 import {recoverableAgentStop,activationRecoveryObjective} from '../recovery/agent-progress.ts'
 import {testingRoleRetry} from './pre-red-coordination.ts'
-import {frozenProposalMode} from '../testing/repair-proposal.ts'
 
 // Restart only after disposal, settlement and the same workspace lock.
 export function createActivationRecovery({run,host,recoveryConfig,timeoutMs,lock,tdd,assertUnchanged,fresh,log}){
@@ -32,7 +31,7 @@ export function createActivationRecovery({run,host,recoveryConfig,timeoutMs,lock
         if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}
         if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
         const roleViolation=testingRoleRetry(error,role,extra.mode,retry,restartLimit,state?.testingRoleRecoveryUsed,childSignal.aborted||run.signal.aborted||run.teardownFailed||state?.red?.valid)
-        if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||extra.mode===frozenProposalMode||childSignal.aborted||run.signal.aborted||run.teardownFailed||!roleViolation&&!recoverableAgentStop(error.agentStop))throw error
+        if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||childSignal.aborted||run.signal.aborted||run.teardownFailed||!roleViolation&&!recoverableAgentStop(error.agentStop))throw error
         await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
         if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
         // Do not grant a fresh writable child after a trusted failed

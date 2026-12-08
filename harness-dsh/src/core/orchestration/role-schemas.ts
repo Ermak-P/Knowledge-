@@ -1,7 +1,6 @@
 import {compactPlanReviewSchema} from '../planning/requirement-trace.ts'
 import {compactReviewSchema,compactFinalReviewSchema} from '../testing/compact-review.ts'
 import {architecturePlanSchema,planConfirmationSchema,testingScopeSchema} from '../planning/architecture-plan.ts'
-import {frozenProposalSchema,compactFrozenProposalSchema} from '../testing/repair-proposal.ts'
 import {groundedGreenDiagnosisSchema,compactGreenDiagnosisSchema} from '../testing/test-review-policy.ts'
 
 export const resultSchema = {
@@ -201,7 +200,7 @@ export function assertDshSchema(schema,path='schema'){
   }
 }
 export function assertEngineeringSchemas(nativeValidator){
-  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,frozenProposalSchema,compactFrozenProposalSchema,groundedGreenDiagnosisSchema,compactGreenDiagnosisSchema})){
+  for(const [name,schema] of Object.entries({architecturePlanSchema,testingScopeSchema,planConfirmationSchema,compactPlanReviewSchema,compactReviewSchema,compactFinalReviewSchema,resultSchema,verificationSchema,testingSchema,authorTestingSchema,reviewSchema,groundedGreenDiagnosisSchema,compactGreenDiagnosisSchema})){
     if(typeof nativeValidator==='function'){
       try{nativeValidator(schema)}catch(error){throw Error('unsupported DSH output schema: '+name+': '+String(error))}
     }else assertDshSchema(schema,name)

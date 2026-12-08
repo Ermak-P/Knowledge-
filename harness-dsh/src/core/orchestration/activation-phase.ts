@@ -1,4 +1,3 @@
-import {frozenProposalMode} from '../../contracts/agent-host.ts'
 
 export interface ActivationPhaseDetails {
   mode?: string
@@ -26,7 +25,6 @@ export function activationPhase(role:string,extra:ActivationPhaseDetails):string
       if(extra.mode==='scaffold')return extra.scaffoldRepair?'scaffold-repair':'scaffold'
       break
     case 'testing':
-      if(extra.mode===frozenProposalMode)return 'frozen-test-proposal'
       if(extra.mode==='RED-repair'){
         if(extra.compileRepair)return extra.baselineCompileRepair?'baseline-compile-repair':'red-compile-repair'
         if(extra.qualityIssues)return 'red-test-quality-repair'
