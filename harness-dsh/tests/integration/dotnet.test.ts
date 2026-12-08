@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, evaluatedCompileInputs, compileInputOverlap, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../../src/dotnet/index.ts'
+import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, evaluatedCompileInputs, compileInputOverlap, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverProjects, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../../src/dotnet/index.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
 import {buildRedEvidence} from '../../src/core/evidence/red-evidence.ts'
 import { compilerComparison } from '../../src/dotnet/compiler/compiler-provenance.ts'
@@ -18,7 +18,6 @@ import { verifyRed, redExpectationError, redRowKey, proposeClassSelectorCorrecti
 import { verifyGreen } from '../../src/reprolab/green-verifier.ts'
 import { verifyRegression } from '../../src/reprolab/regression-verifier.ts'
 import * as stalegreen from 'stalegreen'
-import { fingerprintedWorkspacePaths } from '../../src/dotnet/index.ts'
 
 function mockTestBinary(root){
   const source=join(root,'Fixture.Tests.dll')
@@ -69,11 +68,12 @@ test('discovery includes untracked and out-of-solution test projects, and denies
   execFileSync('git',['init','-q'],{cwd:root})
   mkdirSync(join(root,'Src'));mkdirSync(join(root,'ExtraTests'))
   writeFileSync(join(root,'Src','App.csproj'),'<Project/>');writeFileSync(join(root,'ExtraTests','ExtraTests.csproj'),'<Project/>')
-  assert.deepEqual(discoverTests(root),['ExtraTests/ExtraTests.csproj'])
+  const projects=discoverProjects(root)
+  assert.deepEqual(projects,['ExtraTests/ExtraTests.csproj','Src/App.csproj'])
   assert.throws(()=>safePath(root,'../outside.cs'));assert.throws(()=>safePath(root,'.git/config'))
   if(process.platform!=='win32'){symlinkSync(tmpdir(),join(root,'link'),'dir');assert.throws(()=>safePath(root,'link/outside.cs'))}
   const task={id:'a',codingFiles:['ExtraTests/Foo.cs'],testFiles:[],criteria:[]}
-  assert.throws(()=>validateTaskPaths(root,[task],discoverTests(root)))
+  assert.throws(()=>validateTaskPaths(root,[task],['ExtraTests/ExtraTests.csproj'],[],projects))
 })
 
 test('native shell interface double: timeout cannot pass; valid TRX succeeds',async t=>{
@@ -118,11 +118,6 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(initial.available,true,initial.reason)
   assert.equal(metrics.sealGitCommands,4)
   assert.equal(metrics.sealPathsInspected,6)
-  const paths=fingerprintedWorkspacePaths(initial)
-  assert.deepEqual(paths,['.gitignore','tracked.cs','untracked.cs'])
-  paths.pop()
-  assert.deepEqual(fingerprintedWorkspacePaths(initial),['.gitignore','tracked.cs','untracked.cs'])
-  assert.equal(fingerprintedWorkspacePaths({...initial}),undefined)
   const warm=fresh([],6000)
   assert.equal(warm.available,true,warm.reason)
   assert.equal(metrics.budgetMs,6000)

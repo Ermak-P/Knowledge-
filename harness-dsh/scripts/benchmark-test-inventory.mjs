@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
-import { projectRoot, testInputFiles, discoverTests } from '../src/dotnet/index.ts'
+import { projectRoot, testInputFiles, discoverProjects } from '../src/dotnet/index.ts'
 const root=projectRoot(process.argv[2]??process.cwd())
 const n=Number(process.argv[3]??5)
 assert(Number.isInteger(n)&&n>=1&&n<=1000)
-const projects=discoverTests(root),samples={full:[],targeted:[]}
+// Match the initial project selection in the runtime, before evaluated project facts.
+const projects=discoverProjects(root).filter(p=>/Tests\.csproj$/i.test(p)),samples={full:[],targeted:[]}
 const expected=testInputFiles(root,projects,{full:true}).sort()
 for(let i=0;i<n;i++)for(const mode of i%2?['targeted','full']:['full','targeted']){
   const start=performance.now(),actual=testInputFiles(root,projects,{full:mode==='full'}).sort()

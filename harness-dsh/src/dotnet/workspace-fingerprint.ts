@@ -13,10 +13,6 @@ import {resolve,relative,sep,join} from 'node:path'
 // Retain only run-local, weakly referenced diagnostic data. Never serialize
 // per-file metadata into a public receipt or reuse it as acceptance evidence.
 const sealDetails=new WeakMap()
-// Reuse membership from the exact verified snapshot when capturing evidence.
-export function fingerprintedWorkspacePaths(snapshot){
-  return sealDetails.get(snapshot)?.seal.paths.slice()
-}
 // Only an authorized, byte-verified task-local rollback may use this
 // comparison. Normal build/test/review freshness requires the full seal.
 // Git membership and index entries must still match.
