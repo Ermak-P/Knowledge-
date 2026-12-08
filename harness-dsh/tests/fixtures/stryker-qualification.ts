@@ -3,12 +3,11 @@
 import {realpathSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs'
 import {join,isAbsolute,basename} from 'node:path'
 import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
-import {optionalMutationDecision} from '../../src/core/testing/systematic-tdd-policy.ts'
 export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
-  const enabled=toolPath!==undefined
-  const decision=optionalMutationDecision({enabled,green:{status:green?.classifier==='test_pass'&&green.outcome==='pass'?'pass':'fail',fingerprint:green?.fingerprint?.tree},available:typeof toolPath==='string'&&isAbsolute(toolPath)&&existsSync(toolPath),budgetMs:180000,scope})
-  if(decision.status!=='eligible')return decision
-  if(scope.length!==1||scope[0]!=='App/Subject.cs')return {status:'skipped',reason:'mutation canary scope is the disposable Subject.cs fixture only'}
+  if(toolPath===undefined)return {status:'skipped',reason:'disabled'}
+  if(green?.classifier!=='test_pass'||green.outcome!=='pass'||typeof green.fingerprint?.tree!=='string'||!green.fingerprint.tree.trim())return {status:'skipped',reason:'trusted GREEN required'}
+  if(typeof toolPath!=='string'||!isAbsolute(toolPath)||!existsSync(toolPath))return {status:'skipped',reason:'local tool unavailable'}
+  if(!Array.isArray(scope)||scope.length!==1||scope[0]!=='App/Subject.cs')return {status:'skipped',reason:'mutation canary scope is the disposable Subject.cs fixture only'}
   const exe=realpathSync.native(toolPath)
   if(!/^dotnet-stryker(?:\.exe)?$/i.test(basename(exe))||!lstatSync(exe).isFile())return {status:'skipped',reason:'explicit installed dotnet-stryker executable required'}
   const cwd=join(candidate,'ArithmeticTests'),out=join(cwd,'StrykerOutput')
@@ -17,7 +16,7 @@ export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
   const result=runQualificationProcess(exe,[
     '--project','App.csproj','--reporter','json','--concurrency','1','--break-at','0',
     '--skip-version-check','--break-on-initial-test-failure','--mutate','**/Subject.cs'
-  ],{cwd,timeout:decision.budgetMs,encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true})
+  ],{cwd,timeout:180000,encoding:'utf8',maxBuffer:4*1024*1024,windowsHide:true})
   if(result.cleanupUnverified)throw Object.assign(Error('Stryker mutation process cleanup unconfirmed'),{cleanupUnverified:true})
   const version=String(result.stdout??'').replace(/\x1b\[[0-9;]*m/g,'').match(/^\s*Version:\s*v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/im)?.[1]??null
   diagnostic?.(String(result.stdout??'').slice(-3000)+'\n'+String(result.stderr??'').slice(-3000))

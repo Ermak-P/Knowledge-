@@ -123,14 +123,6 @@ export function testOwnershipIssues(plan){
   }
   return issues
 }
-export function normalizeTentativePlan(raw,testProjects=[]){
-  if(!Array.isArray(raw?.tasks)||raw.tasks.some(t=>!Array.isArray(t?.codingFiles)||!Array.isArray(t?.testFiles)||[...t.codingFiles,...t.testFiles].some(p=>typeof p!=='string')))return raw
-  const tests=[...testProjects,...plannedTestProjects(raw.tasks)]
-  return {...raw,tasks:raw.tasks.map(t=>{
-    const testFiles=new Set(t.testFiles)
-    return {...t,codingFiles:t.codingFiles.filter(p=>!(testFiles.has(p)&&/\.cs(?:proj)?$/i.test(p)&&!isControlFile(p)&&isTestPath(p,tests)))}
-  })}
-}
 export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = [], {architectureOnly=false}={}) {
   const diagnostics=[],add=(code,path,detail)=>diagnostics.push({code,path,reason:detail})
   const reject=()=>{

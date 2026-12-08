@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,rememberPlanningSessionReads,cleanPlanningContext,plannedFramework} from '../../src/core/planning/planning-boundary.ts'
+import {continuation,validateQuestions,planningReadKey,planningReadDenial,planningTestHints,planningPlacementHints,planningSourceRoots,normalizePlanPath,directChangeRequest,planApprovalResponse,scaffoldTask,scaffoldDiscoveryDenial,rememberPlanningRead,rememberPlanningSessionReads,plannedFramework} from '../../src/core/planning/planning-boundary.ts'
 const token='12345678-1234-1234-1234-123456789abc'
 const other='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const approval={kind:'approval',token}, clarification={kind:'clarification',token}
@@ -82,7 +82,7 @@ test('scaffold projection and targeted solution guard preserve final contract',(
 
 test('basename wildcard cannot enumerate all generated files',()=>{assert.match(planningReadDenial('glob',{pattern:'*'},0,new Set()),/unfiltered recursive glob/);assert.equal(planningReadDenial('glob',{pattern:'*.csproj'},0,new Set()),null)})
 
-test('correction reuses bounded successful discovery and strips denial text from advisory context',()=>{
+test('correction reuses bounded successful discovery',()=>{
   const entries=[]
   rememberPlanningRead(entries,'read',{file_path:'App.csproj'},'<Project/>')
   rememberPlanningRead(entries,'read',{file_path:'App.csproj'},'<Project/>')
@@ -91,9 +91,6 @@ test('correction reuses bounded successful discovery and strips denial text from
   rememberPlanningRead(entries,'grep',{pattern:'denied'},'Error: denied')
   assert.equal(entries.length,2)
   assert.equal(entries[1].value,'source'.repeat(700))
-  const raw={tasks:[{context:'net10.0\nharness-dsh: operation is outside the assigned role or frozen task scope: write\nsandbox_permissions: danger-full-access\nMSTest'}]}
-  assert.equal(cleanPlanningContext(raw).tasks[0].context,'net10.0\nMSTest')
-  assert.match(raw.tasks[0].context,/danger-full-access/)
 })
 
 test('utility placement hints contain only actual discovered project paths; short change requests route to Harness',()=>{

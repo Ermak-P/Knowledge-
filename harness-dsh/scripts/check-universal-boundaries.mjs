@@ -69,13 +69,13 @@ for(const path of sourceFiles){
   for(const match of source.matchAll(/^export\s+(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)){
     const name=match[1]
     if((source.match(new RegExp('\\b'+name+'\\b','g'))??[]).length>1)continue
-    const productionUses=sourceFiles.filter(p=>p!==path&&uses(sources.get(p),name)&&sources.get(p).split('\n').some(line=>uses(line,name)&&!/^\s*(?:import|export)\b/.test(line)&&!line.trimStart().startsWith('//')))
+    const productionUses=sourceFiles.filter(p=>p!==path&&uses(sources.get(p),name)&&sources.get(p).split('\n').some(line=>uses(line,name)&&!/^\s*import\b/.test(line)&&!/^\s*export\s*\{/.test(line)&&!/^\s*export\s*\*\s*from/.test(line)&&!line.trimStart().startsWith('//')))
     if(productionUses.length)continue
     const testUses=verificationFiles.filter(p=>uses(sources.get(p),name))
     if(testUses.length)candidateSymbols.push({symbol:name,module:rel(path),verificationReferences:testUses.map(p=>relative(packageRoot,p).split(sep).join('/'))})
   }
 }
 console.log(JSON.stringify({testOnlyExportCandidates:candidateSymbols,limitations:'Lexical candidates only: aliases, member names, dynamic calls and public API require manual review.'},null,2))
-const retired=['createSemanticCache','optionalMutationDecision','validatePropertyPlan','redFailureEvidence']
+const retired=['createSemanticCache','optionalMutationDecision','validatePropertyPlan','redFailureEvidence','cleanPlanningContext','normalizeTentativePlan']
 const staleReferences=[...sources].filter(([path])=>!path.startsWith(join(packageRoot,'scripts')+sep)).flatMap(([path,source])=>retired.filter(name=>uses(source,name)).map(name=>({file:relative(packageRoot,path).split(sep).join('/'),symbol:name})))
 if(staleReferences.length){console.error('Retired production/test contracts: '+JSON.stringify(staleReferences));process.exitCode=1}

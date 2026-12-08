@@ -10,7 +10,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import * as trxXml from 'fast-xml-parser'
 import {runQualificationProcess,runQualificationCancellation} from '../../scripts/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from '../fixtures/offline-dotnet.ts'
-import {inspectPrivateGrantTree} from '../../src/core/workspace/grant-tree-preflight.ts'
+import {inspectPrivateGrantTree} from '../../qualification/experimental/grant-tree-preflight.ts'
 import {createTrxParser,summarizeTrx} from '../../src/dotnet/index.ts'
 import {createCheckEvidence,evidenceBase} from '../../src/core/evidence/check-evidence.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')

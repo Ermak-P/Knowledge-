@@ -202,16 +202,6 @@ export function rememberPlanningRead(entries,name,args,value){
   entries.splice(0,entries.length,...next)
   return true
 }
-export function cleanPlanningContext(raw){
-  if(!raw||!Array.isArray(raw.tasks))return raw
-  return {...raw,tasks:raw.tasks.map(task=>{
-    if(typeof task.context!=='string')return task
-    const context=task.context.split(/\r?\n/).filter(line=>!/harness-dsh:.*(?:denied|outside the assigned role|frozen task scope|already succeeded|unfiltered recursive glob)|\b(?:UNKNOWN_TOOL|PERMISSION_DENIED|sandbox_permissions|danger-full-access)\b/i.test(line)).join('\n').trim()
-    return {...task,context}
-  })}
-}
-
-
 // DSH v4 immutable session events carry calls and settled messages separately.
 // Reconstruct only this child's observed read-only calls; never replay tools.
 export function rememberPlanningSessionReads(entries,events){

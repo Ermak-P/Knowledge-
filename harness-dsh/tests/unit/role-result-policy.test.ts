@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {redFailureCause,redCauseIssues} from '../../src/core/testing/red-cause-policy.ts'
 import {publicApiFacts} from '../../src/dotnet/compiler/compile-routing.ts'
-import {normalizeTentativePlan} from '../../src/dotnet/index.ts'
 import {canCheck,rolePrompt} from '../../src/engineering.ts'
 
 const task={codingFiles:['Src/Calculator.cs'],testFiles:['Tests/CalculatorTests.cs'],criteria:[]}
@@ -25,13 +24,6 @@ test('RED accepts only production NotImplementedException or actual FluentAssert
 test('public tuple-returning API is visible to the scaffold check',()=>{
   const facts=publicApiFacts('Src/Calculator.cs','namespace App; public static class Calculator { public static (bool Success, string Message) Operate(string a) { throw new System.NotImplementedException(); } }')
   assert.deepEqual(facts[0].members,['Operate'])
-})
-test('only duplicate, unambiguous test ownership is normalized',()=>{
-  const raw={tasks:[{codingFiles:['Src/App.cs','Tests/App.Tests.csproj','Tests/CalculatorTests.cs'],testFiles:['Tests/App.Tests.csproj','Tests/CalculatorTests.cs']}]}
-  const normalized=normalizeTentativePlan(raw,[])
-  assert.deepEqual(normalized.tasks[0].codingFiles,['Src/App.cs'])
-  assert.deepEqual(normalized.tasks[0].testFiles,raw.tasks[0].testFiles)
-  assert.equal(raw.tasks[0].codingFiles.length,3)
 })
 test('role-local checks are enabled without giving Planning, review or frozen proposal access',()=>{
   for(const [role,mode] of [['coding','scaffold'],['coding','implementation'],['coding','repair'],['testing','RED'],['testing','RED-repair']])assert.equal(canCheck({role,mode,state:{}}),true)
