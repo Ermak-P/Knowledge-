@@ -48,11 +48,22 @@ export function scaffoldRepairDecision(result,paths){
   if(result?.outcome!=='fail'||!exact.length||exact.some(p=>typeof p!=='string'||!/\.cs$/i.test(p)||!allowed.has(p)))return {writablePaths:[],handoff:true}
   return {writablePaths:exact,handoff:false}
 }
-export function createScaffoldTransaction(root,allowed,assertOwned){
+export function createScaffoldTransaction(root,allowed,assertOwned,{captureAll=false}={}){
   root=realpathSync.native(root)
   const scope=new Set(allowed),entries=new Map()
   let pending=null,closed=false,bytesRetained=0
+  if(captureAll)for(const path of scope){
+    assertOwned();const before=snapshot(root,path)
+    bytesRetained+=before?.bytes.length??0
+    if(bytesRetained>32*1024*1024)throw Error('task-local rollback byte budget exceeded')
+    entries.set(path,{before,after:before,uncertain:false})
+  }
   return {
+    assertRestorable(){
+      assertOwned()
+      if(closed||pending)throw Error('task-local rollback has unsettled mutations')
+      for(const [path,entry] of entries)if(entry.uncertain||!same(snapshot(root,path),entry.after))throw Error('task-local rollback conflict: '+path)
+    },
     begin(path,key,mutation){
       assertOwned()
       if(closed||pending||!scope.has(path)||key==null)throw Error('scaffold transaction scope or pending mutation')

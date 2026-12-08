@@ -23,7 +23,7 @@ export {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
 import {createScaffoldHost} from './scaffold-host.ts'
 import {createExecutionPlanHost,installPlanValidation} from './execution-plan-host.ts'
 import {installTestingScope} from './testing-scope-host.ts'
-import {createCheckpointHost} from '../testing/checkpoint-host.ts'
+import {createScaffoldTransaction} from '../workspace/scaffold-transaction.ts'
 import { createCheckEvidence } from '../evidence/check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -33,7 +33,7 @@ import {runEngineering} from './lifecycle.ts'
 import {EvidenceBook} from '../evidence/evidence-book.ts'
 
 import {recordTestingAudit} from '../testing/testing-author-policy.ts'
-import {safePath,discoverProjects,hashFiles,controlFiles,productionProjectsForTask} from '../../dotnet/index.ts'
+import {safePath,discoverProjects,hashFiles,controlFiles,isControlFile,productionProjectsForTask} from '../../dotnet/index.ts'
 import {tddController} from '../testing/tdd.ts'
 
 import {redCauseIssues} from '../testing/red-cause-policy.ts'
@@ -141,7 +141,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     const tddStore=checkpointBase?openTddStore(resolve(checkpointBase,'harness-tdd-'+createHash('sha256').update(root).digest('hex').slice(0,32)),lock.assertOwned,checkpointLimits):null
     const unfinished=tddStore?.pendingRepairs(root)[0]
     if(unfinished)throw Error('unfinished controlled test repair for '+unfinished.taskId+'; preserve and inspect '+unfinished.directory+(unfinished.reason?' ('+unfinished.reason+')':''))
-    run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),scaffoldTransactions:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',planValidationCalls:0,planValidationRejected:0,planValidationCodes:Object.create(null),book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:resumed?.plan?controlFiles(resumed.plan):[])}
+    run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),scaffoldTransactions:new Map(),codingTransactions:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',planValidationCalls:0,planValidationRejected:0,planValidationCodes:Object.create(null),book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:resumed?.plan?controlFiles(resumed.plan):[])}
     const recoveryRuntime={signal,onEvent:event=>{console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
     run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})
     run.recovery.bindRuntime(recoveryRuntime)
@@ -231,7 +231,34 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         const encoding=bytes[0]===0xff&&bytes[1]===0xfe?'utf-16le':bytes[0]===0xfe&&bytes[1]===0xff?'utf-16be':'utf-8'
         return new TextDecoder(encoding,{fatal:true}).decode(bytes)
       },
-      ...createCheckpointHost({config,tddStore,root,run,fresh,s,tdd,lock,progress:p=>host.progress(p),log}),
+      beginCoding(state,red,checkSignal){
+        if(run.codingTransactions.has(state))return
+        lock.assertOwned();checkSignal.throwIfAborted()
+        try{
+          const paths=state.task.codingFiles.filter(p=>!isControlFile(p))
+          if(!paths.length||!red.workspaceFingerprint?.available||s.compareFingerprints(red.workspaceFingerprint,fresh([],state.task.id))!=='same')throw Error('pre-Coding RED snapshot unavailable or changed')
+          const outside=fresh(paths.map(p=>'./'+p),state.task.id)
+          if(!outside.available||!outside.tree)throw Error('task-local outside seal unavailable')
+          const transaction=createScaffoldTransaction(root,paths,lock.assertOwned,{captureAll:true})
+          if(s.compareFingerprints(red.workspaceFingerprint,fresh([],state.task.id))!=='same')throw Error('pre-Coding snapshot changed')
+          run.codingTransactions.set(state,{transaction,outside,paths,red})
+        }catch(error){run.codingTransactions.set(state,{reason:String(error)});log(run,{taskId:state.task.id,phase:'testing-restart-unavailable',detail:String(error)})}
+      },
+      async restartTesting(state,repair,checkSignal){
+        await Promise.allSettled([...run.checks]);await run.book.drain()
+        lock.assertOwned();checkSignal.throwIfAborted()
+        const record=run.codingTransactions.get(state)
+        if(run.teardownFailed||!record?.transaction||record.red!==state.red||repair.red!==state.red||!state.redBaseline?.comparable||!tdd.checkTdd(state,state.red))throw Error('controlled test repair unavailable: '+(record?.reason??'safe task-local rollback evidence unavailable'))
+        run.assertShared()
+        if(s.compareFingerprints(record.outside,fresh(record.paths.map(p=>'./'+p),state.task.id))!=='same')throw Error('controlled test repair unavailable: workspace outside Coding scope changed')
+        record.transaction.assertRestorable()
+        const rolled=record.transaction.rollback()
+        if(rolled.status!=='restored')throw Error('task-local Coding rollback conflict: '+JSON.stringify(rolled.conflicts))
+        run.codingTransactions.delete(state)
+        if(s.compareFingerprints(state.red.workspaceFingerprint,fresh([],state.task.id))!=='same'||!tdd.productionBaselineCurrent(state,state.redBaseline)||!tdd.checkTdd(state,state.red))throw Error('task-local Coding rollback did not restore the original RED inputs')
+        run.checkReceipts.clear();run.failedCodingChecks.clear();redDiagnostics.delete(state)
+        log(run,{taskId:state.task.id,phase:'testing-restart',detail:JSON.stringify({restored:rolled.restored,paths:repair.paths})})
+      },
       reviewProductionPaths:state=>state.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
       hasFailedCodingCheck:state=>run.failedCodingChecks.has(state),
       coverageReview:state=>state.task.tdd&&state.task.testFiles.some(p=>/\.cs$/i.test(p)),
@@ -267,6 +294,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
             }
           })
           if(result.changed)run.checkReceipts.delete(state)
+          if(result.rolledBack)run.codingTransactions.set(state,{reason:'independent Refactoring rollback changed file identities'})
           return result
         }finally{run.refactorPermit=null}
       },

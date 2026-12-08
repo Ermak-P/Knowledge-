@@ -25,7 +25,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     const before=readOnly?fresh([],taskId):null,id=randomUUID()
     if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
     if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
-    const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
+    const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
     const correcting=role==='planning'&&!!extra.correction
     if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
     const reusable=role==='planning'&&(correcting||extra.agentRecovery)?run.planningReads??[]:[]

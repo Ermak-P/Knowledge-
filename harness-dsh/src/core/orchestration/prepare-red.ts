@@ -8,7 +8,8 @@ import {preservesTestInventory,mergeTestInventory} from '../testing/test-result-
 
 // Establish and freeze a qualified RED before Coding can implement behavior.
 export async function prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt}){
-  const scaffoldPaths=host.scaffoldPaths?.(s)??[]
+  const restart=s.testingRepair
+  const scaffoldPaths=restart?[]:host.scaffoldPaths?.(s)??[]
   const apiRequirements=s.task.criteria.filter(c=>['review','file'].includes(c.kind)&&scaffoldPaths.includes(c.target))
   if(scaffoldPaths.length){
     await host.beginScaffold?.(s,scaffoldPaths)
@@ -52,7 +53,8 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(s.registrationRequired)s.registrationBaseline=next
     return next
   }
-  let initialTesting=null,baseline
+  let initialTesting=null,baseline=restart?s.redBaseline:undefined
+  if(restart&&!baseline?.comparable)throw Error('Testing restart has no original comparable pre-RED baseline')
   if(s.architecturePending&&host.autoRegisterTesting){
     const automatic=await host.autoRegisterTesting(s,signal)
     if(automatic)baseline=s.registrationBaseline
@@ -78,7 +80,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const route=host.missingScaffoldRoute?.(s,baseline.compileErrors)
     if(route)baseline=await recoverMissingScaffold(baseline,{...route,errors:baseline.compileErrors})
   }
-  let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[]
+  let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[...(restart?.red.redResults??[])],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[...(restart?.red.redCaseInventory??[])]
   if(initialTesting)expectedAfterScaffold=initialTesting.structured.expectedFailures
   let compileRepairs=0,pendingCompileRepair
   const compileHistory=createCompileRepairHistory()
@@ -96,7 +98,9 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
   const selectorKey=e=>JSON.stringify([e.name,e.caseCount??null])
   const preserveExpected=rows=>{if(Array.isArray(rows))requiredExpected=[...new Set([...requiredExpected,...rows.filter(e=>e&&typeof e.name==='string'&&e.name.trim()).map(selectorKey)])]}
   const repairTests=async extra=>{
-    const paths=(extra.compileRepair?.errors??extra.qualityIssues)?.map(e=>e.path)
+    const requested=(extra.compileRepair?.errors??extra.qualityIssues)?.map(e=>e.path)
+    const paths=restart?(requested??restart.paths).filter(p=>restart.paths.includes(p)):requested
+    if(restart&&(!paths.length||requested?.some(p=>!restart.paths.includes(p))))throw Error('Testing restart repair exceeds independently diagnosed test scope')
     const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema)
     const before=extra.qualityIssues?host.testSourceDigest?.(s):undefined
     const result=await (host.repairTests?host.repairTests(s,repair,signal,paths?[...new Set(paths)]:undefined):repair())
@@ -132,6 +136,13 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       if(persistent>=previous)throw Error('RED test quality failed: previous findings persist; '+JSON.stringify(issues.slice(0,8)))
     }
     qualityRepairCount++;lastQuality=next
+  }
+  if(restart){
+    const before=host.testSourceDigest?.(s)
+    const repaired=await repairTests({coverageIssues:'Verification confirmed a test defect: '+restart.diagnosis.detail,greenDiagnosis:restart.diagnosis,expectedFailures:(restart.red.redExpected??[]).map(name=>({name})),baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[],instruction:'Correct the diagnosed test oracle only. Preserve all original requirements, valid assertions and executed case identities. Do not edit production or fit the test to the prior implementation. Obtain a fresh valid RED.'})
+    if(repaired.structured.verdict!=='pass'||before!==undefined&&before===host.testSourceDigest?.(s))throw Error('Testing restart made no verified test correction')
+    expectedAfterScaffold=repaired.structured.expectedFailures
+    if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
   }
   const initialQuality=host.testQuality?.(s)??[]
   // Existing unfinished tests can be repaired directly, without an extra
@@ -240,12 +251,8 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         }
       }
       if(host.coverageReview?.(s)&&host.checkTdd&&!host.checkTdd(s,red))throw Error('RED inputs changed during coverage review')
-      if(host.captureCheckpoint){
-        const checkpoint=await host.captureCheckpoint(s,red,signal)
-        check()
-        if(host.checkTdd&&!host.checkTdd(s,red))throw Error('RED test contract changed during checkpoint')
-        s.red={...red,checkpoint}
-      }else s.red=red
+      s.red=red
+      s.redBaseline=baseline
       break
     }
     // Only real complete execution evidence can drive a correction.

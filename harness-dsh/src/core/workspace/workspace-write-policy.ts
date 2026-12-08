@@ -10,6 +10,7 @@ export function authorizeWorkspaceWrite(root,a,cwd,args,hostRegistration=false){
     if(a.role==='testing'&&(a.state.red?.valid||a.state.architecturePending||a.registeringTesting||!testingScopeReady(a))||a.greenCheckRunning||a.greenCheckFailed)return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwd()),args.file_path))
+    if(a.role==='testing'&&a.state.testingRepair&&!a.state.testingRepair.paths.includes(path))return false
     if(a.role==='refactoring'&&(!refactorWriteAuthorized(a,path)||isControlFile(path)||isTestPath(path,a.run.testProjects)||a.state.task.sharedFiles?.includes(path)))return false
     const states=[...a.run.book.tasks.values()]
     const additive=hostRegistration&&a.run.additiveSolutions?.has(path)&&a.state.task.sharedFiles?.includes(path)&&!frozenRegistrationInput(states,path)

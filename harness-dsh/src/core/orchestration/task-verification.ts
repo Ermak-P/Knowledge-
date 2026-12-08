@@ -1,6 +1,6 @@
 import {verificationSchema} from './role-schemas.ts'
 import {semanticVerdictError} from '../evidence/evidence-book.ts'
-import {blockFrozenGreenFailure} from '../testing/frozen-green-recovery.ts'
+import {diagnosedRepairPaths} from '../testing/repair-scope.ts'
 import {classifyGreen,greenDiagnosticInput,groundedGreenDiagnosisSchema,groundedGreenInput,validateGroundedGreenDiagnosis,compactGreenDiagnosisSchema,compactGreenEligible,compactGreenDiagnosis} from '../testing/test-review-policy.ts'
 
 // A single trusted verification path for task acceptance and GREEN diagnosis.
@@ -53,7 +53,14 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     const d=reviewed.structured
     settleReview(reviewed,['production-defect','test-defect'].includes(d.classification)?'rework':'completed','Independent diagnosis accepted: '+d.classification+'; '+d.detail)
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
-    if(d.classification==='test-defect')return blockFrozenGreenFailure({host,state:s,green:g,evidence,reviewed,signal,progress,check,child})
+    if(d.classification==='test-defect'){
+      const paths=diagnosedRepairPaths(s,book.tasks.values(),reviewed)
+      if(!paths.length||typeof host.restartTesting!=='function')throw Error('controlled test repair unavailable: no safe task-local Testing restart; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
+      recovery.classifyGreenRepair(id,'testing')
+      s.testingRepair={red:s.red,paths,diagnosis:d,reason:g.reason}
+      progress('testing-restart',s.task,d.detail)
+      return 'Independent Verification identified a test defect: '+d.detail
+    }
     if(d.classification!=='production-defect')throw Error('GREEN '+d.classification+': trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
     recovery.classifyGreenRepair(id,'coding')
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
@@ -93,6 +100,8 @@ export function createTaskVerification({host,book,request,signal,progress,check,
           rememberGreen(s,result)
           if(result.outcome==='fail'){
             await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason})
+            if(s.testingRepair)return {status:'fail',details:[{reason:s.testingRepair.diagnosis.detail}]}
+
           }
           if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+result.reason)
         }

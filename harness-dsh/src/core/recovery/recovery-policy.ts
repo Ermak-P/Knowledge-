@@ -128,7 +128,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
     if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw exhausted('transient retry',taskId)
     if(kind==='repair'&&(s.byDefect.get(signature)??0)>=limits.maxRepairAttemptsPerDefect)throw exhausted('defect',taskId)
-    const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&stage==='frozen-test-recovery')
+    const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&['RED-repair','frozen-test-recovery'].includes(stage))
     const decision=coordinatedRepair?s.coordinator.context.decision:null
     if(decision&&role!==decision.role)throw Error('recovery role differs from verified route')
     if(s.started===null)s.started=clock()

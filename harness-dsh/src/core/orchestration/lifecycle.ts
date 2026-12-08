@@ -51,9 +51,18 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       let greenSnapshot
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
+      const restartingTesting=!!s.testingRepair
+      if(restartingTesting){
+        check();await host.restartTesting(s,s.testingRepair,signal);check()
+        await book.invalidateAfterTestRepair()
+        s.red=null;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
+        s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
+      }
       if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt})
+      if(restartingTesting){s.testingRepair=undefined;s.lastGreenFailure=null;reason=''}
+      if(s.red)await host.beginCoding?.(s,s.red,signal)
       const priorFailure=s.lastGreenFailure??(s.red?.recovered&&s.red.redDiagnostic?{...s.red.redDiagnostic,source:'recovered-RED'}:null)
-      const mode=reason||priorFailure||s.attempts>1?'repair':'implementation'
+      const mode=!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
       const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)

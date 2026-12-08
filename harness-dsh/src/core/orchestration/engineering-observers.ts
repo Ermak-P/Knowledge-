@@ -56,7 +56,10 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
       const issue=String(result.error?.info?.code??result.error?.message??result.content?.find(x=>x.type==='text')?.text??'invalid structured output').slice(0,1000)
       rejectTestingOutput(a,exec,issue)
     }
-    if(a.mode==='scaffold'&&['write','edit'].includes(exec.name))a.run.scaffoldTransactions.get(a.state)?.settle(exec.token??exec.callId,!result.isError)
+    if(['write','edit'].includes(exec.name)){
+      const transaction=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):['coding','refactoring'].includes(a.role)?a.run.codingTransactions?.get(a.state)?.transaction:undefined
+      transaction?.settle(exec.token??exec.callId,!result.isError)
+    }
     if(a.sharedPending?.key===(exec.token??exec.callId)){
       const pending=a.sharedPending;a.sharedPending=null
       try{
