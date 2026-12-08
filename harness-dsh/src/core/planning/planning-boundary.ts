@@ -29,7 +29,6 @@ export function planningReadKey(name,args) {
   if(typeof args==='string')try{args=JSON.parse(args)}catch{args={}}
   const a={...args}
   for(const k of ['path','file_path'])if(typeof a[k]==='string')a[k]=a[k].replaceAll('\\','/').replace(/^\.\//,'')
-  if(name==='read'&&a.offset===0)delete a.offset
   if(name==='glob'&&typeof a.pattern==='string'&&/^\*\*\/[^/]+$/.test(a.pattern))a.pattern=a.pattern.slice(3)
   if(name==='glob'||name==='grep')a.path=a.path||'.'
   return name+':'+JSON.stringify(Object.fromEntries(Object.entries(a).sort(([a],[b])=>a.localeCompare(b))))

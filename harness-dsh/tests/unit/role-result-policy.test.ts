@@ -19,6 +19,13 @@ test('RED accepts only production NotImplementedException or actual FluentAssert
   assert.equal(redFailureCause({...assertion,stackTrace:caller},task),'unknown-diagnostic')
   assert.equal(redFailureCause({...stub,diagnosticTruncated:true},task),'unknown-diagnostic')
   assert.deepEqual(redCauseIssues([stub,assertion],task),[])
+  let reads=0
+  const read=()=>{reads++;return undefined}
+  const rows=Array.from({length:12},(_,i)=>({...assertion,name:'Case'+i}))
+  assert.equal(redCauseIssues(rows,task,read).length,12)
+  assert.equal(reads,1,'same diagnostic batch reads a shared source once')
+  redCauseIssues(rows,task,read)
+  assert.equal(reads,2,'independent batches must reread current source')
   assert.equal(redCauseIssues([stub,{...stub,stackTrace:caller}],task).length,1)
 })
 test('public tuple-returning API is visible to the scaffold check',()=>{

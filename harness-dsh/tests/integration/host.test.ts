@@ -69,6 +69,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         files.write('Src/value.txt','implemented');version++
         const read=exec(child,'read',{file_path:'Src/value.txt'});emit(read,files.read('Src/value.txt'))
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),true)
+        assert.equal(deny(child,'read',{file_path:join(root,'Src','value.txt')}),true,'same absolute path is not another discovery')
+        assert.equal(deny(child,'harness_run_check',{criterion_id:'review'}),true,'semantic criterion cannot reach controlled execution')
         emit(exec(child,'edit',{file_path:'Src/value.txt'}),'edited')
         assert.equal(deny(child,'read',{file_path:'Src/value.txt'}),false)
         structured={verdict:'pass',detail:'coded'}

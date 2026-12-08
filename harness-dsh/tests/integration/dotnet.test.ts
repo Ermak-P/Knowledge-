@@ -97,7 +97,7 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(gitContainsPath(root,'untracked.cs'),true)
   assert.equal(gitContainsPath(root,'missing.cs'),false)
   let metrics
-  const stub={pathIgnorer:()=>()=>false,computeFingerprint:()=>({available:true,tree:'stub'})}
+  const stub={pathIgnorer:ignore=>p=>ignore.includes(p),computeFingerprint:()=>({available:true,tree:'stub'})}
   const fresh=createWorkspaceFingerprint(root,stub,5000,m=>{metrics=m})
   const initial=fresh()
   assert.equal(initial.available,true,initial.reason)
@@ -109,6 +109,12 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(warm.tree,initial.tree)
   assert.equal(metrics.sealHiddenWorkers,0)
   assert.ok(metrics.sealGitCommands>0&&metrics.sealGitCommands<=4,'Git command budget: '+metrics.sealGitCommands)
+  const scoped=fresh(['untracked.cs'])
+  assert.equal(scoped.available,true,scoped.reason);assert.notEqual(scoped.tree,warm.tree)
+  assert.equal(fresh().tree,warm.tree)
+  assert.ok(metrics.sealInventoryReuses>=2,'returning to a prior scope reuses both inventories after fresh enumeration')
+  assert.equal(fresh(['untracked.cs']).tree,scoped.tree)
+  assert.ok(metrics.sealInventoryReuses>=2)
   // A fresh check must still detect content changes despite membership reuse.
   writeFileSync(join(root,'untracked.cs'),'changed')
   const changed=fresh()

@@ -56,7 +56,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
       const reason=planningReadDenial(exec.name,args,size,a.discovery)
       if(reason){a.deniedDiscovery.add(planningReadKey(exec.name,args));return deny(reason)}
       if(a.role==='coding'&&a.mode==='scaffold'){
-        const blocked=scaffoldDiscoveryDenial(exec.name,args,a.writablePaths??[],p=>safePath(root,resolve(cwdOf(exec.agent),p)),a.run.testProjects)
+        const blocked=scaffoldDiscoveryDenial(exec.name,exec.arguments??{},a.writablePaths??[],p=>safePath(root,resolve(cwdOf(exec.agent),p)),a.run.testProjects)
         if(blocked)return deny(blocked)
       }
     }
