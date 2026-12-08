@@ -13,7 +13,7 @@ import {renderAuthorCheck} from './author-check-feedback.ts'
 
 // The controlled tools share one registration and execution contract for DSH
 // and OpenCode. Their guards and trusted settlement remain separate.
-export function registerEngineeringTools({runtime,assignment,stopAuthor,referenceIssues,autoRegisterShared,checkMembership,root,checkWithRecoveryBudget}){
+export function registerEngineeringTools({runtime,assignment,stopAuthor,referenceIssues,autoRegisterShared,checkMembership,root,controlledCheck}){
   runtime.registerTool(defineTool(redDiagnosticTool,'Read the original runner message and stack trace for one failed RED case by its F id, only when needed. Read-only; no repository access.',object({id:{type:'string'}},['id']),async(args,exec)=>{
     const a=assignment(exec.agent)
     if(!canReadRedDiagnostic(a)||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('RED diagnostic unavailable outside active review')
@@ -129,7 +129,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
     let pending,value
     try{
       const scaffold=a.role==='coding'&&a.mode==='scaffold'
-      pending=scaffold?a.run.scaffoldSelfCheck(a.state,signal):checkWithRecoveryBudget(a.run,exec.agent,a.state,c,signal,reuse)
+      pending=scaffold?a.run.scaffoldSelfCheck(a.state,signal):controlledCheck(a.run,exec.agent,a.state,c,signal,reuse)
       a.run.checks.add(pending)
       value=await pending
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(a.run.id,{kind:'check',agentId:exec.agent.id,taskId:a.state.task.id,phase:a.mode,criterion:c.id,check:value,detail:'Agent-controlled check; not a final acceptance verdict'})

@@ -71,11 +71,11 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   let sequence=0,failureSequence=0
   const task=id=>{
     if(!nonblank(id))throw Error('invalid recovery task identity')
-    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,diagnoses:0,transient:0,tokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,spentMs:0})
+    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,diagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,spentMs:0})
     return tasks.get(id)
   }
   const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
-  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),...(s.coordinator?{recoveryPhase:s.coordinator.state}:{}),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
+  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,cacheReadTokens:s.cacheReadTokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),...(s.coordinator?{recoveryPhase:s.coordinator.state}:{}),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
   const step=(s,type,data={})=>{
     const phase=s.coordinator.send({type,...data})
     onEvent({event:'recovery-transition',taskId:s.id,type,phase})
@@ -145,11 +145,13 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(!item||item.settled)throw Error('invalid or already settled recovery reservation')
     item.settled=true
     const s=item.s
-    const input=usage?.logicalInputTokens??usage?.inputTokens
-    const measured=usage&&usage.settledAttempts>0&&Number.isSafeInteger(input)&&input>=0&&Number.isSafeInteger(usage.outputTokens)&&usage.outputTokens>=0
-    if(measured)s.tokens+=input+usage.outputTokens
+    // Cache reads are reported separately; only fresh input, cache writes and output consume the recovery token allowance.
+    const input=usage?.inputTokens,write=usage?.cacheWriteTokens??0,read=usage?.cacheReadTokens??0
+    const count=n=>Number.isSafeInteger(n)&&n>=0
+    const measured=usage&&usage.settledAttempts>0&&[input,write,read,usage.outputTokens].every(count)
+    if(measured){s.tokens+=input+write+usage.outputTokens;s.cacheReadTokens+=read}
     if(usage!=='no-model'&&(!measured||usage.unmeasuredAttempts>0))s.usageUnknown++
-    onEvent({event:'settled',...ticket,outcome,tokens:s.tokens,unknownUsage:s.usageUnknown})
+    onEvent({event:'settled',...ticket,outcome,tokens:s.tokens,cacheReadTokens:s.cacheReadTokens,unknownUsage:s.usageUnknown})
   }
   function observeGreen(taskId,g,commandHash){
     const next=greenObservation(g,commandHash)

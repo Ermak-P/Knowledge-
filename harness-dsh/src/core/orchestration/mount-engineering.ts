@@ -85,7 +85,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
   const log=(run,p)=>console.log('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
   const deny=reason=>'harness-dsh: '+reason
-  const {checkWithRecoveryBudget,failProcessCleanup}=createControlledCheckService({runtime,root,fresh,s,xml,timeoutMs})
+  const {controlledCheck,failProcessCleanup}=createControlledCheckService({runtime,root,fresh,s,xml,timeoutMs})
   const allowedWrite=(a,agent,args,hostRegistration=false)=>authorizeWorkspaceWrite(root,a,()=>cwdOf(agent),args,hostRegistration)
   runtime.setWriteAuthorizer((agent,args)=>{
     const a=assignment(agent)
@@ -96,7 +96,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const {stopAuthor,rejectTestingOutput,rejectReviewOutput,authorCodingIssue,authorTestingResult}=createAuthorValidation({s,fresh})
   installEngineeringGuard({runtime,assignment,hideRootAgentTools,trustedReads,scoped,own,deny,isRoot,blockedThisTurn,root,cwdOf,runs,basisFor,seenTurns,sessionId,pendingPlans,stopAuthor,rejectReviewOutput,rejectTestingOutput,authorTestingResult,authorCodingIssue,checkMembership,allowedWrite,proposedSharedWrite})
   installEngineeringObservers({runtime,assignment,knowledgeReadTimeoutMs,log,rejectReviewOutput,rejectTestingOutput,readShared,root,cwdOf,sessionId})
-  registerEngineeringTools({runtime,assignment,stopAuthor,referenceIssues,autoRegisterShared,checkMembership,root,checkWithRecoveryBudget})
+  registerEngineeringTools({runtime,assignment,stopAuthor,referenceIssues,autoRegisterShared,checkMembership,root,controlledCheck})
   runtime.registerTool(defineTool('harness_run',"FIRST AND ONLY TOOL for direct software changes. Call with {} immediately; Planning owns discovery. After it returns, report the authoritative Host result and stop; no further tools or speculation. For approval or clarification present the returned plan/questions and exact continuation commands. On direct RESUME, recover the original blocked task from this session. For completed or blocked report hostSummary, exact status and reason. A DSH turn ending does not prove engineering success. Read-only questions need not call this tool.",object(),async(_args,exec)=>{
     const parent=exec.agent
     if(!isRoot(parent)||runs.size)throw Error('a managed root agent and exclusive workspace are required')
@@ -157,7 +157,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
     const observedHostCheck=async(state,c,checkSignal,reuse)=>{
-      const value=await checkWithRecoveryBudget(run,parent,state,c,checkSignal,reuse)
+      const value=await controlledCheck(run,parent,state,c,checkSignal,reuse)
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(run.id,{kind:'check',taskId:state.task.id,phase:run.phase,criterion:c.id,check:value,detail:'Host-controlled check; RED may be expected before implementation'})
       return value
     }
@@ -215,7 +215,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         }
         return captureTrusted(state,c,await checkCurrent(state,c,checkSignal))
       },
-      ...createScaffoldHost({root,lock,run,tdd,readReviewSource:path=>host.readReviewSource(path),sharedText,checkMembership,checkWithRecoveryBudget,parent,log}),
+      ...createScaffoldHost({root,lock,run,tdd,readReviewSource:path=>host.readReviewSource(path),sharedText,checkMembership,controlledCheck,parent,log}),
       apiAdvisories:state=>tdd.modifierIssues(state),
       friendGrantDigest:tdd.friendGrantDigest,
       confirmReviewSnapshot(expected,taskId){lock.assertOwned();return s.compareFingerprints(expected,fresh([],taskId))==='same'},
@@ -307,7 +307,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
 
     }
     host.spawnOnce=createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue})
-    host.spawn=createActivationRecovery({run,host,recoveryConfig,timeoutMs,lock,tdd,assertUnchanged,fresh,log})
+    host.spawn=createActivationRecovery({run,host,recoveryConfig,lock,tdd,assertUnchanged,fresh,log})
     run.missingScaffoldRoute=(state,errors)=>host.missingScaffoldRoute(state,errors)
     installTestingScope({run,host,tdd,fresh,assertUnchanged,existingTestHints,extensionFindings,lock,sessionId,parent,basis,resumed})
     installPlanValidation({run,lock,root,request,tddMode,preparePlan:host.preparePlan,readReviewSource:path=>host.readReviewSource(path)})

@@ -9,7 +9,7 @@ import {missingScaffoldPaths,missingScaffoldTypeRoute,plannedScaffoldClassIssue}
 import {diagnostic} from './host-protocol.ts'
 
 // Own the scaffold transaction, scope, compilation receipts and rollback.
-export function createScaffoldHost({root,lock,run,tdd,readReviewSource,sharedText,checkMembership,checkWithRecoveryBudget,parent,log}){
+export function createScaffoldHost({root,lock,run,tdd,readReviewSource,sharedText,checkMembership,controlledCheck,parent,log}){
   const scaffold={
     beginScaffold(state,paths){
       lock.assertOwned()
@@ -74,7 +74,7 @@ export function createScaffoldHost({root,lock,run,tdd,readReviewSource,sharedTex
         const criterion={id:'scaffold-build',kind:'build',target,scaffoldDiagnostics:true}
         const receipts=run.scaffoldReceipts??=new Map()
         const key=state.task.id+'\0'+target
-        const result=await checkWithRecoveryBudget(run,parent,state,criterion,checkSignal,receipts.get(key))
+        const result=await controlledCheck(run,parent,state,criterion,checkSignal,receipts.get(key))
         const cached=createCheckReceipt(criterion,result)
         if(cached)receipts.set(key,cached)
         else receipts.delete(key)

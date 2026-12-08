@@ -4,7 +4,7 @@ import {recoverableAgentStop,activationRecoveryObjective} from '../recovery/agen
 import {testingRoleRetry} from './pre-red-coordination.ts'
 
 // Restart only after disposal, settlement and the same workspace lock.
-export function createActivationRecovery({run,host,recoveryConfig,timeoutMs,lock,tdd,assertUnchanged,fresh,log}){
+export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,assertUnchanged,fresh,log}){
   return async function spawn(role,state,extra,schema,childSignal){
     // The routing flag belongs to this Coding invocation, not a stale
     // receipt left by an earlier activation. Keep receipts for reuse.
@@ -20,12 +20,11 @@ export function createActivationRecovery({run,host,recoveryConfig,timeoutMs,lock
       try{
         let result
         try{
-          activationSignal=run.recovery.operationSignal(taskId,childSignal)
+          if(ticket)activationSignal=run.recovery.operationSignal(taskId,childSignal)
           result=await host.spawnOnce(role,state,extra,schema,activationSignal,value=>{usage=value})
           outcome=result.structured?.verdict??'completed'
         }
         finally{if(ticket)run.recovery.settle(ticket,usage,outcome)}
-        if(!childSignal.aborted)run.recovery.boundedMs(taskId,timeoutMs)
         return result
       }catch(error){
         if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}

@@ -104,6 +104,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         assert.equal(deny(child,'edit',{file_path:'Src/value.txt'}),true)
         assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),false)
         files.write('Tests/probe.txt','test fixture');version++
+        if(config.fixtureAgentStop)child.session.ownEvents=()=>[{type:'assistant/message',data:{usage:{inputTokens:512,outputTokens:1,cacheReadTokens:60000}}}]
         structured={verdict:'pass',detail:'tests inspected',expectedFailures:[]}
       }else if(planAudit){
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
@@ -141,6 +142,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const tool=tools.get('harness_run')
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
+  if(config.fixtureAgentStop){const usage=result.recovery.find(r=>r.restarts===1);assert.equal(usage.tokens,513);assert.equal(usage.cacheReadTokens,60000)}
   assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,coding,testing,testing,verification,reviewing':'planning,verification,coding,testing,verification,reviewing')
   assert.equal(disposed,config.fixtureAgentStop?7:6);assert.equal(checks,0)
   assert.equal(result.plan[0].requirements[0].quote,'Implement value')
@@ -485,7 +487,7 @@ for(const stop of ['max-tokens','agent-no-progress','invalid-structured-output',
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
   mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
-  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop,agentTextLimit:8192})
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop,agentTextLimit:8192,recoveryLimits:{maxRecoveryTokens:512}})
 })
 
 test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{

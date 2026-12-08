@@ -55,7 +55,11 @@ test('a resumed user turn rebinds cancellation and events without restoring the 
 test('time, tokens and cancellation stop later reservations; invalid settings fail early',()=>{
   let time=0;const controller=new AbortController()
   const p=createRecoveryPolicy({maxRecoveryWallTimeMs:1000,maxRecoveryTokens:512},{clock:()=>time,signal:controller.signal})
-  p.settle(reserve(p),{inputTokens:400,outputTokens:112,settledAttempts:1},'pass')
+  p.settle(reserve(p),{inputTokens:100,cacheWriteTokens:10,cacheReadTokens:70000,logicalInputTokens:70110,outputTokens:20,settledAttempts:1},'pass')
+  assert.equal(p.snapshot()[0].tokens,130)
+  assert.equal(p.snapshot()[0].cacheReadTokens,70000)
+  p.settle(reserve(p),{inputTokens:270,cacheWriteTokens:10,outputTokens:102,settledAttempts:1},'pass')
+  assert.equal(p.snapshot()[0].tokens,512)
   assert.throws(()=>reserve(p),/token budget/)
   const q=createRecoveryPolicy({maxRecoveryWallTimeMs:1000},{clock:()=>time,signal:controller.signal});reserve(q);time=1000
   assert.throws(()=>reserve(q),/time budget/)
