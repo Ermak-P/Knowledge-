@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {validateFormalPlan,validatePlan} from '../../src/core/planning/plan-validator.ts'
+import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 import {acceptCompactPlanReview} from '../../src/core/planning/requirement-trace.ts'
 import {coverageAuditInput} from '../../src/core/testing/test-review-policy.ts'
 import {plannedFramework,PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
@@ -35,7 +35,9 @@ test('reject obsolete audit output and require concrete findings before requesti
 })
 test('language and API prose do not change a formal criterion',()=>{
   for(const desc of ['File contains implementation','Файл содержит реализацию','static void Main(string[] args); separate Main(TextReader input, TextWriter output)']){
-    const plan=validatePlan({tasks:[{...task,criteria:[...task.criteria,{id:'file',kind:'file',target:'App/Store.cs',desc}]}]})
+    const result=validateFormalPlan({tasks:[{...task,criteria:[...task.criteria,{id:'file',kind:'file',target:'App/Store.cs',desc}]}]})
+    assert.equal(result.valid,true,JSON.stringify(result.diagnostics))
+    const plan=result.plan
     assert.equal(plan[0].criteria.at(-1).kind,'file')
   }
 })

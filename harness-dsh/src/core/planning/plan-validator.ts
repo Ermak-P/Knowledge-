@@ -90,11 +90,6 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
   })
   return diagnostics.length?{valid:false,diagnostics}:{valid:true,diagnostics,plan:freeze(tasks)}
 }
-export function validatePlan(raw,onRename=()=>{}){
-  const result=collectPlan(raw,{onRename})
-  if(!result.valid||!result.plan)throw planError(result.diagnostics.length?result.diagnostics:[{code:'PLAN_TASKS',path:'tasks',reason:'PLAN_TASKS at tasks: plan must contain 1–32 tasks'}])
-  return result.plan
-}
 export function validateFormalPlan(raw,{prepare=x=>x,scope,request,requireRequirements=false,allowOverlappingQuotes=false,onRename}={}){
   // Validate shape before transformations or filesystem use.
   const first=collectPlan(raw,{request,requireRequirements,allowOverlappingQuotes,onRename})

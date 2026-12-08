@@ -76,6 +76,6 @@ for(const path of sourceFiles){
   }
 }
 console.log(JSON.stringify({testOnlyExportCandidates:candidateSymbols,limitations:'Lexical candidates only: aliases, member names, dynamic calls and public API require manual review.'},null,2))
-const retired=['createSemanticCache','optionalMutationDecision','validatePropertyPlan','redFailureEvidence','cleanPlanningContext','normalizeTentativePlan']
+const retired=['createSemanticCache','optionalMutationDecision','validatePropertyPlan','redFailureEvidence','cleanPlanningContext','normalizeTentativePlan','validatePlan']
 const staleReferences=[...sources].filter(([path])=>!path.startsWith(join(packageRoot,'scripts')+sep)).flatMap(([path,source])=>retired.filter(name=>uses(source,name)).map(name=>({file:relative(packageRoot,path).split(sep).join('/'),symbol:name})))
 if(staleReferences.length){console.error('Retired production/test contracts: '+JSON.stringify(staleReferences));process.exitCode=1}

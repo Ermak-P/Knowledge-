@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {validatePlan,semanticVerdictError} from '../../src/core/orchestration/lifecycle.ts'
+import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
+import {semanticVerdictError} from '../../src/core/evidence/evidence-book.ts'
 import {summarizeTrx,classifyTest,bindTrxToProject,evaluatedFrameworks,reusableCheck,createTrxParser} from '../../src/dotnet/index.ts'
 import * as xml from 'fast-xml-parser'
 
@@ -24,10 +25,14 @@ test('plan validator enforces malformed contract boundaries without changing val
   ]
   for(const [i,mutate] of invalid.entries()){
     const raw={tasks:[task()]};mutate(raw)
-    assert.throws(()=>validatePlan(raw),undefined,'invalid plan '+i)
+    const result=validateFormalPlan(raw)
+    assert.equal(result.valid,false,'invalid plan '+i)
+    assert.ok(result.diagnostics.length>0,'missing diagnostics for invalid plan '+i)
   }
   const raw={tasks:[{...task(),context:'A'.repeat(2001)}]}
-  const frozen=validatePlan(raw)
+  const result=validateFormalPlan(raw)
+  assert.equal(result.valid,true,JSON.stringify(result.diagnostics))
+  const frozen=result.plan
   assert.ok(Object.isFrozen(frozen)&&Object.isFrozen(frozen[0])&&Object.isFrozen(frozen[0].criteria[0]))
   assert.ok(frozen[0].context.length<=2000);assert.match(frozen[0].context,/truncated/)
   raw.tasks[0].criteria[0].target='Other.csproj'

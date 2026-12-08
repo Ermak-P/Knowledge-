@@ -4,6 +4,19 @@ import { test } from 'node:test'
 import * as core from '../../src/core/orchestration/lifecycle.ts'
 import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 
+function validatedTasks(raw,options={}){
+  const result=validateFormalPlan(raw,options)
+  assert.equal(result.valid,true,JSON.stringify(result.diagnostics))
+  assert.equal(Array.isArray(result.plan),true,'expected an executable plan')
+  return result.plan
+}
+function assertInvalidTaskPlan(raw,diagnostic){
+  const result=validateFormalPlan(raw)
+  assert.equal(result.valid,false,JSON.stringify(result))
+  assert.ok(result.diagnostics.length>0)
+  if(diagnostic)assert.match(result.diagnostics.map(d=>d.reason).join('\n'),diagnostic)
+}
+
 import { mockLibraries } from '../support/mock-libraries.ts'
 import {createRecoveryPolicy,recoveryActivation} from '../../src/core/recovery/recovery-policy.ts'
 import {canonical,mintDefectProof} from '../../src/core/testing/systematic-tdd-policy.ts'
@@ -31,20 +44,20 @@ async function lifecycleCases(core,check){
   const status=async(f,s,expected)=>check.equal((await f.book.evaluate(s)).status,expected)
   await run('plan rejects duplicates, overlap, empty plan and invalid TDD',()=>{
     const f=fixture(core),t=f.task('one')
-    check.throws(()=>core.validatePlan({tasks:[]}));check.throws(()=>core.validatePlan({tasks:[t,t]}))
-    check.throws(()=>core.validatePlan({tasks:[{...t,testFiles:t.codingFiles}]}))
-    check.throws(()=>core.validatePlan({tasks:[{...t,tdd:true}]}))
-    check.equal(Object.isFrozen(core.validatePlan({tasks:[t]})[0].criteria),true)
+    assertInvalidTaskPlan({tasks:[]});assertInvalidTaskPlan({tasks:[t,t]})
+    assertInvalidTaskPlan({tasks:[{...t,testFiles:t.codingFiles}]})
+    assertInvalidTaskPlan({tasks:[{...t,tdd:true}]})
+    check.equal(Object.isFrozen(validatedTasks({tasks:[t]})[0].criteria),true)
   })
   await run('plan repairs Windows separators before freezing and rejects normalized overlap',()=>{
     const f=fixture(core),t=f.task('one','test',true)
     const raw={tasks:[{...t,codingFiles:['Src\\one.cs'],testFiles:['Tests\\oneTests.cs'],criteria:[{...t.criteria[0],target:'Tests\\UnitTests.csproj'}]}]}
-    const [plan]=core.validatePlan(raw)
+    const [plan]=validatedTasks(raw)
     check.deepEqual(plan.codingFiles,['Src/one.cs']);check.deepEqual(plan.testFiles,['Tests/oneTests.cs']);check.equal(plan.criteria[0].target,'Tests/UnitTests.csproj')
     check.equal(raw.tasks[0].codingFiles[0],'Src\\one.cs');check.equal(Object.isFrozen(plan),true)
-    check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Src\\one.cs','Src/one.cs']}]}),/duplicate normalized/)
-    check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Tests\\oneTests.cs']}]}),/overlapping/)
-    check.throws(()=>core.validatePlan({tasks:[{...t,codingFiles:['Src\\..\\one.cs']}]}),/invalid plan path/)
+    assertInvalidTaskPlan({tasks:[{...t,codingFiles:['Src\\one.cs','Src/one.cs']}]},/duplicate normalized/)
+    assertInvalidTaskPlan({tasks:[{...t,codingFiles:['Tests\\oneTests.cs']}]},/overlapping/)
+    assertInvalidTaskPlan({tasks:[{...t,codingFiles:['Src\\..\\one.cs']}]},/invalid plan path/)
   })
   await run('formal validator preserves explicitly chosen criterion types without interpreting prose',()=>{
     const f=fixture(core),t=f.task('one','test',true)
@@ -52,7 +65,7 @@ async function lifecycleCases(core,check){
       {id:'program',kind:'file',target:'one.cs',desc:'Program declares Main and prompts for two numbers'},
       {id:'project',kind:'file',target:'App.csproj',desc:'Project references required SDK'},
       {id:'exists',kind:'file',target:'one.cs',desc:'Source file exists'}]
-    const [normalized]=core.validatePlan({tasks:[{...t,criteria}]})
+    const [normalized]=validatedTasks({tasks:[{...t,criteria}]})
     check.deepEqual(normalized.criteria.map(c=>c.kind),['test','file','file','file'])
     check.equal(criteria[1].kind,'file')
     check.equal(normalized.criteria[1].desc,criteria[1].desc)
@@ -305,7 +318,7 @@ async function lifecycleCases(core,check){
     const criteria=[{...task.criteria[0],id,desc:'one'},{...task.criteria[0],id,desc:'two'},{...task.criteria[0],id:id.slice(0,46)+'-2',desc:'three'}]
     const events=[]
     const raw={tasks:[{...task,criteria}]}
-    const [plan]=core.validatePlan(raw,e=>events.push(e))
+    const [plan]=validatedTasks(raw,{onRename:e=>events.push(e)})
     check.deepEqual(plan.criteria.map(c=>c.id),[id,id.slice(0,46)+'-3',id.slice(0,46)+'-2'])
     check.deepEqual(plan.criteria.map(c=>c.desc),['one','two','three'])
     check.equal(raw.tasks[0].criteria[1].id,id);check.equal(events.length,1)
@@ -330,7 +343,7 @@ async function lifecycleCases(core,check){
   await run('obsolete testApi is rejected rather than silently normalized into an execution contract',async()=>{
     const f=fixture(core),task=f.task('a')
     const api={path:task.codingFiles[0],type:'N.App',member:'Run'}
-    check.throws(()=>core.validatePlan({tasks:[{...task,testApi:[api]}]}),/PLAN_TEST_API/)
+    assertInvalidTaskPlan({tasks:[{...task,testApi:[api]}]},/PLAN_TEST_API/)
     const x=scenario({tasks:[{...task,testApi:[api]}]})
     const result=await x.execute()
     check.equal(result.status,'blocked');check.equal(result.planningDiagnostic.code,'PLAN_TEST_API')
@@ -341,7 +354,7 @@ async function lifecycleCases(core,check){
   })
   await run('valid plan shape is not rejected based on Main prose; semantic audit owns the decision',async()=>{
     const f=fixture(core),task={...f.task('a','test',true),objective:'Create console application',criteria:[...f.task('a','test',true).criteria,{id:'build',kind:'build',target:'App.csproj',desc:'Build console app'},{id:'api',kind:'review',target:'a.cs',desc:'Main(TextReader input, TextWriter output) is a helper overload'}]}
-    check.equal(core.validatePlan({tasks:[task]})[0].criteria.at(-1).desc,task.criteria.at(-1).desc)
+    check.equal(validatedTasks({tasks:[task]})[0].criteria.at(-1).desc,task.criteria.at(-1).desc)
   })
   await run('correlated scaffold failure repairs only located source and rebuilds original project',async()=>{
     const f=fixture(core),task={...f.task('a','test',true),codingFiles:['a.cs','Other.cs','App.csproj']}
@@ -981,11 +994,11 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   assert.throws(()=>core.assertDshSchema(bad,'testingSchema'),/testingSchema\.properties\.expectedFailures\.items\.properties\.caseCount\.minimum/)
   assert.throws(()=>core.assertDshSchema({type:'object',additionalProperties:{type:'string',minLength:1}}),/additionalProperties\.minLength/)
   const task=fixture(core).task('context')
-  assert.equal(core.validatePlan({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
+  assert.equal(validatedTasks({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
   const prefix='framework: net10.0; '
   const suffix='; test conventions: MSTest'
   const raw={...task,context:prefix+'x'.repeat(2226-prefix.length-suffix.length)+suffix}
-  const bounded=core.validatePlan({tasks:[raw]})[0]
+  const bounded=validatedTasks({tasks:[raw]})[0]
   assert.equal(raw.context.length,2226)
   assert.ok(bounded.context.length<=2000)
   assert.ok(bounded.context.startsWith(prefix))
@@ -995,11 +1008,11 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   assert.deepEqual(bounded.codingFiles,task.codingFiles)
   assert.deepEqual(bounded.criteria,task.criteria)
   assert.equal(Object.isFrozen(bounded),true)
-  assert.throws(()=>core.validatePlan({tasks:[{...task,context:42}]}),/invalid planning context type/)
-  assert.throws(()=>core.validatePlan({tasks:[{...raw,criteria:[]}]}),/invalid task criteria/)
-  assert.equal(core.validatePlan({tasks:[{...task,context:'  '} ]})[0].context,undefined)
-  assert.equal(core.validatePlan({tasks:[{...task,context:'  net10.0  '} ]})[0].context,'net10.0')
-  const unicode=core.validatePlan({tasks:[{...task,context:'a'.repeat(1399)+'😀'+'b'.repeat(3000)}]})[0].context
+  assertInvalidTaskPlan({tasks:[{...task,context:42}]},/invalid planning context type/)
+  assertInvalidTaskPlan({tasks:[{...raw,criteria:[]}]},/invalid task criteria/)
+  assert.equal(validatedTasks({tasks:[{...task,context:'  '} ]})[0].context,undefined)
+  assert.equal(validatedTasks({tasks:[{...task,context:'  net10.0  '} ]})[0].context,'net10.0')
+  const unicode=validatedTasks({tasks:[{...task,context:'a'.repeat(1399)+'😀'+'b'.repeat(3000)}]})[0].context
   assert.ok(unicode.length<=2000)
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(unicode))
 })
@@ -1071,9 +1084,9 @@ test('normalize exact duplicate planning tasks without accepting conflicting dup
   const raw=core.deduplicateIdenticalTasks({tasks:[task,structuredClone(task)]},x=>seen.push(x))
   assert.equal(raw.tasks.length,1)
   assert.deepEqual(seen,[{id:'value',index:1}])
-  assert.equal(core.validatePlan(raw).length,1)
+  assert.equal(validatedTasks(raw).length,1)
   const conflict=core.deduplicateIdenticalTasks({tasks:[task,{...task,objective:'different'}]})
-  assert.throws(()=>core.validatePlan(conflict),/duplicate task id/)
+  assertInvalidTaskPlan(conflict,/duplicate task id/)
 })
 
 test('qualifying Testing scope keeps activation state but discards provisional evidence',async()=>{

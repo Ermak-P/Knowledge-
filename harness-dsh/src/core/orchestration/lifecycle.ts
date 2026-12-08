@@ -10,7 +10,7 @@ import {EvidenceBook} from '../evidence/evidence-book.ts'
 export {semanticVerdictError} from '../evidence/evidence-book.ts'
 import {compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
 import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '../planning/architecture-plan.ts'
-import {freeze,validatePlan,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
+import {freeze,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {activationPhase} from './activation-phase.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import {PlanScopeError,planningDiagnostic} from '../planning/planning-boundary.ts'
@@ -281,4 +281,4 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   }
 }
 
-export { freeze, validatePlan, architecturePlanSchema, planConfirmationSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }
+export { freeze, architecturePlanSchema, planConfirmationSchema, resultSchema, verificationSchema, testingSchema, reviewSchema, EvidenceBook, runEngineering }
