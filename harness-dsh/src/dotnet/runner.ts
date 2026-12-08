@@ -21,44 +21,19 @@ import { fileURLToPath } from 'node:url'
 import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from './process/windows-job.ts'
 import { createWorkspaceCheckTemp } from './process/workspace-check-temp.ts'
 import { windowsProcessFailure } from '../core/recovery/run-failure.ts'
+import {readCheckArtifact,observedSdkBuildFiles} from './compiler/check-artifacts.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiler/compiled-output-seal.ts'
 import {assertDefaultSemanticHooks,prepareSemanticFacts,semanticBuildArgument} from './compiler/semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from './discovery/msbuild-graph.ts'
 import {observedInputInventory,verifyObservedInputs} from './compiler/observed-input-seal.ts'
 import {compilerComparison,sealCompilerObservation} from './compiler/compiler-provenance.ts'
 import { PlanScopeError } from '../core/planning/planning-boundary.ts'
+import {createProjectFactPathNormalizer} from './discovery/project-fact-paths.ts'
 import { projectFactsFromEvaluation,needsTestIdentityRestore,testIdentityDiagnostic } from './discovery/project-facts.ts'
 import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
 
 function quote(p: string){if(/[\r\n"$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isSymbolicLink()?[]:e.isDirectory()?trxFiles(join(dir,e.name)):/\.trx$/i.test(e.name)?[join(dir,e.name)]:[])}
-function readCheckArtifact(file,maxBytes){
-  const st=lstatSync(file,{bigint:true})
-  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1n||st.size>BigInt(maxBytes)||realpathSync.native(file)!==file)throw Error('invalid MSBuild check artifact: '+basename(file))
-  const bytes=readFileSync(file),after=lstatSync(file,{bigint:true})
-  if(BigInt(bytes.length)!==st.size||['dev','ino','size','mtimeNs','ctimeNs','nlink'].some(key=>after[key]!==st[key]))throw Error('MSBuild check artifact changed during read: '+basename(file))
-  return bytes
-}
-function observedSdkBuildFiles(graph,root){
-  const files=new Set(),sdkDirectories=new Set()
-  for(let dir=root;;dir=dirname(dir)){
-    const global=join(dir,'global.json')
-    if(existsSync(global)){files.add(global);break}
-    if(dirname(dir)===dir)break
-  }
-  for(const node of graph.nodes){
-    const directory=dirname(node.project),properties=node.properties
-    const projectName=basename(node.project).replace(/\.csproj$/i,'')
-    const locks=properties.NuGetLockFilePath?[properties.NuGetLockFilePath]:['packages.lock.json','packages.'+projectName+'.lock.json']
-    for(const file of [properties.ProjectAssetsFile,...locks])if(file)files.add(resolve(directory,file))
-    if(properties.MSBuildToolsPath&&isAbsolute(properties.MSBuildToolsPath))sdkDirectories.add(properties.MSBuildToolsPath)
-  }
-  for(const directory of sdkDirectories){
-    for(const file of ['.version','MSBuild.dll','Microsoft.Build.dll','Microsoft.Build.Framework.dll'])files.add(join(directory,file))
-    for(const file of ['csc.dll','csc.deps.json','csc.runtimeconfig.json','Microsoft.CodeAnalysis.dll','Microsoft.CodeAnalysis.CSharp.dll'])files.add(join(directory,'Roslyn','bincore',file))
-  }
-  return [...files].filter(existsSync)
-}
 // The receipt is private, run-local and was created by a trusted SDK call.
 // A missing/stale seal, different criterion/policy or cancellation is a miss.
 export function reusableCheck(receipt:CheckReceipt|undefined,criterion:CheckCriterion,policyMode:string|null,before:WorkspaceFingerprint,compare:FingerprintComparison,signal:Pick<AbortSignal,'aborted'>){
@@ -235,39 +210,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
       const evaluateFacts=async()=>{
         const {frameworks,docs}=await evaluateVariants(true)
         discoveryDiagnostic={code:'MSBUILD_FACTS_INVALID'}
-        const known=new Set(gitFiles(root))
-        // Use the same native resolver for both ends of the scope comparison.
-        // On Windows a caller's realpath spelling can differ from the native
-        // long path returned for MSBuild's project (notably Unicode temp roots).
-        const canonicalRoot=realpathSync.native(root)
-        return projectFactsFromEvaluation(target,frameworks,docs,value=>{
-          if(typeof value!=='string'||!isAbsolute(value))throw Error('MSBuild path is not absolute')
-          // Use canonical filesystem identity, not the case or DOS spelling
-          // returned by MSBuild. Validate the original descendant path too;
-          // canonicalization must not turn a junction into an admitted input.
-          let real,relativePath
-          try{real=realpathSync.native(value)}catch(error){throw Error('MSBuild project path cannot be resolved: '+String(error?.code??'UNKNOWN').replace(/[^A-Z0-9_]/g,'').slice(0,32))}
-          try{relativePath=safePath(canonicalRoot,real,'hash')}catch{throw Error('MSBuild canonical project path is outside approved root')}
-          if(!known.has(relativePath)||!lstatSync(real).isFile())throw Error('MSBuild project is outside sealed workspace scope')
-          try{
-            const raw=safePath(canonicalRoot,value,'hash')
-            if(raw!==relativePath&&(process.platform!=='win32'||raw.toLowerCase()!==relativePath.toLowerCase()))throw Error('different raw path')
-          }catch(error){
-            if(process.platform!=='win32')throw Error('MSBuild raw project path is unsafe')
-            // A short-name or extended-length root alias is acceptable only
-            // when its exact ancestor resolves to the already approved root
-            // and the remaining relative path passes the normal path guard.
-            let aliasRoot=value
-            for(const _ of relativePath.split('/'))aliasRoot=dirname(aliasRoot)
-            let aliasIdentity
-            try{aliasIdentity=realpathSync.native(aliasRoot)}catch{throw Error('MSBuild raw project path is unsafe')}
-            if(relative(canonicalRoot,aliasIdentity)!==''||lstatSync(aliasRoot).isSymbolicLink())throw Error('MSBuild raw project path is unsafe')
-            let raw
-            try{raw=safePath(aliasRoot,value,'hash')}catch{throw Error('MSBuild raw project path is unsafe')}
-            if(raw.toLowerCase()!==relativePath.toLowerCase()||relative(realpathSync.native(resolve(aliasRoot,raw)),real)!=='')throw Error('MSBuild raw project path is unsafe')
-          }
-          return relativePath
-        })
+        return projectFactsFromEvaluation(target,frameworks,docs,createProjectFactPathNormalizer(root))
       }
       try{
         facts=await evaluateFacts()

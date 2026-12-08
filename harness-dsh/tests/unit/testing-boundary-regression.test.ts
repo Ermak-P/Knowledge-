@@ -5,6 +5,7 @@ import {newPublicClassIssues} from '../../src/dotnet/compiler/compile-routing.ts
 import {createTestingCheckProgress} from '../../src/core/testing/testing-author-policy.ts'
 import {proposeSolutionRegistration,solutionRegistrationIssue,missingSolutionProjects} from '../../src/dotnet/discovery/shared-solution.ts'
 import {redFailureCause} from '../../src/core/testing/red-cause-policy.ts'
+import {preservesTestInventory,mergeTestInventory} from '../../src/core/testing/test-result-inventory.ts'
 import {canReturnBuildFailureToCoding} from '../../src/core/recovery/compile-repair.ts'
 
 test('helper/setup assertions and ordinary infrastructure exceptions never qualify as RED',()=>{
@@ -94,4 +95,12 @@ test('non-TDD Testing returns only trusted, scoped production build failures to 
   assert.equal(canReturnBuildFailureToCoding({...task,tdd:true},receipt,'rework'),false)
   assert.equal(canReturnBuildFailureToCoding(task,receipt,'blocked'),false)
   assert.equal(canReturnBuildFailureToCoding(task,receipt,'pass'),false)
+})
+
+
+test('test inventory comparison and merge retain duplicate execution identities',()=>{
+  assert.equal(preservesTestInventory(['A','B','A'],['A','A']),true)
+  assert.equal(preservesTestInventory(['A','B'],['A','A']),false)
+  assert.equal(preservesTestInventory(['A','A'],['B']),false)
+  assert.deepEqual(mergeTestInventory(['A','A','B'],[{name:'A'},{name:'B'},{name:'B'},{name:'C'}]),['A','A','B','B','C'])
 })

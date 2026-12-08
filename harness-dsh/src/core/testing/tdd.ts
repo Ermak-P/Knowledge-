@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey, proposeClassSelectorCorrection } from '../../reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from '../../reprolab/red-verifier.ts'
 import { verifyGreen } from '../../reprolab/green-verifier.ts'
 import { verifyRegression } from '../../reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
@@ -14,124 +14,11 @@ import {compilerDependencyDrift} from '../../dotnet/compiler/compiler-provenance
 import {buildRedEvidence,validateRedRows} from '../evidence/red-evidence.ts'
 import {resumedInventoryIssue,reviewableRedTransitions} from '../orchestration/pre-red-coordination.ts'
 
-const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
-const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
-const identityFields=row=>({... (row.method?{method:row.method}:{}),...(row.source?{source:row.source}:{}),...(row.storage?{storage:row.storage}:{}),...(row.adapter?{adapter:row.adapter}:{}),...(row.framework?{framework:row.framework}:{})})
-const resultNames=run=>(run.results??[]).map(r=>r.name).sort()
-const methodInventory=run=>(run.results??[]).map(redRowKey).sort()
-const includesResults=(actual,required)=>{const counts=new Map();for(const name of actual)counts.set(name,(counts.get(name)??0)+1);for(const name of required){const n=counts.get(name)??0;if(!n)return false;counts.set(name,n-1)}return true}
-const classifier=(run)=>({kind:run.classifier??'infra_failure',matchedTests:(run.results??[]).map(r=>r.name),summary:run.summary,fingerprint:run.classifier==='test_failure'?failureDigest(run.failures):null})
-// The RED contract identifies tests only. Actual failure messages are diagnostic evidence, not predicted acceptance criteria.
-export function redMismatch(expected,baseFailures,run,baselineRows){
-  const failures=run.failures??[],results=run.results??[]
-  const resolved=resolveRedSelectors(expected,results)
-  if(resolved.reason){
-    const correction=resolved.reason.startsWith('RED parameterized inventory mismatch:')&&!baseFailures.length?proposeClassSelectorCorrection(expected,results,failures):null
-    const complete=correction&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000)
-    const evidence=complete?{failures:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)})),results:results.map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)}))}:null
-    return {reason:resolved.reason,...(evidence&&JSON.stringify({evidence,correction}).length<=64000?{repairKind:'selector',evidence,correction}:{})}
-  }
-  const byKey=new Map(),executedCounts=new Map()
-  for(const row of results){const key=redRowKey(row);executedCounts.set(key,(executedCounts.get(key)??0)+1)}
-  for(const f of failures){
-    const key=redRowKey(f)
-    if(byKey.has(key))return {reason:'RED ambiguous duplicate failed row identity: '+key}
-    byKey.set(key,f)
-  }
-  const selectedKeys=new Set(),notFailed=[],passed=[],missing=[]
-  for(const {entry:e,indexes} of resolved.selected){
-    const rows=indexes.map(i=>results[i])
-    if(e.caseCount!==undefined&&rows.some(r=>r.outcome!==undefined&&r.outcome!=='Failed'))return {reason:'RED parameterized case unexpectedly did not fail: '+e.name}
-    if(!rows.length){missing.push(e.name);notFailed.push(e.name);continue}
-    for(const row of rows){
-      const key=redRowKey(row)
-      if(selectedKeys.has(key)||executedCounts.get(key)!==1)return {reason:'RED ambiguous duplicate executed row identity: '+key}
-      selectedKeys.add(key)
-      const failure=byKey.get(key)
-      if(!failure||row.outcome!==undefined&&row.outcome!=='Failed'){
-        notFailed.push(e.name)
-        if(row.outcome==='Passed')passed.push(e.name)
-      }
-    }
-  }
-  // Historical failures may be exempt only by their exact frozen display
-  // names; an alias must never evade the stricter existing-RED recovery.
-  if(resolved.selected.some(({entry,indexes})=>indexes.some(i=>baseFailures.includes(results[i].name)&&entry.name!==results[i].name)))return {reason:'RED existing baseline failures require exact observed display names for recovery'}
-  const historicalKeys=baselineRows?new Set(baselineRows.map(redRowKey)):null
-  const unexpected=failures.filter(f=>!(historicalKeys?historicalKeys.has(redRowKey(f)):baseFailures.includes(f.name))&&!selectedKeys.has(redRowKey(f))).map(f=>f.name)
-  if(!notFailed.length&&!unexpected.length)return null
-  const evidenceComplete=failures.length<=256&&results.length>0&&results.length<=1024&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.length<=1000)&&results.every(r=>typeof r.name==='string'&&r.name.length<=1000&&['Passed','Failed'].includes(r.outcome))
-  const evidence={missing,passed,notFailed,unexpected,failures:failures.slice(0,256).map(f=>({name:f.name,message:f.message.slice(0,1000),...identityFields(f)})),results:results.slice(0,1024).map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)}))}
-  const counts='expected='+expected.length+'; failed='+failures.length+'; missing='+missing.length+'; passed-expected='+passed.length+'; unexpected='+unexpected.length
-  const examples=[missing.length?'not discovered: '+missing.slice(0,4).join(', '):'',passed.length?'unexpectedly passed: '+passed.slice(0,4).join(', '):'',unexpected.length?'unexpected failures: '+unexpected.slice(0,4).join(', '):''].filter(Boolean).join('; ')
-  const repairKind='test'
-  const reason='RED test outcome mismatch; '+counts+'; '+examples
-  // Do not send an incomplete or excessive evidence set to a correction agent.
-  return {reason, ...(evidenceComplete&&JSON.stringify(evidence).length<=64000?{repairKind,evidence}:{})}
-}
-// Group real failure diagnostics without losing any failed test identities.
-export function redFailureEvidence(failures,task){
-  return buildRedEvidence(failures,task).evidence??null
-}
-// Trusted TRX data, not an agent's prediction or a console-output guess.
-export function greenFailure(run){
-  const rows=Array.isArray(run?.failures)?run.failures:[]
-  const failures=[]
-  let bytes=0
-  for(const f of rows){
-    if(failures.length>=40)break
-    const row={name:String(f.name??'').slice(0,1000),message:String(f.message??'').slice(0,1500)}
-    if(bytes+JSON.stringify(row).length>24000)break
-    failures.push(row);bytes+=JSON.stringify(row).length
-  }
-  const total=Number.isInteger(run?.failed)?run.failed:rows.length
-  return {classifier:run?.classifier??'infra_failure',exitCode:run?.exitCode??null,passed:run?.passed??null,failed:total,skipped:run?.skipped??null,failures,omitted:Math.max(0,total-failures.length),signature:rows.length?failureDigest(rows):null}
-}
-export function greenFailureReason(detail){
-  const first=detail.failures.slice(0,3).map(f=>f.name.slice(0,220)+': '+f.message.slice(0,300)).join('; ')
-  return 'GREEN '+detail.classifier+'; passed='+String(detail.passed??'unknown')+'; failed='+detail.failed+(first?'; '+first:'')+(detail.omitted?'; omitted failures='+detail.omitted:'')
-}
-// Advisory diagnosis only: never authorize a source edit or replace actual test evidence.
-// Narrow, non-writing candidate generator, not a C# parser.
-// Only plain NUnit rows at compiler-reported locations qualify. Unsupported
-// syntax and metadata are left to the scoped agent and real compiler.
-export function nunitDecimalCaseEdits(source,diagnostics){
-  if(typeof source!=='string'||source.length>131072||!/^\s*using\s+NUnit\.Framework\s*;/m.test(source)||/\/\*|"""|@"|^\s*#/m.test(source))return []
-  const eol=source.includes('\r\n')?'\r\n':'\n',lines=source.split(/\r?\n/)
-  const affected=new Set(diagnostics.filter(e=>e.code==='CS0182'&&Number.isInteger(e.line)).map(e=>e.line))
-  const row=/^([ \t]*)\[TestCase\((.*)\)\][ \t]*$/
-  const decimal=/^[+-]?\d+(?:\.\d+)?[mM]$/
-  const literal=/(?:[+-]?\d+(?:\.\d+)?[mM]?|"(?:[^"\\\r\n]|\\["\\nrt])*"|true|false)/.source
-  const values=new RegExp('^\\s*'+literal+'(?:\\s*,\\s*'+literal+')*\\s*$')
-  const tokens=new RegExp(literal,'g')
-  const edits=[]
-  for(let i=0;i<lines.length;i++){
-    if(!row.test(lines[i]))continue
-    const start=i,rows=[]
-    while(i<lines.length){
-      const m=row.exec(lines[i]);if(!m)break
-      rows.push({indent:m[1],args:m[2],line:i+1});i++
-    }
-    const method=/^[ \t]*(?:public|internal|private|protected)\s+(?:static\s+)?(?:void|Task|System\.Threading\.Tasks\.Task)\s+([A-Za-z_]\w*)\s*\(/.exec(lines[i]??'')
-    // A preceding attribute could otherwise be moved onto the new field.
-    const previous=lines.slice(0,start).reverse().find(l=>l.trim())
-    if(!method||previous?.trim().endsWith(']')||!rows.every(r=>values.test(r.args)&&r.indent===rows[0].indent)||!rows.some(r=>affected.has(r.line)&&(r.args.match(tokens)??[]).some(v=>decimal.test(v)))){i--;continue}
-    let member='HarnessCases_'+method[1],suffix=2
-    while(new RegExp('\\b'+member+'\\b').test(source)||edits.some(e=>e.member===member))member='HarnessCases_'+method[1]+'_'+suffix++
-    const indent=rows[0].indent
-    const replacement=[
-      indent+'private static readonly TestCaseData[] '+member+' =',
-      indent+'{',
-      ...rows.map(r=>indent+'    new TestCaseData('+r.args+'),'),
-      indent+'};',
-      '',
-      indent+'[TestCaseSource(nameof('+member+'))]'
-    ].join(eol)
-    edits.push({member,firstLine:start+1,lastLine:i,before:lines.slice(start,i).join(eol),after:replacement,caseCount:rows.length})
-    i--
-  }
-  return edits
-}
+import {hash,failureDigest,identityFields,resultNames,methodInventory,classifier,redMismatch,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
+import {preservesTestInventory as includesResults} from './test-result-inventory.ts'
+import {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
+export {redMismatch,redFailureEvidence,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
+export {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
 
 export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{redCausePolicy=undefined,compileIsolation=undefined,verifyShared=undefined,retainRedDiagnostics=undefined,otherTasks=()=>[],testRoots=()=>[],additiveSolutions=()=>[]}={}){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')

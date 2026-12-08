@@ -7,8 +7,8 @@ import {installEngineeringObservers} from './engineering-observers.ts'
 import {installEngineeringGuard} from './engineering-guard.ts'
 import {createSharedRegistration} from './shared-registration.ts'
 import {createAuthorValidation} from './author-validation.ts'
-import {createDiscoveryService,initializeProjectFacts} from './project-discovery-service.ts'
-import {createCheckReceipt} from '../../contracts/execution-contract.ts'
+import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification} from './project-discovery-service.ts'
+
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
 import {createControlledCheckService} from './controlled-check-service.ts'
@@ -20,7 +20,7 @@ export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,re
 import {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
 export {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
 // Production composition. No mock fallback is imported by this module.
-import {createScaffoldTransaction} from '../workspace/scaffold-transaction.ts'
+import {createScaffoldHost} from './scaffold-host.ts'
 import { createCheckEvidence } from '../evidence/check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -30,11 +30,11 @@ import {runEngineering} from './lifecycle.ts'
 import {EvidenceBook} from '../evidence/evidence-book.ts'
 import {validateFormalPlan,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
-import {registrationProjects,missingSolutionProjects} from '../../dotnet/discovery/shared-solution.ts'
+import {registrationProjects} from '../../dotnet/discovery/shared-solution.ts'
 import {nunitAuthorGuidance,recordTestingAudit} from '../testing/testing-author-policy.ts'
-import { safePath, discoverProjects, validateTaskPaths, hashFiles, runCheck, isTestPath, isControlFile, controlFiles, plannedTestProjects, gitContainsPath, createTrxParser, scopedCompileRepair, gitFiles, fingerprintedWorkspacePaths, normalizeTentativePlan, productionProjectsForTask } from '../../dotnet/index.ts'
+import {safePath,discoverProjects,validateTaskPaths,hashFiles,runCheck,controlFiles,plannedTestProjects,gitContainsPath,createTrxParser,gitFiles,fingerprintedWorkspacePaths,normalizeTentativePlan,productionProjectsForTask} from '../../dotnet/index.ts'
 import { tddController, greenFailure } from '../testing/tdd.ts'
-import {newPublicClassIssues,publicApiFacts} from '../../dotnet/compiler/compile-routing.ts'
+
 import {redCauseIssues} from '../testing/red-cause-policy.ts'
 import { acquireWorkspaceLock } from '../workspace/workspace-lock.ts'
 import {openTddStore} from '../testing/tdd-checkpoint-store.ts'
@@ -42,13 +42,13 @@ import {frozenProposalMode,prepareFrozenTestProposal} from '../testing/repair-pr
 import {diagnosedRepairPaths} from '../testing/repair-scope.ts'
 import {verifyObservedInputs} from '../../dotnet/compiler/observed-input-seal.ts'
 import {handoffJournal} from '../ui/handoff-state.ts'
-import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue,automaticTestingProposal,autoProjectReferenceIssue} from './pre-red-coordination.ts'
+import {conflictScope,scopeExpansionIssue,automaticTestingProposal,autoProjectReferenceIssue} from './pre-red-coordination.ts'
 import {extensionTestFindings} from '../testing/extension-quality.ts'
 import {isResumeRequest,recoverOriginalRequest} from './resume-contract.ts'
 import {continuation,planApprovalResponse,cleanPlanningContext} from '../planning/planning-boundary.ts'
 import { blockedResult } from '../recovery/run-failure.ts'
 import {createRecoveryPolicy} from '../recovery/recovery-policy.ts'
-import {applyKnownProjectFacts,existingTestFactTargets,verifiedTestIdentity,testIdentityDiagnostic} from '../../dotnet/discovery/project-facts.ts'
+import {applyKnownProjectFacts} from '../../dotnet/discovery/project-facts.ts'
 
 import {userBasis,object,resultForCapture,diagnostic} from './host-protocol.ts'
 export {knowledgeTimeout} from './host-protocol.ts'
@@ -205,48 +205,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     const host={
       preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
       validateDraft(raw){return run.validateArchitecture(raw,true)},
-      async validateExecutionContracts(raw,plannedFingerprint,qualifyTestIdentity=false){
-        const draft=run.validateExecutionContracts(raw,true)
-        if(!draft.valid||draft.clarification)return draft
-        // Normal development evaluates the exact existing test targets,
-        // even when broad advisory discovery is disabled.
-        {
-          const targets=existingTestFactTargets(draft.plan,run.projectPaths)
-          if(targets.length>16)throw Error('too many existing test projects for bounded plan qualification')
-          const diagnostics=[]
-          const snapshot=()=>{
-            const now=fresh()
-            if(plannedFingerprint)assertUnchanged(run,plannedFingerprint,now,'selected test project facts')
-            return now
-          }
-          for(const target of targets){
-            let fact=run.discoveredFacts.find(f=>f.project===target)
-            if(qualifyTestIdentity){
-              // Advisory facts may predate restore or a source change. Only a
-              // current qualification result may be reused, never a stale hint.
-              const current=snapshot(),saved=qualifiedProjectFacts.get(target)
-              if(saved&&s.compareFingerprints(saved.fingerprint,current)==='same')fact=saved.facts
-              else{
-                let initial=current
-                const result=await evaluateProjectFact(target,()=>{if(initial){const value=initial;initial=null;return value}return snapshot()},true)
-                if(result.outcome!=='pass')throw Error('MSBuild selected test project facts unavailable for '+target+': '+result.summary)
-                fact=result.facts;qualifiedProjectFacts.set(target,result)
-              }
-            }else if(!fact){
-              const result=await evaluateProjectFact(target,snapshot,false)
-              if(result.outcome!=='pass')throw Error('MSBuild selected test project facts unavailable for '+target+': '+result.summary)
-              fact=result.facts
-            }
-            if(!verifiedTestIdentity(fact))diagnostics.push({code:'PLAN_TEST_PROJECT_IDENTITY',path:target,reason:'PLAN_TEST_PROJECT_IDENTITY at '+target+': evaluated MSBuild IsTestProject is not true for every target framework'+(qualifyTestIdentity?' after qualification (including restore when indicated)':'')+'; '+JSON.stringify(testIdentityDiagnostic(fact)).slice(0,2000)})
-            else{
-              const actual=[...new Set(fact.variants.flatMap(v=>v.testFrameworks??[]))]
-              for(const task of draft.plan.filter(t=>t.criteria.some(c=>c.kind==='test'&&c.target===target)))if(task.testFramework&&(!fact.variants.every(v=>v.testFrameworks?.length===1&&v.testFrameworks[0]===task.testFramework)))diagnostics.push({code:'TEST_FRAMEWORK',path:target,reason:'Existing test project framework is '+(actual.join(', ')||'unverified')+'; current authoring requires '+task.testFramework+'. Preserve the existing project; do not migrate implicitly.'})
-            }
-          }
-          if(diagnostics.length)return {valid:false,diagnostics}
-        }
-        return run.validateExecutionContracts(raw,false)
-      },
+      validateExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s}),
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
       planReady:plan=>handoffJournal.planReady(run.id,plan),
@@ -374,53 +333,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         }
         return captureTrusted(state,c,await checkCurrent(state,c,checkSignal))
       },
-      beginScaffold(state,paths){
-        lock.assertOwned()
-        if(run.scaffoldTransactions.has(state))throw Error('scaffold transaction already active')
-        run.scaffoldTransactions.set(state,createScaffoldTransaction(root,paths,lock.assertOwned))
-      },
-      commitScaffold(state){
-        run.scaffoldTransactions.get(state)?.commit()
-        run.scaffoldTransactions.delete(state)
-      },
-      async rollbackScaffold(state){
-        const tx=run.scaffoldTransactions.get(state)
-        if(!tx)return undefined
-        await Promise.allSettled([...run.checks])
-        if(run.teardownFailed)return {status:'unavailable',reason:'native process or agent cleanup unconfirmed'}
-        lock.assertOwned()
-        const result=tx.rollback()
-        run.scaffoldTransactions.delete(state)
-        run.scaffoldReceipts?.clear();run.checkReceipts.delete(state)
-        log(run,{taskId:state.task.id,phase:'scaffold-rollback',detail:JSON.stringify(result)})
-        return result
-      },
-      scaffoldRepairDigest(_state,paths){return hashFiles(root,paths)},
-      // With explicit requirement contracts, prose-derived lexical hints
-      // cannot block a plan or authorize widening an API.
-      scaffoldApiIssues:state=>[...tdd.productionQualityIssues(state),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
-      scaffoldStubIssues(state,paths){
-        const missing=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&!existsSync(resolve(root,p))).map(path=>({path,kind:'missing-scaffold-file',reason:'Assigned new scaffold source was not created',repairable:/\.cs$/i.test(path)}))
-        const types=(state.newScaffoldPaths??[]).filter(p=>paths.includes(p)&&/\.cs$/i.test(p)&&existsSync(resolve(root,p))).flatMap(path=>{const issue=plannedScaffoldClassIssue(state.task,path,publicApiFacts(path,host.readReviewSource(path)));return issue?[issue]:[]})
-        return [...missing,...types,...tdd.scaffoldStubIssues(state,paths)]
-      },
-      missingScaffoldRoute(state,errors){return missingScaffoldTypeRoute(state.task,errors,(path,line)=>{try{return host.readReviewSource(path).split(/\r?\n/)[line-1]}catch{return ''}},path=>!existsSync(resolve(root,path))&&!gitContainsPath(root,path))},
-      async repairMissingScaffold(state,base,route,action,checkSignal){
-        const verified=host.missingScaffoldRoute(state,route.errors)
-        if(!verified||JSON.stringify(verified.paths)!==JSON.stringify(route.paths))throw Error('Missing scaffold compiler route no longer established')
-        const result=await tdd.repairMissingScaffold(state,base,route,async()=>{
-          state.newScaffoldPaths=[...new Set([...(state.newScaffoldPaths??[]),...route.paths])]
-          await host.beginScaffold(state,route.paths)
-          await action()
-          const built=await host.scaffoldCheck(state,route.paths,checkSignal)
-          if(built.outcome!=='pass')throw Error('Missing scaffold repair build failed: '+built.summary)
-          const issues=[...host.scaffoldApiIssues(state),...host.scaffoldStubIssues(state,route.paths)]
-          if(issues.length)throw Error('Missing scaffold repair API invalid: '+JSON.stringify(issues))
-        },checkSignal)
-        await host.commitScaffold(state)
-        return result
-      },
-      apiContractIssues:state=>[...tdd.productionQualityIssues(state),...state.task.codingFiles.filter(p=>run.classVisibilityBaseline?.has(p)).flatMap(p=>{try{return newPublicClassIssues(p,host.readReviewSource(p),run.classVisibilityBaseline.get(p))}catch{return []}})],
+      ...createScaffoldHost({root,lock,run,tdd,readReviewSource:path=>host.readReviewSource(path),sharedText,checkMembership,checkWithRecoveryBudget,parent,log}),
       apiAdvisories:state=>tdd.modifierIssues(state),
       friendGrantDigest:tdd.friendGrantDigest,
       confirmReviewSnapshot(expected,taskId){lock.assertOwned();return s.compareFingerprints(expected,fresh([],taskId))==='same'},
@@ -475,37 +388,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         const metrics=recordTestingAudit(run.testingAudits.get(state.task.id),outcome)
         run.testingAudits.set(state.task.id,metrics)
         console.log('[harness-dsh-testing-audit] '+JSON.stringify({runId:run.id,taskId:state.task.id,...metrics}))
-      },
-      scaffoldPaths(state){
-        const task=state.task
-        if(!task.tdd)return []
-        const missing=missingScaffoldPaths(task,p=>existsSync(resolve(root,p)),p=>gitContainsPath(root,p))
-        const registrations=[...new Set(missingSolutionProjects(task,'coding',sharedText).map(row=>row.solution))]
-        state.newScaffoldPaths=missing
-        return [...new Set([...task.codingFiles.filter(p=>isControlFile(p)),...missing,...registrations])]
-      },
-      async scaffoldCheck(state,paths,checkSignal){
-        run.assertShared();checkMembership(state.task,'coding')
-        // Build new production projects before spending LLM time on tests.
-        const targets=[...new Set(paths.filter(p=>/\.csproj$/i.test(p)&&!isTestPath(p,run.testProjects)))]
-        if(!targets.length)targets.push(...state.task.criteria.filter(c=>c.kind==='build'&&/\.csproj$/i.test(c.target)&&!isTestPath(c.target,run.testProjects)).map(c=>c.target))
-        for(const target of targets){
-          const criterion={id:'scaffold-build',kind:'build',target,scaffoldDiagnostics:true}
-          const receipts=run.scaffoldReceipts??=new Map()
-          const key=state.task.id+'\0'+target
-          const result=await checkWithRecoveryBudget(run,parent,state,criterion,checkSignal,receipts.get(key))
-          const cached=createCheckReceipt(criterion,result)
-          if(cached)receipts.set(key,cached)
-          else receipts.delete(key)
-          log(run,{taskId:state.task.id,phase:'scaffold-build-result',detail:JSON.stringify(diagnostic(result))})
-          if(result.outcome!=='pass'){
-            const classifier=result.sdkDiagnostics?.some(row=>/^CS\d+$/.test(row.code))&&!result.sdkDiagnostics.some(row=>!/^CS\d+$/.test(row.code))?'compile_failure':result.outcome==='unverified'?'infra_failure':'build_failure'
-            state.lastScaffoldFailure={source:'Scaffold',classifier,outcome:result.outcome,summary:(result.sdkDiagnostics?.length?result.sdkDiagnostics.map(row=>row.message).join('\n').slice(0,3000)+(result.outcome==='unverified'?'\nEvidence unavailable: '+result.summary:''):result.summary),sdkDiagnostics:result.sdkDiagnostics??[],buildDiagnosis:result.buildDiagnosis,compileErrors:result.compileErrors??[]}
-            return {...result,compileErrors:scopedCompileRepair(result.compileErrors,paths)}
-          }
-        }
-        state.lastScaffoldFailure=undefined
-        return {outcome:'pass'}
       },
       baseline:tdd.baseline,async red(state,base,expected,signal){
         run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')

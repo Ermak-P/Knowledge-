@@ -63,3 +63,45 @@ export function compilerRepairGuidance(errors,framework){
   if(codes.has('CS0122'))hints.push('Check both the declaring type and member accessibility. Do not use reflection, add friend grants or change production from Testing; report a proven frozen-contract or production defect.')
   return hints
 }
+
+// Advisory diagnosis only: never authorize a source edit or replace actual test evidence.
+// Narrow, non-writing candidate generator, not a C# parser.
+// Only plain NUnit rows at compiler-reported locations qualify. Unsupported
+// syntax and metadata are left to the scoped agent and real compiler.
+export function nunitDecimalCaseEdits(source,diagnostics){
+  if(typeof source!=='string'||source.length>131072||!/^\s*using\s+NUnit\.Framework\s*;/m.test(source)||/\/\*|"""|@"|^\s*#/m.test(source))return []
+  const eol=source.includes('\r\n')?'\r\n':'\n',lines=source.split(/\r?\n/)
+  const affected=new Set(diagnostics.filter(e=>e.code==='CS0182'&&Number.isInteger(e.line)).map(e=>e.line))
+  const row=/^([ \t]*)\[TestCase\((.*)\)\][ \t]*$/
+  const decimal=/^[+-]?\d+(?:\.\d+)?[mM]$/
+  const literal=/(?:[+-]?\d+(?:\.\d+)?[mM]?|"(?:[^"\\\r\n]|\\["\\nrt])*"|true|false)/.source
+  const values=new RegExp('^\\s*'+literal+'(?:\\s*,\\s*'+literal+')*\\s*$')
+  const tokens=new RegExp(literal,'g')
+  const edits=[]
+  for(let i=0;i<lines.length;i++){
+    if(!row.test(lines[i]))continue
+    const start=i,rows=[]
+    while(i<lines.length){
+      const m=row.exec(lines[i]);if(!m)break
+      rows.push({indent:m[1],args:m[2],line:i+1});i++
+    }
+    const method=/^[ \t]*(?:public|internal|private|protected)\s+(?:static\s+)?(?:void|Task|System\.Threading\.Tasks\.Task)\s+([A-Za-z_]\w*)\s*\(/.exec(lines[i]??'')
+    // A preceding attribute could otherwise be moved onto the new field.
+    const previous=lines.slice(0,start).reverse().find(l=>l.trim())
+    if(!method||previous?.trim().endsWith(']')||!rows.every(r=>values.test(r.args)&&r.indent===rows[0].indent)||!rows.some(r=>affected.has(r.line)&&(r.args.match(tokens)??[]).some(v=>decimal.test(v)))){i--;continue}
+    let member='HarnessCases_'+method[1],suffix=2
+    while(new RegExp('\\b'+member+'\\b').test(source)||edits.some(e=>e.member===member))member='HarnessCases_'+method[1]+'_'+suffix++
+    const indent=rows[0].indent
+    const replacement=[
+      indent+'private static readonly TestCaseData[] '+member+' =',
+      indent+'{',
+      ...rows.map(r=>indent+'    new TestCaseData('+r.args+'),'),
+      indent+'};',
+      '',
+      indent+'[TestCaseSource(nameof('+member+'))]'
+    ].join(eol)
+    edits.push({member,firstLine:start+1,lastLine:i,before:lines.slice(start,i).join(eol),after:replacement,caseCount:rows.length})
+    i--
+  }
+  return edits
+}
