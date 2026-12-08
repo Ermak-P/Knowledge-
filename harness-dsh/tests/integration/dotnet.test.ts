@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, evaluatedCompileInputs, compileInputOverlap, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverTests, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../../src/dotnet/index.ts'
-import { tddController, redMismatch, greenFailure, greenFailureReason, redFailureEvidence, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
+import { tddController, redMismatch, greenFailure, greenFailureReason, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
+import {buildRedEvidence} from '../../src/core/evidence/red-evidence.ts'
 import { compilerComparison } from '../../src/dotnet/compiler/compiler-provenance.ts'
 import { inspectTestSource } from '../../src/core/testing/test-quality.ts'
 import { publicApiFacts, compileOwner, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../src/dotnet/compiler/compile-routing.ts'
@@ -1376,12 +1377,12 @@ public void Run_PromptsBeforeEachRead()
 
 test('RED actual causes are grouped with all identities, not model-predicted strings',()=>{
   const rows=[{name:'A',message:'NotImplementedException'},{name:'B',message:'Assertion failed'},{name:'C',message:'NotImplementedException'}]
-  const evidence=redFailureEvidence(rows)
+  const {evidence}=buildRedEvidence(rows)
   assert.equal(evidence.failed,3)
   assert.deepEqual(evidence.groups,[{message:'NotImplementedException',tests:[{id:'F1',name:'A'},{id:'F3',name:'C'}]},{message:'Assertion failed',tests:[{id:'F2',name:'B'}]}])
-  assert.equal(redFailureEvidence([{name:'A',message:''}]),null)
-  assert.equal(redFailureEvidence([rows[0],rows[0]]),null)
-  assert.equal(redFailureEvidence([{name:'A',message:'x'.repeat(64001),diagnosticTruncated:true}]),null)
+  assert.equal(buildRedEvidence([{name:'A',message:''}]).evidence,undefined)
+  assert.equal(buildRedEvidence([rows[0],rows[0]]).evidence,undefined)
+  assert.equal(buildRedEvidence([{name:'A',message:'x'.repeat(64001),diagnosticTruncated:true}]).evidence,undefined)
 })
 
 test('fingerprint diagnostics distinguish test content, file inventory and native metadata changes',()=>{

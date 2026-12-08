@@ -73,31 +73,3 @@ export function semanticCacheKey(inputs,hash){
   if(!inputs||fields.some(k=>!digest(inputs[k])))return null
   return hash(canonical(Object.fromEntries(fields.map(k=>[k,inputs[k]]))))
 }
-export function createSemanticCache(hash,limit=64){
-  if(!Number.isInteger(limit)||limit<1||limit>256)throw Error('invalid semantic cache capacity')
-  const entries=new Map()
-  return {get(inputs){const key=semanticCacheKey(inputs,hash),value=key&&entries.get(key);return value?JSON.parse(value):undefined},
-    put(inputs,receipt){const key=semanticCacheKey(inputs,hash)
-      if(!key||receipt?.verified!==true||receipt.inputKey!==key||!['pass','fail'].includes(receipt.status))return false
-      const data=canonical(receipt);if(data.length>262144)return false
-      entries.delete(key);entries.set(key,data);while(entries.size>limit)entries.delete(entries.keys().next().value)
-      return true
-    },clear(){entries.clear()}}
-}
-// Optional techniques are never acceptance evidence or repair authority.
-export function optionalMutationDecision({enabled,green,available,budgetMs,scope}){
-  if(!enabled)return {status:'skipped',reason:'disabled'}
-  if(green?.status!=='pass'||!string(green.fingerprint))return {status:'skipped',reason:'trusted GREEN required'}
-  if(!available)return {status:'skipped',reason:'local tool unavailable'}
-  if(!Number.isSafeInteger(budgetMs)||budgetMs<1000||budgetMs>300000||!validPaths(scope))return {status:'skipped',reason:'bounded scope and budget required'}
-  return {status:'eligible',budgetMs,scope:[...scope]}
-}
-export function validatePropertyPlan(properties,criterionIds){
-  if(!Array.isArray(properties)||!Array.isArray(criterionIds))return 'invalid property inventory'
-  const ids=new Set()
-  for(const p of properties){
-    if(!string(p?.id)||ids.has(p.id)||!criterionIds.includes(p.criterionId)||!string(p.statement)||!string(p.requirementBasis)||!string(p.counterexample)||p.independentReview!=='accepted')return 'property lacks requirement, counterexample or independent review'
-    ids.add(p.id)
-  }
-  return null
-}

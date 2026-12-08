@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto'
 import {resolveRedSelectors,redRowKey,proposeClassSelectorCorrection} from '../../reprolab/red-verifier.ts'
-import {buildRedEvidence} from '../evidence/red-evidence.ts'
 
 export const hash=(v)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 export const failureDigest=failures=>hash(failures.map(f=>JSON.stringify([redRowKey(f),f.message])).sort())
@@ -55,10 +54,6 @@ export function redMismatch(expected,baseFailures,run,baselineRows){
   const reason='RED test outcome mismatch; '+counts+'; '+examples
   // Do not send an incomplete or excessive evidence set to a correction agent.
   return {reason, ...(evidenceComplete&&JSON.stringify(evidence).length<=64000?{repairKind,evidence}:{})}
-}
-// Group real failure diagnostics without losing any failed test identities.
-export function redFailureEvidence(failures,task){
-  return buildRedEvidence(failures,task).evidence??null
 }
 // Trusted TRX data, not an agent's prediction or a console-output guess.
 export function greenFailure(run){

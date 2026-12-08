@@ -17,7 +17,7 @@ import {resumedInventoryIssue,reviewableRedTransitions} from '../orchestration/p
 import {hash,failureDigest,identityFields,resultNames,methodInventory,classifier,redMismatch,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
 import {preservesTestInventory as includesResults} from './test-result-inventory.ts'
 import {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
-export {redMismatch,redFailureEvidence,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
+export {redMismatch,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
 export {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
 
 export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{redCausePolicy=undefined,compileIsolation=undefined,verifyShared=undefined,retainRedDiagnostics=undefined,otherTasks=()=>[],testRoots=()=>[],additiveSolutions=()=>[]}={}){

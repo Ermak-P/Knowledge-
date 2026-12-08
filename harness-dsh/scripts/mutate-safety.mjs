@@ -8,7 +8,7 @@ import {runQualificationProcess} from './qualification-process.mjs'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const files=['src/reprolab/red-verifier.ts','src/reprolab/green-verifier.ts','src/reprolab/regression-verifier.ts','src/reprolab/types.ts','src/core/recovery/agent-progress.ts','src/core/recovery/fingerprint-recovery.ts','src/dotnet/testing/test-inventory.ts','tests/fixtures/inventory-oracles.mjs']
-const recoveryDependencies=['src/core/recovery/agent-progress.ts','src/core/recovery/recovery-policy.ts','src/core/recovery/recovery-coordinator.ts','src/core/recovery/recovery-policy.ts','src/core/recovery/recovery-coordinator.ts']
+const recoveryDependencies=['src/core/recovery/recovery-policy.ts','src/core/recovery/recovery-coordinator.ts']
 const tests=['tests/unit/agent-cycle.test.ts','tests/unit/fingerprint-recovery.test.ts','tests/unit/safety-progress.test.ts','tests/unit/safety-verifiers.test.ts','tests/unit/safety-inventory.test.ts']
 const red=files[0],green=files[1],regression=files[2],progress=files[4],fingerprint=files[5]
 const mutants=[

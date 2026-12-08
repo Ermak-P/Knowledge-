@@ -54,3 +54,28 @@ const unreachable=walk(src).filter(codeFile).filter(p=>!reachable.has(p)).map(re
 console.log(JSON.stringify({productionReachability:{roots:productionRoots.map(rel),reachable:reachable.size,unreachableCandidates:unreachable,unresolvedLiteralImports:unresolved.sort(),outsideProductionImports:outside.sort(),limitations:'Literal module edges only; no symbol-level or dynamic execution proof'}},null,2))
 
 if(unreachable.length||unresolved.length||outside.length)process.exitCode=1
+
+// Test-only export candidates: module reachability alone does not prove every export is live.
+// This is an advisory lexical inventory, not an authority to delete code.
+const packageRoot=dirname(src)
+const sourceFiles=walk(src).filter(codeFile)
+const qualificationRoots=['tests','qualification','scripts','type-tests'].map(dir=>join(packageRoot,dir)).filter(existsSync)
+const verificationFiles=qualificationRoots.flatMap(walk).filter(codeFile).filter(p=>p!==fileURLToPath(import.meta.url))
+const sources=new Map([...sourceFiles,...verificationFiles].map(p=>[p,readFileSync(p,'utf8')]))
+const candidateSymbols=[]
+const uses=(source,name)=>new RegExp('\\b'+name+'\\b').test(source)
+for(const path of sourceFiles){
+  const source=sources.get(path)
+  for(const match of source.matchAll(/^export\s+(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)){
+    const name=match[1]
+    if((source.match(new RegExp('\\b'+name+'\\b','g'))??[]).length>1)continue
+    const productionUses=sourceFiles.filter(p=>p!==path&&uses(sources.get(p),name)&&sources.get(p).split('\n').some(line=>uses(line,name)&&!/^\s*(?:import|export)\b/.test(line)&&!line.trimStart().startsWith('//')))
+    if(productionUses.length)continue
+    const testUses=verificationFiles.filter(p=>uses(sources.get(p),name))
+    if(testUses.length)candidateSymbols.push({symbol:name,module:rel(path),verificationReferences:testUses.map(p=>relative(packageRoot,p).split(sep).join('/'))})
+  }
+}
+console.log(JSON.stringify({testOnlyExportCandidates:candidateSymbols,limitations:'Lexical candidates only: aliases, member names, dynamic calls and public API require manual review.'},null,2))
+const retired=['createSemanticCache','optionalMutationDecision','validatePropertyPlan','redFailureEvidence']
+const staleReferences=[...sources].filter(([path])=>!path.startsWith(join(packageRoot,'scripts')+sep)).flatMap(([path,source])=>retired.filter(name=>uses(source,name)).map(name=>({file:relative(packageRoot,path).split(sep).join('/'),symbol:name})))
+if(staleReferences.length){console.error('Retired production/test contracts: '+JSON.stringify(staleReferences));process.exitCode=1}

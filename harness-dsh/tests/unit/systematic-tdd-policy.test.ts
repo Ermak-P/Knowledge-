@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey,createSemanticCache,optionalMutationDecision,validatePropertyPlan} from '../../src/core/testing/systematic-tdd-policy.ts'
+import {canonical,relativeInput,mintDefectProof,validateDefectProof,assertMintedDefectProof,checkpointManifest,validateReplay,semanticCacheKey} from '../../src/core/testing/systematic-tdd-policy.ts'
 import {classifyGreen,greenDiagnosticInput,validateGreenDiagnosis,groundedGreenInput,validateGroundedGreenDiagnosis,coverageAuditInput} from '../../src/core/testing/test-review-policy.ts'
 import {compactReviewIssue} from '../../src/core/testing/compact-review.ts'
 import {controlledTestRepair,consumePublishedRepair,repairedInventoryIssue} from '../../qualification/experimental/controlled-test-repair.ts'
@@ -60,28 +60,14 @@ test('checkpoint requires qualified closure and records absent files and origina
   assert.throws(()=>checkpointManifest({...params,entries:[...params.entries,{path:'a.cs',kind:'missing'}]},h),/invalid/)
   for(const p of ['../A.cs','C:/x.cs','a\\x.cs','.git/config','CON','/root','x.'])assert.equal(relativeInput(p),false)
 })
-test('cache keys invalidate every compilation input and reject missing or stale receipts',()=>{
+test('semantic compilation identity includes every required provenance input',()=>{
   const inputs=Object.fromEntries(['sources','references','framework','compilerOptions','msbuildInputs','analyzerConfig','analyzerBinaries','roslynBinaries','toolchain'].map(k=>[k,hex]))
-  const key=semanticCacheKey(inputs,h),cache=createSemanticCache(h,2)
-  assert.equal(cache.put(inputs,{verified:true,inputKey:key,status:'pass'}),true)
-  assert.equal(cache.get(inputs).status,'pass')
-  for(const k of Object.keys(inputs)){
-    assert.equal(cache.get({...inputs,[k]:other}),undefined)
-    assert.equal(semanticCacheKey({...inputs,[k]:undefined},h),null)
+  const key=semanticCacheKey(inputs,h)
+  assert.equal(typeof key,'string')
+  for(const field of Object.keys(inputs)){
+    assert.notEqual(semanticCacheKey({...inputs,[field]:other},h),key)
+    assert.equal(semanticCacheKey({...inputs,[field]:undefined},h),null)
   }
-  assert.equal(cache.put(inputs,{verified:false,inputKey:key,status:'pass'}),false)
-  assert.equal(cache.put(inputs,{verified:true,inputKey:other,status:'pass'}),false)
-})
-test('optional mutation and property policies never substitute for trusted acceptance',()=>{
-  const opt={enabled:true,green:{status:'pass',fingerprint:'tree'},available:true,budgetMs:2000,scope:task.codingFiles}
-  assert.equal(optionalMutationDecision(opt).status,'eligible')
-  assert.equal(optionalMutationDecision({...opt,green:{status:'fail'}}).status,'skipped')
-  assert.equal(optionalMutationDecision({...opt,available:false}).status,'skipped')
-  assert.equal(optionalMutationDecision({...opt,scope:['../bad.cs']}).status,'skipped')
-  const prop={id:'roundtrip',criterionId:'parse',statement:'parse(render(tokens)) preserves tokens',requirementBasis:'preserve tokens',counterexample:'a renderer that drops tokens',independentReview:'accepted'}
-  assert.equal(validatePropertyPlan([prop],['parse']),null)
-  assert.match(validatePropertyPlan([{...prop,criterionId:'other'}],['parse']),/lacks/)
-  assert.match(validatePropertyPlan([{...prop,counterexample:''}],['parse']),/lacks/)
 })
 function repairFixture(options={}){
   const calls=[],terminal=[]
