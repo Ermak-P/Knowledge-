@@ -589,6 +589,20 @@ test('actual RED mismatch is repairable only on trusted executed test rows and a
   await controller.repairTests(state,()=>writeFileSync(join(root,source),'engine.Calculate(0.1, 0.2, \'+\').Should().BeApproximately(0.3, 1e-12);'),signal)
   const red=await controller.red(state,baseline,[{name:row.name}],signal);assert.equal(red.valid,true,red.reason);assert.equal(checks,1)
   assert.equal(red.failureEvidence.groups[0].message,row.message)
+  // A review regression starts from the current implementation and passing suite, not Scaffold.
+  writeFileSync(join(root,app),'implemented')
+  const original=readFileSync(join(root,source),'utf8'),passed={...row,outcome:'Passed'}
+  state.testingRepair={regression:true,originalSources:[{path:source,source:original}]}
+  run={classifier:'test_pass',results:[passed],failures:[]}
+  const current=await controller.baseline(state,signal)
+  const regression={name:'CombinedCase',outcome:'Failed',message:'Expected result to be 10, but found 5.'}
+  await controller.repairTests(state,()=>writeFileSync(join(root,source),original+'\nengine.Calculate(10, 0, \'+\').Should().Be(10);'),signal)
+  run={classifier:'test_failure',results:[passed,regression],failures:[regression]}
+  const fresh=await controller.red(state,current,[{name:regression.name}],signal)
+  assert.equal(fresh.valid,true,fresh.reason)
+  run={classifier:'test_failure',results:[row,regression],failures:[row,regression]}
+  assert.match((await controller.red(state,current,[{name:row.name},{name:regression.name}],signal)).reason,/previously passing case regressed/)
+  await assert.rejects(()=>controller.repairTests(state,()=>writeFileSync(join(root,source),'replacement'),signal),/changed existing test source/)
   await assert.rejects(()=>controller.repairTests(state,()=>writeFileSync(join(root,app),'unauthorized change'),signal),/outside assigned test-source repair changed/)
 })
 
