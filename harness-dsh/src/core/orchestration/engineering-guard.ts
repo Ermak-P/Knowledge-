@@ -1,6 +1,6 @@
 import {realpathSync,statSync} from 'node:fs'
 import {resolve} from 'node:path'
-import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,refactorInspectionIssue} from './role-policy.ts'
+import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,authorCheckCriteria,refactorInspectionIssue} from './role-policy.ts'
 import {knowledgeTool,knowledgeUnavailable} from './host-protocol.ts'
 import {workspaceDiscoveryIssue} from '../workspace/discovery-scope.ts'
 import {safePath} from '../../dotnet/discovery/workspace-paths.ts'
@@ -45,10 +45,10 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
       if(issue)return deny(issue+' Use assigned repository evidence; SDK/system discovery is not part of agent review.')
     }
     if(a&&['read','glob','grep'].includes(exec.name)){
-      const args=exec.arguments??{}
+      let args=exec.arguments??{}
       let size=0
       if(exec.name==='read'&&typeof args.file_path==='string'){
-        try{const p=safePath(root,resolve(cwdOf(exec.agent),args.file_path));size=statSync(resolve(root,p)).size}catch{}
+        try{const p=safePath(root,resolve(cwdOf(exec.agent),args.file_path));size=statSync(resolve(root,p)).size;args={...args,file_path:p}}catch{}
       }
       if(a.deniedDiscovery.has(planningReadKey(exec.name,args)))return deny('this discovery was already denied; use a different targeted query or return the plan')
       if(a.role==='planning'&&a.discoveryResults>=24&&exec.name!=='read')return deny('Planning discovery budget reached; use supplied project inventory and exact targeted file reads, then return the complete plan')
@@ -121,7 +121,11 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     if(exec.name===planTool&&a?.role==='planning')return undefined
     if(exec.name===testingScopeTool&&(canRegisterTesting(a)||canExpandTesting(a)))return undefined
     if(exec.name===redDiagnosticTool)return canReadRedDiagnostic(a)?undefined:deny('RED diagnostic is scoped to the active independent test review')
-    if(exec.name===commandTool&&canCheck(a))return undefined
+    if(exec.name===commandTool&&canCheck(a)){
+      const criteria=authorCheckCriteria(a.state.task,a.role,a.mode)
+      if(!criteria.some(c=>c.id===exec.arguments?.criterion_id))return deny('Use only executable criterion IDs: '+(criteria.map(c=>c.id).join(', ')||'(none)')+'. Semantic review is Host-owned; do not run it.')
+      return undefined
+    }
     if(a&&['write','edit'].includes(exec.name)){
       try{if(allowedWrite(a,exec.agent,exec.arguments)){
         const path=safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path))

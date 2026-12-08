@@ -140,6 +140,12 @@ export function createConsoleQualityChecks(code,task,add){
       for(const m of tail.matchAll(new RegExp('\\b'+capture.name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*Contain\\s*\\(\\s*"[-+]?\\d+(?:[.,]\\d+)?"\\s*[,)]','g')))
         add({index:start+capture.readEnd+m.index},'numeric-substring','Captured text substring is not an exact numeric result: e.g. 12 also matches 120. Extract the contract-defined result and compare the numeric value.')
     }
+    // Process-backed E2E aliases are actual stream observations, not arbitrary
+    // variables named output/error. Reuse the console oracle below.
+    const processText=[...scenarioBody.matchAll(/\b(?:var|string|String)\s+(\w+)\s*=\s*(?:await\s+)?\w+\s*\.\s*Standard(?:Output|Error)\s*\.\s*ReadToEnd(?:Async)?\s*\(\s*\)(?:\.ConfigureAwait\(false\))?\s*;/g)]
+      .filter(m=>!new RegExp('\\b'+m[1]+'\\s*=(?!=)').test(scenarioBody.slice(m.index+m[0].length)))
+    for(const m of processText)for(const assertion of scenarioBody.slice(m.index+m[0].length).matchAll(new RegExp('\\b'+m[1]+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*Contain\\s*\\(\\s*"[-+]?\\d+(?:[.,]\\d+)?"\\s*[,)]','g')))
+      add({index:start+m.index+m[0].length+assertion.index},'numeric-substring','Extract the actual process result and assert its value, not a numeric substring.')
     const errorIntent=/\b(?:void|Task)\s+\w*(?:Error|Invalid|Unsupported|DivisionByZero|Overflow|NonNumeric|EndOfInput|ReturnsNonZero)\w*\s*\(/i.test(scenarioBody)
     if(!errorIntent)continue
     // Recognize writer/alias output assertions. Mere nonemptiness, a nonzero
@@ -161,6 +167,14 @@ export function createConsoleQualityChecks(code,task,add){
     }
     const explicitError=[task?.objective??'',...(task?.requirements??[]).map(r=>[r.quote,r.description,r.expected].join(' ')),...(task?.criteria??[]).map(c=>c.desc??'')].join('\n')
     if(/\b(?:error\s+(?:message|content|diagnostic)|diagnostic\s+(?:message|content)|(?:print|display|report|write)\w*\s+(?:a\s+)?(?:clear\s+)?error)\b/i.test(explicitError)){
+      const observedText=[...captured.map(c=>({name:c.name,index:c.index,readEnd:c.readEnd})),...processText.map(m=>({name:m[1],index:m.index,readEnd:m.index+m[0].length}))]
+      const exactContract=/\b(?:exact\s+(?:error|diagnostic|message|text|wording|output)|verbatim|byte.for.byte)\b/i.test(explicitError)
+      for(const {name,index,readEnd} of observedText){
+        const tail=scenarioBody.slice(readEnd)
+        const exact=new RegExp('\\b'+name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*Be\\s*\\(\\s*"([^"\\\\\\r\\n]+)"').exec(tail)
+        if(exact&&!exactContract&&!explicitError.includes(exact[1])&&/\s/.test(exact[1].trim()))add({index:start+readEnd+exact.index},'exact-error-wording','Assert the error meaning or documented error signal; full literal output equality is not required by the contract.')
+        if(processText.some(m=>m[1]===name)&&new RegExp('\\b'+name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(').test(tail)&&!observedText.some(c=>meaningful(c.name)))add({index:start+index},'missing-observable-error','Process output must establish the actual requested error, not merely nonempty text or absent success.')
+      }
       // Inspect all captured streams together: stderr may carry the real
       // diagnostic while stdout legitimately contains prompts.
       const weak=captured.some(c=>new RegExp('\\b'+c.name+'\\s*\\.\\s*Should\\s*\\(\\s*\\)\\s*\\.\\s*(?:NotBeEmpty|NotBeNullOrWhiteSpace|NotContain)\\s*\\(').test(scenarioBody.slice(c.readEnd)))

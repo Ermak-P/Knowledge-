@@ -197,10 +197,12 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
       closeSync(openSync(file,sealReadFlags))
     }
     const record=JSON.stringify([path,...(stat?[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs].map(String):[])])
-    records.push(record);hash.update(record)
+    records.push(record)
+    if(records.length%512===0)hash.update(records.slice(-512).join(''))
   }
   finishHidden()
   checkBudget()
+  if(records.length%512)hash.update(records.slice(-(records.length%512)).join(''))
   return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries}
   }finally{
     if(hiddenWorker){
@@ -217,7 +219,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
 
 export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,onMetrics=undefined,options={}){
   // Cache only sorted path names, membership and encoding, never a seal or metadata.
-  let previousInventory
+  const inventories=new Map()
   return (ignore=[],budgetMs=defaultBudgetMs)=>{
     const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealIndexHashBatches:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
@@ -227,6 +229,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       // Resolve the root before comparing native real paths of its descendants.
       const canonicalRoot=realpathSync.native(root)
       metrics.stage='seal-before'
+      const inventoryKey=JSON.stringify(ignore),previousInventory=inventories.get(inventoryKey)
       const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,previousInventory))
       metrics.stage='content';metrics.operation='stalegreen'
       const remaining=Math.floor(budgetMs-(performance.now()-started))
@@ -244,7 +247,9 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       if(performance.now()-started>=budgetMs)throw budgetError()
       metrics.stage='complete';metrics.available=true
       const result={...fp,tree:fp.tree+':'+seal.digest}
-      previousInventory={paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths}
+      inventories.delete(inventoryKey)
+      inventories.set(inventoryKey,{paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths})
+      if(inventories.size>4)inventories.delete(inventories.keys().next().value)
       sealDetails.set(result,{content:fp.tree,seal:after})
       return result
     }catch(error){

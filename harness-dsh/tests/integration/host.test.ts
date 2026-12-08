@@ -590,7 +590,12 @@ test('Testing receives only executable build/test IDs without losing semantic re
   const task={criteria:[{id:'build',kind:'build'},{id:'test',kind:'test'},{id:'review',kind:'review'},{id:'file',kind:'file'}],requirements:[{id:'R1',kind:'behavior'}]}
   const view=testingTaskView(task)
   assert.deepEqual(view.criteria.map(c=>c.id),['build','test'])
-  assert.deepEqual(view.nonExecutableCriteria.map(c=>c.id),['review','file'])
+  assert.deepEqual(view.nonExecutableCriteria.map(c=>c.kind),['review','file'])
+  assert.ok(view.nonExecutableCriteria.every(c=>!Object.hasOwn(c,'id')))
+  const coding=testingTaskView(task,'coding','implementation')
+  assert.deepEqual(coding.criteria.map(c=>c.id),['build','test','file'])
+  assert.deepEqual(coding.nonExecutableCriteria,[{kind:'review'}])
+  assert.deepEqual(testingTaskView(task,'coding','scaffold').criteria.map(c=>c.id),['build'])
   assert.deepEqual(view.requirements,task.requirements)
   assert.equal(task.criteria.length,4)
 })

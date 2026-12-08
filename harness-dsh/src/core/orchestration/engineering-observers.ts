@@ -86,7 +86,9 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
     if(['read','glob','grep'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
     if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
     if(!result.isError&&['read','glob','grep'].includes(exec.name)){
-      a.discovery.add(planningReadKey(exec.name,exec.arguments??{}))
+      let args=exec.arguments??{}
+      if(exec.name==='read')try{args={...args,file_path:safePath(root,resolve(cwdOf(exec.agent),args.file_path))}}catch{}
+      a.discovery.add(planningReadKey(exec.name,args))
       if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result)
     }
     if(exec.name==='read'&&!result.isError){

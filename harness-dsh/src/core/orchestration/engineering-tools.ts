@@ -1,13 +1,13 @@
 import {defineTool} from '../../contracts/engineering-runtime.ts'
 import {createCheckReceipt} from '../../contracts/execution-contract.ts'
 import {object} from './host-protocol.ts'
-import {redDiagnosticTool,canReadRedDiagnostic,planTool,testingScopeTool,canRegisterTesting,canExpandTesting,testingTaskView,commandTool,canCheck,reserveCodingCheck} from './role-policy.ts'
+import {redDiagnosticTool,canReadRedDiagnostic,planTool,testingScopeTool,canRegisterTesting,canExpandTesting,testingTaskView,commandTool,canCheck,authorCheckCriteria,reserveCodingCheck} from './role-policy.ts'
 import {readRedDiagnostic} from '../evidence/red-evidence.ts'
 import {architecturePlanSchema,testingScopeSchema} from '../planning/architecture-plan.ts'
 import {handoffJournal} from '../ui/handoff-state.ts'
 import {testingQualityPreflight,testingCompilationObservation} from '../testing/testing-author-policy.ts'
 import {hashFiles} from '../../dotnet/discovery/workspace-paths.ts'
-import {redFailureCause} from '../testing/red-cause-policy.ts'
+import {classifyRedFailures} from '../testing/red-cause-policy.ts'
 import {scaffoldRepairDecision} from '../workspace/scaffold-transaction.ts'
 import {renderAuthorCheck} from './author-check-feedback.ts'
 
@@ -65,17 +65,13 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
       return JSON.stringify(result.valid?{...result,task:testingTaskView(result.task)}:result)
     }finally{if(pending)a.run.checks.delete(pending);a.registeringTesting=false}
   }),{when:({agent})=>canRegisterTesting(assignment(agent))||canExpandTesting(assignment(agent))})
-  runtime.registerTool(defineTool(commandTool,'Execute one frozen acceptance check for your assigned task. No arbitrary commands.',object({criterion_id:{type:'string'}},['criterion_id']),async(args,exec)=>{
+  runtime.registerTool(defineTool(commandTool,'Execute a build, test or allowed file criterion from task.criteria by ID. Never execute nonExecutableCriteria or semantic review. No arbitrary commands.',object({criterion_id:{type:'string'}},['criterion_id']),async(args,exec)=>{
     const a=assignment(exec.agent)
     if(!canCheck(a))throw Error('checks are not available in this role or phase; the trusted host executes mandatory checks')
     a.run.assertShared?.()
     if(a.sharedPending)throw Error('shared solution mutation not settled')
-    const c=a.state.task.criteria.find(x=>x.id===args.criterion_id&&x.kind!=='review')
-    if(!c||a.role==='testing'&&!['build','test'].includes(c.kind)){
-      const valid=a.state.task.criteria.filter(x=>a.role==='testing'?['build','test'].includes(x.kind):x.kind!=='review').map(x=>x.id)
-      throw Error('unknown deterministic criterion; executable IDs: '+(valid.join(', ')||'(none)')+'. Semantic review is not a runnable check.')
-    }
-    if(a.role==='coding'&&a.mode==='scaffold'&&c.kind!=='build')throw Error('Scaffold may only run the controlled production build')
+    const criteria=authorCheckCriteria(a.state.task,a.role,a.mode),c=criteria.find(x=>x.id===args.criterion_id)
+    if(!c)throw Error('unknown deterministic criterion; executable IDs: '+(criteria.map(x=>x.id).join(', ')||'(none)')+'. Semantic review is not a runnable check.')
     if(a.role==='testing'&&a.state.red?.valid)throw Error('frozen tests are not writable or author-checkable')
     const signal=AbortSignal.any([exec.signal,a.run.signal,a.attemptSignal])
     if(signal.aborted)throw Error('check cancelled')
@@ -126,7 +122,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
     const reuse=a.role==='coding'?a.run.checkReceipts.get(a.state)?.get(c.id):createCheckReceipt(c,previous)
     const guardedTddTest=a.role==='coding'&&a.state.red?.valid&&c.kind==='test'
     a.greenCheckRunning=true
-    let pending,value
+    let pending,value,causes=[]
     try{
       const scaffold=a.role==='coding'&&a.mode==='scaffold'
       pending=scaffold?a.run.scaffoldSelfCheck(a.state,signal):controlledCheck(a.run,exec.agent,a.state,c,signal,reuse)
@@ -136,7 +132,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
       if(a.role==='testing'){
         const route=value.classifier==='compile_failure'&&!a.state.red?.valid?a.run.missingScaffoldRoute?.(a.state,value.compileErrors):null
         if(route){a.state.pendingScaffoldRepair={...route,errors:value.compileErrors};a.greenCheckFailed=true;handoffJournal.diagnostic(a.run.id,{kind:'validation',taskId:a.state.task.id,phase:'testing',detail:route.reason});return JSON.stringify({outcome:'fail',classifier:'compile_failure',compileErrors:value.compileErrors,handoffRequired:true,nextAction:'Missing approved production type; return blocked immediately. Harness will route to Scaffold. Do not edit production or change tests to evade the missing type.'})}
-        const causes=c.kind==='test'?(value.failures??[]).map(f=>({name:f.name,cause:redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))})):[]
+        causes=c.kind==='test'?classifyRedFailures(value.failures??[],a.state.task,path=>a.run.readAuthorSource(path)):[]
         const stalled=a.testingCheckProgress.after(c.id,testingDigest,value,causes,a.state.task.tdd&&!a.baselineCompileRepair)
         if(stalled)stopAuthor(a,stalled)
         if(c.kind==='test'){
@@ -171,7 +167,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
         return JSON.stringify({kind:'build',outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis,...(a.greenCheckFailed?{handoffRequired:true,nextAction:'No authorized source repair; stop edits and return blocked.'}:{})})
       }
     }finally{if(pending)a.run.checks.delete(pending);a.greenCheckRunning=false}
-    const rendered=renderAuthorCheck({a,c,value,guardedTddTest})
+    const rendered=renderAuthorCheck({a,c,value,guardedTddTest,causes})
     a.receipts.set(exec.token??exec.callId,{rendered,value,criterion:c,authorRevision})
     return rendered
   }),{when:({agent})=>{const a=assignment(agent);return canCheck(a)||canRegisterTesting(a)}})

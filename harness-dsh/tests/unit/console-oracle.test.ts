@@ -23,3 +23,14 @@ test('stream capture rejects prompt-only error assertion, not meaningful diagnos
  assert.ok(!kinds(src.replace('NotBeEmpty()','Contain("invalid")')).includes('missing-observable-error'))
  assert.ok(!kinds(src,{...task,requirements:[]}).includes('missing-observable-error'))
 })
+
+test('process E2E assertions distinguish meaningful errors and numeric results from weak text checks',()=>{
+ const error=source('','abc\\n2\\n+\\n','NotBeEmpty','Main_InvalidInput_PrintsError').replace('NotBeEmpty("")','NotBeEmpty()').replace('var output = new StreamReader(stdOut).ReadToEnd();','var output = await process.StandardOutput.ReadToEndAsync();')
+ assert.ok(kinds(error).includes('missing-observable-error'))
+ assert.ok(!kinds(error.replace('NotBeEmpty()','Contain("invalid")')).includes('missing-observable-error'))
+ const exact=error.replace('NotBeEmpty()','Be("Invalid input provided")')
+ assert.ok(kinds(exact).includes('exact-error-wording'))
+ assert.ok(!kinds(exact,{...task,requirements:[{quote:'Print exact error message Invalid input provided'}]}).includes('exact-error-wording'))
+ const numeric=source('12').replace('var output = new StreamReader(stdOut).ReadToEnd();','var output = await process.StandardOutput.ReadToEndAsync();')
+ assert.ok(kinds(numeric).includes('numeric-substring'))
+})

@@ -1,8 +1,8 @@
-import {redFailureCause} from '../testing/red-cause-policy.ts'
+import {classifyRedFailures} from '../testing/red-cause-policy.ts'
 import {diagnostic} from './host-protocol.ts'
 
 // Present actual runner facts to the current author. This is not a verdict.
-export function renderAuthorCheck({a,c,value,guardedTddTest}){
+export function renderAuthorCheck({a,c,value,guardedTddTest,causes=undefined}){
   // An ordinary compile/test failure is feedback, not a reason to replace the agent.
   // Frozen inputs remain protected and Host independently settles GREEN.
   const testing=a.role==='testing'&&c.kind==='test'
@@ -11,8 +11,9 @@ export function renderAuthorCheck({a,c,value,guardedTddTest}){
   const diagnostics=[],diagnosticIds=new Map(),causeCounts=new Map()
   const isRedAuthor=testing&&a.state.task.tdd&&!a.baselineCompileRepair
   const needingRepair=[]
-  for(const f of failures){
-    const cause=redFailureCause(f,a.state.task,path=>a.run.readAuthorSource(path))
+  const classified=causes??classifyRedFailures(failures,a.state.task,path=>a.run.readAuthorSource(path))
+  for(let i=0;i<failures.length;i++){
+    const f=failures[i],cause=classified[i].cause
     causeCounts.set(cause,(causeCounts.get(cause)??0)+1)
     if(!isRedAuthor||cause!=='not-implemented')needingRepair.push({f,cause})
   }

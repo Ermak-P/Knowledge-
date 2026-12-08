@@ -6,12 +6,15 @@ export const validCodingMode=mode=>mode===undefined||['scaffold','implementation
 export const commandTool='harness_run_check'
 export const redDiagnosticTool='harness_read_red_diagnostic'
 export const canReadRedDiagnostic=a=>a?.role==='verification'&&a.mode==='test-coverage'&&a.redDiagnostics instanceof Map&&a.redDiagnostics.size>0
-// Expose only actual commands as Testing's executable criteria; the full
+// Expose only executable IDs to authors; the full
 // internal contract remains unchanged for the independent host gates.
-export function testingTaskView(task){
+export function authorCheckCriteria(task,role,mode){
+  return (task?.criteria??[]).filter(c=>mode==='scaffold'?c.kind==='build':role==='testing'?['build','test'].includes(c.kind):['build','test','file'].includes(c.kind))
+}
+export function testingTaskView(task,role='testing',mode=undefined){
   if(!task||!Array.isArray(task.criteria))return task
-  const executable=c=>['build','test'].includes(c.kind)
-  return {...task,criteria:task.criteria.filter(executable),nonExecutableCriteria:task.criteria.filter(c=>!executable(c))}
+  const criteria=authorCheckCriteria(task,role,mode)
+  return {...task,criteria,nonExecutableCriteria:task.criteria.filter(c=>!criteria.includes(c)).map(({id,...c})=>c)}
 }
 export const planTool='harness_validate_plan'
 export const testingScopeTool='harness_register_testing_scope'

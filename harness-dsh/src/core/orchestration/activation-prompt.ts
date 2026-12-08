@@ -49,16 +49,21 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
       approvedControlFiles:[...run.approvedControls].filter(p=>state.task.codingFiles.includes(p)||state.task.testFiles.includes(p)||state.task.sharedFiles?.includes(p))
     }:{})
   }
-  if(role==='testing'&&payload.task)payload.task=testingTaskView(payload.task)
+  if(['testing','coding'].includes(role)&&payload.task)payload.task=testingTaskView(payload.task,role,extra.mode)
   if(compactTesting)payload=compactRegisteredTestingPayload(payload)
   // Compact GREEN binds identities and messages host-side. The full actual
   // failures already carry both, so the grounded F-id projection is redundant.
   // Keep the original extra object for independent validation and retain the
   // projection for the noncompact schema, which explicitly requires it.
   if(extra.compactDiagnosis===true){const {diagnosticInventory,...rest}=payload;payload=rest}
+  // Complete case identities already contain display names; keep host-owned
+  // inventories unchanged and omit the redundant projection from the prompt.
+  if(extra.auditInventory&&Array.isArray(payload.executedCaseInventory)&&payload.executedCaseInventory.length){
+    const {executedCases,...rest}=payload;payload=rest
+  }
   const prompt=rolePrompt(role,extra.mode)
     +(role==='testing'&&extra.mode==='RED'?(registration?' Register test scope first.':' Scope is registered by Harness. Do not register again.'):'')
-    +(assignedContract?' Follow the assigned task requirements, acceptance criteria and scope.':'')
+    +(assignedContract?' Follow assigned requirements; run only task.criteria IDs, never nonExecutableCriteria.':'')
     +(registration?' FIRST register your own execution scope using harness_register_testing_scope. Choose exact testFiles, testTarget and affected production buildTargets (Harness supplies NUnit and includes a verified new test project automatically). Reuse existingTestSources when relevant. Host adds confirmed conflicting legacy test sources and returns extensionFindings; fix them without removing cases. If an additional host-confirmed conflict is found, request a scope expansion with the same project and build targets before RED. Do not invent or recreate projects from the approved testRoots and existing Scaffold. Before the tool succeeds, no edit, build or test is permitted. On rejection correct only your selection in this same activation. On success use the returned actual task, criteria, shared registration and baseline; do not return a preparation-only structured output. Continue writing and executing tests now. If the baseline is not comparable or a check reports handoffRequired for a missing planned production type, return blocked immediately with its diagnostic so Harness can route repair. Never attempt production writes. Never regenerate the architecture.':'')
     +(role==='testing'&&a.authorChecks?' Self-review all required behavior and each parameter case. Fix defects before handoff. Return only verdict and brief detail; no coverage table or runner inventory.':'')
     +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')

@@ -54,6 +54,16 @@ export function redFailureCause(row,task,readSource){
   }
   return type?'unexpected-exception:'+type:'unknown-diagnostic'
 }
+// A single synchronous diagnostic batch shares source reads, never snapshots
+// across checks, mutations or independent acceptance boundaries.
+export function classifyRedFailures(rows,task,readSource){
+  const sources=new Map()
+  const read=typeof readSource==='function'?path=>{
+    if(!sources.has(path)){try{sources.set(path,readSource(path))}catch{sources.set(path,undefined)}}
+    return sources.get(path)
+  }:undefined
+  return rows.map(row=>({name:row.name,method:row.method,cause:redFailureCause(row,task,read),message:row.message,stackTrace:row.stackTrace}))
+}
 export function redCauseIssues(rows,task,readSource){
-  return rows.map(row=>({name:row.name,method:row.method,cause:redFailureCause(row,task,readSource),message:row.message,stackTrace:row.stackTrace})).filter(row=>!['not-implemented','fluent-assertion'].includes(row.cause))
+  return classifyRedFailures(rows,task,readSource).filter(row=>!['not-implemented','fluent-assertion'].includes(row.cause))
 }
