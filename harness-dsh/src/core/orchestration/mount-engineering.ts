@@ -15,9 +15,9 @@ import {createControlledCheckService} from './controlled-check-service.ts'
 import {resolveEngineeringConfig} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
-import {roles,commandTool,canReadRedDiagnostic,planTool,canExpandTesting,testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
+import {roles,commandTool,frozenTestPath,formatHarnessSummary} from './role-policy.ts'
 export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
-import {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
+import {rolePrompt} from './role-prompts.ts'
 export {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
 // Production composition. No mock fallback is imported by this module.
 import {createScaffoldHost} from './scaffold-host.ts'
@@ -27,31 +27,25 @@ import {createCheckpointHost} from '../testing/checkpoint-host.ts'
 import { createCheckEvidence } from '../evidence/check-evidence.ts'
 import { randomUUID, createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { realpathSync, existsSync, statSync, readFileSync, lstatSync } from 'node:fs'
+import {realpathSync,existsSync,readFileSync,lstatSync} from 'node:fs'
 import { resolve, relative, isAbsolute, sep } from 'node:path'
 import {runEngineering} from './lifecycle.ts'
 import {EvidenceBook} from '../evidence/evidence-book.ts'
 
-
-
-import {nunitAuthorGuidance,recordTestingAudit} from '../testing/testing-author-policy.ts'
-import {safePath,discoverProjects,hashFiles,runCheck,controlFiles,gitContainsPath,createTrxParser,productionProjectsForTask} from '../../dotnet/index.ts'
-import { tddController, greenFailure } from '../testing/tdd.ts'
+import {recordTestingAudit} from '../testing/testing-author-policy.ts'
+import {safePath,discoverProjects,hashFiles,controlFiles,productionProjectsForTask} from '../../dotnet/index.ts'
+import {tddController} from '../testing/tdd.ts'
 
 import {redCauseIssues} from '../testing/red-cause-policy.ts'
 import { acquireWorkspaceLock } from '../workspace/workspace-lock.ts'
 import {openTddStore} from '../testing/tdd-checkpoint-store.ts'
-import {frozenProposalMode} from '../testing/repair-proposal.ts'
-
 
 import {handoffJournal} from '../ui/handoff-state.ts'
 
-import {extensionTestFindings} from '../testing/extension-quality.ts'
 import {isResumeRequest,recoverOriginalRequest} from './resume-contract.ts'
-import {continuation,planApprovalResponse,cleanPlanningContext} from '../planning/planning-boundary.ts'
+import {continuation,planApprovalResponse} from '../planning/planning-boundary.ts'
 import { blockedResult } from '../recovery/run-failure.ts'
 import {createRecoveryPolicy} from '../recovery/recovery-policy.ts'
-
 
 import {userBasis,object,resultForCapture,diagnostic} from './host-protocol.ts'
 export {knowledgeTimeout} from './host-protocol.ts'

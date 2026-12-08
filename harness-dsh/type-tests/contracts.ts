@@ -27,3 +27,16 @@ runtime.guardTool(()=>true)
 declare const untrusted:unknown
 assertEngineeringRuntime(untrusted)
 untrusted.sessionId({id:'root'})
+
+// Core stage selection and result inventory are strictly typed at their boundary.
+import {activationPhase} from '../src/core/orchestration/activation-phase.ts'
+import {preservesTestInventory,mergeTestInventory} from '../src/core/testing/test-result-inventory.ts'
+activationPhase('testing',{mode:'RED-repair',compileRepair:{}})
+preservesTestInventory(['A','A'],['A'])
+mergeTestInventory(['A'],[{name:'B'}])
+// @ts-expect-error Stage mode must be text.
+activationPhase('testing',{mode:42})
+// @ts-expect-error Test identities must be strings.
+preservesTestInventory([42],['A'])
+// @ts-expect-error An inventory row must carry its identity.
+mergeTestInventory(['A'],[{}])

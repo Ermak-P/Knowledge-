@@ -11,7 +11,8 @@ import {inspectTestSource} from './test-quality.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 const text=v=>typeof v==='string'&&v.trim().length>0
-export const frozenProposalMode='frozen-test-proposal'
+import {frozenProposalMode} from '../../contracts/agent-host.ts'
+export {frozenProposalMode} from '../../contracts/agent-host.ts'
 const stringList={type:'array',items:{type:'string'}}
 const proposalProperties={
   verdict:{type:'string',enum:['pass','blocked']},detail:{type:'string'},path:{type:'string'},

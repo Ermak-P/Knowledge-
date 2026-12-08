@@ -1,7 +1,18 @@
-import {frozenProposalMode} from '../testing/repair-proposal.ts'
+import {frozenProposalMode} from '../../contracts/agent-host.ts'
+
+export interface ActivationPhaseDetails {
+  mode?: string
+  repairEvidence?: unknown
+  scaffoldRepair?: unknown
+  compileRepair?: unknown
+  baselineCompileRepair?: unknown
+  qualityIssues?: unknown
+  coverageIssues?: unknown
+  observedRed?: unknown
+}
 
 // UI stage names are derived from role and mode, never from a model verdict.
-export function activationPhase(role,extra){
+export function activationPhase(role:string,extra:ActivationPhaseDetails):string{
   switch(role){
     case 'verification':
       if(extra.mode==='plan-coverage')return 'plan-coverage-review'

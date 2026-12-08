@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {execFileSync} from 'node:child_process'
+import {mkdtempSync,mkdirSync,writeFileSync,realpathSync,rmSync,symlinkSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {createProjectFactPathNormalizer} from '../../src/dotnet/discovery/project-fact-paths.ts'
 import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls,existingTestFactTargets,verifiedTestIdentity,needsTestIdentityRestore,testIdentityDiagnostic} from '../../src/dotnet/discovery/project-facts.ts'
 
 test('project facts are bounded and use existing relevant projects only',()=>{
@@ -57,4 +62,29 @@ test('pre-restore test SDK evidence permits a single qualification restore, not 
  assert.equal(needsTestIdentityRestore({...fact,variants:[variant,{...variant,testFrameworks:[]}]}),false)
  const restored={...fact,variants:[{...variant,isTestProject:true}]}
  assert.equal(needsTestIdentityRestore(restored),false);assert.equal(verifiedTestIdentity(restored),true)
+})
+
+
+test('evaluated project paths require a real Git-scoped project inside the canonical workspace',t=>{
+  const tmp=realpathSync.native(mkdtempSync(join(tmpdir(),'harness discovery vérification ')))
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}))
+  const root=join(tmp,'workspace'),app=join(root,'App')
+  mkdirSync(app,{recursive:true})
+  execFileSync('git',['init','-q',root])
+  writeFileSync(join(app,'App.csproj'),'<Project/>')
+  writeFileSync(join(root,'.gitignore'),'Ignored.csproj\n')
+  writeFileSync(join(root,'Ignored.csproj'),'<Project/>')
+  writeFileSync(join(tmp,'Outside.csproj'),'<Project/>')
+  const normalize=createProjectFactPathNormalizer(root)
+  assert.equal(normalize(join(app,'App.csproj')),'App/App.csproj')
+  assert.throws(()=>normalize('App/App.csproj'),/not absolute/)
+  assert.throws(()=>normalize(join(app,'Missing.csproj')),/cannot be resolved/)
+  assert.throws(()=>normalize(join(root,'Ignored.csproj')),/outside sealed workspace scope/)
+  assert.throws(()=>normalize(join(tmp,'Outside.csproj')),/outside approved root/)
+  // Ordinary POSIX directory symlinks are available without elevated privileges.
+  // Windows junction and Unicode MSBuild handling are covered by native qualification.
+  if(process.platform!=='win32'){
+    const alias=join(root,'Alias');symlinkSync(app,alias,'dir')
+    assert.throws(()=>normalize(join(alias,'App.csproj')),/unsafe/)
+  }
 })

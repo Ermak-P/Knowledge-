@@ -1,5 +1,7 @@
 // A logical child id is reserved by the orchestrator before activation.
 // Native session identity may differ; an adapter must map it without ambiguity.
+export const frozenProposalMode='frozen-test-proposal'
+
 export interface AgentRequest {
   childId: string
   parent: unknown

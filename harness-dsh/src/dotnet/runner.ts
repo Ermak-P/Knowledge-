@@ -8,19 +8,17 @@ import {classifyTest,sdkFailureDiagnostics,compileInventoryDiagnosis,compilerDia
 export {classifyTest,sdkFailureDiagnostics,compileInventoryDiagnosis,compilerDiagnostics,scopedCompileRepair,testDiagnosticSummary} from './compiler/check-diagnostics.ts'
 import {describeFingerprintDifference} from './workspace-fingerprint.ts'
 export {fingerprintedWorkspacePaths,describeSealChanges,describeFingerprintDifference,describeInputChanges,createWorkspaceFingerprint} from './workspace-fingerprint.ts'
-import {trxSource,summarizeTrx} from './testing/trx.ts'
+import {summarizeTrx} from './testing/trx.ts'
 export {trxNotificationText,trxDiagnosticText,summarizeTrx,createTrxParser} from './testing/trx.ts'
 export {isTestPath} from './testing/test-inventory.ts'
 // Trusted .NET verification. No agent-supplied shell fragments.
-import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, statSync, readFileSync, realpathSync, readdirSync, mkdtempSync, mkdirSync, rmSync, copyFileSync } from 'node:fs'
+import {existsSync,lstatSync,readFileSync,realpathSync,readdirSync,mkdtempSync,mkdirSync,rmSync,copyFileSync} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from './process/windows-job.ts'
 import { createWorkspaceCheckTemp } from './process/workspace-check-temp.ts'
-import { windowsProcessFailure } from '../core/recovery/run-failure.ts'
 import {readCheckArtifact,observedSdkBuildFiles} from './compiler/check-artifacts.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiler/compiled-output-seal.ts'
 import {assertDefaultSemanticHooks,prepareSemanticFacts,semanticBuildArgument} from './compiler/semantic-build.ts'
@@ -30,7 +28,7 @@ import {compilerComparison,sealCompilerObservation} from './compiler/compiler-pr
 import { PlanScopeError } from '../core/planning/planning-boundary.ts'
 import {createProjectFactPathNormalizer} from './discovery/project-fact-paths.ts'
 import { projectFactsFromEvaluation,needsTestIdentityRestore,testIdentityDiagnostic } from './discovery/project-facts.ts'
-import { resolve, relative, dirname, basename, isAbsolute, sep, join } from 'node:path'
+import {resolve,relative,basename,isAbsolute,sep,join} from 'node:path'
 
 function quote(p: string){if(/[\r\n"$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isSymbolicLink()?[]:e.isDirectory()?trxFiles(join(dir,e.name)):/\.trx$/i.test(e.name)?[join(dir,e.name)]:[])}
