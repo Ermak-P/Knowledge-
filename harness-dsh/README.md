@@ -45,7 +45,7 @@ npm run test:library
 npm run test:desktop
 ```
 
-The test inventory is centralized in `scripts/test-suites.json`. Missing or stale test paths fail the inventory check. Native SDK/provider/ACL suites require their own documented environment and must be reported separately; see [qualification](qualification/README.md). For all supported commands use `npm run`.
+The test inventory is centralized in `scripts/test-suites.json`. `test:universal` covers shared contracts and OpenCode runtime; the Desktop suite is separate (`test:desktop`). CI executes each once, and runs the complete native suite with `DSH_DOTNET_ACCEPTANCE=1` in the SDK job instead of repeating its non-SDK scenarios in the contracts job. Missing or stale test paths fail the inventory check. Native SDK/provider/ACL suites require their own documented environment and must be reported separately; see [qualification](qualification/README.md). For all supported commands use `npm run`.
 
 Build outside the checkout after committing changes:
 

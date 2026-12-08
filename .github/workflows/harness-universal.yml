@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
   push:
-    branches: [main, DshOpencode]
+    branches: [main]
     paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
 permissions:
   contents: read
@@ -38,8 +38,6 @@ jobs:
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:mutation:safety
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run test:native
-      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:library
   sdk-acceptance:
     runs-on: windows-latest
@@ -65,9 +63,10 @@ jobs:
         run: npm ci --offline --no-audit --no-fund
       - name: Real SDK and DSH shell acceptance
         run: npm run test:acceptance
-      - name: Native DSH end-to-end scripted-agent scenarios
+      # Run the complete native suite once, with SDK scenarios enabled.
+      - name: Native DSH and SDK end-to-end scripted-agent scenarios
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: node --experimental-strip-types --test tests/native/native-engineering.test.ts
+        run: npm run test:native
       - name: Fingerprint benchmark (synthetic clean and dirty 38000 tracked inputs)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto

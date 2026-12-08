@@ -5,7 +5,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,realpathSync} fr
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {prepareSemanticFacts,semanticBuildArgument,validateAnalyzerPath} from '../../src/dotnet/compiler/semantic-build.ts'
-import {parseGraphRecords,sealEvaluatedGraph,graphSummary,validateNativeTaskAssembly} from '../../src/dotnet/discovery/msbuild-graph.ts'
+import {parseGraphRecords,sealEvaluatedGraph,graphSummary} from '../../src/dotnet/discovery/msbuild-graph.ts'
 const sha=data=>createHash('sha256').update(data).digest('hex')
 function dirs(t){
   const base=realpathSync.native(mkdtempSync(join(tmpdir(),'systematic-integration-')))

@@ -85,14 +85,16 @@ test('Scaffold has production-only checks before Testing selects its own inputs'
  assert.throws(()=>provisionalProductionTask(architecture,[]),/No affected production project/)
 })
 
-test('new console architecture needs no testApi field',()=>{
+test('console architecture preserves public interaction contract and executable behavior coverage',()=>{
   const req='Create a new C# console application. Read two numbers.'
   const raw={...architecture,objective:'Create a console application',context:'Public Program and public Run method.',requirements:[{quote:'Create a new C# console application.',expected:'Console project',kind:'structural'},{quote:'Read two numbers.',expected:'Read both inputs',kind:'behavior'}]}
   const result=validateArchitecture({tasks:[raw]},{request:req})
   assert.equal(result.valid,true,JSON.stringify(result))
-  assert.equal('testApi' in result.plan[0],false)
-  assert.equal('testApi' in materializeExecutionTask(result.plan[0],prepare).task,false)
-  assert.equal('testApi' in architecturePlanSchema.properties.tasks.items.properties,false)
+  const selected=materializeExecutionTask(result.plan[0],prepare)
+  assert.equal(selected.valid,true,JSON.stringify(selected))
+  assert.equal(selected.task.context,raw.context)
+  assert.deepEqual(selected.task.criteria.find(c=>c.kind==='test').covers,['R2'])
+  assert.deepEqual(selected.task.criteria.find(c=>c.kind==='review').covers,['R1'])
 })
 
 test('host includes new test project but does not automatically authorize existing project edits',()=>{

@@ -81,7 +81,7 @@ test('token statistics ignore untrusted event types and malformed usage fields',
     {type:'assistant/message',data:{usage:{inputTokens:5,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2}}}
   ]),{inputTokens:17,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2,settledAttempts:2,unmeasuredAttempts:2,logicalInputTokens:22})
   for(const reason of ['max-tokens','agent-no-progress'])assert.equal(recoverableAgentStop(reason),true)
-  for(const reason of ['cancelled','infra_failure',undefined])assert.equal(recoverableAgentStop(reason),false)
+  for(const reason of ['cancelled','infra_failure','error',undefined])assert.equal(recoverableAgentStop(reason),false)
   assert.equal(Object.isFrozen(roleOutputLimits),true)
 })
 
@@ -129,4 +129,38 @@ test('fingerprint recovery discards a successful snapshot if the second ownershi
   assert.equal(calls,2);assert.equal(recovery.state().retries,1)
   assert.equal(recovery.state().recovered,false)
   assert.equal(recovery.state().effectiveBudgetMs,10)
+})
+
+test('agent progress distinguishes tool arguments from text, tracks repeated deliberation and stops once',()=>{
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r),{textLimit:8192})
+  const frame=(type,text)=>m.frame({type:'chunk',chunk:{type,text,argumentsDelta:text}})
+  m.frame({type:'start'})
+  frame('tool-call-delta','x'.repeat(20000))
+  assert.equal(stops.length,0)
+  frame('text-delta','a'.repeat(4096))
+  m.tool('write',true)
+  frame('reasoning-delta','b'.repeat(4096))
+  assert.equal(stops.length,0)
+  frame('text-delta','c'.repeat(4096))
+  assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
+  frame('text-delta','x'.repeat(8192))
+  assert.equal(stops.length,1)
+  assert.equal(m.stats().writes,1);assert.equal(m.stats().toolArgumentChars,20000)
+  const loop=[],n=createAgentProgress('coding',r=>loop.push(r))
+  n.frame({type:'start'})
+  for(let i=0;i<24;i++){
+    n.frame({type:'chunk',chunk:{type:'text-delta',text:'Let '}})
+    n.frame({type:'chunk',chunk:{type:'text-delta',text:'me reconsider this. '+ 'x'.repeat(100)+' '}})
+  }
+  assert.deepEqual(loop,['repetitive deliberation'])
+})
+
+test('agent token telemetry reports only settled provider usage and bounded project facts',()=>{
+  const u=agentUsage([{type:'assistant/message',data:{usage:{inputTokens:10,outputTokens:20,cacheReadTokens:5}}},{type:'assistant/attempt',data:{usage:{inputTokens:15,outputTokens:4}}},{type:'user/message',data:{usage:{outputTokens:100}}}])
+  assert.deepEqual(u,{inputTokens:25,outputTokens:24,cacheReadTokens:5,cacheWriteTokens:0,settledAttempts:2,unmeasuredAttempts:0,logicalInputTokens:30})
+  const f=projectConventionFacts('Tests/Example.csproj','<Project><!-- <TargetFramework>net1.0</TargetFramework> --><TargetFramework>net10.0</TargetFramework><PackageReference Include="NUnit" Version="4.0"/><PackageReference Include="Secret" Version="1"/><RestoreSources>secret-url</RestoreSources></Project>')
+  assert.deepEqual(f.properties,[{property:'TargetFramework',literal:'net10.0'}])
+  assert.deepEqual(f.packages,[{kind:'PackageReference',name:'NUnit',versionLiteral:'4.0'}])
+  assert.doesNotMatch(JSON.stringify(f),/secret-url|net1\.0|Secret/)
+  assert.equal(projectConventionFacts('NuGet.Config','<secret/>'),null)
 })

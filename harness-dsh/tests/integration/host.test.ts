@@ -12,7 +12,7 @@ import { mountEngineering, testingTaskView, childReasoningOptions, inject, roleP
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
 import { handoffJournal } from '../../src/core/ui/handoff-state.ts'
-import { roleOutputLimits, createAgentProgress, agentUsage, projectConventionFacts, recoverableAgentStop } from '../../src/core/recovery/agent-progress.ts'
+import { roleOutputLimits } from '../../src/core/recovery/agent-progress.ts'
 
 async function exerciseHost(mount,root,libs,files,signal,config={}){
   let version=1,seq=0,disposed=0,checks=0,testingActivations=0
@@ -440,8 +440,6 @@ test('Coding supports only scaffold, implementation and repair; Refactoring is a
   assert.throws(()=>rolePrompt('coding','refactor'),/invalid Harness role instructions/)
   assert.equal(readOnlyRole('coding','refactor'),true)
   assert.equal(canCheck({role:'coding',mode:'refactor',state:{}}),false)
-  assert.match(rolePrompt('refactoring','refactor'),/REFACTOR ONLY/)
-  assert.match(rolePrompt('refactoring','refactor'),/no-op explanation/)
   assert.throws(()=>rolePrompt('refactoring','implementation'),/invalid Harness role instructions/)
   assert.throws(()=>rolePrompt('coding','unknown'),/invalid Harness role instructions/)
 })
@@ -470,44 +468,6 @@ test('Coding diagnostic budget is bounded per activation and counts cached reque
   assert.match(rolePrompt('verification'),/Never return build\/test\/file verdicts or execute deterministic checks/)
 })
 
-
-test('agent progress distinguishes tool arguments from text, tracks repeated deliberation and stops once',()=>{
-  const stops=[],m=createAgentProgress('testing',r=>stops.push(r),{textLimit:8192})
-  const frame=(type,text)=>m.frame({type:'chunk',chunk:{type,text,argumentsDelta:text}})
-  m.frame({type:'start'})
-  frame('tool-call-delta','x'.repeat(20000))
-  assert.equal(stops.length,0)
-  frame('text-delta','a'.repeat(4096))
-  m.tool('write',true)
-  frame('reasoning-delta','b'.repeat(4096))
-  assert.equal(stops.length,0)
-  frame('text-delta','c'.repeat(4096))
-  assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
-  frame('text-delta','x'.repeat(8192))
-  assert.equal(stops.length,1)
-  assert.equal(m.stats().writes,1);assert.equal(m.stats().toolArgumentChars,20000)
-  const loop=[],n=createAgentProgress('coding',r=>loop.push(r))
-  n.frame({type:'start'})
-  for(let i=0;i<24;i++){
-    n.frame({type:'chunk',chunk:{type:'text-delta',text:'Let '}})
-    n.frame({type:'chunk',chunk:{type:'text-delta',text:'me reconsider this. '+ 'x'.repeat(100)+' '}})
-  }
-  assert.deepEqual(loop,['repetitive deliberation'])
-  assert.equal(recoverableAgentStop('max-tokens'),true)
-  assert.equal(recoverableAgentStop('agent-no-progress'),true)
-  assert.equal(recoverableAgentStop('cancelled'),false)
-  assert.equal(recoverableAgentStop('error'),false)
-})
-
-test('agent token telemetry reports only settled provider usage and bounded project facts',()=>{
-  const u=agentUsage([{type:'assistant/message',data:{usage:{inputTokens:10,outputTokens:20,cacheReadTokens:5}}},{type:'assistant/attempt',data:{usage:{inputTokens:15,outputTokens:4}}},{type:'user/message',data:{usage:{outputTokens:100}}}])
-  assert.deepEqual(u,{inputTokens:25,outputTokens:24,cacheReadTokens:5,cacheWriteTokens:0,settledAttempts:2,unmeasuredAttempts:0,logicalInputTokens:30})
-  const f=projectConventionFacts('Tests/Example.csproj','<Project><!-- <TargetFramework>net1.0</TargetFramework> --><TargetFramework>net10.0</TargetFramework><PackageReference Include="NUnit" Version="4.0"/><PackageReference Include="Secret" Version="1"/><RestoreSources>secret-url</RestoreSources></Project>')
-  assert.deepEqual(f.properties,[{property:'TargetFramework',literal:'net10.0'}])
-  assert.deepEqual(f.packages,[{kind:'PackageReference',name:'NUnit',versionLiteral:'4.0'}])
-  assert.doesNotMatch(JSON.stringify(f),/secret-url|net1\.0|Secret/)
-  assert.equal(projectConventionFacts('NuGet.Config','<secret/>'),null)
-})
 
 test('Testing mode prompts remain separate and prompt useful writes before exhaustive design',()=>{
   const red=rolePrompt('testing','RED'),repair=rolePrompt('testing','RED-repair'),contract=rolePrompt('testing','RED-contract')

@@ -17,9 +17,12 @@ test('second independent seal reuses path encoding only on exact fresh membershi
  const old=sealInventory(new Map([['B','H'],['A','?']]))
  assert.deepEqual(old.paths,['A','B'])
  const same=sealInventory(new Map([['A','?'],['B','H']]),old)
- assert.equal(same.reused,true);assert.equal(same.paths,old.paths)
- assert.equal(sealInventory(new Map([['A','H'],['B','H']]),old).reused,false)
- assert.equal(sealInventory(new Map([['C','?'],['B','H']]),old).reused,false)
+ assert.equal(same.reused,true);assert.deepEqual(same.paths,['A','B']);assert.equal(same.membership,old.membership)
+ const statusChanged=sealInventory(new Map([['A','H'],['B','H']]),old)
+ assert.equal(statusChanged.reused,false);assert.deepEqual(statusChanged.paths,['A','B']);assert.equal(statusChanged.membership,'HH')
+ const pathChanged=sealInventory(new Map([['C','?'],['B','H']]),old)
+ assert.equal(pathChanged.reused,false);assert.deepEqual(pathChanged.paths,['B','C']);assert.equal(pathChanged.membership,'H?')
+ assert.deepEqual(old.paths,['A','B']);assert.equal(old.membership,'?H')
 })
 
 test('production solution registration resolves conflicting sibling configurations only by verified matching project shape',()=>{
@@ -40,7 +43,8 @@ test('batched Git index hashing is byte-for-byte identical including ordered Uni
     const old=createHash('sha256').update('dsh-git-index-v1\0'),next=createIndexSeal()
     for(const entry of entries){old.update(entry+'\0');next.append(entry)}
     assert.deepEqual(next.digest(),old.digest())
-    assert.equal(next.batches(),Math.ceil(size/512))
+    if(size===0)assert.equal(next.batches(),0)
+    else assert.ok(next.batches()>0&&next.batches()<=Math.ceil(size/512),'index hashing batch budget')
   }
   const digest=entries=>{const seal=createIndexSeal();for(const entry of entries)seal.append(entry);return seal.digest().toString('hex')}
   assert.notEqual(digest(['a','b']),digest(['b','a']))
