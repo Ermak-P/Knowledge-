@@ -102,7 +102,10 @@ export function validateGroundedGreenDiagnosis(task,evidence,input,review,readSo
     for(const id of a.criterionIds)criteria.add(id)
   }
   if(!exactInventory(seen,input.map(r=>r.id)))return fail('GREEN diagnosis omitted, duplicated or invented a failure')
-  const kinds=new Set(d.analyses.map(a=>a.classification)),overall=kinds.size===1?[...kinds][0]:'insufficient-evidence'
+  const kinds=new Set(d.analyses.map(a=>a.classification))
+  // With complete evidence for both owners, repair the frozen oracle first;
+  // the subsequent fresh RED/Coding cycle handles genuine production defects.
+  const overall=kinds.size===1?[...kinds][0]:kinds.size===2&&kinds.has('test-defect')&&kinds.has('production-defect')?'test-defect':'insufficient-evidence'
   if(d.classification!==overall)return fail('GREEN overall diagnosis contradicts per-failure classifications')
   // Derive identity and path sets from checked anchors and actual TRX rows.
   const structured={classification:overall,detail:d.detail,criterionIds:[...criteria],testIdentities:evidence.failures.map(r=>r.identity),paths:[...paths],repairPaths:overall==='test-defect'?[...repairPaths]:[],analyses:d.analyses}
@@ -157,7 +160,7 @@ export const compactGreenDiagnosisSchema={type:'object',properties:{
 },required:['classification','detail'],additionalProperties:false}
 
 export function compactGreenEligible(task,evidence){
-  return task.criteria.filter(c=>c.kind==='test').length===1&&Array.isArray(evidence?.failures)&&evidence.failures.length>0&&evidence.failed===evidence.failures.length
+  return task.criteria.filter(c=>c.kind==='test').length===1&&Array.isArray(evidence?.failures)&&evidence.failures.length===1&&evidence.failed===1
 }
 export function compactGreenDiagnosis(task,evidence,review,readSource){
   const d=review?.structured,fail=error=>({error})

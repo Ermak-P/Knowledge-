@@ -150,3 +150,21 @@ test('Recovery owns the conservative repeated GREEN guard when observations cann
   assert.equal(changed.failure.repeats,1)
   assert.equal(p.shouldStopUnprovenGreen(changed.failure),false)
 })
+
+test('settled standalone fingerprint retry does not exhaust later GREEN diagnosis time',()=>{
+  let time=0
+  const p=createRecoveryPolicy({maxRecoveryWallTimeMs:1000},{clock:()=>time})
+  const retry=reserve(p,'transient','fingerprint timeout')
+  time=40;p.settle(retry,'no-model','completed')
+  time=10000
+  assert.equal(p.snapshot()[0].elapsedMs,40)
+  p.beginGreenDiagnosis('task','review')
+  const diagnosis=p.reserve({taskId:'task',kind:'diagnosis',role:'verification',stage:'green-diagnosis',signature:'green'})
+  time+=50;p.settle(diagnosis,'no-model','completed');p.classifyGreenRepair('task','testing')
+  const repair=p.reserve({taskId:'task',kind:'repair',role:'testing',stage:'RED-repair',signature:'coverage'})
+  time+=10;p.settle(repair,'no-model','completed')
+  p.finishGreenAttempt('task',true);p.verified('task')
+  assert.equal(p.snapshot()[0].elapsedMs,100)
+  assert.equal(p.snapshot()[0].attempts,3)
+  assert.equal(p.snapshot()[0].recoveryPhase,'completed')
+})

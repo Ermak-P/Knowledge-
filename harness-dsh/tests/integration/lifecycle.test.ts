@@ -188,8 +188,7 @@ async function lifecycleCases(core,check){
           const paths=[...s.task.testFiles,...s.task.codingFiles]
           const fault=opts.strictGreenFault?.(counts.get(key),extra)
           const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis??'production-defect'
-          check.equal(extra.compactDiagnosis,true)
-          const structured={classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}
+          const structured=extra.compactDiagnosis?{classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}:{classification,detail:'Independent interpretation',analyses:extra.diagnosticInventory.map((row,i)=>{const owner=opts.greenOwners?.[i]??classification;return {failureIds:[row.id],diagnostic:row.diagnostic,classification:owner,criterionIds:s.task.criteria.filter(c=>c.kind==='test').map(c=>c.id),anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:owner==='test-defect'?s.task.testFiles[0]:'',detail:'Independent case interpretation'}})}
           return {structured,observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
         }
         if(role==='verification'&&extra.mode==='test-coverage'){
@@ -889,6 +888,27 @@ async function lifecycleCases(core,check){
       }else{
         check.equal(x.codingCalls.length,1)
         if(variant==='rollback-conflict')check.equal(repair,-1)
+      }
+    }
+  })
+  await run('mixed confirmed GREEN defects repair the frozen oracle before production',async()=>{
+    const task=fixture(core).task('a','test',true)
+    for(const uncertain of [false,true]){
+      let x,greens=0
+      const failures=['wrong oracle','production error','wrong oracle again'].map((message,i)=>({name:'T'+i,method:'T'+i,source:'test.dll',framework:'net10.0',message}))
+      x=scenario({tasks:[task],strictReview:true,coverage:()=> 'pass',trackTestRepair:true,testingRestart:'success',
+        independentDiagnosis:uncertain?'insufficient-evidence':'test-defect',greenOwners:['test-defect','production-defect',uncertain?'insufficient-evidence':'test-defect'],
+        greenResult:()=>++greens===1?{status:'fail',reason:'mixed failures',failure:{classifier:'test_failure',signature:'mixed'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:3,passed:0,failures}}:{status:'pass',reason:'green'}})
+      const result=await x.execute()
+      check.equal(result.status,uncertain?'blocked':'completed',result.reason)
+      check.equal(x.calls.filter(c=>c==='restart-testing:a').length,uncertain?0:1)
+      check.equal(x.codingCalls.length,uncertain?1:2)
+      if(!uncertain){
+        check.ok(x.calls.indexOf('green-diagnosis:a')<x.calls.indexOf('restart-testing:a'))
+        check.ok(x.calls.indexOf('restart-testing:a')<x.calls.lastIndexOf('red-repair:a'))
+        check.ok(x.calls.lastIndexOf('actual-red')<x.calls.lastIndexOf('coding:a'))
+        check.equal(x.calls.filter(c=>c==='test-coverage:a').length,2)
+        check.equal(x.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')
       }
     }
   })

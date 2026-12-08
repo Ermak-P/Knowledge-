@@ -75,6 +75,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     return tasks.get(id)
   }
   const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
+  const pauseClock=s=>{if(s.started!==null){s.spentMs=elapsed(s);s.started=null}}
   const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,cacheReadTokens:s.cacheReadTokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),...(s.coordinator?{recoveryPhase:s.coordinator.state}:{}),history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
   const step=(s,type,data={})=>{
     const phase=s.coordinator.send({type,...data})
@@ -127,6 +128,8 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&stage==='RED-repair')
     const decision=coordinatedRepair?s.coordinator.context.decision:null
     if(decision&&role!==decision.role)throw Error('recovery role differs from verified route')
+    // A standalone native retry must not charge subsequent normal role work.
+    const standaloneTransient=kind==='transient'&&s.started===null
     if(s.started===null)s.started=clock()
     s.attempts++
     if(kind==='restart')s.restarts++
@@ -134,7 +137,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(kind==='transient')s.transient++
     if(kind==='repair')s.byDefect.set(signature,(s.byDefect.get(signature)??0)+1)
     const ticket=Object.freeze({id:++sequence,taskId,kind,role,stage})
-    tickets.set(ticket,{s,settled:false})
+    tickets.set(ticket,{s,settled:false,standaloneTransient})
     onEvent({event:'reserved',...ticket,attempt:s.attempts})
     if(kind==='diagnosis-correction'&&stage==='green-diagnosis'&&s.coordinator?.state==='awaiting_verification')step(s,'VERIFICATION_INSUFFICIENT',{budgetReserved:true})
     if(decision)step(s,'ATTEMPT_STARTED',{attemptId:String(ticket.id),decisionId:decision.decisionId,budgetReserved:true})
@@ -151,6 +154,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     const measured=usage&&usage.settledAttempts>0&&[input,write,read,usage.outputTokens].every(count)
     if(measured){s.tokens+=input+write+usage.outputTokens;s.cacheReadTokens+=read}
     if(usage!=='no-model'&&(!measured||usage.unmeasuredAttempts>0))s.usageUnknown++
+    if(item.standaloneTransient&&![...tickets.values()].some(t=>t.s===s&&!t.settled))pauseClock(s)
     onEvent({event:'settled',...ticket,outcome,tokens:s.tokens,cacheReadTokens:s.cacheReadTokens,unknownUsage:s.usageUnknown})
   }
   function observeGreen(taskId,g,commandHash){
@@ -182,7 +186,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   function verified(taskId){
     const s=tasks.get(taskId);if(!s)return
     s.episodeStart=s.history.length
-    if(s.started!==null){s.spentMs=elapsed(s);s.started=null}
+    pauseClock(s)
   }
   function bindRuntime(runtime){
     signal=runtime.signal
