@@ -271,10 +271,10 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     }
     const readGraph=async(dir,compilerLog)=>{
       const probe=join(dir,'GraphProbe.proj'),output=join(dir,'evaluated-graph.tsv')
-      copyFileSync(fileURLToPath(new URL('../../tools/semantic-facts/GraphProbe.proj',import.meta.url)),probe)
+      copyFileSync(fileURLToPath(new URL('../../tools/runtime/semantic-facts/GraphProbe.proj',import.meta.url)),probe)
       const assembly=validateNativeTaskAssembly(root,criterion.nativeTaskAssembly)
       const taskHash=createHash('sha256').update(readFileSync(assembly)).digest('hex')
-      if(compilerLog)copyFileSync(fileURLToPath(new URL('../../tools/native-tasks/CompilerProbe.proj',import.meta.url)),join(dir,'CompilerProbe.proj'))
+      if(compilerLog)copyFileSync(fileURLToPath(new URL('../../tools/runtime/native-tasks/CompilerProbe.proj',import.meta.url)),join(dir,'CompilerProbe.proj'))
       await evaluate(undefined,{probe,output,assembly,binlog:compilerLog})
       if(createHash('sha256').update(readFileSync(validateNativeTaskAssembly(root,assembly))).digest('hex')!==taskHash)throw Error('native graph task assembly changed')
       const graph=parseGraphRecords(readCheckArtifact(output,16*1024*1024).toString('utf8'))

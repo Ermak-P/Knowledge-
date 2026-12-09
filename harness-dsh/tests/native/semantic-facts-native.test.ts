@@ -13,7 +13,7 @@ import LocalPowerShell from '@deepseek-ai/dsh-pwsh-local'
 import LocalBash from '@deepseek-ai/dsh-bash-local'
 import * as stalegreen from 'stalegreen'
 import * as xml from 'fast-xml-parser'
-import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess} from '../../tests/qualification/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from '../fixtures/offline-dotnet.ts'
 import {assertDefaultSemanticHooks,prepareSemanticFacts} from '../../src/dotnet/compiler/semantic-build.ts'
 import {parseGraphRecords,sealEvaluatedGraph} from '../../src/dotnet/discovery/msbuild-graph.ts'
@@ -38,7 +38,7 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   writeFileSync(join(base,'global.json'),JSON.stringify({sdk:{version:sdk,rollForward:'disable',allowPrerelease:false}}))
   const tool=join(base,'analyzer'),root=join(base,'fixture'),empty=join(base,'empty-feed')
   mkdirSync(tool);mkdirSync(root);mkdirSync(empty)
-  cpSync(fileURLToPath(new URL('../../tools/semantic-facts/',import.meta.url)),tool,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
+  cpSync(fileURLToPath(new URL('../../tools/runtime/semantic-facts/',import.meta.url)),tool,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
   const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   const config=join(tool,'NuGet.Config')
   writeFileSync(config,'<configuration><packageSources><clear/><add key="empty" value="'+escape(empty)+'"/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>')
@@ -70,7 +70,7 @@ test('actual SDK compiler binds string, collection and xUnit overloads', {timeou
   assert.throws(()=>prepared.read(info),/source changed/)
   // SDK graph evaluation after actual package restore, independent of source naming.
   const graphProbe=join(base,'GraphProbe.proj'),graphFile=join(base,'evaluated-graph.tsv')
-  cpSync(fileURLToPath(new URL('../../tools/semantic-facts/GraphProbe.proj',import.meta.url)),graphProbe)
+  cpSync(fileURLToPath(new URL('../../tools/runtime/semantic-facts/GraphProbe.proj',import.meta.url)),graphProbe)
   let helper
   try{helper=buildNativeTasks(base)}catch(error){if(error.cleanupUnverified)cleanupConfirmed=false;throw error}
   helper.assertUnchanged()

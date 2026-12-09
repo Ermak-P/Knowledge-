@@ -2,7 +2,7 @@
 // no change to acceptance verdict or repair authority based on mutation score.
 import {realpathSync,existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs'
 import {join,isAbsolute,basename} from 'node:path'
-import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess} from '../../tests/qualification/qualification-process.mjs'
 export function qualifyStryker({candidate,green,scope,toolPath,diagnostic}){
   if(toolPath===undefined)return {status:'skipped',reason:'disabled'}
   if(green?.classifier!=='test_pass'||green.outcome!=='pass'||typeof green.fingerprint?.tree!=='string'||!green.fingerprint.tree.trim())return {status:'skipped',reason:'trusted GREEN required'}

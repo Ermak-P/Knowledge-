@@ -4,7 +4,7 @@ import {realpathSync,readFileSync,writeFileSync,copyFileSync,existsSync,readdirS
 import {join,relative,isAbsolute} from 'node:path'
 import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
-import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess} from '../../tests/qualification/qualification-process.mjs'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const xml=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 export const nunitVersions={NUnit:'5.0.0','NUnit.Analyzers':'4.15.0',NUnit3TestAdapter:'6.3.1','Microsoft.NET.Test.Sdk':'17.14.1'}

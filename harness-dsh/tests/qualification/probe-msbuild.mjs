@@ -9,7 +9,7 @@ import { compilerDiagnostics } from '../../src/dotnet/index.ts'
 const base=mkdtempSync(join(tmpdir(),'dsh-msbuild-probe-'))
 const work=join(base,'work'),probe=join(base,'probe'),output=join(base,'probe-bin')
 mkdirSync(work);mkdirSync(probe)
-const source=fileURLToPath(new URL('../../qualification/MsbuildProbe/',import.meta.url))
+const source=fileURLToPath(new URL('../../tests/qualification/MsbuildProbe/',import.meta.url))
 cpSync(source,probe,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
 const config=join(probe,'NuGet.Config'),project=join(work,'Fixture.csproj')
 const environment={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1'}

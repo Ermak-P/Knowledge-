@@ -59,7 +59,7 @@ if(unreachable.length||unresolved.length||outside.length)process.exitCode=1
 // This is an advisory lexical inventory, not an authority to delete code.
 const packageRoot=dirname(src)
 const sourceFiles=walk(src).filter(codeFile)
-const qualificationRoots=['tests','qualification','tools','type-tests'].map(dir=>join(packageRoot,dir)).filter(existsSync)
+const qualificationRoots=['tests','tools','type-tests'].map(dir=>join(packageRoot,dir)).filter(existsSync)
 const verificationFiles=qualificationRoots.flatMap(walk).filter(codeFile).filter(p=>p!==fileURLToPath(import.meta.url))
 const sources=new Map([...sourceFiles,...verificationFiles].map(p=>[p,readFileSync(p,'utf8')]))
 const candidateSymbols=[]

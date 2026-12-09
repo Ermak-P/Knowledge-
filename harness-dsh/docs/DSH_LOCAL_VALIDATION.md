@@ -24,7 +24,7 @@ foreach ($Suite in @('test','test:library','test:native','test:acceptance','test
 }
 ```
 
-`DSH_ACCEPTANCE_PWSH_PATH` selects the actual executable for SDK acceptance and the native engineering testkit. In the installed DSH profile also set `pwshPath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'` in the active PowerShell executor configuration for the 5.1 qualification pass. Keep the deployed `workspace-write` policy. Save test output and verify cancellation of a live test host, Unicode project paths, and actual build and test repair. The SDK fixtures use the checked-in local NuGet feed. For the other Windows isolation and process tests follow [the Systematic TDD qualification](../qualification/final/README.md#windows-qualification).
+`DSH_ACCEPTANCE_PWSH_PATH` selects the actual executable for SDK acceptance and the native engineering testkit. In the installed DSH profile also set `pwshPath: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'` in the active PowerShell executor configuration for the 5.1 qualification pass. Keep the deployed `workspace-write` policy. Save test output and verify cancellation of a live test host, Unicode project paths, and actual build and test repair. The SDK fixtures use the checked-in local NuGet feed. For the other Windows isolation and process tests follow [the Systematic TDD qualification](../tests/qualification/isolation/README.md#windows-qualification).
 
 ## Required for production qualification
 
@@ -62,7 +62,7 @@ pnpm dsh web --patch "$Overlay"
 
 ### Live model comparison
 
-Use the current overlay and supported [settings](SETTINGS.md). Compare the same assignment, deployed DSH version, model settings and disposable baseline across revisions. Follow the [local scenario procedure](../qualification/local/README.md), retaining the complete session and usage counters outside the repository. Compare completed and blocked runs separately. Test real RED/GREEN, test-defect recovery, frozen input rejection and bounded cancellation; do not re-enable removed configuration modes.
+Use the current overlay and supported [settings](SETTINGS.md). Compare the same assignment, deployed DSH version, model settings and disposable baseline across revisions. Follow the [local scenario procedure](../tests/qualification/local/README.md), retaining the complete session and usage counters outside the repository. Compare completed and blocked runs separately. Test real RED/GREEN, test-defect recovery, frozen input rejection and bounded cancellation; do not re-enable removed configuration modes.
 
 ### Production Knowledge and local model
 

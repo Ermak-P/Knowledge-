@@ -52,11 +52,11 @@ const readTrx=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>{
 })
 try{
   const path=process.argv[2]??process.env.DSH_QUALIFICATION_MATRIX_CONFIG
-  if(!path)throw Error('Supply an offline fixture manifest; see qualification/README.md')
+  if(!path)throw Error('Supply an offline fixture manifest; see tests/qualification/README.md')
   const manifest=JSON.parse(readFileSync(resolve(path),'utf8'))
   if(!isAbsolute(manifest.consolePath)||!Array.isArray(manifest.cases)||!manifest.cases.length)throw Error('Invalid manifest')
   const probe=join(work,'probe')
-  cpSync(join(root,'qualification','TranslationProbe'),probe,{recursive:true,filter:p=>!/(?:^|[\\/])(?:bin|obj)$/.test(p)})
+  cpSync(join(root,'tests','qualification','TranslationProbe'),probe,{recursive:true,filter:p=>!/(?:^|[\\/])(?:bin|obj)$/.test(p)})
   const project=join(probe,'TranslationProbe.csproj')
   call('restore',['restore',project,'--configfile',join(probe,'NuGet.Config')])
   call('build',['build',project,'--no-restore','-c','Release','--disable-build-servers'])

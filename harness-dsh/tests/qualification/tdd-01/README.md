@@ -1,6 +1,6 @@
 # Analyzer qualification
 
-The executable analyzer matrix is development-only. It is not a runtime dependency or a current acceptance contract. See the [testing policy](../../docs/TESTING-QUALITY.md) and [qualification checklist](../README.md) for current requirements.
+The executable analyzer matrix is development-only. It is not a runtime dependency or a current acceptance contract. See the [testing policy](../../../docs/TESTING-QUALITY.md) and [qualification checklist](../README.md) for current requirements.
 
 ## Execute without npm installation
 

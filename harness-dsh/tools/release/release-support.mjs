@@ -7,7 +7,7 @@ import {join} from 'node:path'
 
 // Only native runtime helpers belong in installed distributions, not the
 // development release and diagnostic tools in adjacent directories.
-export const runtimeToolPaths=Object.freeze(['tools/appcontainer-probe','tools/native-tasks','tools/semantic-facts'])
+export const runtimeToolPaths=Object.freeze(['tools/runtime'])
 export const json=path=>JSON.parse(readFileSync(path,'utf8'))
 export const digest=(path,algorithm='sha256',encoding='hex')=>createHash(algorithm).update(readFileSync(path)).digest(encoding)
 export function readVendorSums(root){

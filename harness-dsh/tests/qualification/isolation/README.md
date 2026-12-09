@@ -4,7 +4,7 @@ The historical December 2–3 implementation, pilot results and detailed environ
 
 ## Active observations
 
-Use the ordinary overlay and current [settings](../../docs/SETTINGS.md). Optional live compiler observations use SDK-built `tools/native-tasks/NativeTasks.csproj` and `tools/semantic-facts/SemanticFacts.csproj` assemblies outside the workspace. Enable `experimentalSemanticCompilation`, `experimentalEvaluatedGraph` and `experimentalCompilerProvenance` only for deliberate observation. Actual controlled SDK/test checks remain mandatory.
+Use the ordinary overlay and current [settings](../../../docs/SETTINGS.md). Optional live compiler observations use SDK-built `tools/runtime/native-tasks/NativeTasks.csproj` and `tools/runtime/semantic-facts/SemanticFacts.csproj` assemblies outside the workspace. Enable `experimentalSemanticCompilation`, `experimentalEvaluatedGraph` and `experimentalCompilerProvenance` only for deliberate observation. Actual controlled SDK/test checks remain mandatory.
 
 ## Windows qualification
 
@@ -12,5 +12,5 @@ Run `tests/qualification/qualify-systematic-windows.ps1` with Windows x64, Power
 
 ## Acceptance
 
-Current test-defect recovery is a normal Testing restart under the existing lock, with owned source restoration, independent coverage review, fresh RED/GREEN and final acceptance. See [testing policy](../../docs/TESTING-QUALITY.md). Validate on real DSH/OpenCode and IPM before declaring live-model qualification; successful synthetic fixture tests alone are insufficient.
+Current test-defect recovery is a normal Testing restart under the existing lock, with owned source restoration, independent coverage review, fresh RED/GREEN and final acceptance. See [testing policy](../../../docs/TESTING-QUALITY.md). Validate on real DSH/OpenCode and IPM before declaring live-model qualification; successful synthetic fixture tests alone are insufficient.
 

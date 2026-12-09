@@ -8,9 +8,9 @@ import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {createHash,randomUUID} from 'node:crypto'
 import * as trxXml from 'fast-xml-parser'
-import {runQualificationProcess,runQualificationCancellation} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess,runQualificationCancellation} from '../../tests/qualification/qualification-process.mjs'
 import {copyOfflineDotnetFixture} from '../fixtures/offline-dotnet.ts'
-import {inspectPrivateGrantTree} from '../../qualification/experimental/grant-tree-preflight.ts'
+import {inspectPrivateGrantTree} from '../../tests/qualification/isolation/grant-tree-preflight.ts'
 import {createTrxParser,summarizeTrx} from '../../src/dotnet/index.ts'
 import {createCheckEvidence,evidenceBase} from '../../src/core/evidence/check-evidence.ts'
 const sha=b=>createHash('sha256').update(b).digest('hex')
@@ -76,7 +76,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   assert.match(version,/^10\.\d+\.\d+$/,'stable installed .NET 10 SDK required')
   const pin=JSON.stringify({sdk:{version,rollForward:'disable',allowPrerelease:false}})
   writeFileSync(join(base,'global.json'),pin)
-  cpSync(source('../../tools/appcontainer-probe/'),tool,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
+  cpSync(source('../../tests/qualification/isolation/AppContainerProbe/'),tool,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
   const config=join(tool,'NuGet.Config')
   writeFileSync(config,'<configuration><packageSources><clear/><add key="empty" value="'+xml(empty)+'"/></packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>')
   const project=join(tool,'AppContainerProbe.csproj'),out=join(tool,'bin-out')
@@ -87,7 +87,7 @@ test('AppContainer native token, private SDK, offline .NET and testhost qualific
   const helperHash=sha(readFileSync(hostDll))
   copyOfflineDotnetFixture(stage)
   cpSync(out,join(stage,'probe'),{recursive:true})
-  cpSync(source('../../qualification/final/AppContainerIsolationTests.cs'),join(stage,'ArithmeticTests','AppContainerIsolationTests.cs'))
+  cpSync(source('../../tests/qualification/isolation/AppContainerIsolationTests.cs'),join(stage,'ArithmeticTests','AppContainerIsolationTests.cs'))
   writeFileSync(join(stage,'global.json'),pin)
   const copyStarted=performance.now(),budget={entries:0,remaining:2*1024*1024*1024,deadline:copyStarted+180000}
   // This fixture targets net10.0. Keep all installed 10.0 patch versions

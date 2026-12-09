@@ -1,4 +1,4 @@
-import {suites,validateInventory} from '../runner/run-tests.mjs'
+import {testArguments,validateInventory} from '../runner/run-tests.mjs'
 // Strict, repeatable local qualification. No package installation or live LLM.
 import { runQualificationProcess, qualificationVerdict } from './qualification-process.mjs'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, cpSync } from 'node:fs'
@@ -30,8 +30,9 @@ const command=(name,exe,args,options={})=>{
   if(result.status!==0||result.error){row.status='failed';save();throw Error(name+' failed: '+(row.error??'exit '+result.status))}
   return {stdout,row}
 }
-const suite=(name,files,allowedSkip)=>{
-  const {stdout,row}=command(name,process.execPath,['--experimental-strip-types','--test','--test-concurrency=1','--test-reporter=tap',...files])
+const suite=(name,target,allowedSkip)=>{
+  validateInventory()
+  const {stdout,row}=command(name,process.execPath,['--test-concurrency=1','--test-reporter=tap',...testArguments(target)])
   const count=key=>Number([...stdout.matchAll(new RegExp('^# '+key+' (\\d+)\\s*$','gm'))].at(-1)?.[1]??NaN)
   const skips=stdout.split(/\r?\n/).filter(line=>/^ok \d+ - .* # SKIP(?: |$)/.test(line))
   Object.assign(row,{tests:count('tests'),passed:count('pass'),failed:count('fail'),cancelled:count('cancelled'),skipped:count('skipped'),todo:count('todo'),skipLines:skips})
@@ -69,22 +70,20 @@ try{
   })
   const linuxSkip=line=>process.platform!=='win32'&&/(?:NTFS seal rejects|directory batching preserves|Windows workspace-write check uses)/.test(line)
   stage('unit',()=>{
-    validateInventory()
-    const unitFiles=suites.test
-    suite('unit',unitFiles,linuxSkip)
+    suite('unit','test',linuxSkip)
   },['node'])
-  stage('upstream-libraries',()=>suite('upstream-libraries',suites['test:library'],()=>false),['node'])
+  stage('upstream-libraries',()=>suite('upstream-libraries','test:library',()=>false),['node'])
   stage('upstream-api',()=>{
     const upstream=command('upstream-api-probe',process.execPath,['--experimental-strip-types','tests/qualification/probe-upstream.mjs'])
     report.upstream=JSON.parse(upstream.stdout)
     if(report.upstream.schema.status!=='passed-public-export')throw Error('Native schema validator parity is unverified')
   },['node'])
-  stage('native',()=>suite('native',suites['test:native'],line=>
+  stage('native',()=>suite('native','test:native',line=>
     !env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line)),['node','sdk'])
-  stage('sdk-acceptance',()=>suite('sdk-acceptance',suites['test:acceptance'],()=>false),['node','sdk'])
+  stage('sdk-acceptance',()=>suite('sdk-acceptance','test:acceptance',()=>false),['node','sdk'])
   stage('sdk-probe',()=>{
     const sdkProbe=join(dir,'sdk-probe')
-    cpSync(join(root,'qualification','SdkProbe'),sdkProbe,{recursive:true,filter:p=>!/(?:^|[\\/])(?:bin|obj)$/.test(p)})
+    cpSync(join(root,'tests','qualification','SdkProbe'),sdkProbe,{recursive:true,filter:p=>!/(?:^|[\\/])(?:bin|obj)$/.test(p)})
     const probe=join(sdkProbe,'SdkProbe.csproj')
     command('sdk-probe-restore','dotnet',['restore',probe,'--configfile',join(sdkProbe,'NuGet.Config')])
     command('sdk-probe','dotnet',['run','--project',probe,'--no-restore','--configuration','Release','--disable-build-servers'])

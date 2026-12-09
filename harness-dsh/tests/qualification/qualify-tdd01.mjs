@@ -11,7 +11,7 @@ const base=dirname(fileURLToPath(import.meta.url))
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const xml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))
 export function parseArgs(argv){
-  const opts={feeds:[],manifest:resolve(base,'../../qualification/tdd-01/cases.json'),timeout:120000}
+  const opts={feeds:[],manifest:resolve(base,'../../tests/qualification/tdd-01/cases.json'),timeout:120000}
   for(let i=0;i<argv.length;i++){
     const key=argv[i],v=argv[++i]
     if(!v||v.startsWith('--'))throw Error('missing value for '+key)

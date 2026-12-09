@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import test from 'node:test'
 
-const copies=['README.md','docs/INSTALL-WINDOWS.md','overlay.example.yml','.npmrc','package-lock.json']
+const copies=['README.md','docs/INSTALL-WINDOWS.md','overlay.example.yml','.npmrc','package-lock.json','tsconfig.contracts.json']
 const driver=new URL('../../tests/qualification/qualify-systematic-windows.ps1',import.meta.url)
 const newerShell=process.env.DSH_QUALIFICATION_DRIVER_POWERSHELL
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex')
@@ -17,7 +17,7 @@ for(const mode of ['archive','git']){
     const base=mkdtempSync(join(tmpdir(),'dsh-driver-')),root=join(base,'harness-dsh'),output=join(base,'results')
     t.after(()=>rmSync(base,{recursive:true,force:true}))
     mkdirSync(root);mkdirSync(output)
-    for(const name of ['src','tests','tests/qualification','qualification','tools','vendor','docs'])mkdirSync(join(root,name))
+    for(const name of ['src','tests','tests/qualification','tools','vendor','docs','type-tests'])mkdirSync(join(root,name))
     for(const name of copies)writeFileSync(join(root,name),'qualification driver smoke fixture\n')
     writeFileSync(join(root,'.gitignore'),'node_modules/\n')
     for(const name of ['fast-xml-parser','c8','xstate','@deepseek-ai/dsh-agent-loop-testkit']){
@@ -30,7 +30,7 @@ for(const mode of ['archive','git']){
     writeFileSync(join(root,'tests','skip.test.mjs'),"import test from 'node:test'; "+passed+"test.skip('skipped mandatory test',()=>{});\n")
     writeFileSync(join(root,'tests','command-error.mjs'),"console.error('"+secret+"'); process.exit(7);\n")
     writeFileSync(join(root,'tests','cleanup.mjs'),"console.log('cleanup unconfirmed'); process.exit(1);\n")
-    writeFileSync(join(root,'package.json'),JSON.stringify({scripts:{'test:appcontainer-isolation':'node --test tests/skip.test.mjs',test:'node tests/command-error.mjs','test:unit':'node tests/cleanup.mjs'}}))
+    writeFileSync(join(root,'package.json'),JSON.stringify({scripts:{'test:appcontainer-isolation':'node --test tests/skip.test.mjs',test:'node tests/command-error.mjs','test:native':'node tests/cleanup.mjs'}}))
     const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true})
     let revision
     if(mode==='git'){
@@ -66,8 +66,8 @@ for(const mode of ['archive','git']){
     assert.equal(rows.find(r=>r.name==='appcontainer-isolation').exitCode,0)
     if(mode==='archive')assert.match(rows.find(r=>r.name==='appcontainer-isolation').detail,/skipped required tests/,readFileSync(join(dir,'appcontainer-isolation.log'),'utf8'))
     assert.equal(rows.find(r=>r.name==='test').exitCode,7)
-    assert.equal(rows.find(r=>r.name==='test-unit').status,'BLOCKED')
-    assert.equal(rows.find(r=>r.name==='test-native').status,'NOT RUN')
+    assert.equal(rows.find(r=>r.name==='test-native').status,'BLOCKED')
+    assert.equal(rows.find(r=>r.name==='test-library').status,'NOT RUN')
     assert.match(readFileSync(join(dir,'test.log'),'utf8'),new RegExp(secret))
     assert.ok(!readFileSync(join(dir,'archive','test.log'),'utf8').includes(secret))
   })

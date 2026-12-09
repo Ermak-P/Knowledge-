@@ -113,7 +113,7 @@ try {
     engines: manifest.engines,
     main: './src/engineering.js',
     exports: { '.': './src/engineering.js', './observer': './src/index.js' },
-    files: ['src', 'tools', 'vendor', 'docs', 'overlay.example.yml'],
+    files: ['src', ...runtimeToolPaths, 'vendor', 'docs', 'overlay.example.yml'],
     dependencies,
   }
   writeFileSync(join(stage, 'package.json'), JSON.stringify(packaged, null, 2) + '\n')

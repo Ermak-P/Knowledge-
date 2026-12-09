@@ -57,7 +57,7 @@ Provider reasoning settings are inherited; no unsupported off capability is
 invented.
 
 Check the OpenCode plugin activation logs before sending a task. Run the
-Calculator and Orders tasks in qualification/local in a disposable checkout.
+Calculator and Orders tasks in tests/qualification/local in a disposable checkout.
 Capture native transcript, console, TRX and Harness host status. Verify
 Planning -> Testing -> Coding -> verification/review, genuine RED/GREEN,
 out-of-scope writes denied, shell denied, cancellation, resume and lock cleanup.

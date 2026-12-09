@@ -14,7 +14,7 @@ import * as stalegreen from 'stalegreen'
 import * as xmlParser from 'fast-xml-parser'
 import {buildNativeTasks} from '../fixtures/native-tasks.ts'
 import {copyOfflineDotnetFixture} from '../fixtures/offline-dotnet.ts'
-import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess} from '../../tests/qualification/qualification-process.mjs'
 import {parseGraphRecords,sealEvaluatedGraph} from '../../src/dotnet/discovery/msbuild-graph.ts'
 import {compilerDependencyDrift,sealCompilerObservation} from '../../src/dotnet/compiler/compiler-provenance.ts'
 import {verifyObservedInputs} from '../../src/dotnet/compiler/observed-input-seal.ts'
@@ -55,8 +55,8 @@ test('actual SDK binlog binds Csc inputs, source generator, NuGet and linked ext
   const binlog=join(base,'compile.binlog')
   run('actual compiler build',['build',target,'--no-restore','--disable-build-servers','--no-incremental','-p:UseSharedCompilation=false','-p:EmitCompilerGeneratedFiles=true','-bl:'+binlog+';ProjectImports=None'])
   const graphProbe=join(base,'GraphProbe.proj'),graphOutput=join(base,'evaluated-graph.tsv'),compilerProbe=join(base,'CompilerProbe.proj'),compilerOutput=join(base,'compiler-inputs.json')
-  cpSync(fileURLToPath(new URL('../../tools/semantic-facts/GraphProbe.proj',import.meta.url)),graphProbe)
-  cpSync(fileURLToPath(new URL('../../tools/native-tasks/CompilerProbe.proj',import.meta.url)),compilerProbe)
+  cpSync(fileURLToPath(new URL('../../tools/runtime/semantic-facts/GraphProbe.proj',import.meta.url)),graphProbe)
+  cpSync(fileURLToPath(new URL('../../tools/runtime/native-tasks/CompilerProbe.proj',import.meta.url)),compilerProbe)
   helper.assertUnchanged()
   const separateStart=performance.now()
   run('evaluate graph',['msbuild',graphProbe,'-nologo','-nodeReuse:false','-t:Observe','-p:HarnessEntry='+target,'-p:HarnessGraphOutput='+graphOutput,'-p:HarnessNativeTaskAssembly='+helper.assembly])

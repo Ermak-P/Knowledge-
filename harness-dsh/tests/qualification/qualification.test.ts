@@ -3,6 +3,7 @@ import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {test} from 'node:test'
+import {suites,validateInventory} from '../runner/run-tests.mjs'
 import {zstdCompressSync} from 'node:zlib'
 import {runQualificationCancellation,runQualificationProcess,qualificationVerdict} from '../../tests/qualification/qualification-process.mjs'
 import {analyzeArchive,compareArchives} from '../../tools/diagnostics/compare-dsh-sessions.mjs'
@@ -66,4 +67,15 @@ test('actual local qualification command is bounded and returns captured output'
     assert.equal(timed.cleanupUnverified,true)
   }
   assert.ok(runQualificationProcess(process.execPath,['-e','0'],{...options,timeout:0}).error)
+})
+
+// The removed duplicate Windows driver stages must remain covered by npm test.
+test('default test suite covers every consolidated qualification suite',()=>{
+  const inventory=validateInventory()
+  assert.ok(inventory.files>0)
+  const baseline=new Set(suites.test)
+  for(const name of ['test:unit','test:recovery','test:recovery-fsm','test:systematic-tdd','test:final-unit']){
+    const omitted=suites[name].filter(path=>!baseline.has(path))
+    assert.deepEqual(omitted,[],name+' must not require a separate qualification run')
+  }
 })

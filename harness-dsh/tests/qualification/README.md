@@ -15,8 +15,15 @@ This file is the current qualification checklist, not a claim of acceptance. Che
 ## Commands and retained active material
 
 - `npm run test:qualification`, `tests/qualification/qualify-universal.ps1`, `tests/qualification/qualify-systematic-windows.ps1`.
-- [Native isolation and repair procedure](final/README.md), [local tasks](local/README.md), [analyzer qualification](tdd-01/README.md), [current testing policy](../docs/TESTING-QUALITY.md).
-- [Fingerprint measurement procedure](../docs/FINGERPRINT_QUALIFICATION.md). Use `npm run test:qualification` from a clean checkout with installed offline dependencies and the supported SDK; the runner retains its reports outside the checkout. Native testkit qualification does not prove deployed Desktop behavior.
+- [Native isolation and repair procedure](isolation/README.md), [local tasks](local/README.md), [analyzer qualification](tdd-01/README.md), [current testing policy](../../docs/TESTING-QUALITY.md).
+- [Fingerprint measurement procedure](../../docs/FINGERPRINT_QUALIFICATION.md). Use `npm run test:qualification` from a clean checkout with installed offline dependencies and the supported SDK; the runner retains its reports outside the checkout. Native testkit qualification does not prove deployed Desktop behavior.
+
+## Runner responsibilities
+
+- `npm run test:qualification -- --testkit-only` uses the common test registry, bounded process supervision, SDK probes and retained local reports. Without the flag it deliberately cannot certify the full live architecture.
+- The universal PowerShell driver delegates that shared testkit work to this entry point and adds portability, parity, mutation, systematic native and distribution checks.
+- The Windows systematic driver runs the shared default suite once, adds native acceptance, isolation, provenance and framework-specific negative controls, and retains exact Git/archive identity and a redacted diagnostic ZIP. Separate coverage profiles repeat tests only when different instrumentation or thresholds are required.
+- Local live-model scenario preparation/analysis and the offline analyzer matrix are distinct manual experiments, not additional production test runners.
 
 ## Historical evidence
 
@@ -24,7 +31,7 @@ Old reports, handoffs, architecture proposals, and measured baselines remain in 
 
 ## Isolated qualification code
 
-- `qualification/experimental/grant-tree-preflight.ts` is retained for independent offline isolation and safety regression tests. It is not shipped as a production authority. The diagnostic cache and historical environment/publication experiments were removed.
+- `tests/qualification/isolation/grant-tree-preflight.ts` is retained for independent offline isolation and safety regression tests. It is not shipped as a production authority. The diagnostic cache and historical environment/publication experiments were removed.
 - The superseded schema-only OpenCode agent host has been removed. Cancellation, cleanup and permission scenarios now exercise `createOpenCodeEngineeringRuntime`.
 
 ## Coverage entry point

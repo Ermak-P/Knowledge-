@@ -4,13 +4,13 @@ import {cpSync,mkdirSync,writeFileSync,realpathSync,lstatSync,readFileSync} from
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createHash} from 'node:crypto'
-import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess} from '../../tests/qualification/qualification-process.mjs'
 const sha=b=>createHash('sha256').update(b).digest('hex')
 const xml=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 export function buildNativeTasks(base){
   const root=join(base,'native-task-build'),empty=join(base,'native-empty-feed')
   mkdirSync(root);mkdirSync(empty)
-  cpSync(fileURLToPath(new URL('../../tools/native-tasks/',import.meta.url)),root,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
+  cpSync(fileURLToPath(new URL('../../tools/runtime/native-tasks/',import.meta.url)),root,{recursive:true,filter:p=>!/[\\/](bin|obj)$/.test(p)})
   const env={...process.env,DOTNET_CLI_TELEMETRY_OPTOUT:'1',DOTNET_NOLOGO:'1',DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE:'true',MSBUILDDISABLENODEREUSE:'1'}
   const run=(args,timeout=120000)=>{
     const result=runQualificationProcess('dotnet',args,{cwd:root,env,encoding:'utf8',timeout,maxBuffer:4*1024*1024,windowsHide:true})

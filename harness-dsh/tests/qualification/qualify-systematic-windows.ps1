@@ -77,8 +77,8 @@ function Get-SourceIdentity([switch]$Recheck) {
         if ($LASTEXITCODE -ne 0) { throw 'Could not determine checkout state.' }
         return @{ sourceMode = 'git'; gitRevision = $revision; workingTree = if ($state.Count -eq 0) { 'clean' } else { 'dirty' } }
     }
-    $files = @('package.json', 'package-lock.json', '.npmrc', 'overlay.example.yml', 'README.md') | ForEach-Object { Join-Path $harness $_ }
-    foreach ($directory in @('src', 'tests', 'qualification', 'tools', 'vendor', 'docs')) {
+    $files = @('package.json', 'package-lock.json', '.npmrc', 'overlay.example.yml', 'README.md', 'tsconfig.contracts.json') | ForEach-Object { Join-Path $harness $_ }
+    foreach ($directory in @('src', 'tests', 'tools', 'vendor', 'docs', 'type-tests')) {
         $directoryPath = Join-Path $harness $directory
         $directoryItem = Get-Item -LiteralPath $directoryPath -Force
         if (-not $directoryItem.PSIsContainer -or ($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -186,7 +186,8 @@ try {
 
     Invoke-Suite 'appcontainer-isolation' @('run', 'test:appcontainer-isolation') $false '"status":"pilot-passed"' 1 0
     Set-RunVariable 'DSH_DOTNET_ACCEPTANCE' '1'
-    foreach ($target in @('test', 'test:unit', 'test:native', 'test:library', 'test:acceptance', 'test:recovery', 'test:recovery-fsm', 'test:systematic-tdd', 'test:final-unit', 'test:compiler-provenance', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical')) {
+    # The default suite includes unit, analyzer, recovery and systematic mocked checks. Run them once; coverage profiles intentionally re-execute instrumentation.
+    foreach ($target in @('test', 'test:native', 'test:library', 'test:acceptance', 'test:compiler-provenance', 'test:windows-qualification-driver', 'test:coverage', 'test:coverage:critical', 'test:coverage:critical:per-file', 'test:coverage:systematic-critical')) {
         # The Knowledge MCP integration is optional offline.
         $skipBudget = if ($target -eq 'test:native') { 1 } else { 0 }
         Invoke-Suite ($target.Replace(':', '-')) @('run', $target) -MaximumSkips $skipBudget

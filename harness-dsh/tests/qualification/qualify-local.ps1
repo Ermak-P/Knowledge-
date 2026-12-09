@@ -79,7 +79,7 @@ switch ($Action) {
         $overlayPath = Join-Path $out 'overlay.yml'
         [IO.File]::WriteAllText($overlayPath, $overlay, $utf8)
         $assignment = Join-Path $out 'assignment.md'
-        Copy-Item -LiteralPath (Join-Path $harness ("qualification/local/$Scenario.md")) -Destination $assignment
+        Copy-Item -LiteralPath (Join-Path $harness ("tests/qualification/local/$Scenario.md")) -Destination $assignment
         [ordered]@{workspace=$workspace; evidence=$evidence; overlay=$overlayPath; assignment=$assignment} | ConvertTo-Json
     }
     'Validate' {

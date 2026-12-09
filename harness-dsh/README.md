@@ -20,8 +20,7 @@ No test weakening, invented receipts, unapproved control changes or cross-worksp
 - `src/adapters/{dsh,opencode}`: platform-specific tools and UI. Public DSH entry points in `src/` are kept for existing overlays.
 - `tests/`: unit, integration, contracts, native, OpenCode, qualification, fixtures.
 - `tests/runner/`: test inventory, runners, coverage and mutation checks; `tests/qualification/`: qualification drivers; `tests/benchmarks/`: performance measurements.
-- `tools/release/`: build, packaging and dependency maintenance; `tools/diagnostics/`: offline diagnostic analysis; `vendor/`: pinned offline archives.
-- `qualification/`: development-only probes and executable qualification material.
+- `tools/runtime/`: native .NET helpers used by the runtime; `tools/release/`: build, packaging and dependency maintenance; `tools/diagnostics/`: offline diagnostic analysis. Only runtime helpers are shipped with the plugin; `vendor/`: pinned offline archives.
 
 ## Install and use
 
@@ -46,7 +45,7 @@ npm run test:library
 npm run test:desktop
 ```
 
-The test inventory is centralized in `tests/runner/test-suites.json`. `test:universal` covers shared contracts and OpenCode runtime; the Desktop suite is separate (`test:desktop`). CI executes each once, and runs the complete native suite with `DSH_DOTNET_ACCEPTANCE=1` in the SDK job instead of repeating its non-SDK scenarios in the contracts job. Missing or stale test paths fail the inventory check. Native SDK/provider/ACL suites require their own documented environment and must be reported separately; see [qualification](qualification/README.md). For all supported commands use `npm run`.
+The test inventory is centralized in `tests/runner/test-suites.json`. `test:universal` covers shared contracts and OpenCode runtime; the Desktop suite is separate (`test:desktop`). CI executes each once, and runs the complete native suite with `DSH_DOTNET_ACCEPTANCE=1` in the SDK job instead of repeating its non-SDK scenarios in the contracts job. Missing or stale test paths fail the inventory check. Native SDK/provider/ACL suites require their own documented environment and must be reported separately; see [qualification](tests/qualification/README.md). For all supported commands use `npm run`.
 
 Build outside the checkout after committing changes:
 
@@ -60,4 +59,4 @@ The source archive is a development distribution. Installed packages do not need
 
 ## Qualification status
 
-[Current qualification checklist](qualification/README.md). A passing CI suite proves only the tests actually executed at its reported revision. The Python Knowledge/Harness P4 installation workflow is manual-only and separate from this Harness's automatic CI. Real DSH/OpenCode model behavior and unqualified production repair publication remain separate release gates.
+[Current qualification checklist](tests/qualification/README.md). A passing CI suite proves only the tests actually executed at its reported revision. The Python Knowledge/Harness P4 installation workflow is manual-only and separate from this Harness's automatic CI. Real DSH/OpenCode model behavior and unqualified production repair publication remain separate release gates.

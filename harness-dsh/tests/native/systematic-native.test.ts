@@ -18,7 +18,7 @@ import {runCheck,createWorkspaceFingerprint,createTrxParser,gitFiles} from '../.
 import {acquireWorkspaceLock} from '../../src/core/workspace/workspace-lock.ts'
 import {createCheckEvidence,evidenceBase} from '../../src/core/evidence/check-evidence.ts'
 import {redMismatch} from '../../src/core/testing/tdd.ts'
-import {scenarios,negativeControls,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../../qualification/systematic-tdd/scenarios.mjs'
+import {scenarios,negativeControls,productionSource,testSource as xunitTestSource,propertySource as xunitPropertySource,nunitTestSource,nunitPropertySource} from '../../tests/fixtures/systematic-tdd/scenarios.mjs'
 import {nunitOfflineSettings,initializeNunitFixture,verifyNunitPackages} from '../fixtures/nunit-offline.ts'
 import {qualifyStryker} from '../fixtures/stryker-qualification.ts'
 const nunit=process.env.DSH_SYSTEMATIC_FRAMEWORK==='nunit'

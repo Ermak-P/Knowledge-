@@ -7,7 +7,7 @@ import {join,isAbsolute,delimiter} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath} from 'node:url'
 import {copyOfflineDotnetFixture} from '../fixtures/offline-dotnet.ts'
-import {runQualificationProcess} from '../../scripts/qualification-process.mjs'
+import {runQualificationProcess} from '../../tests/qualification/qualification-process.mjs'
 const packageName='@deepseek-ai/dsh-sandbox-windows-acl'
 function installedPackage(){
   const install=process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,'Programs','DeepSeek Harness'):null
@@ -87,9 +87,9 @@ test('installed DSH AclSandbox qualification on disposable sibling workspaces',{
   writeFileSync(join(base,'qualification-marker'),'disposable sibling fixture')
   writeFileSync(join(base,'protected-canary','protected.txt'),'protected original')
   copyOfflineDotnetFixture(stage)
-  cpSync(fileURLToPath(new URL('../../qualification/final/acl-probe.mjs',import.meta.url)),join(base,'probe.mjs'))
+  cpSync(fileURLToPath(new URL('../../tests/qualification/isolation/acl-probe.mjs',import.meta.url)),join(base,'probe.mjs'))
   writeFileSync(join(stage,'ArithmeticTests','IsolationTests.cs'),fixtureTest)
-  const worker=fileURLToPath(new URL('../../qualification/final/acl-bootstrap.cjs',import.meta.url))
+  const worker=fileURLToPath(new URL('../../tests/qualification/isolation/acl-bootstrap.cjs',import.meta.url))
   const value=runQualificationProcess(installed.exe,[worker,base,installed.root,dotnet,process.execPath,installed.mode],{cwd:base,env:installed.env,encoding:'utf8',timeout:300000,maxBuffer:4*1024*1024,windowsHide:false})
   if(value.cleanupUnverified){cleanup=false;t.diagnostic('cleanup unconfirmed; control directory: '+String(value.controlDirectory??'unknown'))}
   assert.ifError(value.error)

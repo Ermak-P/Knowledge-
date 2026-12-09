@@ -7,12 +7,10 @@ try {
         @('run','test:universal'),
         @('run','test:universal:boundaries'),
         @('run','test:universal:parity'),
-        @('test'),
+        @('run','test:qualification','--','--testkit-only'),
         @('run','test:mutation:safety'),
-        @('run','test:native'),
-        @('run','test:library'),
         @('run','test:systematic-native'),
-        @('run','test:acceptance'),
+        @('run','test:desktop'),
         @('run','release:core','--',$ReleaseDirectory),
         @('run','release:opencode','--',$ReleaseDirectory)
     )
