@@ -13,7 +13,7 @@ versions or mark unavailable packages as a coverage gap.
 From harness-dsh (PowerShell):
 
     node --test tests/qualification/tdd01-qualification.test.mjs
-    node scripts/qualify-tdd01.mjs --out (Join-Path $env:TEMP ("dsh-tdd01-" + [guid]::NewGuid().ToString("N")))
+    node tests/qualification/qualify-tdd01.mjs --out (Join-Path $env:TEMP ("dsh-tdd01-" + [guid]::NewGuid().ToString("N")))
 
 The script uses the existing NuGet package cache and a local empty feed by
 default. To include a real local NuGet feed, append `--feed C:\LocalNuGet`

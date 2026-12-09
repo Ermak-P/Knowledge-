@@ -1,0 +1,132 @@
+{
+  "unit": {
+    "engine": "c8",
+    "suite": "test",
+    "flags": [
+      "--all",
+      "--extension",
+      ".ts",
+      "--include",
+      "src/**/*.ts",
+      "--reporter=text",
+      "--reporter=json-summary",
+      "--reporter=html",
+      "--reports-dir",
+      "coverage/unit"
+    ]
+  },
+  "native": {
+    "engine": "c8",
+    "suite": "test:native",
+    "flags": [
+      "--all",
+      "--extension",
+      ".ts",
+      "--include",
+      "src/**/*.ts",
+      "--reporter=text",
+      "--reporter=json-summary",
+      "--reporter=html",
+      "--reports-dir",
+      "coverage/native"
+    ]
+  },
+  "library": {
+    "engine": "c8",
+    "suite": "test:library",
+    "flags": [
+      "--all",
+      "--extension",
+      ".ts",
+      "--include",
+      "src/**/*.ts",
+      "--reporter=text",
+      "--reporter=json-summary",
+      "--reporter=html",
+      "--reports-dir",
+      "coverage/library"
+    ]
+  },
+  "acceptance": {
+    "engine": "c8",
+    "suite": "test:acceptance",
+    "flags": [
+      "--all",
+      "--extension",
+      ".ts",
+      "--include",
+      "src/**/*.ts",
+      "--reporter=text",
+      "--reporter=json-summary",
+      "--reporter=html",
+      "--reports-dir",
+      "coverage/acceptance"
+    ]
+  },
+  "critical": {
+    "engine": "node",
+    "suite": "coverage:critical",
+    "flags": [
+      "--experimental-test-coverage",
+      "--test-coverage-include=src/core/recovery/agent-progress.ts",
+      "--test-coverage-include=src/core/recovery/fingerprint-recovery.ts",
+      "--test-coverage-include=src/reprolab/*-verifier.ts",
+      "--test-coverage-include=src/dotnet/testing/test-inventory.ts",
+      "--test-coverage-lines=100",
+      "--test-coverage-functions=100",
+      "--test-coverage-branches=100"
+    ]
+  },
+  "critical:per-file": {
+    "engine": "c8",
+    "suite": "coverage:critical",
+    "flags": [
+      "--all",
+      "--extension",
+      ".ts",
+      "--include",
+      "src/reprolab/*-verifier.ts",
+      "--include",
+      "src/core/recovery/agent-progress.ts",
+      "--include",
+      "src/core/recovery/fingerprint-recovery.ts",
+      "--include",
+      "src/dotnet/testing/test-inventory.ts",
+      "--check-coverage",
+      "--per-file",
+      "--lines",
+      "100",
+      "--functions",
+      "100",
+      "--branches",
+      "95",
+      "--statements",
+      "95",
+      "--reporter=text",
+      "--reporter=json-summary",
+      "--reports-dir",
+      "coverage/critical"
+    ]
+  },
+  "systematic-critical": {
+    "engine": "c8",
+    "suite": "coverage:systematic-critical",
+    "flags": [
+      "--all",
+      "--extension",
+      ".ts",
+      "--extension",
+      ".mjs",
+      "--include",
+      "src/dotnet/compiler/compiler-provenance.ts",
+      "--include",
+      "src/dotnet/compiler/observed-input-seal.ts",
+      "--include",
+      "tests/qualification/qualification-process.mjs",
+      "--reporter=text",
+      "--reporter=json-summary",
+      "--reports-dir",
+      "coverage/systematic-critical"
+    ]
+  }
+}

@@ -18,7 +18,7 @@ git -C .. archive --format=tar --output=$sourceArchive 2445482936adb691be0848413
 if ($LASTEXITCODE -ne 0) { throw 'Baseline archive failed' }
 tar.exe -xf $sourceArchive -C $baseline
 if ($LASTEXITCODE -ne 0) { throw 'Baseline extraction failed' }
-node scripts/benchmark-fingerprint-scale.mjs 100,1000,10000,40000 5 60000 auto --baseline (Join-Path $baseline 'harness-dsh')
+node tests/benchmarks/benchmark-fingerprint-scale.mjs 100,1000,10000,40000 5 60000 auto --baseline (Join-Path $baseline 'harness-dsh')
 ```
 
 Each scenario starts a new process and reports its first computation separately. First-run timings can still include warm filesystem cache effects. The five repeated samples report median, p95, minimum, and maximum. The output contains one JSON record per scenario and version, with actual Git command counts from Git Trace2, native and content timings, and a comparison against the baseline.
@@ -26,7 +26,7 @@ Each scenario starts a new process and reports its first computation separately.
 ### Read-only repository benchmark
 
 ```powershell
-node scripts/benchmark-fingerprint.mjs 'C:\path\to\repository' 5 60000 auto
+node tests/benchmarks/benchmark-fingerprint.mjs 'C:\path\to\repository' 5 60000 auto
 ```
 
 The benchmark opens the existing working tree where it stands. It disables optional Git index writes and filesystem-monitor hooks and writes temporary Git tracing outside the repository. The repository must be a Git root and the process must have read access to eligible files. The tool emits elapsed times and status without running commands from the repository or contacting remote services.

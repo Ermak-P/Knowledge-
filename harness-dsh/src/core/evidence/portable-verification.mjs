@@ -1,6 +1,6 @@
 // GENERATED from @bpc-oss/dsh-verification 1.0.0 (Apache-2.0).
 // Unmodified upstream library sections; excluded DSH plugin wiring.
-// See vendor/THIRD_PARTY_NOTICES.md and scripts/portable-verification.mjs.
+// See vendor/THIRD_PARTY_NOTICES.md and tools/release/portable-verification.mjs.
 // src/binders.ts
 import { CapturedEvidenceSchema, evidenceTypesCompatible, selectorKey, selectorRefOf } from "@bpc-oss/dsh-evidence";
 var FILE_FAMILY_TYPES = ["file_diff", "file_exists", "quote_with_location"];

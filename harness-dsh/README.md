@@ -19,7 +19,8 @@ No test weakening, invented receipts, unapproved control changes or cross-worksp
 - `src/contracts/`: runtime and tool contracts.
 - `src/adapters/{dsh,opencode}`: platform-specific tools and UI. Public DSH entry points in `src/` are kept for existing overlays.
 - `tests/`: unit, integration, contracts, native, OpenCode, qualification, fixtures.
-- `scripts/`: tests, release and qualification runners; `vendor/`: pinned offline archives.
+- `tests/runner/`: test inventory, runners, coverage and mutation checks; `tests/qualification/`: qualification drivers; `tests/benchmarks/`: performance measurements.
+- `tools/release/`: build, packaging and dependency maintenance; `tools/diagnostics/`: offline diagnostic analysis; `vendor/`: pinned offline archives.
 - `qualification/`: development-only probes and executable qualification material.
 
 ## Install and use
@@ -45,7 +46,7 @@ npm run test:library
 npm run test:desktop
 ```
 
-The test inventory is centralized in `scripts/test-suites.json`. `test:universal` covers shared contracts and OpenCode runtime; the Desktop suite is separate (`test:desktop`). CI executes each once, and runs the complete native suite with `DSH_DOTNET_ACCEPTANCE=1` in the SDK job instead of repeating its non-SDK scenarios in the contracts job. Missing or stale test paths fail the inventory check. Native SDK/provider/ACL suites require their own documented environment and must be reported separately; see [qualification](qualification/README.md). For all supported commands use `npm run`.
+The test inventory is centralized in `tests/runner/test-suites.json`. `test:universal` covers shared contracts and OpenCode runtime; the Desktop suite is separate (`test:desktop`). CI executes each once, and runs the complete native suite with `DSH_DOTNET_ACCEPTANCE=1` in the SDK job instead of repeating its non-SDK scenarios in the contracts job. Missing or stale test paths fail the inventory check. Native SDK/provider/ACL suites require their own documented environment and must be reported separately; see [qualification](qualification/README.md). For all supported commands use `npm run`.
 
 Build outside the checkout after committing changes:
 

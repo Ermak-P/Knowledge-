@@ -4,8 +4,8 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {test} from 'node:test'
 import {zstdCompressSync} from 'node:zlib'
-import {runQualificationCancellation,runQualificationProcess,qualificationVerdict} from '../../scripts/qualification-process.mjs'
-import {analyzeArchive,compareArchives} from '../../scripts/compare-dsh-sessions.mjs'
+import {runQualificationCancellation,runQualificationProcess,qualificationVerdict} from '../../tests/qualification/qualification-process.mjs'
+import {analyzeArchive,compareArchives} from '../../tools/diagnostics/compare-dsh-sessions.mjs'
 
 test('archive comparison counts native session generations, cache buckets, and inherited history once',t=>{
   const dir=mkdtempSync(join(tmpdir(),'dsh-compare-'))

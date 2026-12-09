@@ -57,8 +57,8 @@ test('transcript preserves stable user-turn sequence across compaction',()=>{
 })
 
 test('coverage profiles preserve critical suite membership and safety thresholds',async()=>{
-  const {coverageCommand,profiles}=await import('../../scripts/run-coverage.mjs')
-  const {testArguments,validateInventory}=await import('../../scripts/run-tests.mjs')
+  const {coverageCommand,profiles}=await import('../../tests/runner/run-coverage.mjs')
+  const {testArguments,validateInventory}=await import('../../tests/runner/run-tests.mjs')
   assert.ok(validateInventory().files>0)
   for(const [name,profile] of Object.entries(profiles)){
     const {args}=coverageCommand(name,'node','c8.js')
@@ -71,7 +71,7 @@ test('coverage profiles preserve critical suite membership and safety thresholds
   assert.throws(()=>coverageCommand('missing'),/Unknown coverage profile/)
 })
 test('all offline vendor archives match both integrity inventories',async()=>{
-  const {auditVendor}=await import('../../scripts/audit-vendor.mjs')
+  const {auditVendor}=await import('../../tools/release/audit-vendor.mjs')
   const report=auditVendor()
   assert.ok(report.archives>0&&report.sharedArchives>0)
   assert.ok(report.lockEntries>=report.archives&&report.archives>=report.sharedArchives)

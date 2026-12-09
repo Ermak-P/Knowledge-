@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {parseArgs,validateManifest,sourceFor,projectFor,readSarif,classifyPair} from '../../scripts/qualify-tdd01.mjs'
+import {parseArgs,validateManifest,sourceFor,projectFor,readSarif,classifyPair} from '../../tests/qualification/qualify-tdd01.mjs'
 
 const manifest=JSON.parse(readFileSync(new URL('../../qualification/tdd-01/cases.json',import.meta.url),'utf8'))
 const good={valid:true,exitCode:0,diagnostics:[]}

@@ -14,7 +14,7 @@ This file is the current qualification checklist, not a claim of acceptance. Che
 
 ## Commands and retained active material
 
-- `npm run test:qualification`, `scripts/qualify-universal.ps1`, `scripts/qualify-systematic-windows.ps1`.
+- `npm run test:qualification`, `tests/qualification/qualify-universal.ps1`, `tests/qualification/qualify-systematic-windows.ps1`.
 - [Native isolation and repair procedure](final/README.md), [local tasks](local/README.md), [analyzer qualification](tdd-01/README.md), [current testing policy](../docs/TESTING-QUALITY.md).
 - [Fingerprint measurement procedure](../docs/FINGERPRINT_QUALIFICATION.md). Use `npm run test:qualification` from a clean checkout with installed offline dependencies and the supported SDK; the runner retains its reports outside the checkout. Native testkit qualification does not prove deployed Desktop behavior.
 

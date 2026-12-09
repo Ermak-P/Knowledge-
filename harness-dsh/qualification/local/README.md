@@ -6,7 +6,7 @@ Start in `harness-dsh` in a checkout or extracted source release with the checke
 
 ```powershell
 npm ci --include=dev --offline --cache (Join-Path $env:TEMP ('dsh-npm-' + [guid]::NewGuid()))
-$q = '.\scripts\qualify-local.ps1'
+$q = '.\tests\qualification\qualify-local.ps1'
 $out = Join-Path $env:TEMP ('dsh-qualification-' + [guid]::NewGuid())
 $null = New-Item -ItemType Directory $out
 & $q Environment -Destination (Join-Path $out 'environment.json') -DshVersion '<deployed DSH tag or commit>'
@@ -25,7 +25,7 @@ npm run test:systematic-native
 npm run test:appcontainer-isolation
 ```
 
-The suite includes host doubles, the native DSH engine and tool testkit, actual .NET build and test, and Windows process isolation checks. For a ZIP of the established systematic suites and native safety evidence, run `powershell.exe -NoProfile -File .\scripts\qualify-systematic-windows.ps1 -OutputParent $out`.
+The suite includes host doubles, the native DSH engine and tool testkit, actual .NET build and test, and Windows process isolation checks. For a ZIP of the established systematic suites and native safety evidence, run `powershell.exe -NoProfile -File .\tests\qualification\qualify-systematic-windows.ps1 -OutputParent $out`.
 
 ## Live Calculator and Orders runs
 

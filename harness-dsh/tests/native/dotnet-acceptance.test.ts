@@ -1,4 +1,5 @@
 import { copyOfflineDotnetFixture } from '../fixtures/offline-dotnet.ts'
+import { runQualificationProcess } from '../qualification/qualification-process.mjs'
 import {createCheckEvidence,evidenceBase} from '../../src/core/evidence/check-evidence.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -27,6 +28,12 @@ test('real DSH project discovery evaluates bounded single and multiple framework
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(root,{recursive:true,force:true})}})
   copyOfflineDotnetFixture(root)
   execFileSync('git',['init','-q'],{cwd:root})
+  // Verify the SDK's evaluated project properties and compile items on the same disposable fixture.
+  const evaluated=runQualificationProcess('dotnet',['msbuild',join(root,'App','App.csproj'),'-getProperty:TargetFramework,OutputType,AssemblyName','-getItem:Compile','-nologo'],{cwd:root,env:process.env,encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024,windowsHide:true})
+  assert.ifError(evaluated.error);assert.equal(evaluated.status,0,evaluated.stderr)
+  const values=JSON.parse(evaluated.stdout)
+  assert.equal(values.Properties?.TargetFramework,'net10.0')
+  assert.ok(values.Items?.Compile?.some(item=>String(item.Identity).endsWith('Calculator.cs')))
   await mountShell(ctx)
   const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
   const check=(target,signal=new AbortController().signal)=>runCheck(ctx,{session:{}},root,{kind:'project-facts',target},fresh,stalegreen.compareFingerprints,undefined,signal,30000)

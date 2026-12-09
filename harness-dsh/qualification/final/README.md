@@ -8,7 +8,7 @@ Use the ordinary overlay and current [settings](../../docs/SETTINGS.md). Optiona
 
 ## Windows qualification
 
-Run `scripts/qualify-systematic-windows.ps1` with Windows x64, PowerShell 5.1, supported Node and the installed .NET SDK; select an existing output parent outside the repository. The driver records exact source identity, logs, and individual suite results. `-NUnitCache` selects the local NUnit package cache; `-FsCheckVersion` and `-StrykerExe` are optional fixture-only checks. Run `npm run test:systematic-native` for real SDK/TRX checks on six authored disposable tasks; no live repository publication. Run `npm run test:appcontainer-isolation` and `npm run test:acl-isolation` for independent isolation qualification. Do not alter the IPM ACLs, install untrusted dependencies, or bypass native process teardown. Retain diagnostic evidence if cleanup is unconfirmed.
+Run `tests/qualification/qualify-systematic-windows.ps1` with Windows x64, PowerShell 5.1, supported Node and the installed .NET SDK; select an existing output parent outside the repository. The driver records exact source identity, logs, and individual suite results. `-NUnitCache` selects the local NUnit package cache; `-FsCheckVersion` and `-StrykerExe` are optional fixture-only checks. Run `npm run test:systematic-native` for real SDK/TRX checks on six authored disposable tasks; no live repository publication. Run `npm run test:appcontainer-isolation` and `npm run test:acl-isolation` for independent isolation qualification. Do not alter the IPM ACLs, install untrusted dependencies, or bypass native process teardown. Retain diagnostic evidence if cleanup is unconfirmed.
 
 ## Acceptance
 

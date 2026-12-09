@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {fileURLToPath} from 'node:url'
-import {verifyPortableVerification} from '../../scripts/portable-verification.mjs'
+import {verifyPortableVerification} from '../../tools/release/portable-verification.mjs'
 import * as portable from '../../src/core/evidence/portable-verification.mjs'
 import * as upstream from '@bpc-oss/dsh-verification'
 
