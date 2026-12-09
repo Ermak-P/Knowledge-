@@ -59,4 +59,4 @@ The source archive is a development distribution. Installed packages do not need
 
 ## Qualification status
 
-[Remaining gates and historical revision links](qualification/README.md). A passing CI suite proves only the tests actually executed at its reported revision. The Python Knowledge/Harness P4 installation workflow is manual-only and separate from this Harness's automatic CI. Real DSH/OpenCode model behavior and unqualified production repair publication remain separate release gates.
+[Current qualification checklist](qualification/README.md). A passing CI suite proves only the tests actually executed at its reported revision. The Python Knowledge/Harness P4 installation workflow is manual-only and separate from this Harness's automatic CI. Real DSH/OpenCode model behavior and unqualified production repair publication remain separate release gates.

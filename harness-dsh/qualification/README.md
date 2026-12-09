@@ -1,6 +1,6 @@
 # Development qualification and remaining gates
 
-This file is a checklist, not a machine-readable claim of acceptance. The verified structural extraction baseline is [47845801364](https://github.com/Ermak-P/Knowledge-/actions/runs/47845801364) at d636f63; both CI jobs passed. This is not live model qualification or evidence for later revisions.
+This file is the current qualification checklist, not a claim of acceptance. Check CI and live qualification evidence against the exact revision under test.
 
 ## Open requirements retained from earlier evidence
 
@@ -15,29 +15,12 @@ This file is a checklist, not a machine-readable claim of acceptance. The verifi
 ## Commands and retained active material
 
 - `npm run test:qualification`, `scripts/qualify-universal.ps1`, `scripts/qualify-systematic-windows.ps1`.
-- [Architecture qualification](ARCHITECTURE.md), [coverage](TEST-COVERAGE.md), [native isolation and repair procedure](final/README.md), [local tasks](local/README.md), [systematic scenarios](tdd-01/README.md).
-- [Previous measured results](https://github.com/Ermak-P/Knowledge-/blob/4f5978e2b2ed00435872c222c222a713f8f3d17b/harness-dsh/qualification/local/RESULTS.md), [fingerprint measurements](../docs/FINGERPRINT_QUALIFICATION.md).
+- [Native isolation and repair procedure](final/README.md), [local tasks](local/README.md), [analyzer qualification](tdd-01/README.md), [current testing policy](../docs/TESTING-QUALITY.md).
+- [Fingerprint measurement procedure](../docs/FINGERPRINT_QUALIFICATION.md). Use `npm run test:qualification` from a clean checkout with installed offline dependencies and the supported SDK; the runner retains its reports outside the checkout. Native testkit qualification does not prove deployed Desktop behavior.
 
-## Historical sources
+## Historical evidence
 
-- [Final independent review, December 3](https://github.com/Ermak-P/Knowledge-/blob/4f5978e2b2ed00435872c222c222a713f8f3d17b/harness-dsh/qualification/final/REVIEW.md) — historical results and review assignment, superseded by the current gates above.
-
-The following obsolete handoffs and point-in-time status files are removed from the active tree. Their full contents remain available at the pinned pre-cleanup revision; no historical result is promoted to a current PASS.
-
-- [docs/THIN-HARNESS-BASELINE.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/docs/THIN-HARNESS-BASELINE.md)
-- [docs/THIN-HARNESS-HANDOFF.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/docs/THIN-HARNESS-HANDOFF.md)
-- [qualification/DshOpencode-REPORT.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/DshOpencode-REPORT.md)
-- [qualification/OPEN-QUESTIONS.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/OPEN-QUESTIONS.md)
-- [qualification/final/CONTINUATION.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/final/CONTINUATION.md)
-- [qualification/final/EXECUTION-LOG.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/final/EXECUTION-LOG.md)
-- [qualification/final/WORKSTREAM-A-STATUS.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/final/WORKSTREAM-A-STATUS.md)
-- [qualification/final/WORKSTREAM-B-STATUS.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/final/WORKSTREAM-B-STATUS.md)
-- [qualification/final/SELF-HEALING-HANDOFF.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/final/SELF-HEALING-HANDOFF.md)
-- [qualification/final/STATE.json](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/final/STATE.json)
-- [qualification/tdd-01/WINDOWS-2026-12-01.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01.md)
-- [qualification/tdd-01/WINDOWS-2026-12-01-ROUND2.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01-ROUND2.md)
-- [qualification/tdd-01/WINDOWS-2026-12-01-ROUND3.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01-ROUND3.md)
-- [qualification/tdd-01/WINDOWS-2026-12-01-ROUND4.md](https://github.com/Ermak-P/Knowledge-/blob/768b826d50e5e0f2303dd27af8da82d5e4e5a377/harness-dsh/qualification/tdd-01/WINDOWS-2026-12-01-ROUND4.md)
+Old reports, handoffs, architecture proposals, and measured baselines remain in Git history, not the active tree. See the [pre-cleanup source](https://github.com/Ermak-P/Knowledge-/tree/428be131357a65afb46ab1fbb3e1f13c7255d8e2/harness-dsh) for earlier documents and their historical links. Do not use old results to qualify the current revision.
 
 ## Isolated qualification code
 
