@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createRecoveryPolicy,recoveryLimits,greenObservation,compareRecoveryProgress,recoveryCycle,recoveryActivation,normalizeDiagnostic} from '../../src/core/recovery/recovery-policy.ts'
+import {createActivationRecovery} from '../../src/core/orchestration/activation-recovery.ts'
 
 const make=(tree,errors,kind='compile_failure')=>({status:'fail',run:{classifier:kind,fingerprint:{available:true,tree},failed:kind==='test_failure'?errors.length:0,passed:0,results:errors,failures:errors},failure:{classifier:kind,compileErrors:errors}})
 const error=(code,message)=>({path:'App.cs',code,message})
@@ -78,6 +79,23 @@ test('settled planning restart does not charge ordinary Testing, Coding or final
   assert.equal(p.boundedMs('@root',300000),900)
   time+=100;p.settle(next,'no-model','completed')
   assert.equal(p.snapshot()[0].elapsedMs,200)
+})
+test('a repeated stalled review is not restarted again without new observations',async()=>{
+  const signal=new AbortController().signal,recovery=createRecoveryPolicy()
+  const run={id:'retry-review',signal,recovery,checks:new Set(),book:{drain:async()=>{}}}
+  const snapshot={available:true,tree:'unchanged'},observations=[{key:'read:App.cs',name:'read',args:{file_path:'App.cs'},value:'actual source'}]
+  let calls=0
+  const spawn=createActivationRecovery({run,recoveryConfig:recovery.limits,lock:{assertOwned(){}},log(){},host:{async spawnOnce(role,state,extra,schema,childSignal,onUsage,previous){
+    calls++
+    if(calls===2){
+      assert.deepEqual(previous,{snapshot,observations})
+      assert.match(extra.agentRecovery.instruction,/retained observations/)
+    }
+    throw Object.assign(Error('repetitive deliberation'),{agentStop:'agent-no-progress',readOnlySnapshot:snapshot,reviewReads:observations})
+  }}})
+  await assert.rejects(spawn('verification',null,{mode:'test-coverage'},null,signal),/repetitive deliberation/)
+  assert.equal(calls,2)
+  assert.equal(recovery.snapshot()[0].restarts,1)
 })
 test('progress depends on observed diagnostic sets, not changing fingerprints',()=>{
   const a=error('CS1234','first'),b=error('CS9999','second')

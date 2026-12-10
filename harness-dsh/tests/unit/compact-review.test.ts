@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../../src/core/testing/compact-review.ts'
 import {createHandoffJournal,handoffStage} from '../../src/core/ui/handoff-state.ts'
+import {buildActivationPrompt} from '../../src/core/orchestration/activation-prompt.ts'
+import {buildRedEvidence} from '../../src/core/evidence/red-evidence.ts'
+import {redRowKey} from '../../src/reprolab/red-verifier.ts'
 
 test('normal review handoffs do not copy runner inventories or criterion IDs',()=>{
   assert.deepEqual(compactReviewSchema.required,['verdict','detail'])
@@ -24,6 +27,29 @@ test('normal review handoffs do not copy runner inventories or criterion IDs',()
   assert.match(compactReviewIssue('final',extra,regression,[]),/observed assigned/)
   assert.match(compactReviewIssue('final',{plan:[task]},regression,['Tests.cs']),/observed assigned/)
   assert.match(compactReviewIssue('final',{plan:[task,{id:'two'}]},{verdict:'rework',detail:'Incorrect behavior'},[]),/multi-task/)
+})
+test('coverage prompt retains all failed and passing identities without duplicate inventories',()=>{
+  const failed=[{name:'Tests.A(1)',method:'Tests.A',source:'tests.dll',message:'System.NotImplementedException: stub'},{name:'Tests.A(2)',method:'Tests.A',source:'tests.dll',message:'System.NotImplementedException: stub'}]
+  const passed={name:'Tests.B',method:'Tests.B',source:'tests.dll'}
+  const {evidence,raw}=buildRedEvidence(failed)
+  const executedCaseInventory=[...failed,passed].map(redRowKey)
+  const extra={mode:'test-coverage',actualRedFailures:evidence,auditInventory:{tests:[{method:'Tests.A',cases:2}],criteria:[{id:'req:1'}],caseCount:2},executedCases:[...failed,passed].map(r=>r.name),executedCaseInventory}
+  const args={role:'verification',extra,run:{},root:'.',request:'test behavior',a:{role:'verification',mode:'test-coverage',redDiagnostics:raw},reusable:[],compactDiscovery:{observations:[],omittedCount:0}}
+  const payload=JSON.parse(buildActivationPrompt(args).split('\n').at(-1))
+  assert.equal(payload.actualRedFailures.groups.length,1)
+  assert.deepEqual(payload.actualRedFailures.groups.flatMap(g=>g.tests.map(r=>r.name)),failed.map(r=>r.name))
+  assert.deepEqual(payload.passingCaseInventory,[redRowKey(passed)])
+  assert.deepEqual(payload.auditInventory.criteria,extra.auditInventory.criteria)
+  assert.equal(payload.executedCaseInventory,undefined)
+  assert.equal(payload.auditInventory.tests,undefined)
+  assert.deepEqual(extra.executedCaseInventory,executedCaseInventory)
+  assert.equal(extra.auditInventory.tests.length,1)
+  // An incomplete or ambiguous inventory must not be compacted.
+  const incomplete={...extra,executedCaseInventory:[redRowKey(passed)]}
+  const fallback=JSON.parse(buildActivationPrompt({...args,extra:incomplete}).split('\n').at(-1))
+  assert.deepEqual(fallback.executedCaseInventory,incomplete.executedCaseInventory)
+  assert.equal(fallback.passingCaseInventory,undefined)
+  assert.deepEqual(fallback.auditInventory.tests,extra.auditInventory.tests)
 })
 test('same task cycle has distinct stage attempts; rejected response is not green',()=>{
   const j=createHandoffJournal()

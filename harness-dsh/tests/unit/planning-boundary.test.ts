@@ -32,6 +32,8 @@ test('planning output states are mutually exclusive and bounded',()=>{
 test('planning reuses equivalent recursive glob and successful identical queries',()=>{
   const first=planningReadKey('glob',{pattern:'*.sln'})
   assert.equal(first,planningReadKey('glob',{pattern:'**/*.sln',path:'.'}))
+  assert.equal(planningReadKey('read',{file_path:'App.cs'}),planningReadKey('read',{file_path:'App.cs',offset:1}))
+  assert.notEqual(planningReadKey('read',{file_path:'App.cs'}),planningReadKey('read',{file_path:'App.cs',offset:2}))
   const seen=new Set([first,planningReadKey('grep',{pattern:'TargetFramework',path:'IPM\\Src\\Ipm.sln'})])
   assert.match(planningReadDenial('glob',{pattern:'**/*.sln'},0,seen),/already succeeded/)
   assert.match(planningReadDenial('grep',{path:'IPM/Src/Ipm.sln',pattern:'TargetFramework'},0,seen),/already succeeded/)
