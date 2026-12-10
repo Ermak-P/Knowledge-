@@ -5,10 +5,10 @@ import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 import {compactPlanReviewSchema,planReviewProtocolIssue,acceptCompactPlanReview} from '../../src/core/planning/requirement-trace.ts'
 import {PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
 
-const request='Create service. Return exact value. Reject invalid input. Follow existing conventions.'
+const request='Create service. Return 6 for input 3. Reject invalid input. Follow existing conventions.'
 const proposal={tasks:[{objective:'Service',codingFiles:['App/App.csproj','App/Service.cs'],testRoots:['Checks'],sharedFiles:[],requirements:[
  {quote:'Create service.',expected:'Build the service',kind:'structural'},
- {quote:'Return exact value.',expected:'Input 3 returns 6',kind:'behavior'},
+ {quote:'Return 6 for input 3.',expected:'Return 6 for input 3.',kind:'behavior'},
  {quote:'Reject invalid input.',expected:'Invalid text returns error and no result',kind:'behavior'},
  {quote:'Follow existing conventions.',expected:'Match observed framework and package conventions',kind:'structural'}
 ]}]}
@@ -22,6 +22,7 @@ const execution=()=>{
 test('architect and Testing use separate contracts; host generates stable requirement links',()=>{
  const result=validate(proposal);assert.equal(result.valid,true)
  assert.deepEqual(result.plan[0].requirements.map(r=>r.id),['R1','R2','R3','R4'])
+ assert.equal(result.plan[0].requirements[1].description,'Return 6 for input 3.')
  assert.deepEqual(result.plan[0].criteria,[])
  assert.deepEqual(result.plan[0].testFiles,[])
  const [task]=execution().tasks
@@ -42,7 +43,7 @@ test('current architecture rejects unsafe paths, conflicting duplicate requireme
  assert.equal(validate(old).valid,false)
  // Internal strict validation still rejects overlapping requirement excerpts.
  const nested=execution();nested.tasks[0].requirements[1].quote='exact value.'
- nested.tasks[0].requirements[2].quote='Return exact value.'
+ nested.tasks[0].requirements[2].quote='Return 6 for input 3.'
  assert.ok(validateFormalPlan(nested,{request,requireRequirements:true}).diagnostics.some(d=>d.code==='PLAN_REQUIREMENT_OVERLAP'))
 })
 test('structural and behavior links remain fail-closed after execution materialization',()=>{

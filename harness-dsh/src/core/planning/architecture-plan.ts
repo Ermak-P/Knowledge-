@@ -16,7 +16,7 @@ export const architecturePlanSchema=object({
     context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},
-      expected:{type:'string',description:'Required observable behavior or structural result, not a test procedure.'},
+      expected:{type:'string',description:'Required observable behavior or structural result. Preserve explicit user-supplied examples and values; no invented test cases, test data or calculated expected test values. Testing selects and verifies test oracles.'},
       kind:list(['behavior','structural'])
     },['quote','expected','kind'])}
   },['objective','codingFiles','testRoots','sharedFiles','requirements'])}
@@ -95,7 +95,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     if(!Array.isArray(t.requirements)||t.requirements.length>128||requireRequirements&&!t.requirements.length)add('PLAN_REQUIREMENTS',field+'.requirements','declare material user requirements once, without test mappings')
     else for(const [j,row] of t.requirements.entries()){
       const at=field+'.requirements['+j+']',expected=internal?row?.description:row?.expected
-      if(!exact(row,internal?['id','quote','description','kind']:['quote','expected','kind'])||!text(row.quote)||!text(expected)||!['behavior','structural'].includes(row.kind)){add('PLAN_REQUIREMENT',at,'each requirement needs a verbatim quote, observable expected result and kind');continue}
+      if(!exact(row,internal?['id','quote','description','kind']:['quote','expected','kind'])||!text(row.quote)||!text(expected)||!['behavior','structural'].includes(row.kind)){add('PLAN_REQUIREMENT',at,'each requirement needs a verbatim quote, observable required behavior or structural result, and kind');continue}
       if(typeof request==='string'&&!request.includes(row.quote)){add('PLAN_REQUIREMENT_QUOTE',at+'.quote','not an exact excerpt of the request');continue}
       const old=byQuote.get(row.quote)
       if(old){
