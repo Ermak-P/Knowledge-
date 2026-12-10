@@ -318,7 +318,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
 
     }
     host.spawnOnce=createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue})
-    host.spawn=createActivationRecovery({run,host,recoveryConfig,lock,tdd,assertUnchanged,fresh,log})
+    host.spawn=createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
     run.missingScaffoldRoute=(state,errors)=>host.missingScaffoldRoute(state,errors)
     installTestingScope({run,host,tdd,fresh,assertUnchanged,existingTestHints,extensionFindings,lock,sessionId,parent,basis,resumed})
     installPlanValidation({run,lock,root,request,tddMode,preparePlan:host.preparePlan,readReviewSource:path=>host.readReviewSource(path)})

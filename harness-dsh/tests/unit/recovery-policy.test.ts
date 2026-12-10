@@ -67,6 +67,18 @@ test('time, tokens and cancellation stop later reservations; invalid settings fa
   assert.throws(()=>recoveryLimits({maxAgentRestarts:-1}),/invalid/)
   assert.throws(()=>recoveryLimits({typo:1}),/invalid/)
 })
+test('settled planning restart does not charge ordinary Testing, Coding or final review time',()=>{
+  let time=0
+  const p=createRecoveryPolicy({maxRecoveryWallTimeMs:1000},{clock:()=>time})
+  const ticket=p.reserve({taskId:'@root',kind:'restart',stage:'planning',role:'planning',signature:'interruption'})
+  time=100;p.settle(ticket,'no-model','completed')
+  time=10000;assert.equal(p.snapshot()[0].elapsedMs,100)
+  assert.equal(p.boundedMs('@root',300000),300000)
+  const next=p.reserve({taskId:'@root',kind:'restart',stage:'reviewing',role:'reviewing',signature:'interruption'})
+  assert.equal(p.boundedMs('@root',300000),900)
+  time+=100;p.settle(next,'no-model','completed')
+  assert.equal(p.snapshot()[0].elapsedMs,200)
+})
 test('progress depends on observed diagnostic sets, not changing fingerprints',()=>{
   const a=error('CS1234','first'),b=error('CS9999','second')
   const x=greenObservation(make('1',[a,b])),y=greenObservation(make('2',[a])),z=greenObservation(make('3',[a]))
@@ -161,6 +173,7 @@ test('settled standalone fingerprint retry does not exhaust later GREEN diagnosi
   p.beginGreenDiagnosis('task','review')
   const diagnosis=p.reserve({taskId:'task',kind:'diagnosis',role:'verification',stage:'green-diagnosis',signature:'green'})
   time+=50;p.settle(diagnosis,'no-model','completed');p.classifyGreenRepair('task','testing')
+  time+=10000;assert.equal(p.boundedMs('task',300000),300000)
   const repair=p.reserve({taskId:'task',kind:'repair',role:'testing',stage:'RED-repair',signature:'coverage'})
   time+=10;p.settle(repair,'no-model','completed')
   p.finishGreenAttempt('task',true);p.verified('task')

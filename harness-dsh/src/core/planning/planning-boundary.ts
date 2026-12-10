@@ -31,6 +31,7 @@ export function planningReadKey(name,args) {
   for(const k of ['path','file_path'])if(typeof a[k]==='string')a[k]=a[k].replaceAll('\\','/').replace(/^\.\//,'')
   if(name==='glob'&&typeof a.pattern==='string'&&/^\*\*\/[^/]+$/.test(a.pattern))a.pattern=a.pattern.slice(3)
   if(name==='glob'||name==='grep')a.path=a.path||'.'
+  if(name==='read'&&a.offset===1)delete a.offset
   return name+':'+JSON.stringify(Object.fromEntries(Object.entries(a).sort(([a],[b])=>a.localeCompare(b))))
 }
 /** A bounded hint, not the authority used by path validation. */

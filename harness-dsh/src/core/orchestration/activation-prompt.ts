@@ -7,6 +7,7 @@ import {compactRegisteredTestingPayload} from './pre-red-coordination.ts'
 import {planningTestHints,planningPlacementHints,planningSourceRoots,planAuditEvidence} from '../planning/planning-boundary.ts'
 import {productionProjectsForTask} from '../../dotnet/discovery/workspace-paths.ts'
 import {registrationProjects} from '../../dotnet/discovery/shared-solution.ts'
+import {redRowKey} from '../../reprolab/red-verifier.ts'
 
 // Assemble one task-scoped context from current host facts. No acceptance or
 // permission decisions are delegated to prompt text.
@@ -42,6 +43,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
       existingProjectHints:planningTestHints(extra.request,run.projectPaths,12),
       ...(reusable.length?{priorSuccessfulDiscovery:compactDiscovery.observations,retainedDiscoveryOmitted:compactDiscovery.omittedCount}:{})
     }:{}),
+    ...(['verification','reviewing'].includes(role)&&reusable.length?{priorSuccessfulDiscovery:compactDiscovery.observations,retainedDiscoveryOmitted:compactDiscovery.omittedCount}:{}),
     ...(writablePaths?{writablePaths}:{}),
     ...(state?{
       ...(role!=='refactoring'&&state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Create assigned projects, then call the controlled check to request registration. Before the first frozen RED, an exact additive edit can resolve ambiguous registration. After RED, Harness alone can register projects using established solution mappings.'}}:{}),
@@ -64,6 +66,17 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
   // inventories unchanged and omit the redundant projection from the prompt.
   if(extra.auditInventory&&Array.isArray(payload.executedCaseInventory)&&payload.executedCaseInventory.length){
     const {executedCases,...rest}=payload;payload=rest
+    // The RED groups already enumerate failed identities. Keep every passing
+    // identity separately instead of repeating failures in three inventories.
+    if(Array.isArray(extra.actualRedFailures?.groups)){
+      const failed=new Set(extra.actualRedFailures.groups.flatMap(g=>g.tests.map(redRowKey)))
+      const executed=new Set(payload.executedCaseInventory)
+      if(failed.size===extra.actualRedFailures.failed&&executed.size===payload.executedCaseInventory.length&&[...failed].every(key=>executed.has(key))){
+        const {executedCaseInventory,auditInventory,...compact}=payload
+        const {tests,...audit}=auditInventory
+        payload={...compact,auditInventory:audit,passingCaseInventory:executedCaseInventory.filter(key=>!failed.has(key))}
+      }
+    }
   }
   const prompt=rolePrompt(role,extra.mode)
     +(role==='testing'&&extra.mode==='RED'?(registration?' Register test scope first.':' Scope is registered by Harness. Do not register again.'):'')
@@ -73,7 +86,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
     +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
     +(role==='verification'&&extra.mode==='test-coverage'&&extra.resumedTestReview?' Compare original changed test sources with current sources. For each listed Passed-to-Failed transition verify the exact method change follows an explicit user requirement, not an accidental regression; prefer separate new cases while preserving legacy expectations. Reject removed scenarios, weakened assertions or invented behavior; independently assess every executed case.':'')
-    +(a.redDiagnostics&&extra.actualRedFailures?' Actual RED groups retain every failed case. identityRef indexes the shared identity table. Production/test locations are observed stack locations, not a model diagnosis.':'')
+    +(a.redDiagnostics&&extra.actualRedFailures?' Actual RED groups retain every failed case; assess a common diagnostic once, then check each distinct case and oracle. identityRef indexes the shared identity table. passingCaseInventory, when present, contains all other executed cases. Production/test locations are observed stack locations, not a model diagnosis.':'')
     +(canReadRedDiagnostic(a)?' Read needed retained test messages/stacks via '+redDiagnosticTool+' using D ids from the latest test check or F ids from this review. Read further pages using returned offsets; do not rerun tests or search TRX for details.':'')
     +evidenceInstructions+'\n'+JSON.stringify(payload)
   return prompt

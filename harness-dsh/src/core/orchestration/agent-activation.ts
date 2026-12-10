@@ -15,7 +15,7 @@ import {buildActivationPrompt} from './activation-prompt.ts'
 
 // One reserved child, one native activation, one finally-owned cleanup.
 export function createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue}){
-  return async function spawnOnce(role,state,extra,schema,childSignal,onUsage){
+  return async function spawnOnce(role,state,extra,schema,childSignal,onUsage,previousReadOnly){
     if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>3)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
     if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
     if(role==='refactoring'&&(!state?.red?.valid||extra.mode!=='refactor'||run.refactorPermit?.state!==state||run.refactorPermit.red!==state.red||JSON.stringify(extra.writablePaths)!==JSON.stringify(run.refactorPermit.paths)))throw Error('Refactoring requires the active trusted host transaction')
@@ -26,8 +26,9 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
     const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
     const correcting=role==='planning'&&!!extra.correction
-    if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
-    const reusable=role==='planning'&&(correcting||extra.agentRecovery)?run.planningReads??[]:[]
+    if(previousReadOnly)assertUnchanged(run,previousReadOnly.snapshot,before,role+' interrupted read-only agent')
+    else if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
+    const reusable=role==='planning'&&(correcting||extra.agentRecovery)?run.planningReads??[]:previousReadOnly?.observations??[]
     const compactDiscovery=compactDiscoveryContext(reusable)
     const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
     let interrupted=null,usage=null,subject=null
@@ -35,6 +36,9 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
     if(role==='testing'&&state){state.lastTestingCheck=undefined;state.pendingScaffoldRepair=undefined}
     const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+    if(previousReadOnly&&['verification','reviewing'].includes(role))for(const row of compactDiscovery.observations)if(row.name==='read'){
+      try{a.observed.add(safePath(root,resolve(root,row.args.file_path)))}catch{}
+    }
     if(role==='planning'){
       a.authorPlan=createPlanSelfCheck()
       a.authorSnapshot=before
@@ -154,7 +158,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       retainPlanningEvidence()
       if(a.authorFailure&&!childSignal.aborted){error=Error(a.authorFailure);if(a.invalidOutput)error.agentStop='invalid-structured-output'}
       else if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}
-      if(error.agentStop&&readOnly){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}}
+      if(error.agentStop&&readOnly){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}else if(['verification','reviewing'].includes(role))error.reviewReads=a.planningReads}
       handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
       throw error
     }finally{

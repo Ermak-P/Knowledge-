@@ -90,6 +90,7 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
       if(exec.name==='read')try{args={...args,file_path:safePath(root,resolve(cwdOf(exec.agent),args.file_path))}}catch{}
       a.discovery.add(planningReadKey(exec.name,args))
       if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result)
+      else if(['verification','reviewing'].includes(a.role))rememberPlanningRead(a.planningReads,exec.name,args,result)
     }
     if(exec.name==='read'&&!result.isError){
       try{
