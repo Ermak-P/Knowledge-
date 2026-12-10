@@ -136,7 +136,7 @@ test('handoff panel localizes known role, stage, phase and result names without 
 test('grouped route combines non-contiguous task activations and keeps common stages separate',async()=>{
   const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
   const source=createHandoffView.toString()
-  const {routeGroups,groupState,groupDuration,counters,label}=createHandoffView()
+  const {routeGroups,groupState,groupDuration,formatDuration,counters,label}=createHandoffView()
   const step=(order,role,stage,taskId,status='pass')=>({order,role,stage,taskId,status,attempt:1,stageAttempt:1,objective:taskId?'Реализовать '+taskId:'',startedAt:1000*order,endedAt:1000*order+500})
   const steps=[step(1,'planning','planning',null),step(2,'verification','plan-coverage-review',null),step(3,'coding','scaffold','task-1'),step(4,'testing','test-authoring','task-1'),step(5,'coding','implementation','task-2'),step(6,'coding','coding-repair','task-1'),step(7,'reviewing','reviewing',null)]
   const run={steps,status:'completed',acceptedTaskIds:['task-1','task-2']}
@@ -146,6 +146,8 @@ test('grouped route combines non-contiguous task activations and keeps common st
   assert.deepEqual(steps.map(s=>s.order),[1,2,3,4,5,6,7])
   assert.equal(groups[1].objective,'Реализовать task-1')
   assert.equal(groupDuration(groups[1],9000),1500)
+  assert.equal(formatDuration(groupDuration(groups[1],9000)),'1 с')
+  for(const [ms,expected] of [[0,'0 с'],[59999,'59 с'],[60000,'1 мин 0 с'],[61000,'1 мин 1 с'],[312000,'5 мин 12 с'],[3600000,'60 мин 0 с']])assert.equal(formatDuration(ms),expected)
   assert.equal(groupState(groups[1],run).tone,'good')
   assert.equal(groupState(groups[1],{...run,status:'running',acceptedTaskIds:[]}).tone,'pending')
   assert.deepEqual(counters({attempt:1,stageAttempt:1}),[])

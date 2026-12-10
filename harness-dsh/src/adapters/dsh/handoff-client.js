@@ -19,14 +19,13 @@ export function mountHandoffPanel(options,view){
       </style><button class="launch" type="button">⇄ Передача работы</button><section class="panel" role="dialog" aria-modal="true" aria-label="Передача работы между агентами" hidden><header><h2>Передача работы</h2><select aria-label="Запуск Harness"></select><button class="close" type="button" aria-label="Закрыть">Закрыть</button></header><div class="meta"><div id="connection">Подключение…</div><div id="status" class="state"></div><div id="workspace"></div><div id="phase"></div><div id="task-progress"></div></div><div class="content"><div class="route"></div><div id="failure-report"></div><div id="history"></div></div><div class="note">Кубики сгруппированы по задачам; номера сохраняют фактический порядок запуска. Общие этапы вынесены отдельно. Нажмите на кубик, чтобы увидеть подробности выбранного этапа; повторное нажатие скроет их. Агенты выполняют свои проверки через инструменты Harness. Harness независимо принимает результат. Ожидаемые падения до реализации подтверждают, что тесты обнаруживают отсутствующее поведение.</div></section>`
     const $=s=>shadow.querySelector(s),panel=$('.panel'),launch=$('.launch'),select=$('select')
     // Keep localized display names separate from stable journal identifiers.
-    const {labels,states,label,phaseLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,counters,tone}=view
+    const {labels,states,label,phaseLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,formatDuration,counters,tone}=view
     let open=false,timer,controller,epoch=0,snapshot={runs:[]},selected='',revision='',priorFocus,followLatest=true,etag=''
     // Store user collapse choices across polling; bound by retained run IDs.
     const collapsedByRun=new Map()
     let displayedGroups=[],detailRun='',selectedStep=null
     const diagnosticChoices=new Map()
     const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
-    const seconds=(start,end)=>Math.max(0,Math.floor(((end??Date.now())-start)/1000))+' с'
     const failureLabels={
       'agent-no-progress':['Агент перестал продвигаться','Harness остановил повторяющиеся операции или генерацию без подтверждённого результата.'],
       'agent-output-limit':['Исчерпан лимит ответа модели','Агент не завершил структурированный ответ в пределах разрешённой генерации. Это не доказывает переполнение контекста.'],
@@ -215,8 +214,8 @@ export function mountHandoffPanel(options,view){
         if(focused)[...shadow.querySelectorAll('[data-step-key]')].find(n=>n.dataset.stepKey===focused)?.focus({preventScroll:true})
       }
       const now=Date.now(),durations=new Map(displayedGroups.map(g=>[g.key,groupDuration(g,now)]))
-      shadow.querySelectorAll('[data-group-duration]').forEach(e=>{e.textContent='Работа агентов: '+Math.floor((durations.get(e.dataset.groupDuration)??0)/1000)+' с'})
-      shadow.querySelectorAll('[data-start]').forEach(e=>{e.textContent=seconds(Number(e.dataset.start),e.dataset.end?Number(e.dataset.end):null)})
+      shadow.querySelectorAll('[data-group-duration]').forEach(e=>{e.textContent='Работа агентов: '+formatDuration(durations.get(e.dataset.groupDuration)??0)})
+      shadow.querySelectorAll('[data-start]').forEach(e=>{e.textContent=formatDuration((e.dataset.end?Number(e.dataset.end):now)-Number(e.dataset.start))})
     }
     async function poll(){
       if(!open||document.hidden)return

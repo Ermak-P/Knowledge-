@@ -85,10 +85,14 @@ function createHandoffView(){
     return {tone:'pending',text:'Этапы выполнены'}
   }
   const groupDuration=(g,now)=>g.steps.reduce((sum,s)=>sum+(Number.isFinite(s.startedAt)?Math.max(0,(s.endedAt??now)-s.startedAt):0),0)
+  const formatDuration=ms=>{
+    const seconds=Math.max(0,Math.floor(ms/1000))
+    return seconds<60?seconds+' с':Math.floor(seconds/60)+' мин '+seconds%60+' с'
+  }
   const counters=s=>[s.attempt>1?'цикл '+s.attempt:'',s.stageAttempt>1?'попытка этапа '+s.stageAttempt:''].filter(Boolean)
   const tone=status=>['running','validating','awaiting_clarification','awaiting_plan_approval'].includes(status)?'active':['completed','pass'].includes(status)?'good':['rework','rejected','blocked','cancelled'].includes(status)?'bad':'pending'
   const colors={pending:['transparent','#64748b'],active:['#443719','#d2b16a'],good:['#153e27','#65c991'],bad:['#400d16','#e46a75']}
   const nodeColors={pending:colors.pending,active:['#c49a36','#d2b16a'],good:['seagreen','#86efac'],bad:['maroon','#fda4af']}
-  return {labels,stageLabels,phases,states,label,stageTitle,phaseLabel,statusLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,counters,tone,colors,nodeColors}
+  return {labels,stageLabels,phases,states,label,stageTitle,phaseLabel,statusLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,formatDuration,counters,tone,colors,nodeColors}
 }
 module.exports=createHandoffView
