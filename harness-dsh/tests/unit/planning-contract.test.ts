@@ -42,7 +42,7 @@ test('current architecture rejects unsafe paths, conflicting duplicate requireme
  const old=structuredClone(proposal);old.tasks[0].id='manual'
  assert.equal(validate(old).valid,false)
  // Internal strict validation still rejects overlapping requirement excerpts.
- const nested=execution();nested.tasks[0].requirements[1].quote='exact value.'
+ const nested=execution();nested.tasks[0].requirements[1].quote='input 3.'
  nested.tasks[0].requirements[2].quote='Return 6 for input 3.'
  assert.ok(validateFormalPlan(nested,{request,requireRequirements:true}).diagnostics.some(d=>d.code==='PLAN_REQUIREMENT_OVERLAP'))
 })
