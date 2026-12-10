@@ -45,18 +45,20 @@ test('watchdog handles missing frames, separate stream kinds, and resets only af
   assert.equal(stats.writes,2)
 })
 
-test('split deliberation markers are counted once; a settled tool clears the continuous streak',()=>{
-  const stops=[],m=createAgentProgress('coding',r=>stops.push(r),{textLimit:10000,repetitionLimit:2})
-  frame(m,'reasoning-delta','x'.repeat(2048)+' let ')
-  frame(m,'reasoning-delta','me')
-  frame(m,'reasoning-delta',' think')
-  assert.deepEqual(stops,[])
-  m.tool('read',true,'a')
-  frame(m,'reasoning-delta','x'.repeat(2048)+' let ')
-  frame(m,'reasoning-delta','me')
-  assert.deepEqual(stops,[])
-  frame(m,'reasoning-delta',' let me')
-  assert.deepEqual(stops,['repetitive deliberation'])
+test('repeated conversational phrases in distinct reasoning or text do not stop useful work',()=>{
+  for(const [role,type] of [['planning','reasoning-delta'],['coding','text-delta']]){
+    const stops=[],m=createAgentProgress(role,r=>stops.push(r))
+    m.frame({type:'start'})
+    for(let i=0;i<40;i++){
+      frame(m,type,'Let ')
+      frame(m,type,'me inspect dependency '+i+'. Actually, I need to check its framework and public API before deciding the contract. ')
+    }
+    assert.ok(m.stats().peakContinuous>2048)
+    assert.deepEqual(stops,[])
+    m.tool('read',true,'verified project')
+    assert.deepEqual(stops,[])
+    assert.equal(m.stats().toolResults,1)
+  }
 })
 
 test('new model attempt resets text but not repeated settled tool failures',()=>{
@@ -131,7 +133,7 @@ test('fingerprint recovery discards a successful snapshot if the second ownershi
   assert.equal(recovery.state().effectiveBudgetMs,10)
 })
 
-test('agent progress distinguishes tool arguments from text, tracks repeated deliberation and stops once',()=>{
+test('agent progress distinguishes tool arguments from text, resets on tool settlement and stops once',()=>{
   const stops=[],m=createAgentProgress('testing',r=>stops.push(r),{textLimit:8192})
   const frame=(type,text)=>m.frame({type:'chunk',chunk:{type,text,argumentsDelta:text}})
   m.frame({type:'start'})
@@ -146,13 +148,6 @@ test('agent progress distinguishes tool arguments from text, tracks repeated del
   frame('text-delta','x'.repeat(8192))
   assert.equal(stops.length,1)
   assert.equal(m.stats().writes,1);assert.equal(m.stats().toolArgumentChars,20000)
-  const loop=[],n=createAgentProgress('coding',r=>loop.push(r))
-  n.frame({type:'start'})
-  for(let i=0;i<24;i++){
-    n.frame({type:'chunk',chunk:{type:'text-delta',text:'Let '}})
-    n.frame({type:'chunk',chunk:{type:'text-delta',text:'me reconsider this. '+ 'x'.repeat(100)+' '}})
-  }
-  assert.deepEqual(loop,['repetitive deliberation'])
 })
 
 test('agent token telemetry reports only settled provider usage and bounded project facts',()=>{

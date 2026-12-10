@@ -14,12 +14,12 @@ export function toolFailureObservation(result){
   return [typeof code==='string'?code:'',message.slice(0,2048).replace(/\(\d+,\d+\)(?=\s*:)/g,'').replace(/\s+/g,' ').trim()].filter(Boolean).join(': ').slice(0,300)
 }
 
-export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,repetitionLimit=24,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
+export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
   const tinyReads=new Map(),failureObservations=new Map(),failureDiagnostics=new Map(),recentActions=[]
   let repeatedDiscoveries=0,reasoningTail='',reasoningCheckedAt=0
-  let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null,tail=''
-  const counts=new Map(),argumentsByCall=new Map(),readObservations=new Map()
+  let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null
+  const argumentsByCall=new Map(),readObservations=new Map()
   let peakArgumentChars=0,peakArgumentMs=0
   const clearArguments=()=>{
     for(const value of argumentsByCall.values())if(value.timer!==undefined)unschedule(value.timer)
@@ -74,7 +74,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
   return {
     frame(frame){
       if(reason)return
-      if(frame?.type==='start'){clearArguments();attempts++;continuous=0;tail='';counts.clear();reasoningTail='';reasoningCheckedAt=reasoningChars;return}
+      if(frame?.type==='start'){clearArguments();attempts++;continuous=0;reasoningTail='';reasoningCheckedAt=reasoningChars;return}
       if(['end','finish','error'].includes(frame?.type)){clearArguments();return}
       if(frame?.type!=='chunk')return
       const c=frame.chunk
@@ -99,15 +99,6 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
         }
       }
       continuous+=c.text.length;peakContinuous=Math.max(peakContinuous,continuous)
-      // Count repeated deliberation markers even when split across deltas.
-      const combined=tail+c.text
-      const pattern=/\b(?:let me|actually|reconsider|wait|I should|I need to)\b/gi
-      for(const m of combined.matchAll(pattern)){
-        if(m.index+m[0].length<=tail.length)continue
-        const key=m[0].toLowerCase(),n=(counts.get(key)??0)+1;counts.set(key,n)
-        if(n>=repetitionLimit&&continuous>=2048)halt('repetitive deliberation')
-      }
-      tail=combined.slice(-32)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
     },
     tool(name,success,identity,args,diagnostic){
@@ -171,7 +162,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,r
       if(failedTools>=failureLimit)halt('failed tool budget exceeded')
       if(toolResults>=toolLimit)halt('tool call budget exceeded')
       // Reset only on completed tools; a stream of tool arguments is not progress.
-      continuous=0;tail='';counts.clear();reasoningTail='';reasoningCheckedAt=reasoningChars
+      continuous=0;reasoningTail='';reasoningCheckedAt=reasoningChars
     },
     dispose(){clearArguments()},
     stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakArgumentChars,peakArgumentMs,peakContinuous,peakActionStreak,peakTinyReadStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}

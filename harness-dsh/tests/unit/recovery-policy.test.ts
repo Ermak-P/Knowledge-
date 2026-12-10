@@ -91,9 +91,9 @@ test('a repeated stalled review is not restarted again without new observations'
       assert.deepEqual(previous,{snapshot,observations})
       assert.match(extra.agentRecovery.instruction,/retained observations/)
     }
-    throw Object.assign(Error('repetitive deliberation'),{agentStop:'agent-no-progress',readOnlySnapshot:snapshot,reviewReads:observations})
+    throw Object.assign(Error('repetitive reasoning; use the observed evidence to take the next concrete action'),{agentStop:'agent-no-progress',readOnlySnapshot:snapshot,reviewReads:observations})
   }}})
-  await assert.rejects(spawn('verification',null,{mode:'test-coverage'},null,signal),/repetitive deliberation/)
+  await assert.rejects(spawn('verification',null,{mode:'test-coverage'},null,signal),/repetitive reasoning/)
   assert.equal(calls,2)
   assert.equal(recovery.snapshot()[0].restarts,1)
 })
