@@ -21,7 +21,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
     if(!row)throw Error('Unknown or superseded test diagnostic id/page: '+String(args.id).slice(0,40))
     return JSON.stringify({...row,...(a.diagnosticCheck?{checkId:a.diagnosticCheck.checkId,criterionId:a.diagnosticCheck.criterionId,inputsEdited:a.diagnosticCheck.authorRevision!==(a.authorRevision??0)}:{})})
   }),{when:({agent})=>canReadRedDiagnostic(assignment(agent))})
-  runtime.registerTool(defineTool(planTool,'Validate and save one compact architecture plan. On success return only planId via structured_output; no write permission is granted.',architecturePlanSchema,async(args,exec)=>{
+  runtime.registerTool(defineTool(planTool,'Submit one compact production architecture plan as soon as sufficient. Harness schedules agents; Testing selects or creates tests within testRoots. Correct only reported defects. On valid:true return only planId via structured_output; no write permission is granted.',architecturePlanSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
     if(a?.role!=='planning'||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('plan validation is Planning-only')
     if(!a.authorPlan)throw Error('Planning self-check receipt store unavailable')

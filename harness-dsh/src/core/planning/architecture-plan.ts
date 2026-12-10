@@ -9,11 +9,11 @@ export const planConfirmationSchema=object({planId:str},['planId'])
 export const architecturePlanSchema=object({
   questions:strings,
   tasks:{type:'array',items:object({
-    objective:str,
-    codingFiles:strings,
-    testRoots:{...strings,description:'Repository-relative directories in which Testing may select and create test files. No filenames or commands required. Empty for work not requiring executable tests.'},
+    objective:{...str,description:'Production implementation objective, not an agent assignment. Order tasks by dependency; Testing and Coding are scheduled by Harness.'},
+    codingFiles:{...strings,description:'Exact repository-relative production source/project and exclusive control files, using forward slashes. No test source or test project files; shared solution files belong in sharedFiles.'},
+    testRoots:{...strings,description:'Exact repository-relative test directories, existing or proposed, using forward slashes. Required for C# source/project changes; keep test and production project directories separate and non-nested. Testing chooses or creates the actual test project and files here. No filenames or commands. Empty only when executable tests are not needed.'},
     sharedFiles:{...strings,description:'Existing .sln files for additive registration of assigned projects. After the first RED only Harness can register projects. Other control changes have one explicit owner in the plan.'},
-    context:{type:'string',description:'Essential architecture, public API/interaction contracts and observed project conventions. No test commands or framework selection.'},
+    context:{type:'string',description:'Essential production architecture, public API/interaction contracts and observed project conventions. At most 2000 characters. No algorithms or test design.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},
       expected:{type:'string',description:'Required observable behavior or structural result. Preserve explicit user-supplied examples and values; no invented test cases, test data or calculated expected test values. Testing selects and verifies test oracles.'},
