@@ -170,7 +170,7 @@ export function mountHandoffPanel(options,view){
             if(expanded)selectedCard=s
             const n=el('button','node '+tone(s.status),s.host?s.title:(s.role==='main'?'':'#'+s.order+' · ')+label(s))
             n.type='button';n.dataset.stepKey=stepKey;n.setAttribute('aria-expanded',String(expanded));n.setAttribute('aria-controls',s.host&&tone(s.status)==='bad'?'failure-report':'history')
-            n.onclick=()=>{selectedStep=expanded?null:stepKey;render(true)}
+            n.onclick=()=>{selectedStep=expanded?null:stepKey;render(true);if(selectedStep)$('#'+n.getAttribute('aria-controls')).firstElementChild?.scrollIntoView({block:'nearest'})}
             if(s.host)n.append(el('small','',s.detail))
             else if(s.role==='main')n.append(el('small','','Постановка задачи'))
             else{
@@ -188,7 +188,7 @@ export function mountHandoffPanel(options,view){
         if(!selectedCard)selectedStep=null
         else if(selectedCard.host){
           if(tone(selectedCard.status)==='bad')showFailure(r)
-          else $('#history').append(el('div','handoff active',selectedCard.title+' · '+selectedCard.detail))
+          else{const item=el('article','handoff active');item.append(el('div','bar'),el('div','title',selectedCard.title+' · '+selectedCard.detail));$('#history').append(item)}
         }else if(selectedCard.role==='main'){
           const body=el('div');body.append(el('div','title','Координатор · Постановка задачи'))
           line(body,'Начало запуска',new Date(r.startedAt).toLocaleTimeString());line(body,'Рабочая область',r.workspace);line(body,'Сессия',r.sessionId)
@@ -237,7 +237,7 @@ export function mountHandoffPanel(options,view){
     $('.close').onclick=close
     select.onchange=()=>{selected=select.value;followLatest=select.selectedIndex===0;render(true)}
     const visibility=()=>{stop();if(open&&!document.hidden)poll()}
-    const keys=e=>{if(!open)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}else if(e.key==='Tab'){const xs=[select,$('.close'),...shadow.querySelectorAll('.group-head,.node,.diagnostic-section summary')],at=shadow.activeElement;if(!e.shiftKey&&at===xs.at(-1)){e.preventDefault();xs[0].focus()}else if(e.shiftKey&&at===xs[0]){e.preventDefault();xs.at(-1).focus()}}}
+    const keys=e=>{if(!open)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}else if(e.key==='Tab'){const xs=[select,$('.close'),...[...shadow.querySelectorAll('.group-head,.node,.diagnostic-section summary')].filter(e=>e.getClientRects().length)],at=shadow.activeElement;if(!e.shiftKey&&at===xs.at(-1)){e.preventDefault();xs[0].focus()}else if(e.shiftKey&&at===xs[0]){e.preventDefault();xs.at(-1).focus()}}}
     document.addEventListener('visibilitychange',visibility);shadow.addEventListener('keydown',keys)
     window.addEventListener('pagehide',stop,{once:true})
   }
