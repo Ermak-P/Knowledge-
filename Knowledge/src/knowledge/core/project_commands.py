@@ -10,7 +10,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from . import __version__, lifecycle, discovery, scan_jobs
+from .. import __version__
+from . import lifecycle, discovery, scan_jobs
 from .auto_init import write_json, read_json
 from .coordination import gate
 from .execution_lock import ProjectExecutionLock
@@ -277,7 +278,7 @@ def execute(command, installation, directory, value):
     from .access import readonly, require_maintainer
     if readonly(installation):
         if value.get('action') == 'capabilities':
-            from .machine_mcp import READ_TOOLS
+            from .tool_help import READ_TOOLS
             return {'ok': True, 'contract': 'knowledge-machine-v2', 'mode': 'readonly', 'tools': sorted(READ_TOOLS)}
         require_maintainer(installation)
     root = resolve_root(directory, value.get('roots'))
@@ -302,7 +303,7 @@ def execute(command, installation, directory, value):
         require(not ({'job_id', 'wait_seconds', 'execution_seconds'} & value.keys()), 'invalid-plan-job-control')
     binding, provider = machine_binding(installation, project)
     if action=='capabilities':
-        from .machine_mcp import TOOL_NAMES
+        from .tool_help import TOOL_NAMES
         return {'ok':True,'contract':'knowledge-machine-v2','tools':sorted(TOOL_NAMES),'root':str(root),
                 'scan_actions':['start','status','resume','fresh','cancel','recover'],
                 'plan_actions':['prepare','rebuild','status','cancel','resume','apply','recover'],

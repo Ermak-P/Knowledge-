@@ -9,9 +9,9 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from knowledge import discovery as disc,lifecycle as life
-from knowledge.store import Store
-from knowledge.util import KnowledgeError,canonical_json
+from knowledge.core import discovery as disc,lifecycle as life
+from knowledge.core.store import Store
+from knowledge.core.util import KnowledgeError,canonical_json
 from test_p1 import fixture,upgraded,approve
 
 
@@ -96,10 +96,10 @@ class ReactivationModelTests(unittest.TestCase):
         with self.assertRaises(KnowledgeError):self.s.apply(pid,pid)
         life.dispose(self.s,extra['candidate'],'deferred','preserve unrelated proposal')
         for phase,length in [('canonical-record-written',2),('after-canonical-commit',3)]:
-            code='from knowledge import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=='+repr(phase)+' else None;s.apply('+repr(pid)+','+repr(pid)+')'
+            code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=='+repr(phase)+' else None;s.apply('+repr(pid)+','+repr(pid)+')'
             self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
             self.assertEqual(len(life.history(self.s,self.a['id'])['revisions']),length)
-        code='from knowledge import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=="acknowledgment-written" else None;s.acknowledge('+repr(pid)+')'
+        code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=="acknowledgment-written" else None;s.acknowledge('+repr(pid)+')'
         self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
         self.s.recover();self.s.acknowledge(pid);self.s.apply(pid,pid)
         self.s.apply(self.retired_plan,self.retired_plan);self.s.acknowledge(self.retired_plan)

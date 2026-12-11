@@ -39,7 +39,7 @@ def materialize(template,values):
     validate(template);parameters(values,complete=False)
     bound={**template['defaults'],**values};parameters(bound)
     procedure={'id':template['procedure_id'],
-        'check':{'argv':[template['python'],'-I','-m','knowledge.probes','kafka','--host',bound['host'],'--port',str(bound['port']),'--timeout',str(template['probe_timeout'])],
+        'check':{'argv':[template['python'],'-I','-m','knowledge.core.probes','kafka','--host',bound['host'],'--port',str(bound['port']),'--timeout',str(template['probe_timeout'])],
                  'timeout':template['check_timeout']},
         'docker':{'executable':template['docker'],'container':bound['container']},
         'attempts':template['attempts'],'deadline':template['deadline'],'interval':template['interval']}

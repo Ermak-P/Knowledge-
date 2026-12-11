@@ -10,10 +10,10 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from knowledge.store import Store, submit_manual, submit_automatic, validate_records
-from knowledge.project import Project
-from knowledge.util import KnowledgeError, canonical_json, loads
-from knowledge import migration
+from knowledge.core.store import Store, submit_manual, submit_automatic, validate_records
+from knowledge.core.project import Project
+from knowledge.core.util import KnowledgeError, canonical_json, loads
+from knowledge.core import migration
 
 from fixtures import addition,legacy_fixture
 
@@ -30,7 +30,7 @@ def competing(root,barrier,results,automatic):
 def crash(root,phase,operation,pid=None):
     def kill(p):
         if p==phase: os._exit(73)
-    with patch('knowledge.store.checkpoint',kill),patch('knowledge.migration.checkpoint',kill):
+    with patch('knowledge.core.store.checkpoint',kill),patch('knowledge.core.migration.checkpoint',kill):
         s=Store(root)
         if operation=='submit': s.submit(addition())
         elif operation=='apply': s.apply(pid,pid)
@@ -53,7 +53,7 @@ class CoreTests(unittest.TestCase):
 
     def test_init_and_version_cli(self):
         self.assertEqual(self.s.validate()['counts'],{'claims':0,'evidence':0,'relationships':0})
-        p=subprocess.run([sys.executable,'-m','knowledge.cli','version','--root',str(self.root)],capture_output=True,text=True)
+        p=subprocess.run([sys.executable,'-m','knowledge.core.cli','version','--root',str(self.root)],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stderr); self.assertEqual(loads(p.stdout)['operations'],['add'])
         self.assertFalse((self.root/'.knowledge/tools').exists())
 
@@ -172,7 +172,7 @@ class CoreTests(unittest.TestCase):
         self.s.submit(addition());pid=self.s.prepare()['fingerprint'];self.s.apply(pid,pid)
         with closing(sqlite3.connect(self.s.path)) as db, db:
             item=addition();item['records']['claims'][0]['statement']='Replaced same claim ID.'
-            from knowledge.util import digest
+            from knowledge.core.util import digest
             db.execute('UPDATE queue SET id=?,payload=?',(digest(item),canonical_json(item)))
         with self.assertRaisesRegex(KnowledgeError,'ownership-mismatch'):self.s.acknowledge(pid)
         self.assertEqual(self.s.validate()['counts']['claims'],1)
@@ -210,8 +210,8 @@ class CoreTests(unittest.TestCase):
 
     def test_legacy_schema_hashes_and_confidence_semantics(self):
         import hashlib
-        from knowledge.store import SCHEMAS
-        from knowledge import legacy_validator as v
+        from knowledge.core.store import SCHEMAS
+        from knowledge.core import legacy_validator as v
         for kind in ('claim','evidence','relationship'):
             schema=loads((SCHEMAS/f'{kind}.schema.json').read_text())
             hashed=hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest()

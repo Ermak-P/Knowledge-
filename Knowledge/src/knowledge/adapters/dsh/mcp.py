@@ -1,8 +1,8 @@
 """Optional read-only stdio MCP adapter using the same Store and resolver."""
 import argparse
-from .store import Store
-from .access import consumer_scope
-from .util import KnowledgeError, canonical_json
+from ...core.store import Store
+from ...core.access import consumer_scope
+from ...core.util import KnowledgeError, canonical_json
 from mcp.types import CallToolResult, TextContent
 
 
@@ -22,9 +22,9 @@ def create_server(root,shared_root=None):
     @server.tool()
     def knowledge_instructions(tool:str|None=None,name:str|None=None,max_bytes:int=12000,environment:dict|None=None)->CallToolResult:
         """Read applicable operational instructions; never creates user authority."""
-        from .operations import lookup
-        from .tool_help import builtin, discovery_hint
-        from .machine_mcp import READ_TOOLS
+        from ...core.operations import lookup
+        from ...core.tool_help import builtin, discovery_hint
+        from ...core.tool_help import READ_TOOLS
         import platform
         available = READ_TOOLS - {'knowledge_capabilities'}
         value = builtin(tool, name, available)
@@ -51,7 +51,7 @@ def create_server(root,shared_root=None):
     def knowledge_get_claim(identifier:str,history:bool=False,max_bytes:int=16000)->CallToolResult:
         """Read a claim by stable ID."""
         if history:
-            from .lifecycle import history as read_history
+            from ...core.lifecycle import history as read_history
             return bounded(call(read_history,store,identifier),max_bytes)
         return bounded(call(store.lookup,'claims',identifier),max_bytes)
 

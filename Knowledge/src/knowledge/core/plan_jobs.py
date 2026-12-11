@@ -130,7 +130,7 @@ def dispatch(base, project, action, value, binding=None):
                           'started_at': time.time(), 'progress': {'stage': 'starting', 'elapsed_seconds': 0}}
             write_json(safe_path(folder / 'job.json'), next_state)
             write_json(safe_path(base / 'current.json'), {'version': 1, 'job': job})
-            scan_jobs.launch(folder, next_state, 'knowledge.plan_jobs')
+            scan_jobs.launch(folder, next_state, 'knowledge.core.plan_jobs')
     finally:
         mutex.close()
     deadline = time.monotonic() + wait_seconds

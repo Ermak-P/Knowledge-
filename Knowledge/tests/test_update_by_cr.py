@@ -4,10 +4,10 @@ import json,os
 from pathlib import Path
 import sqlite3,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
-from knowledge.cr_workflow import Workflow
-from knowledge import cr_sources as src,lifecycle as life
-from knowledge.store import Store
-from knowledge.util import KnowledgeError,canonical_json,digest
+from knowledge.core.cr_workflow import Workflow
+from knowledge.core import cr_sources as src,lifecycle as life
+from knowledge.core.store import Store
+from knowledge.core.util import KnowledgeError,canonical_json,digest
 from cr_fixtures import project,decisions,ready,git
 from fixtures import addition
 
@@ -30,7 +30,7 @@ class UpdateByCR(unittest.TestCase):
         self.assertTrue(any('Transport.cs' in q['text'] and 'ownership' in q['text'] for q in s['questions']))
     def test_apply_acknowledge_and_fresh_process_retrieval(self):
         result=self.save();self.assertIn(result['state'],('saved','partial_saved'));self.assertEqual(len(result['receipt']['records']),3)
-        out=subprocess.run([sys.executable,'-I','-m','knowledge.cli','context','--root',str(self.root),'--task','transient retry transport deadline','--max-items','10'],capture_output=True,text=True)
+        out=subprocess.run([sys.executable,'-I','-m','knowledge.core.cli','context','--root',str(self.root),'--task','transient retry transport deadline','--max-items','10'],capture_output=True,text=True)
         self.assertEqual(out.returncode,0,out.stdout+out.stderr);value=json.loads(out.stdout);statements=' '.join(c['statement'] for c in value['claims'])
         self.assertIn('four total',statements);self.assertIn('120 ms',statements);self.assertIn('Transport unchanged',statements)
         for r in result['receipt']['records']:self.assertTrue(self.w.store.lookup('claims',r['id'])['freshness']['trusted'])
@@ -65,10 +65,10 @@ class UpdateByCR(unittest.TestCase):
         seen=self.w.store.context('retry transport deadline',include_unconfirmed=True);self.assertTrue(all('not target behavior' in c['statement'] for c in seen['claims']))
     def test_restart_before_apply_and_after_commit_no_duplicate_revision(self):
         s=self.ready();sid=s['session']
-        with patch('knowledge.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='candidate-queued' else None):
+        with patch('knowledge.core.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='candidate-queued' else None):
             with self.assertRaises(RuntimeError):self.w.prepare(sid,s['revision'])
         p=Workflow(self.root).resume(sid);self.assertEqual(p['state'],'awaiting_approval')
-        with patch('knowledge.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='canonical-committed' else None):
+        with patch('knowledge.core.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='canonical-committed' else None):
             with self.assertRaises(RuntimeError):self.w.apply(sid,p['proposal']['plan'],p['revision'])
         result=Workflow(self.root).resume(sid);again=Workflow(self.root).resume(sid);self.assertEqual(result['receipt'],again['receipt']);self.assertTrue(all(r['revision']==1 for r in result['receipt']['records']))
     def test_corrupt_session_or_supporting_artifact_refuses(self):
@@ -87,7 +87,7 @@ class UpdateByCR(unittest.TestCase):
     def test_export_backup_and_restore_include_sessions_and_evidence(self):
         s=self.save();export=self.w.store.export();self.assertIn('update_by_cr',export)
         self.assertTrue(export['update_by_cr']['sessions'][0]['artifacts'])
-        from knowledge import maintenance as m
+        from knowledge.core import maintenance as m
         backup=Path(self.tmp.name)/'backup.zip';p=m.preview(self.root,'backup',backup);r=m.apply(self.root,p['preview'],p['fingerprint'])
         manifest,files=m.read_backup(backup,self.w.store.project);self.assertTrue(any('/update-cr/' in key for key in files))
     def test_native_host_turn_binding_and_new_chat_resume(self):
@@ -133,7 +133,7 @@ class UpdateByCR(unittest.TestCase):
         s=self.ready();before=self.w.get(s['session'])
         with self.assertRaisesRegex(KnowledgeError,'ucr-invalid-decision-item'):self.w.analyze(s['session'],[{'statement':'model omitted fields'}],s['revision'])
         self.assertEqual(self.w.get(s['session']),before)
-        with patch('knowledge.cr_sources.shutil.which',return_value=None):
+        with patch('knowledge.core.cr_sources.shutil.which',return_value=None):
             with self.assertRaisesRegex(KnowledgeError,'ucr-github-tool-unavailable'):src.github_snapshot(self.snapshot['cr']['url'],self.snapshot['pr']['url'],self.snapshot['target']['commit'])
     def test_two_roots_and_code_freshness_no_cross_project_authority(self):
         self.save();other=Path(self.tmp.name)/'other';other.mkdir();self.assertEqual(Store(other).context('retry')['result'],'store-absent')
@@ -152,7 +152,7 @@ class UpdateByCR(unittest.TestCase):
 
     def test_recovery_after_commit_reports_newly_stale_code(self):
         s=self.ready();p=self.w.prepare(s['session'],s['revision'])
-        with patch('knowledge.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='canonical-committed' else None):
+        with patch('knowledge.core.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='canonical-committed' else None):
             with self.assertRaises(RuntimeError):self.w.apply(s['session'],p['proposal']['plan'],p['revision'])
         (self.root/'Transport.cs').write_text('public class ChangedAfterCommit {}\n')
         saved=Workflow(self.root).resume(s['session']);self.assertEqual(saved['state'],'partial_saved');self.assertTrue(saved['receipt']['freshness_withheld'])
@@ -167,7 +167,7 @@ class UpdateByCR(unittest.TestCase):
             if '/commits?' in endpoint:return [{'sha':snap['pr']['head'],'parents':[{'sha':snap['pr']['base']}]}]
             if endpoint.endswith('/status'):return {'statuses':[]}
             return [{'id':1,'body':'Review rationale','html_url':snap['pr']['url']}]
-        with patch('knowledge.cr_sources._gh',side_effect=gh):
+        with patch('knowledge.core.cr_sources._gh',side_effect=gh):
             fetched=src.github_snapshot(snap['cr']['url'],snap['pr']['url'],snap['target']['commit']);resolved=src.resolve_comparison(self.root,fetched)
         self.assertEqual(resolved['pr']['base'],snap['pr']['base']);self.assertEqual(fetched['coverage']['attachments'],'unavailable')
         self.assertEqual({v['id'] for v in fetched['pr']['discussion']},{'comment-1','inline-1','review-1'})

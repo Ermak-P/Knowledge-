@@ -189,7 +189,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
                           'coverage': {p: result['coverage'][p] for p in result['work']['paths_this_call']
                                        if result['coverage'][p]['status'] == 'blocked'}}
         else:
-            command = [sys.executable, '-I', '-B', '-X', 'utf8', '-m', 'knowledge.cli', 'knowledge-init',
+            command = [sys.executable, '-I', '-B', '-X', 'utf8', '-m', 'knowledge.core.cli', 'knowledge-init',
                        '--root', str(root), '--max-files', str(max_files)]
             if number == 1 and retry_blocked:
                 command.append('--retry-blocked')

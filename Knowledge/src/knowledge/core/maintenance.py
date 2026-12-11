@@ -8,7 +8,7 @@ owned metadata; a durable fence prevents ordinary access to a partial restore.
 from contextlib import contextmanager
 import hashlib,json,os,platform,sqlite3,stat,tempfile,uuid,zipfile
 from pathlib import Path
-from . import __version__
+from .. import __version__
 from .project import Project,safe_path,safe_tree
 from .coordination import gate
 from .execution_lock import ProjectExecutionLock

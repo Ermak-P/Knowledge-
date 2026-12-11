@@ -1,7 +1,7 @@
 import argparse
 import sys
 from pathlib import Path
-from . import __version__
+from .. import __version__
 from .store import Store
 from .util import loads, emit_json, canonical_json, KnowledgeError, read_text
 

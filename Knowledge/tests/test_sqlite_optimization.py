@@ -11,10 +11,10 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from knowledge import operations as op,maintenance as m,sqlite_indexes as ix
-from knowledge.sqlite_snapshot import Connection
-from knowledge.store import Store
-from knowledge.util import KnowledgeError,canonical_json,digest
+from knowledge.core import operations as op,maintenance as m,sqlite_indexes as ix
+from knowledge.core.sqlite_snapshot import Connection
+from knowledge.core.store import Store
+from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import addition,legacy_fixture
 
 
@@ -114,7 +114,7 @@ class SQLiteOptimization(unittest.TestCase):
         self.assertEqual(self.lookup()['signals'],{});self.assertEqual(self.lookup()['bindings'],{})
 
     def test_fault_before_commit_rolls_back_event_and_invalidates_view(self):
-        with patch('knowledge.store.checkpoint',side_effect=RuntimeError('crash')):
+        with patch('knowledge.core.store.checkpoint',side_effect=RuntimeError('crash')):
             with self.assertRaises(RuntimeError):op.binding_event(self.root,self.record,self.shared,'blocked')
         self.assertEqual(self.lookup()['bindings'],{})
 
@@ -128,7 +128,7 @@ class SQLiteOptimization(unittest.TestCase):
 
     def test_fresh_process_roots_shared_and_external_corruption(self):
         op.teach(self.root,'Shared rule',{'type':'user-message','id':'shared'},scope='shared',shared=self.shared)
-        code='from knowledge.operations import OperationalStore; import sys,json; print(json.dumps(OperationalStore(sys.argv[1]).records()))'
+        code='from knowledge.core.operations import OperationalStore; import sys,json; print(json.dumps(OperationalStore(sys.argv[1]).records()))'
         p=subprocess.run([sys.executable,'-I','-c',code,str(self.root)],text=True,capture_output=True)
         self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(len(json.loads(p.stdout)['records']),1)
         other=Path(self.tmp.name)/'other';other.mkdir();self.assertEqual(op.OperationalStore(other).records()['state'],'absent')
@@ -137,7 +137,7 @@ class SQLiteOptimization(unittest.TestCase):
         self.assertNotEqual(p.returncode,0)
 
     def test_dedup_exact_payload_legacy_id_and_mismatched_identity(self):
-        from knowledge.migration import apply as migrate,preview
+        from knowledge.core.migration import apply as migrate,preview
         root=Path(self.tmp.name)/'legacy';root.mkdir();legacy_fixture(root)
         # Exercise the supported predecessor migration, not a fabricated ID.
         p=preview(root);migrate(root,p['fingerprint'])
@@ -150,11 +150,11 @@ class SQLiteOptimization(unittest.TestCase):
 
     def test_standalone_no_journal_index_cli_is_an_explicit_backed_up_noop(self):
         before=self.store.path.read_bytes()
-        cmd=[sys.executable,'-I','-m','knowledge.maintain_cli','index-upgrade-preview','--root',str(self.root),'--destination',str(Path(self.tmp.name)/'cli-backup.zip')]
+        cmd=[sys.executable,'-I','-m','knowledge.core.maintain_cli','index-upgrade-preview','--root',str(self.root),'--destination',str(Path(self.tmp.name)/'cli-backup.zip')]
         result=subprocess.run(cmd,text=True,capture_output=True);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         value=json.loads(result.stdout);self.assertIsNone(value['preview']['index_state'])
         path=Path(self.tmp.name)/'preview.json';path.write_text(canonical_json(value['preview']))
-        result=subprocess.run([sys.executable,'-I','-m','knowledge.maintain_cli','apply','--root',str(self.root),'--input',str(path),'--approve',value['fingerprint']],text=True,capture_output=True)
+        result=subprocess.run([sys.executable,'-I','-m','knowledge.core.maintain_cli','apply','--root',str(self.root),'--input',str(path),'--approve',value['fingerprint']],text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.assertEqual(self.store.path.read_bytes(),before)
 
 if __name__=='__main__':unittest.main()

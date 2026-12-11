@@ -1,6 +1,12 @@
 """Packaged operational help, independent of project and shared instructions."""
 from .diagnostic_contract import contracts
 
+TOOL_NAMES = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence', 'knowledge_instructions',
+              'knowledge_capabilities', 'knowledge_scan', 'knowledge_scan_diagnostics', 'knowledge_submit_candidates',
+              'knowledge_plan', 'knowledge_semantic_preflight', 'knowledge_change_review', 'knowledge_source_read', 'knowledge_confluence'}
+READ_TOOLS = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence',
+              'knowledge_instructions', 'knowledge_capabilities'}
+
 SUBMISSION = {
     'proposals': [{
         'version': 2, 'operation': 'batch', 'reason': 'Reviewed source supports retiring this claim',

@@ -1,6 +1,6 @@
 """Internal subprocess crash seam; no production activation/configuration."""
 import os,sys
-from knowledge import cr_workflow as cr
+from knowledge.core import cr_workflow as cr
 root,sid,action,phase=sys.argv[1:]
 def fault(at):
     if at==phase:os._exit(83)

@@ -1,6 +1,6 @@
 from pathlib import Path
 import json,subprocess,sys,tempfile,unittest
-from knowledge.cr_workflow import Workflow
+from knowledge.core.cr_workflow import Workflow
 from cr_fixtures import project,decisions,ready
 
 HERE=Path(__file__).parent

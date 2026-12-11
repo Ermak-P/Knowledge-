@@ -2,8 +2,8 @@
 from pathlib import Path
 import tempfile
 import unittest
-from knowledge import discovery as disc,lifecycle as life
-from knowledge.util import KnowledgeError,digest
+from knowledge.core import discovery as disc,lifecycle as life
+from knowledge.core.util import KnowledgeError,digest
 from test_p1 import fixture,upgraded,approve,git
 
 

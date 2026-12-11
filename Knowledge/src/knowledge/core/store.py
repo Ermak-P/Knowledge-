@@ -26,7 +26,7 @@ from .sqlite_snapshot import Connection, view
 GROUPS = {'claims': 'knowledge/claims', 'evidence': 'evidence', 'relationships': 'knowledge/relationships'}
 GIT_BATCH_LIMIT = 100
 KINDS = {'claims': 'claim', 'evidence': 'evidence', 'relationships': 'relationship'}
-SCHEMAS = Path(__file__).parent / 'schemas'
+SCHEMAS = Path(__file__).resolve().parents[1] / 'schemas'
 _schema_snapshot=ContextVar('knowledge-validation-schema-snapshot',default=None)
 
 
@@ -187,7 +187,7 @@ class Store:
                 require(metadata.get('project')==self.project.identity,'project-identity-mismatch',
                         {'database':str(self.path),'expected_identity':self.project.identity,
                          'stored_identity':metadata.get('project'),
-                         'next_action':'Use knowledge.maintain_cli identity-inventory and an explicitly approved identity-preview/apply. Restart, MCP registration and fresh scan cannot repair database identity. Existing data may already be present.'})
+                         'next_action':'Use knowledge.core.maintain_cli identity-inventory and an explicitly approved identity-preview/apply. Restart, MCP registration and fresh scan cannot repair database identity. Existing data may already be present.'})
                 require(metadata.get('p1') in (None,'1'),'unsupported-extension-version')
                 legacy=self.project.root/'.ai'
                 require(not legacy.exists() or not any(legacy.iterdir()) or 'migration' in metadata,'ambiguous-dual-stores')
@@ -279,7 +279,7 @@ class Store:
             require(metadata.get('project') == self.project.identity, 'project-identity-mismatch',
                     {'database':str(self.path),'expected_identity':self.project.identity,
                      'stored_identity':metadata.get('project'),
-                     'next_action':'Use knowledge.maintain_cli identity-inventory and an explicitly approved identity-preview/apply. Restart, MCP registration and fresh scan cannot repair database identity. Existing data may already be present.'})
+                     'next_action':'Use knowledge.core.maintain_cli identity-inventory and an explicitly approved identity-preview/apply. Restart, MCP registration and fresh scan cannot repair database identity. Existing data may already be present.'})
             legacy_base = self.project.root/'.ai'
             if legacy_base.exists() and any(legacy_base.iterdir()):
                 require('migration' in metadata, 'ambiguous-dual-stores')

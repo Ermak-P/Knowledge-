@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from knowledge import discovery, lifecycle, project
-from knowledge.store import Store
-from knowledge.util import KnowledgeError
+from knowledge.core import discovery, lifecycle, project
+from knowledge.core.store import Store
+from knowledge.core.util import KnowledgeError
 from fixtures import addition
 from test_p1 import approve, upgraded
 

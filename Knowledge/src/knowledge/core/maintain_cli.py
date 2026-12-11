@@ -44,7 +44,7 @@ def main():
         elif a.command=='apply':value=m.apply(a.root,loads(read_text(a.input)),a.approve)
         elif a.command in ('status','recover'):value=getattr(m,a.command)(a.root)
         else:
-            from . import __version__
+            from .. import __version__
             from .project import Project
             from .store import Store
             project=Project(a.root);store=Store(a.root)

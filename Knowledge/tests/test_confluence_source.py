@@ -2,9 +2,9 @@
 import contextlib,json,tempfile,unittest,sys
 from pathlib import Path
 from unittest.mock import patch
-from knowledge import confluence as cf,discovery,lifecycle as life
-from knowledge.store import Store
-from knowledge.util import KnowledgeError,canonical_json,digest
+from knowledge.core import confluence as cf,discovery,lifecycle as life
+from knowledge.core.store import Store
+from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import addition
 
 
@@ -135,7 +135,7 @@ class ConfluenceSource(unittest.TestCase):
 
     def test_explicit_identity_migration_preserves_native_snapshots(self):
         import shutil
-        from knowledge import identity_migration
+        from knowledge.core import identity_migration
         source=self.register();self.store.submit(proposal(self.store,source));p=self.store.prepare();self.store.apply(p['fingerprint'],p['fingerprint']);self.store.acknowledge(p['fingerprint'])
         with tempfile.TemporaryDirectory() as tmp:
             moved=Path(tmp)/'moved';moved.mkdir();shutil.copytree(self.store.base,moved/'.knowledge')

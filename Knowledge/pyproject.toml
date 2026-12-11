@@ -13,10 +13,10 @@ dependencies = []
 mcp = ["mcp==1.30.0"]
 
 [project.scripts]
-knowledge = "knowledge.cli:main"
-knowledge-mcp = "knowledge.mcp:main"
-knowledge-maintain = "knowledge.maintain_cli:main"
-knowledge-update-cr = "knowledge.cr_cli:main"
+knowledge = "knowledge.core.cli:main"
+knowledge-mcp = "knowledge.adapters.dsh.mcp:main"
+knowledge-maintain = "knowledge.core.maintain_cli:main"
+knowledge-update-cr = "knowledge.core.cr_cli:main"
 
 [tool.setuptools]
 include-package-data = false
@@ -26,4 +26,4 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-knowledge = ["schemas/*.json", "host/commands/*.md", "docs/*.md"]
+knowledge = ["schemas/*.json", "docs/*.md"]

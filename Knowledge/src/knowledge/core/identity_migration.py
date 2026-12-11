@@ -540,4 +540,4 @@ def summary(db):
     if value is None:return None
     return {'transaction':value['transaction'],'old_identity':value['old_identity'],'new_identity':value['new_identity'],
             'tables':{t:{'count':entry['count'],'disposition':entry['disposition']} for t,entry in value['tables'].items()},
-            'read_command':'knowledge.maintain_cli identity-history','authority':'historical-only'}
+            'read_command':'knowledge.core.maintain_cli identity-history','authority':'historical-only'}

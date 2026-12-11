@@ -2,8 +2,8 @@
 from copy import deepcopy
 from pathlib import Path
 import subprocess
-from knowledge.util import digest
-from knowledge.cr_sources import COVERAGE
+from knowledge.core.util import digest
+from knowledge.core.cr_sources import COVERAGE
 
 
 def git(root,*args):

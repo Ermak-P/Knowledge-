@@ -2,13 +2,13 @@
 import tempfile
 from pathlib import Path
 import unittest
-from knowledge.store import Store
-from knowledge import lifecycle as life
-from knowledge.util import KnowledgeError
+from knowledge.core.store import Store
+from knowledge.core import lifecycle as life
+from knowledge.core.util import KnowledgeError
 from fixtures import addition
 from unittest.mock import patch
 import json
-from knowledge import discovery
+from knowledge.core import discovery
 
 
 def batch(name,statement='Synthetic exact statement.'):
@@ -78,7 +78,7 @@ class Deduplication(unittest.TestCase):
         data=self.store.export()['records'];self.assertEqual(len(data['evidence']),1);self.assertEqual(len(data['claims'][0]['evidence']),1)
 
     def test_bounded_duplicate_diagnostics_stable_pages(self):
-        from knowledge.diagnostic_pages import page
+        from knowledge.core.diagnostic_pages import page
         for i in range(20):self.store.submit(batch('n'+str(i)))
         counts,groups=self.store.duplicate_diagnostics();self.assertEqual(counts['duplicate_groups'],1)
         _,members=self.store.duplicate_diagnostics(groups[0]['group']);self.assertEqual(len(members),20)
@@ -86,7 +86,7 @@ class Deduplication(unittest.TestCase):
         self.assertTrue(answer['truncated']);self.assertEqual(answer,page(groups,{'ok':True},0,2,2048))
 
     def test_huge_impact_items_accessible(self):
-        from knowledge.diagnostic_pages import page
+        from knowledge.core.diagnostic_pages import page
         rows=[{'dependents':['x'*100]*30000}, {'id':'next'}]
         answer=page(rows,{'ok':True},0,1,1024)
         self.assertTrue(answer['truncated']);self.assertEqual(answer['next_cursor'],1)
@@ -112,7 +112,7 @@ class Deduplication(unittest.TestCase):
         self.assertFalse(recovered['fresh_scan_started']);self.assertEqual(saved,discovery.status(self.store,state['id']))
 
     def test_schema_reads_bounded_and_transaction_cache_invalidates(self):
-        import knowledge.store as module
+        import knowledge.core.store as module
         from shutil import copytree
         with tempfile.TemporaryDirectory() as temp:
             schemas=Path(temp)/'schemas';copytree(module.SCHEMAS,schemas)
@@ -135,7 +135,7 @@ class Deduplication(unittest.TestCase):
     def test_confidence_and_trust_conflicts_are_blocked(self):
         for field,value in [('status','INFERRED'),('type','architecture_rule')]:
             with self.subTest(field=field):
-                from knowledge.plan_deduplication import reconcile
+                from knowledge.core.plan_deduplication import reconcile
                 a=batch('a');b=batch('b');c=next(o for o in b['operations'] if o['kind']=='claims')['payload'];c[field]=value
                 _,_,blocked=reconcile({'claims':[],'evidence':[],'relationships':[]},{'a':a,'b':b},{})
                 self.assertTrue(blocked)

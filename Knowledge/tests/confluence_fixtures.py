@@ -1,6 +1,6 @@
 """Explicit client coverage/review declarations for synthetic integration tests."""
 import hashlib,inspect
-from knowledge import confluence as cf,confluence_sync as cs,lifecycle as life
+from knowledge.core import confluence as cf,confluence_sync as cs,lifecycle as life
 
 
 def coverage(store,source,starts=None):

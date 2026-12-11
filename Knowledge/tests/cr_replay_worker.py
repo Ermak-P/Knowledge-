@@ -5,7 +5,7 @@ protocol/behavior test, NOT evidence about an arbitrary language model.
 """
 import json,re,sys
 from pathlib import Path
-from knowledge.store import Store
+from knowledge.core.store import Store
 import knowledge
 
 

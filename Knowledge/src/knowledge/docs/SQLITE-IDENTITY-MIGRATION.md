@@ -157,8 +157,8 @@ establish that explicit new snapshot; do not force old incident numbers.
    revisions, artifacts and incomplete recovery state.
 
 ```powershell
-& $Runtime -I -X utf8 -m knowledge.maintain_cli identity-inventory --root $Project --old-identity $Old
-$Raw = & $Runtime -I -X utf8 -m knowledge.maintain_cli identity-preview --root $Project --old-identity $Old --workspace $Work
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-inventory --root $Project --old-identity $Old
+$Raw = & $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-preview --root $Project --old-identity $Old --workspace $Work
 $Preview = $Raw | ConvertFrom-Json
 if ($LASTEXITCODE -or -not $Preview.ok) { throw 'Preview blocked; preserve diagnostics and resolve the stated cause' }
 $PreviewFile = Join-Path $Parent 'IPM-identity-preview.json'
@@ -174,7 +174,7 @@ $Preview.fingerprint
 
 ```powershell
 $Approved = 'PASTE_ONLY_THE_FINGERPRINT_EXPLICITLY_APPROVED_BY_THE_OWNER'
-& $Runtime -I -X utf8 -m knowledge.maintain_cli identity-apply --root $Project --input $PreviewFile --approve $Approved
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-apply --root $Project --input $PreviewFile --approve $Approved
 if ($LASTEXITCODE) { throw 'No success claimed; inspect maintenance status/recovery journal' }
 ```
 
@@ -183,10 +183,10 @@ if ($LASTEXITCODE) { throw 'No success claimed; inspect maintenance status/recov
    cutover. Локально подтвердить итог обычными интерфейсами:
 
 ```powershell
-& $Runtime -I -X utf8 -m knowledge.cli validate --root $Project
-& $Runtime -I -X utf8 -m knowledge.cli status --root $Project
-& $Runtime -I -X utf8 -m knowledge.maintain_cli identity-history --root $Project
-& $Runtime -I -X utf8 -m knowledge.maintain_cli identity-history --root $Project --table queue --cursor 0 --limit 20
+& $Runtime -I -X utf8 -m knowledge.core.cli validate --root $Project
+& $Runtime -I -X utf8 -m knowledge.core.cli status --root $Project
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-history --root $Project
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-history --root $Project --table queue --cursor 0 --limit 20
 ```
 
 `--contents` explicitly returns original row values for private local review;
@@ -208,10 +208,10 @@ all original tables and row digests with the private preview, not just counts.
 ## Interruption and rollback commands
 
 ```powershell
-& $Runtime -I -X utf8 -m knowledge.maintain_cli status --root $Project
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli status --root $Project
 # Read identity_transactions / active fence; choose the reported transaction:
 $Txn = 'REPORTED_32_HEX_TRANSACTION'
-& $Runtime -I -X utf8 -m knowledge.maintain_cli identity-recover --root $Project --transaction $Txn
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-recover --root $Project --transaction $Txn
 ```
 
 For an incomplete migration this restores the original directories and validates
@@ -223,13 +223,13 @@ identity fence; BUILDING without a fence uses explicit identity-recover above.
 Immediately rolling back a completed, unchanged migration is a separate approval:
 
 ```powershell
-$Raw = & $Runtime -I -X utf8 -m knowledge.maintain_cli identity-rollback-preview --root $Project --transaction $Txn
+$Raw = & $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-rollback-preview --root $Project --transaction $Txn
 $Rollback = $Raw | ConvertFrom-Json
 if (-not $Rollback.ok) { throw 'Rollback blocked; do not overwrite intervening data' }
 $Rollback.fingerprint
 # Present the concrete rollback preview; wait for explicit owner approval.
 $RollbackApproved = 'EXPLICITLY_APPROVED_ROLLBACK_FINGERPRINT'
-& $Runtime -I -X utf8 -m knowledge.maintain_cli identity-rollback --root $Project --transaction $Txn --approve $RollbackApproved
+& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-rollback --root $Project --transaction $Txn --approve $RollbackApproved
 ```
 
 Keep all backup/workspace/journal files until the owner's retention decision.

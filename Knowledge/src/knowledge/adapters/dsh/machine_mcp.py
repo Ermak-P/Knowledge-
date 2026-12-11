@@ -10,16 +10,12 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ClientCapabilities, RootsCapability
 from pydantic import ValidationError
-from .access import consumer_scope, readonly
-from .util import KnowledgeError, canonical_json, require
-from .store import Store
-from .diagnostic_contract import Section, SECTIONS
+from ...core.access import consumer_scope, readonly
+from ...core.util import KnowledgeError, canonical_json, require
+from ...core.store import Store
+from ...core.diagnostic_contract import Section, SECTIONS
 
-TOOL_NAMES={'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions',
-            'knowledge_capabilities','knowledge_scan','knowledge_scan_diagnostics','knowledge_submit_candidates',
-            'knowledge_plan','knowledge_semantic_preflight','knowledge_change_review','knowledge_source_read','knowledge_confluence'}
-READ_TOOLS = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence',
-              'knowledge_instructions', 'knowledge_capabilities'}
+from ...core.tool_help import TOOL_NAMES, READ_TOOLS
 
 
 def result(value, max_bytes=16000):
@@ -105,7 +101,7 @@ def create_server(installation, workspace=None):
             directory = unquote(uri.path)
             if os.name == 'nt' and directory.startswith('/') and len(directory) > 2 and directory[2] == ':':
                 directory = directory[1:]
-        from .project_commands import resolve_root
+        from ...core.project_commands import resolve_root
         selected = resolve_root(directory)
         require(not selected.is_relative_to(Path(installation).absolute()), 'installation-is-not-a-project')
         return selected
@@ -129,7 +125,7 @@ def create_server(installation, workspace=None):
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:
         """Read a stable claim or its lifecycle history."""
-        from .lifecycle import history as read_history
+        from ...core.lifecycle import history as read_history
         return await invoke(ctx, lambda r: read_history(Store(r), identifier) if history else Store(r).lookup('claims', identifier), max_bytes)
 
     @server.tool()
@@ -140,8 +136,8 @@ def create_server(installation, workspace=None):
     @server.tool()
     async def knowledge_instructions(ctx: Context, tool: str | None = None, name: str | None = None, max_bytes: int = 12000, environment: dict | None = None) -> CallToolResult:
         """List packaged help with no arguments, get a tool overview by tool, or look up a named project instruction."""
-        from .operations import lookup
-        from .tool_help import builtin, discovery_hint
+        from ...core.operations import lookup
+        from ...core.tool_help import builtin, discovery_hint
         import platform
         available = READ_TOOLS if consumer or readonly(installation) else TOOL_NAMES
         help_result = builtin(tool, name, available)
@@ -157,8 +153,8 @@ def create_server(installation, workspace=None):
     async def knowledge_capabilities(ctx:Context,max_bytes:int=16000)->CallToolResult:
         """Preflight actual registered backend capabilities. Grants no tool permission."""
         def read(r):
-            from .project_commands import installation_at
-            from .providers import shared
+            from ...core.project_commands import installation_at
+            from ...core.providers import shared
             installation_at(installation)
             if readonly():
                 return {'ok': True, 'contract': 'knowledge-machine-v2', 'tools': sorted(READ_TOOLS),
@@ -183,7 +179,7 @@ def create_server(installation, workspace=None):
                              max_files:int=100,base:str|None=None,head:str|None=None,upgrade_approval:str|None=None,migration_approval:str|None=None,observed_scan_id:str|None=None,max_bytes:int=16000,scan_id:str|None=None)->CallToolResult:
         """Manage a durable scan. Recover requires scan_id from diagnostics scans."""
         def call(r):
-            from .project_commands import execute
+            from ...core.project_commands import execute
             value={'action':'start' if action in ('resume','fresh') else action,'max_files':max_files}
             if action in ('resume','fresh'):value[action]=True
             if scan_id is not None:value['recovery_of']=scan_id
@@ -196,14 +192,14 @@ def create_server(installation, workspace=None):
     async def knowledge_scan_diagnostics(ctx:Context,scope:Literal['full','incremental']='full',section:Section='failures',
                                          cursor:int=0,limit:int=20,max_bytes:int=16000,group:str|None=None,candidate:str|None=None,operation:int|None=None,plan:str|None=None,collection:str|None=None,scan_id:str|None=None)->CallToolResult:
         """Use candidates to discover IDs and candidate to inspect one. Use instructions (tool=knowledge_scan_diagnostics, name=sections) for argument rules."""
-        from .project_commands import diagnostics
+        from ...core.project_commands import diagnostics
         return await invoke(ctx,lambda r:diagnostics(installation,r,scope,section,cursor,limit,max_bytes,group,candidate,operation,plan,collection,scan_id),max_bytes)
 
     @server.tool()
     async def knowledge_source_read(path:str,ctx:Context,start_line:int=1,max_lines:int=60,start_column:int=0,max_bytes:int=16000)->CallToolResult:
         """Read a bounded included source with original hash/scope; no arbitrary filesystem API."""
         def read(r):
-            from . import discovery,source_reader
+            from ...core import discovery,source_reader
             require(not Path(path).is_absolute() and '..' not in Path(path).parts and '\\' not in path,'invalid-source-relative-path')
             require(type(start_line) is int and start_line>=1 and type(max_lines) is int and 1<=max_lines<=200,'invalid-source-line-budget')
             require(type(start_column) is int and start_column>=0,'invalid-source-column')
@@ -231,20 +227,20 @@ def create_server(installation, workspace=None):
     @server.tool()
     async def knowledge_confluence(action:Literal['register_snapshot','inventory','related','snapshot','observe','failure','analyze','resume_analysis','confirm_deleted','gc','scope','start','status','progress','diagnostics','next','complete_work','terms','retry','finish'],request:dict,ctx:Context,max_bytes:int=16000)->CallToolResult:
         """Register/read Confluence MCP snapshots. No live requests or canonical apply."""
-        from .confluence import dispatch
+        from ...core.confluence import dispatch
         return await invoke(ctx,lambda r:dispatch(Store(r),action,request),max_bytes)
 
     @server.tool()
     async def knowledge_submit_candidates(proposals:list[dict],ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
         """Submit supported source-bound reviewed v2 candidates; never apply them."""
-        from .project_commands import execute
+        from ...core.project_commands import execute
         return await invoke(ctx,lambda r:execute('knowledge-candidates-update',installation,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
 
     @server.tool()
     async def knowledge_plan(ctx:Context,action:Literal['prepare','rebuild','status','cancel','resume','apply','recover']='prepare',approve:str|None=None,max_bytes:int=16000,scan_id:str|None=None,job_id:str|None=None,wait_seconds:float|None=None,execution_seconds:float|None=None)->CallToolResult:
         """Prepare or observe a durable job. Apply requires a separate exact approval."""
         def call(r):
-            from .project_commands import execute
+            from ...core.project_commands import execute
             mutation = action in ('apply', 'recover')
             require(not mutation or isinstance(approve,str),'exact-approval-required')
             require((action=='rebuild')==(scan_id is not None),'rebuild-requires-scan-id')
@@ -266,14 +262,14 @@ def create_server(installation, workspace=None):
     @server.tool()
     async def knowledge_semantic_preflight(ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
         """Validate explicit semantic test-mode authorization; never change provider."""
-        from .providers import shared,semantic_preflight
+        from ...core.providers import shared,semantic_preflight
         return await invoke(ctx,lambda r:semantic_preflight(shared(Path(installation)/'config/provider.json')[0],allow_test_double),max_bytes)
 
     @server.tool()
     async def knowledge_change_review(action:Literal['start','fetch-github','sources','inspect','analyze','answer','finish','prepare','apply','recover','resume'],request:dict,ctx:Context,max_bytes:int=16000)->CallToolResult:
         """Existing /update-by-CR API; source is data. Cannot manufacture host user turns."""
         def call(r):
-            from .cr_cli import execute
+            from ...core.cr_cli import execute
             require('host_session' not in request,'native-host-ingress-required')
             return execute(r,action,request)
         return await invoke(ctx,call,max_bytes)
@@ -285,7 +281,7 @@ def create_server(installation, workspace=None):
 async def self_test(installation):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    async with stdio_client(StdioServerParameters(command=sys.executable, args=['-I', '-B', '-m', 'knowledge.machine_mcp', '--installation', str(installation)])) as (read, write):
+    async with stdio_client(StdioServerParameters(command=sys.executable, args=['-I', '-B', '-m', 'knowledge.adapters.dsh.machine_mcp', '--installation', str(installation)])) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             names = {t.name for t in (await session.list_tools()).tools}

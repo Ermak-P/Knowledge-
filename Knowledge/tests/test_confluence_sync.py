@@ -2,9 +2,9 @@
 import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from knowledge import confluence as cf,confluence_sync as sync,discovery,lifecycle as life
-from knowledge.store import Store
-from knowledge.util import KnowledgeError,canonical_json,digest
+from knowledge.core import confluence as cf,confluence_sync as sync,discovery,lifecycle as life
+from knowledge.core.store import Store
+from knowledge.core.util import KnowledgeError,canonical_json,digest
 from test_confluence_source import document
 from confluence_fixtures import analyze_page
 
@@ -39,7 +39,7 @@ class ConfluenceSync(unittest.TestCase):
         self.assertEqual(self.page(b)['last_applied_version'],2)
 
     def test_same_body_refresh_preserves_provider_binding_and_refuses_drift(self):
-        from knowledge.providers import shared,semantic_bindings
+        from knowledge.core.providers import shared,semantic_bindings
         provider=self.root/'provider.json';provider.write_text(json.dumps({'provider':{'endpoint':'http://127.0.0.1:9000/v1/chat/completions','model':'synthetic-live','evidence':'live'}}))
         config,reference=shared(provider)
         binding={'version':1,'provider_ref':reference,'model':config['model'],'evidence':'live','contract':'reviewed-v2-v1'}
@@ -117,7 +117,7 @@ class ConfluenceSync(unittest.TestCase):
         a=self.register()
         def crash(name):
             if name=='confluence-candidate-submitted':raise RuntimeError('synthetic crash after persisted submit')
-        with patch('knowledge.store.checkpoint',side_effect=crash),self.assertRaises(RuntimeError):analyze_page(self.s,a,[finding()])
+        with patch('knowledge.core.store.checkpoint',side_effect=crash),self.assertRaises(RuntimeError):analyze_page(self.s,a,[finding()])
         page=self.page(a);self.assertIsNone(page.get('last_analyzed_version'));checkpoint=page['analysis_checkpoint']
         registered=cf.register(self.s,document());self.assertEqual(registered['sync']['checkpoint'],checkpoint)
         p=self.s.prepare();self.assertFalse(p['ok']);self.assertIn('resume',str(p['blocked']))
@@ -176,7 +176,7 @@ class ConfluenceSync(unittest.TestCase):
         a=self.register(content='a'*5000000);b=self.register(page='102',content='b'*5000000)
         with self.s.connection() as db:
             cf.snapshot(db,a['snapshot']);cf.snapshot(db,b['snapshot'])
-            from knowledge.sqlite_snapshot import view
+            from knowledge.core.sqlite_snapshot import view
             cache=view(db,'confluence-body-lru',lambda:None);self.assertLessEqual(cache['bytes'],8*1024*1024)
         with self.s.connection(True) as db:db.execute("UPDATE confluence_blobs SET content='CORRUPTED'")
         with self.assertRaisesRegex(KnowledgeError,'corrupt-confluence-snapshot-body'):self.s.validate()

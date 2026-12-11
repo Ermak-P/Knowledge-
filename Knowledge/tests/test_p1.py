@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from knowledge.store import Store, checkpoint
-from knowledge import lifecycle as life, discovery as disc
-from knowledge.util import KnowledgeError, canonical_json, loads
+from knowledge.core.store import Store, checkpoint
+from knowledge.core import lifecycle as life, discovery as disc
+from knowledge.core.util import KnowledgeError, canonical_json, loads
 from fixtures import addition
 
 
@@ -50,7 +50,7 @@ class P1Tests(unittest.TestCase):
     def test_scan_resume_source_drift_and_idempotence(self):
         r=disc.scan(self.s,max_files=1);self.assertFalse(r['complete']);self.assertTrue(r['observations'])
         # Actual new process resumes durable observations, not an in-memory instance.
-        p=subprocess.run([sys.executable,'-m','knowledge.cli','scan','--root',str(self.root),'--scan-id',r['id'],'--max-files','100'],capture_output=True,text=True)
+        p=subprocess.run([sys.executable,'-m','knowledge.core.cli','scan','--root',str(self.root),'--scan-id',r['id'],'--max-files','100'],capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout);done=loads(p.stdout);self.assertTrue(done['complete'])
         count=len(self.s.status()['queue']);self.scan();self.assertEqual(len(self.s.status()['queue']),count)
         (self.root/'Api/New.cs').write_text('public class New {}')
@@ -144,7 +144,7 @@ class P1Tests(unittest.TestCase):
         ops=[life.op('update','claims',c['id'],1,dict(c,statement=c['statement']+' Revised.')) for c in claims]
         self.s.submit(life.batch(ops,'synthetic interrupted mixed update'));p=self.s.prepare()['fingerprint']
         for phase,expected in [('canonical-record-written',1),('after-canonical-commit',2)]:
-            code="from knowledge import store;import os; s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=="+repr(phase)+" else None;s.apply("+repr(p)+","+repr(p)+")"
+            code="from knowledge.core import store;import os; s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=="+repr(phase)+" else None;s.apply("+repr(p)+","+repr(p)+")"
             proc=subprocess.run([sys.executable,'-c',code]);self.assertEqual(proc.returncode,73)
             self.assertTrue(all(len(life.history(self.s,c['id'])['revisions'])==expected for c in claims))
         self.s.recover();self.s.apply(p,p);self.s.acknowledge(p)
@@ -165,7 +165,7 @@ class P1Tests(unittest.TestCase):
             with self.assertRaisesRegex(KnowledgeError,'store-busy'):life.dispose(self.s,'none','rejected','test')
         with tempfile.TemporaryDirectory() as tmp:
             s=Store(tmp);s.init();s.submit(addition());before=s.export();p=life.upgrade_preview(s)['fingerprint']
-            code="from knowledge import store,lifecycle;import os;s=store.Store("+repr(tmp)+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;lifecycle.upgrade(s,"+repr(p)+")"
+            code="from knowledge.core import store,lifecycle;import os;s=store.Store("+repr(tmp)+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;lifecycle.upgrade(s,"+repr(p)+")"
             self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
             self.assertEqual({k:s.export()[k] for k in before},before);life.upgrade(s,p);self.assertEqual({k:s.export()[k] for k in before},before)
 
@@ -177,7 +177,7 @@ class P1Tests(unittest.TestCase):
 
     def test_scan_interruption_preserves_completed_checkpoint(self):
         first=disc.scan(self.s,max_files=1)
-        code="from knowledge import store,discovery;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;discovery.scan(s,"+repr(first['id'])+",100)"
+        code="from knowledge.core import store,discovery;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;discovery.scan(s,"+repr(first['id'])+",100)"
         self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
         checkpoint=disc.status(self.s,first['id'])['scans'][0];self.assertEqual(checkpoint,{k:v for k,v in first.items() if k!='ok'})
         done=disc.scan(self.s,first['id'],100);self.assertTrue(done['complete']);self.assertEqual(len({o['id'] for o in done['observations']}),len(done['observations']))
@@ -188,14 +188,14 @@ class P1Tests(unittest.TestCase):
         e=dict(next(e for e in self.s.export()['records']['evidence'] if e['id']==a['evidence'][0]),id='synthetic.new.evidence',substantiates=[new['id']]);new['evidence']=[e['id']]
         ops=[life.op('update','claims',a['id'],1,dict(a,statement=a['statement']+' revised')),life.op('retire','claims',b['id'],1),life.op('add','claims',new['id'],0,new),life.op('add','evidence',e['id'],0,e)]
         self.s.submit(life.batch(ops,'synthetic mixed actions'));p=self.s.prepare()['fingerprint']
-        code="from knowledge import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='canonical-record-written' else None;s.apply("+repr(p)+","+repr(p)+")"
+        code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='canonical-record-written' else None;s.apply("+repr(p)+","+repr(p)+")"
         self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
         self.assertEqual(self.s.lookup('claims',new['id'])['result'],'no-match');self.assertEqual(len(life.history(self.s,a['id'])['revisions']),1)
         # Two actual processes apply one exact plan. The loser may observe bounded contention or already committed.
-        code="from knowledge import store;from knowledge.util import KnowledgeError;s=store.Store("+repr(str(self.root))+")\ntry: s.apply("+repr(p)+","+repr(p)+")\nexcept KnowledgeError as e:\n assert e.code=='store-busy-retry'"
+        code="from knowledge.core import store;from knowledge.core.util import KnowledgeError;s=store.Store("+repr(str(self.root))+")\ntry: s.apply("+repr(p)+","+repr(p)+")\nexcept KnowledgeError as e:\n assert e.code=='store-busy-retry'"
         processes=[subprocess.Popen([sys.executable,'-c',code]) for _ in range(2)]
         self.assertEqual([p.wait() for p in processes],[0,0]);self.assertEqual(len(life.history(self.s,a['id'])['revisions']),2)
-        code="from knowledge import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='acknowledgment-written' else None;s.acknowledge("+repr(p)+")"
+        code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='acknowledgment-written' else None;s.acknowledge("+repr(p)+")"
         self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73);self.s.recover();self.s.acknowledge(p)
         self.assertEqual(self.s.lookup('claims',new['id'])['result'],'found')
 
@@ -222,9 +222,9 @@ class P1StdioTests(unittest.IsolatedAsyncioTestCase):
             c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
             update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
             s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
-            params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.mcp','--root',str(root)])
+            params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.adapters.dsh.mcp','--root',str(root)])
             if os.name=='nt':
-                probe='import threading,traceback,sys; f=lambda:[traceback.print_stack(frame,file=sys.stderr) for frame in sys._current_frames().values()]; t=threading.Timer(20,f);t.daemon=True;t.start();from knowledge.mcp import main;main()'
+                probe='import threading,traceback,sys; f=lambda:[traceback.print_stack(frame,file=sys.stderr) for frame in sys._current_frames().values()]; t=threading.Timer(20,f);t.daemon=True;t.start();from knowledge.adapters.dsh.mcp import main;main()'
                 params.args=['-c',probe,'--root',str(root)]
 
             async with stdio_client(params) as (reader,writer):
@@ -260,7 +260,7 @@ class HistoricalGraphTests(unittest.TestCase):
 class UpgradeLegacyTests(unittest.TestCase):
     def test_upgraded_migrated_p0_keeps_original_queue_and_migration_history(self):
         from fixtures import legacy_fixture
-        from knowledge import migration
+        from knowledge.core import migration
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);legacy_fixture(root);p=migration.preview(root);migration.apply(root,p['fingerprint']);s=Store(root);before=s.export()
             life.upgrade(s,life.upgrade_preview(s)['fingerprint']);after=s.export()
@@ -273,7 +273,7 @@ class CommandAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
             def cli(command,*args):
-                p=subprocess.run([sys.executable,'-m','knowledge.cli',command,'--root',str(root),*args],capture_output=True,text=True)
+                p=subprocess.run([sys.executable,'-m','knowledge.core.cli',command,'--root',str(root),*args],capture_output=True,text=True)
                 self.assertEqual(p.returncode,0,p.stdout);return loads(p.stdout)
             start=cli('knowledge-init','--max-files','100');self.assertTrue(start['complete']);self.assertIn('reconciliation',start)
             s=Store(root);self.assertFalse(s.export()['records']['claims'])
@@ -300,7 +300,7 @@ class SourceReverificationTests(unittest.TestCase):
             finally:disc.LIMIT=old
 
     def test_still_valid_independent_em_mention_survives_removal(self):
-        from knowledge.util import fingerprint
+        from knowledge.core.util import fingerprint
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
             independent=root/'Tests/Independent.cs';independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
@@ -324,7 +324,7 @@ class ConcurrentSourceTests(unittest.TestCase):
             source=root/'Tests/Independent.cs'
             def mutate(phase):
                 if phase=='canonical-record-written':source.write_text('public class ConcurrentEdit {}\n')
-            with patch('knowledge.store.checkpoint',mutate):
+            with patch('knowledge.core.store.checkpoint',mutate):
                 with self.assertRaisesRegex(KnowledgeError,'source-drift-before-commit'):s.apply(p,p)
             self.assertEqual(s.export()['records']['claims'],[])
             self.assertEqual(source.read_text(),'public class ConcurrentEdit {}\n')

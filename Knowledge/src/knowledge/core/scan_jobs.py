@@ -354,7 +354,7 @@ def start(folder, root, scope, binding, max_files=100, resume=False, fresh=False
             state['resume_context'] = resume_details(context, binding, 'checkpoint-verification-pending', resume_id)
         if recovery_of:
             state['recovery_of'] = recovery_of
-        process = launch(folder, state, 'knowledge.scan_jobs')
+        process = launch(folder, state, 'knowledge.core.scan_jobs')
     finally:
         lease.close()
 

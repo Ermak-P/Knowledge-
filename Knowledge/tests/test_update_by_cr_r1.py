@@ -1,9 +1,9 @@
 from copy import deepcopy
 from pathlib import Path
 import json,shutil,subprocess,sys,tempfile,unittest
-from knowledge.cr_workflow import Workflow
-from knowledge import lifecycle as life
-from knowledge.util import KnowledgeError
+from knowledge.core.cr_workflow import Workflow
+from knowledge.core import lifecycle as life
+from knowledge.core.util import KnowledgeError
 from cr_fixtures import project,decisions,ready,git,item
 from fixtures import addition
 

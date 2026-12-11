@@ -1,8 +1,8 @@
 """All fixture statements/history are synthetic, never production records."""
 import json
 from pathlib import Path
-from knowledge.store import empty
-from knowledge.util import digest
+from knowledge.core.store import empty
+from knowledge.core.util import digest
 
 
 def addition(name='synthetic.rule', statement='Synthetic basket preserves quantities.',status='CONFIRMED'):
@@ -51,9 +51,9 @@ def legacy_fixture(root):
     journal=seal({'plan':pid,'state':'COMMITTED','installed':6,'attempt':1,
                   'history':[{'state':'COMMITTED','at':'2026-11-14T00:00:00Z'}]})
     (transaction/'journal.json').write_text(json.dumps(journal))
-    from knowledge.legacy_validator import MANIFEST
+    from knowledge.core.legacy_validator import MANIFEST
     (base/'manifest.yaml').write_text(json.dumps(MANIFEST))
     import shutil
-    from knowledge.store import SCHEMAS
+    from knowledge.core.store import SCHEMAS
     shutil.copytree(SCHEMAS,base/'schema')
     return records,queue
