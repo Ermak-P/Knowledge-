@@ -143,7 +143,7 @@ def dispatch(base, project, action, value, binding=None):
 
 def worker(folder):
     from pathlib import Path
-    from .project_commands import project_configuration, push, ready
+    from .project_commands import runtime_at, scan_binding, push, ready
 
     folder = safe_path(Path(folder))
     state = scan_jobs.owned_job(folder)
@@ -171,7 +171,8 @@ def worker(folder):
     try:
         lease = ProjectExecutionLock(project.root).acquire()
         with gate(project.root, exclusive=True):
-            project_configuration(folder.parents[4], project)
+            runtime = runtime_at(folder.parents[4])
+            require(scan_binding(runtime, project)[0] == state['binding'], 'plan-job-configuration-drift')
             progress('validating-store')
             store = Store(project.root)
             ready(store)

@@ -5,7 +5,7 @@ Project-local evidence-backed knowledge (Python 3.12). DSH is the supported agen
 ## Layout
 
 - `src/knowledge/core/`: storage, retrieval, source discovery, Confluence, change reviews, maintenance and CLI.
-- `src/knowledge/adapters/dsh/`: stdio MCP entry points for DSH.
+- `src/knowledge/adapters/dsh/`: single stdio MCP server for DSH.
 - `src/knowledge/adapters/opencode/`: reserved namespace, no implementation or support.
 - `src/knowledge/schemas/`: packaged data contracts.
 - `tests/`: regression tests.
@@ -25,6 +25,12 @@ python -m unittest discover -s tests -v
 The public commands remain `knowledge`, `knowledge-mcp`, `knowledge-maintain` and `knowledge-update-cr`.
 For the read-only MCP, launch `knowledge-mcp --root <project>` using DSH's stdio MCP configuration, or invoke `python -m knowledge.adapters.dsh.mcp --root <project>` with the same Python environment.
 
-The advanced MCP (`python -m knowledge.adapters.dsh.machine_mcp --installation <existing-state>`) still depends on the legacy installation-state contract. A fresh standalone maintainer configuration and real DSH acceptance are not yet established. Do not use the archived installer as a new dependency.
+For maintenance, explicitly select a separate existing state directory (outside the project):
+
+```sh
+knowledge-mcp --root /path/to/project --mode maintainer --state-dir /path/to/knowledge-state
+```
+
+Readonly is the default. The project root and mode cannot be changed by MCP requests. The state directory stores durable scan and plan jobs. It needs no installer manifest or release pointer. To use semantic candidate submission, create `config/provider.json` in the state directory with `{"provider":{"endpoint":"http://127.0.0.1:9931/v1/chat/completions","model":"local-model","evidence":"live"}}` (replace endpoint/model with the actual provider). Lexical scans and ordinary plans do not require a provider. Existing installer state is deliberately refused; preserve it separately and do not copy its old approval receipts into the new state directory. Real DSH acceptance remains pending.
 
 Original host commands and legacy integration tests remain in `../old/`. Full integration parity is not established.

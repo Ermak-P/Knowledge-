@@ -2,7 +2,7 @@
 
 ## Runtime and access
 
-Use Python 3.12 and the standard package installation described in the project README. DSH is the supported agent host. The advanced machine MCP still requires its existing runtime state contract; the standalone DSH configuration and migration of that contract remain pending. The consumer catalog includes context, claims, evidence, instructions and capabilities. The backend denies write operations in consumer mode.
+Use Python 3.12 and the standard package installation described in the project README. DSH is the supported agent host. Use the single MCP with `--root` and explicit `--mode maintainer --state-dir` for mutation-capable operations. The default is readonly; see the README for state directory and provider configuration. The consumer catalog includes context, claims, evidence, instructions and capabilities. The backend denies write operations in consumer mode.
 
 For a shared database, give consumers read permission on the project database
 and control lock plus traversal permission on their parent directories. Allow

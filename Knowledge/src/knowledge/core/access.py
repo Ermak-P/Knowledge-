@@ -1,39 +1,18 @@
-"""Local installation policy. RPC arguments never select the operating mode."""
+"""Local process access policy. RPC arguments never select the operating mode."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from pathlib import Path
-import sys
+from .util import require
 
-from .project import safe_path
-from .util import read_text, loads, require
-
-MODES = ('readonly', 'maintainer')
 _readonly = ContextVar('knowledge_readonly', default=False)
 
 
-def installation_mode(installation):
-    path = safe_path(Path(installation) / 'current.json')
-    if not path.exists():
-        return 'maintainer'  # Pre-existing standalone invocations and installer staging.
-    value = loads(read_text(path))
-    require(isinstance(value, dict), 'invalid-installation-mode')
-    mode = value.get('mode', 'maintainer')
-    require(mode in MODES, 'invalid-installation-mode')
-    return mode
+def readonly():
+    return _readonly.get()
 
 
-def readonly(installation=None):
-    if _readonly.get():
-        return True
-    runtime = Path(sys.prefix)
-    if installation is None and runtime.parent.name == 'runtimes':
-        installation = runtime.parent.parent
-    return installation is not None and installation_mode(installation) == 'readonly'
-
-
-def require_maintainer(installation=None):
-    require(not readonly(installation), 'knowledge-readonly',
-            {'mode': 'readonly', 'next_action': 'Use a maintainer installation for this operation.'})
+def require_maintainer():
+    require(not readonly(), 'knowledge-readonly',
+            {'mode': 'readonly', 'next_action': 'Use an explicitly authorized maintainer process.'})
 
 
 @contextmanager

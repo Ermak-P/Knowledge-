@@ -25,7 +25,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
                         await session.initialize()
                         tools=await session.list_tools()
-                        self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions'})
+                        self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions','knowledge_capabilities'})
                         for tool,kind,identifier in [('knowledge_get_claim','claims',f'synthetic.root{i}'),('knowledge_get_evidence','evidence',f'evidence.synthetic.root{i}')]:
                             r=await session.call_tool(tool,{'identifier':identifier})
                             self.assertFalse(r.isError);self.assertEqual(loads(r.content[0].text),Store(root).lookup(kind,identifier))
@@ -49,3 +49,52 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(value,Store(root).context('synthetic.confirmed synthetic.inferred',include_unconfirmed=True))
                     self.assertEqual({c['status'] for c in value['claims']},{'CONFIRMED','INFERRED'})
                     self.assertTrue(value['conflicts']);self.assertTrue(all(c['provenance'] for c in value['claims']))
+
+    async def test_maintainer_without_installer_or_provider(self):
+        from knowledge.core.tool_help import TOOL_NAMES
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            state = Path(tmp) / 'state'
+            root.mkdir()
+            state.mkdir()
+            (root / 'Sample.cs').write_text('public class Sample {}', encoding='utf-8')
+            args = ['-B', '-m', 'knowledge.adapters.dsh.mcp', '--root', str(root),
+                    '--mode', 'maintainer', '--state-dir', str(state)]
+            async with stdio_client(StdioServerParameters(command=sys.executable, args=args)) as (reader, writer):
+                async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=120)) as session:
+                    await session.initialize()
+                    self.assertEqual({t.name for t in (await session.list_tools()).tools}, TOOL_NAMES)
+                    async def call(name, **params):
+                        return loads((await session.call_tool(name, params)).content[0].text)
+                    caps = await call('knowledge_capabilities')
+                    self.assertEqual(caps['mode'], 'maintainer')
+                    self.assertIsNone(caps['provider'])
+                    self.assertEqual((await call('knowledge_semantic_preflight'))['error'], 'semantic-provider-not-configured')
+                    self.assertEqual((await call('knowledge_scan'))['state'], 'NOT_STARTED')
+                    scan = await call('knowledge_scan', action='start')
+                    for _ in range(300):
+                        if scan['worker_state'] not in ('STARTING', 'RUNNING'):
+                            break
+                        await asyncio.sleep(.2)
+                        scan = await call('knowledge_scan')
+                    self.assertIn(scan['worker_state'], ('COMPLETED', 'COMPLETED_WITH_GAPS'), scan)
+                    self.assertTrue(Store(root).path.exists())
+                    plan = await call('knowledge_plan', wait_seconds=30)
+                    self.assertEqual(plan['state'], 'AWAITING_EXACT_APPROVAL', plan)
+                    self.assertFalse(Store(root).export()['records']['claims'])
+                    applied = await call('knowledge_plan', action='apply', approve=plan['fingerprint'])
+                    self.assertEqual(applied['state'], 'ACKNOWLEDGED', applied)
+                    self.assertFalse((state / 'knowledge-machine-install.json').exists())
+                    self.assertFalse((root / '.harness').exists())
+
+    async def test_readonly_refuses_mutating_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = ['-B', '-m', 'knowledge.adapters.dsh.mcp', '--root', str(root)]
+            async with stdio_client(StdioServerParameters(command=sys.executable, args=args)) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    response = await session.call_tool('knowledge_scan', {'action': 'start'})
+                    self.assertTrue(response.isError)
+                    self.assertEqual(loads(response.content[0].text)['error'], 'knowledge-readonly')
+                    self.assertFalse((root / '.knowledge').exists())

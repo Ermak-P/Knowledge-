@@ -1,4 +1,4 @@
-"""Installed slash-command backend. JSON stdin; explicit root only for CLI use.
+"""Standalone command backend. JSON stdin; explicit root only for CLI use.
 
 The host supplies its active directory. Full scans run in durable workers; push
 uses a separate provider/root/source-bound approval around the existing plan API.
@@ -35,32 +35,33 @@ def resolve_root(directory, roots=None):
     return candidate
 
 
-def installation_at(path):
-    path = Path(path).absolute()
-    safe_path(path)
-    value = loads(safe_path(path / 'knowledge-machine-install.json').read_text(encoding='utf-8'))
-    require(value.get('version') == 1 and value.get('product') == 'knowledge-machine' and value.get('root') == str(path) and value.get('state') == 'installed', 'machine-installation-not-ready')
-    require(not (path / 'transaction.json').exists(), 'machine-installation-transaction-recovery-required')
-    current = loads(safe_path(path / 'current.json').read_text(encoding='utf-8'))
-    require(current == value.get('current') and current.get('product') == __version__, 'machine-runtime-identity-mismatch')
-    runtime = Path(current.get('runtime', ''))
-    require(not runtime.is_absolute() and '..' not in runtime.parts and runtime.parts and runtime.parts[0] == 'runtimes' and safe_path(path / runtime).is_dir(), 'invalid-machine-runtime-reference')
+def runtime_at(path):
+    path = safe_path(Path(path).absolute())
+    require(path.is_dir(), 'knowledge-state-directory-required')
+    require(not (path / 'knowledge-machine-install.json').exists() and
+            not (path / 'transaction.json').exists(), 'legacy-runtime-state-not-supported')
     return path
 
 
-def machine_binding(installation, project):
-    provider, reference = shared(installation / 'config/provider.json')
-    current = loads(safe_path(installation / 'current.json').read_text(encoding='utf-8'))
-    return {'root': project.describe(), 'provider_reference': reference, 'runtime_release': current['release_sha256']}, provider
+def runtime_release():
+    # Bind approvals and resume to the actual installed Python source, not an installer receipt.
+    import hashlib
+    package = Path(__file__).resolve().parents[1]
+    value = hashlib.sha256()
+    for path in sorted(package.rglob('*.py')):
+        value.update(path.relative_to(package).as_posix().encode())
+        value.update(b'\0')
+        value.update(path.read_bytes())
+    for path in sorted((package / 'schemas').glob('*.json')):
+        value.update(path.name.encode())
+        value.update(path.read_bytes())
+    return value.hexdigest()
 
 
-def scan_binding(installation, project):
-    """Provider telemetry is optional for deterministic lexical jobs."""
-    path = safe_path(installation / 'current.json')
-    current = loads(path.read_text(encoding='utf-8'))
-    binding = {'root': project.describe(), 'runtime_release': current['release_sha256']}
+def scan_binding(runtime, project):
+    binding = {'root': project.describe(), 'runtime_release': runtime_release()}
     try:
-        provider, reference = shared(installation / 'config/provider.json')
+        provider, reference = shared(runtime / 'config/provider.json')
     except FileNotFoundError:
         return {**binding, 'provider_state': 'missing'}, {}
     except OSError:
@@ -70,46 +71,6 @@ def scan_binding(installation, project):
     binding['provider_reference'] = reference
     binding['provider_fields'] = {key: digest(provider.get(key)) for key in ('endpoint', 'model', 'evidence', 'key_env')}
     return binding, provider
-
-
-def configure_project(installation, project, connect_runner=True):
-    reference = str(installation / 'config/provider.json')
-    runner = safe_path(project.root / '.harness/runner.json')
-    lease = ProjectExecutionLock(project.root).acquire() if connect_runner else None
-    try:
-        with gate(project.root, exclusive=True):
-            changed = False
-            config_path = safe_path(project.base / 'machine.json')
-            wanted = {'version': 1, 'project': project.identity, 'installation': str(installation), 'provider_ref': reference}
-            if config_path.exists():
-                require(loads(config_path.read_text(encoding='utf-8')) == wanted, 'project-machine-configuration-conflict')
-            raw = None
-            if connect_runner and runner.exists():
-                raw = loads(runner.read_text(encoding='utf-8'))
-                require(isinstance(raw, dict) and raw.get('version') in (1, 2), 'invalid-runner-config')
-                require(not ('provider' in raw and 'provider_ref' in raw), 'ambiguous-provider-configuration')
-                if 'provider_ref' in raw:
-                    require(raw['provider_ref'] == reference, 'project-bound-to-another-provider')
-                else:
-                    require('provider' in raw and 'provider_reference' not in raw, 'invalid-runner-provider')
-                    from .providers import validate
-                    validate(raw['provider'])
-                    raw = {k: v for k, v in raw.items() if k != 'provider'}
-                    raw['provider_ref'] = reference
-                    changed = True
-            if changed:
-                marker = safe_path(project.root / '.harness/companion.json')
-                if marker.exists():
-                    existing = loads(marker.read_text(encoding='utf-8'))
-                    python = existing.get('python')
-                    require(isinstance(python, str) and Path(python).is_absolute() and Path(python).is_file(), 'invalid-existing-harness-runtime')
-                    check = subprocess.run([python, '-I', '-c', 'from harness.runtime import SHARED_PROVIDER_CONFIG; assert SHARED_PROVIDER_CONFIG == 1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-                    require(check.returncode == 0, 'installed-harness-provider-reference-upgrade-required', 'Update the existing Harness runtime with this kit before connecting its project; runner and enrollment were preserved.')
-                _write(runner, raw)
-            if not config_path.exists(): _write(config_path, wanted)
-            return {'runner_transitioned': changed, 'provider_ref': reference, 'authority': 'Existing runs/enrollments must pass configuration drift checks; no authority was renewed.'}
-    finally:
-        if lease:lease.close()
 
 
 def _write(path, value):
@@ -174,13 +135,7 @@ def last_incremental(state_dir):
     return safe_path(state_dir / name)
 
 
-def project_configuration(installation, project):
-    config = loads(safe_path(project.base / 'machine.json').read_text(encoding='utf-8'))
-    require(config.get('installation') == str(installation) and config.get('project') == project.identity,
-            'project-machine-configuration-conflict')
-
-
-def lexical_scan(installation, project, store, state_dir, kind, action, value):
+def lexical_scan(runtime, project, store, state_dir, kind, action, value):
     root = project.root
     owner = project.describe()
     require(action in ('start', 'status', 'cancel', 'recover'), 'invalid-scan-action')
@@ -212,7 +167,7 @@ def lexical_scan(installation, project, store, state_dir, kind, action, value):
     if folder is None:
         if resume:
             missing = {'binding': {'root': owner}, 'state': 'NOT_STARTED'}
-            binding, _ = scan_binding(installation, project)
+            binding, _ = scan_binding(runtime, project)
             raise KnowledgeError('resume-scan-configuration-drift',
                                  scan_jobs.resume_details(missing, binding, 'scan-outcome-observation-required'))
         return no_scan(root)
@@ -220,13 +175,12 @@ def lexical_scan(installation, project, store, state_dir, kind, action, value):
     metadata = safe_path(folder / 'job.json')
     if action == 'cancel':
         return scan_jobs.cancel(folder, owner, scope) if metadata.exists() else no_scan(root)
-    binding, provider = scan_binding(installation, project)
+    binding, provider = scan_binding(runtime, project)
     if action == 'status':
         if metadata.exists() and (base or head):
             require(scan_jobs.owned_job(folder, owner)['scope'] == scope, 'scan-job-scope-binding-mismatch')
         return job_summary(folder, binding, provider)
 
-    configured = {}
     if metadata.exists():
         active = scan_jobs.status(folder, owner)
         if active['state'] in scan_jobs.ACTIVE:
@@ -251,22 +205,18 @@ def lexical_scan(installation, project, store, state_dir, kind, action, value):
             if not preview['already_upgraded']:
                 require(value.get('upgrade_approval') == preview['fingerprint'], 'upgrade-approval-required', preview)
                 lifecycle.upgrade(store, value['upgrade_approval'])
-        configured = configure_project(installation, project, connect_runner=bool(provider))
     elif kind == 'incremental' and not resume:
         ready(store)
-        project_configuration(installation, project)
-    if resume and safe_path(project.base / 'machine.json').exists():
-        project_configuration(installation, project)
 
     launched = scan_jobs.start(folder, root, scope, binding, max_files=value.get('max_files', 100),
                                resume=resume, fresh=fresh, observed_scan_id=value.get('observed_scan_id'),
                                recovery_of=recovery_of)
     if failure := launched.get('resume_failure'):
         raise KnowledgeError('resume-scan-configuration-drift', failure)
-    return {**job_summary(folder, binding, provider), **configured}
+    return job_summary(folder, binding, provider)
 
 
-def execute(command, installation, directory, value):
+def execute(command, runtime, directory, value):
     if command=='knowledge-update':command='knowledge-candidates-push'
     extra={'scope','operations','extra_operations','capabilities','request'} if command=='knowledge-confluence' else {'recovery_of'} if command in ('knowledge-init','knowledge-candidates-update') else set()
     if command == 'knowledge-candidates-push':
@@ -274,41 +224,40 @@ def execute(command, installation, directory, value):
     require(isinstance(value, dict) and set(value) <= {'roots', 'directory', 'action', 'approve', 'plan', 'upgrade_approval', 'migration_approval', 'base', 'head', 'max_files', 'candidates', 'resume', 'fresh', 'allow_test_double','observed_scan_id','rebuild_scan_id'}|extra, 'invalid-command-input')
     require(all(key not in value or type(value[key]) is bool for key in ('resume', 'fresh','allow_test_double')), 'invalid-recovery-controls')
     require(value.get('observed_scan_id') is None or (value.get('resume') is True and not value.get('fresh') and value.get('action','start')=='start'),'observed-scan-requires-resume')
-    installation = installation_at(installation)
+    runtime = runtime_at(runtime)
     from .access import readonly, require_maintainer
-    if readonly(installation):
+    if readonly():
         if value.get('action') == 'capabilities':
             from .tool_help import READ_TOOLS
             return {'ok': True, 'contract': 'knowledge-machine-v2', 'mode': 'readonly', 'tools': sorted(READ_TOOLS)}
-        require_maintainer(installation)
+        require_maintainer()
     root = resolve_root(directory, value.get('roots'))
-    require(not root.is_relative_to(installation) and not installation.is_relative_to(root), 'installation-and-project-must-be-separate')
+    require(not root.is_relative_to(runtime) and not runtime.is_relative_to(root), 'runtime-and-project-must-be-separate')
     project = Project(root)
     store = Store(root)
-    state_dir = safe_path(installation / 'state/projects' / project.identity)
+    state_dir = safe_path(runtime / 'state/projects' / project.identity)
     action = value.get('action', 'start')
     if action != 'capabilities' and (command == 'knowledge-init' or
             (command == 'knowledge-candidates-update' and 'candidates' not in value)):
         kind = 'full' if command == 'knowledge-init' else 'incremental'
-        return lexical_scan(installation, project, store, state_dir, kind, action, value)
+        return lexical_scan(runtime, project, store, state_dir, kind, action, value)
     if command == 'knowledge-candidates-push' and action != 'capabilities':
         from . import plan_jobs
         if action in ('status', 'cancel', 'resume', 'prepare') or action == 'start' and 'approve' not in value:
             require('approve' not in value and 'plan' not in value, 'prepare-is-not-approval')
             require('rebuild_scan_id' not in value or action in ('start', 'prepare'), 'rebuild-requires-prepare')
-            project_configuration(installation, project)
-            plan_binding = machine_binding(installation, project)[0] if action not in ('status', 'cancel') else None
+            plan_binding = scan_binding(runtime, project)[0] if action not in ('status', 'cancel') else None
             return plan_jobs.dispatch(state_dir / 'plan', project, 'prepare' if action == 'start' else action, value, plan_binding)
         require(action in ('start', 'apply', 'recover'), 'invalid-push-action')
         require(not ({'job_id', 'wait_seconds', 'execution_seconds'} & value.keys()), 'invalid-plan-job-control')
-    binding, provider = machine_binding(installation, project)
+    binding, provider = scan_binding(runtime, project)
     if action=='capabilities':
         from .tool_help import TOOL_NAMES
         return {'ok':True,'contract':'knowledge-machine-v2','tools':sorted(TOOL_NAMES),'root':str(root),
                 'scan_actions':['start','status','resume','fresh','cancel','recover'],
                 'plan_actions':['prepare','rebuild','status','cancel','resume','apply','recover'],
-                'provider':{'endpoint':provider['endpoint'],'model':provider['model'],'evidence':provider['evidence']},
-                'provider_reference':binding['provider_reference'],'host_permission':'Not granted by backend discovery; actual MCP calls remain host-authorized.'}
+                'provider':{k:provider[k] for k in ('endpoint','model','evidence')} if provider else None,
+                'provider_reference':binding.get('provider_reference'),'host_permission':'Not granted by backend discovery; actual MCP calls remain host-authorized.'}
     if command=='knowledge-confluence':
         from .confluence import dispatch
         if not store.path.exists() and (root/'.ai').exists():
@@ -321,7 +270,6 @@ def execute(command, installation, directory, value):
             preview=lifecycle.upgrade_preview(store)
             if not preview['already_upgraded']:
                 require(value.get('upgrade_approval')==preview['fingerprint'],'upgrade-approval-required',preview);lifecycle.upgrade(store,value['upgrade_approval'])
-        configure_project(installation,project,connect_runner=False)
         if 'scope' in value:dispatch(store,'scope',{'scope':value['scope']})
         state=dispatch(store,'status',{})
         if state['state']=='SCOPE_REQUIRED':return state
@@ -329,7 +277,6 @@ def execute(command, installation, directory, value):
         request=value.get('request',{k:v for k,v in value.items() if k in ('operations','extra_operations','capabilities','resume','fresh')})
         return dispatch(store,requested,request)
     ready(store)
-    project_configuration(installation, project)
     if command == 'knowledge-candidates-update':
         from .confluence import is_binding
         require(isinstance(value['candidates'], list) and all(isinstance(p, dict) for p in value['candidates']),
@@ -337,6 +284,7 @@ def execute(command, installation, directory, value):
         if all(is_binding(p.get('source')) for p in value['candidates']):
             return submit_reviewed(store, root, value['candidates'])
         from .providers import semantic_preflight
+        require(bool(provider), 'semantic-provider-not-configured')
         semantic_preflight(provider, value.get('allow_test_double', False), value['candidates'])
         semantic_binding = {'version': 1, 'provider_ref': binding['provider_reference'], 'model': provider['model'],
                             'evidence': provider['evidence'], 'contract': 'reviewed-v2-v1'}
@@ -350,12 +298,12 @@ def execute(command, installation, directory, value):
     finally: lease.close()
 
 
-def diagnostics(installation,directory,scope='full',section='failures',cursor=0,limit=20,max_bytes=16000,group=None,candidate=None,operation=None,plan=None,collection=None,scan_id=None):
+def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit=20,max_bytes=16000,group=None,candidate=None,operation=None,plan=None,collection=None,scan_id=None):
     from .diagnostic_contract import validate
     validate(scope, section, cursor, limit, max_bytes, group=group, candidate=candidate,
              operation=operation, plan=plan, collection=collection, scan_id=scan_id)
-    installation=installation_at(installation);root=resolve_root(directory);project=Project(root)
-    require(not root.is_relative_to(installation) and not installation.is_relative_to(root),'installation-and-project-must-be-separate')
+    runtime=runtime_at(runtime);root=resolve_root(directory);project=Project(root)
+    require(not root.is_relative_to(runtime) and not runtime.is_relative_to(root),'runtime-and-project-must-be-separate')
     from .diagnostic_pages import page
     if section == 'candidates':
         store = Store(root)
@@ -373,7 +321,7 @@ def diagnostics(installation,directory,scope='full',section='failures',cursor=0,
         return page(rows, {'ok': True, 'section': section, 'scan_id': scan_id, 'plan': plan}, cursor, limit, max_bytes)
     if section in ('plan-progress', 'plan-dispositions'):
         from . import plan_jobs
-        base = safe_path(installation / 'state/projects' / project.identity)
+        base = safe_path(runtime / 'state/projects' / project.identity)
         job = plan_jobs.summary(plan_jobs.read_state(base / 'plan', project.describe()))
         if section == 'plan-progress':
             path = safe_path(base / 'plan-progress.json')
@@ -407,14 +355,14 @@ def diagnostics(installation,directory,scope='full',section='failures',cursor=0,
                'complete':s['complete'],'state':s.get('state'),'coverage':s.get('counters'),'incremental':s.get('incremental',False),
                **({'recovery_of': s['recovery_of']} if s.get('recovery_of') else {})} for s in scans]
         return page(rows,{'ok':True,'section':section,'canonical_unchanged':True},cursor,limit,max_bytes)
-    base=safe_path(installation / 'state/projects' / project.identity)
+    base=safe_path(runtime / 'state/projects' / project.identity)
     job = None
     compatibility = None
     if scan_id is None:
         folder = base / 'full' if scope == 'full' else last_incremental(base)
         if folder is None or not safe_path(folder / 'job.json').exists():
             return no_scan(root)
-        binding, _ = scan_binding(installation, project)
+        binding, _ = scan_binding(runtime, project)
         job = scan_jobs.status(folder, binding['root'])
         compatibility = scan_jobs.compatibility(job, binding)
         scan_id = job.get('scan_id')
@@ -582,7 +530,7 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--installation', required=True)
+    parser.add_argument('--state-dir', required=True, dest='runtime')
     parser.add_argument('--root')
     parser.add_argument('command', choices=COMMANDS)
     args = parser.parse_args()
@@ -591,7 +539,7 @@ def main():
         require(len(raw) <= 1000000, 'command-input-too-large')
         value = loads(raw.decode('utf-8')) if raw.strip() else {}
         directory = args.root or value.get('directory') or os.getcwd()
-        output = execute(args.command, args.installation, directory, value)
+        output = execute(args.command, args.runtime, directory, value)
     except (KnowledgeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         output = {'ok': False, 'error': getattr(error, 'code', 'command-or-filesystem-error'), 'details': getattr(error, 'details', None)}
     emit_json(output)

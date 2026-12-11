@@ -1,74 +1,291 @@
-"""Optional read-only stdio MCP adapter using the same Store and resolver."""
+"""Single stdio MCP adapter for DSH; explicit local access policy."""
 import argparse
-from ...core.store import Store
-from ...core.access import consumer_scope
-from ...core.util import KnowledgeError, canonical_json
+import asyncio
+from pathlib import Path
+import sys
+from typing import Literal
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
+from pydantic import ValidationError
+from ...core.access import consumer_scope, readonly
+from ...core.util import KnowledgeError, canonical_json, require
+from ...core.store import Store
+from ...core.diagnostic_contract import Section, SECTIONS
+
+from ...core.tool_help import TOOL_NAMES, READ_TOOLS
 
 
-def create_server(root,shared_root=None):
-    from mcp.server.fastmcp import FastMCP
-    server=FastMCP('knowledge')
-    with consumer_scope():
-        store=Store(root)
+def result(value, max_bytes=16000):
+    if type(max_bytes) is not int or not 256 <= max_bytes <= 1000000:
+        value = {'ok': False, 'error': 'invalid-byte-budget', 'details': {'argument': 'max_bytes', 'minimum': 256, 'maximum': 1000000}}
+        max_bytes = 256
+    elif len(canonical_json(value).encode()) > max_bytes:
+        if value.get('ok') is False and value.get('error'):
+            value = {'ok': False, 'error': value['error'], 'details_truncated': True}
+        else:
+            value = {'ok': False, 'error': 'response-budget-exceeded', 'partial': True,
+                     'next_action': 'Reduce the diagnostic page size. Observe durable mutation status before retrying.'}
+    payload = canonical_json(value)
+    failed = value.get('ok') is False
+    return CallToolResult(content=[TextContent(type='text', text=payload)], isError=failed,
+                          structuredContent=None)
 
-    def call(fn, *args, **kwargs):
+
+class KnowledgeServer(FastMCP):
+    def __init__(self, consumer):
+        self.consumer = consumer
+        super().__init__('knowledge')
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        if self.consumer:
+            tools = [tool for tool in tools if tool.name in READ_TOOLS]
+        for tool in tools:
+            if tool.name == 'knowledge_scan_diagnostics':
+                tool.inputSchema['allOf'] = [{
+                    'if': {'properties': {'section': {'const': 'candidate'}}, 'required': ['section']},
+                    'then': {'required': ['candidate'], 'properties': {'candidate': {'type': 'string'}}},
+                }]
+        return tools
+
+    async def call_tool(self, name, arguments):
+        budget = arguments.get('max_bytes', 16000)
+        available = {tool.name: tool for tool in await self.list_tools()}
         try:
-            with consumer_scope():
-                return fn(*args,**kwargs)
-        except (KnowledgeError,OSError,ValueError,TypeError) as e:
-            return {'ok':False,'error':getattr(e,'code','memory-or-filesystem-error'),'details':getattr(e,'details',None)}
+            if name in TOOL_NAMES - READ_TOOLS and (self.consumer):
+                raise KnowledgeError('knowledge-readonly', {'mode': 'readonly', 'next_invocation': {'tool': 'knowledge_capabilities'}})
+            require(name in available, 'unknown-tool', {'next_invocation': {'tool': 'knowledge_capabilities'}})
+            schema = available[name].inputSchema
+            extra = sorted(set(arguments) - schema['properties'].keys())
+            require(not extra, 'invalid-tool-arguments', {'unexpected_arguments': extra,
+                    'next_invocation': {'tool': 'knowledge_instructions', 'arguments': {'tool': name}}})
+            return await super().call_tool(name, arguments)
+        except KnowledgeError as error:
+            return result({'ok': False, 'error': error.code, 'details': error.details}, budget)
+        except ToolError as error:
+            cause = error.__cause__
+            if isinstance(cause, ValidationError):
+                fields = [{'argument': '.'.join(map(str, item['loc'])), 'reason': item['type']}
+                          for item in cause.errors(include_url=False, include_context=False, include_input=False)[:5]]
+                return result({'ok': False, 'error': 'invalid-tool-arguments',
+                               'details': {'fields': fields, 'retryable_with_corrected_arguments': True,
+                                           'next_invocation': {'tool': 'knowledge_instructions', 'arguments': {'tool': name}}}}, budget)
+            return result({'ok': False, 'error': 'backend-execution-failed',
+                           'details': {'next_action': 'Inspect durable status before repeating a mutation.'}}, budget)
+
+
+def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
+    from ...core.project import Project, safe_path
+    from ...core.project_commands import resolve_root, runtime_at
+    require(mode in ('readonly', 'maintainer'), 'invalid-access-mode')
+    consumer = mode == 'readonly'
+    with consumer_scope(consumer):
+        workspace = Project(root).root
+        if not consumer:
+            require(workspace == resolve_root(workspace), 'explicit-git-workspace-root-required')
+    require(consumer or state_dir is not None, 'knowledge-state-directory-required')
+    runtime = runtime_at(state_dir) if state_dir is not None else None
+    if runtime is not None:
+        require(not workspace.is_relative_to(runtime) and not runtime.is_relative_to(workspace),
+                'runtime-and-project-must-be-separate')
+    shared_root = safe_path(Path(shared_root).absolute()) if shared_root is not None else (runtime / 'shared' if runtime else None)
+    server = KnowledgeServer(consumer)
+    tools = READ_TOOLS if consumer else TOOL_NAMES
+
+    @server.resource('knowledge://machine/capabilities-v2',mime_type='application/json')
+    def registered_capabilities():
+        """Static discovery contract. No project access and no permission grant."""
+        read_only = consumer
+        return canonical_json({'contract': 'knowledge-machine-v2', 'tools': sorted(READ_TOOLS if read_only else TOOL_NAMES),
+                               'mode': 'readonly' if read_only else 'maintainer'})
+
+    async def invoke(ctx, fn, max_bytes):
+        try:
+            require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
+            with consumer_scope(consumer):
+                value = await asyncio.to_thread(fn, workspace)
+        except (KnowledgeError, OSError, ValueError, TypeError, KeyError, TimeoutError) as error:
+            value = {'ok': False, 'error': 'backend-permission-denied' if isinstance(error,PermissionError) else getattr(error, 'code', 'project-or-filesystem-error'), 'details': getattr(error, 'details', None)}
+            if value['error'] == 'knowledge-absent':
+                value['details'] = {'next_action': 'Select a project with an existing Knowledge database or ask a maintainer to initialize it.'}
+        return result(value, max_bytes)
 
     @server.tool()
-    def knowledge_instructions(tool:str|None=None,name:str|None=None,max_bytes:int=12000,environment:dict|None=None)->CallToolResult:
-        """Read applicable operational instructions; never creates user authority."""
+    async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False) -> CallToolResult:
+        """Read bounded project context; no initialization or project mutation."""
+        return await invoke(ctx, lambda r: Store(r).context(task, max_bytes, max_items, include_unconfirmed), max_bytes)
+
+    @server.tool()
+    async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:
+        """Read a stable claim or its lifecycle history."""
+        from ...core.lifecycle import history as read_history
+        return await invoke(ctx, lambda r: read_history(Store(r), identifier) if history else Store(r).lookup('claims', identifier), max_bytes)
+
+    @server.tool()
+    async def knowledge_get_evidence(identifier: str, ctx: Context, max_bytes: int = 16000) -> CallToolResult:
+        """Read evidence without changing canonical knowledge."""
+        return await invoke(ctx, lambda r: Store(r).lookup('evidence', identifier), max_bytes)
+
+    @server.tool()
+    async def knowledge_instructions(ctx: Context, tool: str | None = None, name: str | None = None, max_bytes: int = 12000, environment: dict | None = None) -> CallToolResult:
+        """List packaged help with no arguments, get a tool overview by tool, or look up a named project instruction."""
         from ...core.operations import lookup
         from ...core.tool_help import builtin, discovery_hint
-        from ...core.tool_help import READ_TOOLS
         import platform
-        available = READ_TOOLS - {'knowledge_capabilities'}
-        value = builtin(tool, name, available)
-        if value is None:
-            value = discovery_hint(call(lookup,root,{'tool':tool,'name':name},{'machine':platform.node(),'os':__import__('sys').platform,**(environment or {})},shared=shared_root,max_bytes=max_bytes), tool, available)
-        return bounded(value, max_bytes)
+        available = READ_TOOLS if consumer else TOOL_NAMES
+        help_result = builtin(tool, name, available)
+        if help_result is not None:
+            return result(help_result, max_bytes)
+        if name is None:
+            return result({'ok': False, 'error': 'unknown-instruction-tool', 'details': {'next_invocation': {}}}, max_bytes)
+        return await invoke(ctx, lambda r: discovery_hint(
+            lookup(r, {'tool': tool, 'name': name}, {'machine': platform.node(), 'os': sys.platform, **(environment or {})},
+                   shared=shared_root, max_bytes=max_bytes), tool, available), max_bytes)
 
     @server.tool()
-    def knowledge_context(task:str,max_bytes:int=16000,max_items:int=10,include_unconfirmed:bool=False)->CallToolResult:
-        """Retrieve bounded context, preserving confidence, provenance and conflicts."""
-        value=call(store.context,task,max_bytes,max_items,include_unconfirmed)
-        # Text only: no duplicate structuredContent payload. JSON-RPC envelope is
-        # outside the application budget; this exact UTF-8 text is inside it.
-        return bounded(value,max_bytes)
-
-    def bounded(value,max_bytes):
-        if type(max_bytes) is not int or not 256<=max_bytes<=1000000:
-            value={'ok':False,'error':'invalid-byte-budget'}
-        elif len(canonical_json(value).encode())>max_bytes:
-            value={'ok':False,'error':value.get('error','retrieval-error'),'details_truncated':True} if value.get('ok') is False else {'ok':True,'result':'budget-too-small','records':[],'partial':True}
-        return CallToolResult(content=[TextContent(type='text',text=canonical_json(value))])
+    async def knowledge_capabilities(ctx:Context,max_bytes:int=16000)->CallToolResult:
+        """Preflight actual registered backend capabilities. Grants no tool permission."""
+        def read(r):
+            from ...core.project_commands import scan_binding
+            from ...core.project import Project
+            if readonly():
+                return {'ok': True, 'contract': 'knowledge-machine-v2', 'tools': sorted(READ_TOOLS),
+                        'mode': 'readonly', 'root': str(r), 'semantic_provider_contacted': False}
+            binding, provider = scan_binding(runtime, Project(r))
+            return {'ok':True,'contract':'knowledge-machine-v2','tools':sorted(TOOL_NAMES),'mode':'maintainer',
+                    'scan_actions':['start','status','resume','fresh','cancel','recover'],
+                    'plan_actions':['prepare','rebuild','status','cancel','resume','apply','recover'],
+                    'diagnostic_sections':list(SECTIONS),
+                    'plan_deduplication':'exact-utf8-v1','plan_formats':[1,2],
+                    'candidate_actions':['submit','prepare','rebuild','apply','recover'],
+                    'source_kinds':['git','confluence'],'confluence_actions':['register_snapshot','inventory','related','snapshot','observe','failure','analyze','resume_analysis','confirm_deleted','gc','scope','start','status','progress','diagnostics','next','complete_work','terms','retry','finish'],
+                    'confluence_snapshot_integrity':'locally-verified; live MCP access is not independently attested',
+                    'provider':{**{k:provider[k] for k in ('endpoint','model','evidence')}, 'reference':binding['provider_reference']} if provider else None,
+                    'semantic_provider_contacted':False,'root':str(r),
+                    'permissions':'Host-enforced per tool. Registration/discovery is not authorization. A denied tool is a host permission failure.',
+                    'missing_capability_action':'Restart the Knowledge MCP and rediscover tools.'}
+        return await invoke(ctx,read,max_bytes)
 
     @server.tool()
-    def knowledge_get_claim(identifier:str,history:bool=False,max_bytes:int=16000)->CallToolResult:
-        """Read a claim by stable ID."""
-        if history:
-            from ...core.lifecycle import history as read_history
-            return bounded(call(read_history,store,identifier),max_bytes)
-        return bounded(call(store.lookup,'claims',identifier),max_bytes)
+    async def knowledge_scan(ctx:Context,action:Literal['start','status','resume','fresh','cancel','recover']='status',scope:Literal['full','incremental']='full',
+                             max_files:int=100,base:str|None=None,head:str|None=None,upgrade_approval:str|None=None,migration_approval:str|None=None,observed_scan_id:str|None=None,max_bytes:int=16000,scan_id:str|None=None)->CallToolResult:
+        """Manage a durable scan. Recover requires scan_id from diagnostics scans."""
+        def call(r):
+            from ...core.project_commands import execute
+            value={'action':'start' if action in ('resume','fresh') else action,'max_files':max_files}
+            if action in ('resume','fresh'):value[action]=True
+            if scan_id is not None:value['recovery_of']=scan_id
+            for key,item in (('base',base),('head',head),('upgrade_approval',upgrade_approval),('migration_approval',migration_approval),('observed_scan_id',observed_scan_id)):
+                if item is not None:value[key]=item
+            return execute('knowledge-init' if scope=='full' else 'knowledge-candidates-update',runtime,r,value)
+        return await invoke(ctx,call,max_bytes)
 
     @server.tool()
-    def knowledge_get_evidence(identifier:str,max_bytes:int=16000)->CallToolResult:
-        """Read evidence by stable ID."""
-        return bounded(call(store.lookup,'evidence',identifier),max_bytes)
+    async def knowledge_scan_diagnostics(ctx:Context,scope:Literal['full','incremental']='full',section:Section='failures',
+                                         cursor:int=0,limit:int=20,max_bytes:int=16000,group:str|None=None,candidate:str|None=None,operation:int|None=None,plan:str|None=None,collection:str|None=None,scan_id:str|None=None)->CallToolResult:
+        """Use candidates to discover IDs and candidate to inspect one. Use instructions (tool=knowledge_scan_diagnostics, name=sections) for argument rules."""
+        from ...core.project_commands import diagnostics
+        return await invoke(ctx,lambda r:diagnostics(runtime,r,scope,section,cursor,limit,max_bytes,group,candidate,operation,plan,collection,scan_id),max_bytes)
+
+    @server.tool()
+    async def knowledge_source_read(path:str,ctx:Context,start_line:int=1,max_lines:int=60,start_column:int=0,max_bytes:int=16000)->CallToolResult:
+        """Read a bounded included source with original hash/scope; no arbitrary filesystem API."""
+        def read(r):
+            from ...core import discovery,source_reader
+            require(not Path(path).is_absolute() and '..' not in Path(path).parts and '\\' not in path,'invalid-source-relative-path')
+            require(type(start_line) is int and start_line>=1 and type(max_lines) is int and 1<=max_lines<=200,'invalid-source-line-budget')
+            require(type(start_column) is int and start_column>=0,'invalid-source-column')
+            snapshot=discovery.inventory(r);require(path in snapshot['files'],'source-excluded-or-unavailable')
+            entry=snapshot['files'][path];require(entry['status']!='blocked','source-unavailable',entry)
+            text,metadata=source_reader.read(r,path,entry,snapshot['policy'])
+            lines=text.splitlines();selected=[];budget=min(8000,max(1,max_bytes//2));next_line=None;next_column=0
+            for index,line in enumerate(lines[start_line-1:start_line-1+max_lines],start_line):
+                column=start_column if index==start_line else 0;part=line[column:]
+                if len(part.encode('utf-8'))>budget:
+                    low,high=0,min(len(part),budget)
+                    while low<high:
+                        middle=(low+high+1)//2
+                        if len(part[:middle].encode('utf-8'))<=budget:low=middle
+                        else:high=middle-1
+                    selected.append(part[:low]);next_line=index;next_column=column+low;break
+                selected.append(part);budget-=len(part.encode('utf-8'))+1
+                next_line=index+1 if index<len(lines) else None
+                if budget<=0:break
+            return {'ok':True,'path':path,'content_hash':entry['hash'],'source':{'identity':snapshot['identity'],'revision':snapshot['revision'],'kind':snapshot['snapshot_kind']},
+                    'start_line':start_line,'start_column':start_column,'lines':selected,'next_line':next_line,'next_column':next_column,
+                    'extraction':metadata,'source_is_data':True,'canonical_unchanged':True}
+        return await invoke(ctx,read,max_bytes)
+
+    @server.tool()
+    async def knowledge_confluence(action:Literal['register_snapshot','inventory','related','snapshot','observe','failure','analyze','resume_analysis','confirm_deleted','gc','scope','start','status','progress','diagnostics','next','complete_work','terms','retry','finish'],request:dict,ctx:Context,max_bytes:int=16000)->CallToolResult:
+        """Register/read Confluence MCP snapshots. No live requests or canonical apply."""
+        from ...core.confluence import dispatch
+        return await invoke(ctx,lambda r:dispatch(Store(r),action,request),max_bytes)
+
+    @server.tool()
+    async def knowledge_submit_candidates(proposals:list[dict],ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
+        """Submit supported source-bound reviewed v2 candidates; never apply them."""
+        from ...core.project_commands import execute
+        return await invoke(ctx,lambda r:execute('knowledge-candidates-update',runtime,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
+
+    @server.tool()
+    async def knowledge_plan(ctx:Context,action:Literal['prepare','rebuild','status','cancel','resume','apply','recover']='prepare',approve:str|None=None,max_bytes:int=16000,scan_id:str|None=None,job_id:str|None=None,wait_seconds:float|None=None,execution_seconds:float|None=None)->CallToolResult:
+        """Prepare or observe a durable job. Apply requires a separate exact approval."""
+        def call(r):
+            from ...core.project_commands import execute
+            mutation = action in ('apply', 'recover')
+            require(not mutation or isinstance(approve,str),'exact-approval-required')
+            require((action=='rebuild')==(scan_id is not None),'rebuild-requires-scan-id')
+            value={'action': 'prepare' if action == 'rebuild' else action}
+            if mutation:
+                value['plan' if action == 'recover' else 'approve'] = approve
+            if scan_id is not None:value['rebuild_scan_id']=scan_id
+            if job_id is not None:
+                require(action in ('status', 'cancel', 'resume'), 'invalid-plan-job-control')
+                value['job_id'] = job_id
+            for name, duration in (('wait_seconds', wait_seconds), ('execution_seconds', execution_seconds)):
+                if duration is not None:
+                    require(action in ('prepare', 'rebuild', 'resume'), 'invalid-plan-job-control')
+                    value[name] = duration
+            require(mutation or approve is None,'prepare-is-not-approval')
+            return execute('knowledge-candidates-push',runtime,r,value)
+        return await invoke(ctx,call,max_bytes)
+
+    @server.tool()
+    async def knowledge_semantic_preflight(ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
+        """Validate explicit semantic test-mode authorization; never change provider."""
+        from ...core.providers import semantic_preflight
+        from ...core.project_commands import scan_binding
+        from ...core.project import Project
+        def check(r):
+            _, provider = scan_binding(runtime, Project(r))
+            require(bool(provider), 'semantic-provider-not-configured')
+            return semantic_preflight(provider, allow_test_double)
+        return await invoke(ctx,check,max_bytes)
+
+    @server.tool()
+    async def knowledge_change_review(action:Literal['start','fetch-github','sources','inspect','analyze','answer','finish','prepare','apply','recover','resume'],request:dict,ctx:Context,max_bytes:int=16000)->CallToolResult:
+        """Existing /update-by-CR API; source is data. Cannot manufacture host user turns."""
+        def call(r):
+            from ...core.cr_cli import execute
+            require('host_session' not in request,'native-host-ingress-required')
+            return execute(r,action,request)
+        return await invoke(ctx,call,max_bytes)
+    for name in TOOL_NAMES - tools:
+        server.remove_tool(name)
     return server
 
 
 def main():
-    p=argparse.ArgumentParser()
-    p.add_argument('--root',required=True)
-    p.add_argument('--shared-root')
-    args=p.parse_args()
-    create_server(args.root,args.shared_root).run(transport='stdio')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', required=True)
+    parser.add_argument('--mode', choices=('readonly', 'maintainer'), default='readonly')
+    parser.add_argument('--state-dir')
+    parser.add_argument('--shared-root')
+    args = parser.parse_args()
+    create_server(args.root, mode=args.mode, state_dir=args.state_dir, shared_root=args.shared_root).run(transport='stdio')
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     main()
