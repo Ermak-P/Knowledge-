@@ -5,6 +5,7 @@ accept model/tool text as proof of user authority. No remote provider, proxy or
 redirect is used; the existing loopback OpenAI-compatible model can be reused.
 """
 from copy import deepcopy
+from pathlib import PurePosixPath
 import os
 from urllib.parse import urlsplit
 from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler,Request
@@ -101,6 +102,30 @@ apply outside that scope; mark it unsupported instead of weakening the condition
 '''
 
 
+SUPPORTED_ENCODINGS = {'utf-8', 'utf-16-le', 'utf-16-be', 'utf-32-le', 'utf-32-be'}
+SUPPORTED_EOL = {'lf', 'crlf', 'cr'}
+
+
+def validate_changes(changes):
+    require(isinstance(changes,list) and len(changes)<=20,'invalid-current-format-changes')
+    seen=set()
+    for change in changes:
+        require(isinstance(change,dict) and 'path' in change and set(change)<={'path','encoding','bom','eol','final_newline','reset'},'invalid-current-format-change')
+        path=change['path'];require(isinstance(path,str) and 0<len(path)<=1024 and '\0' not in path and ':' not in path,'invalid-format-path')
+        parsed=PurePosixPath(path.replace('\\','/'))
+        require(not parsed.is_absolute() and parsed.parts and all(not p.startswith('.') for p in parsed.parts),'invalid-format-path')
+        require(path not in seen,'duplicate-current-format-path');seen.add(path)
+        if 'reset' in change:
+            require(change['reset'] is True and set(change)=={'path','reset'},'invalid-format-reset');continue
+        require(len(change)>1,'empty-current-format-change')
+        if 'encoding' in change:require(change['encoding'] in SUPPORTED_ENCODINGS,'unsupported-current-encoding')
+        if 'bom' in change:require(type(change['bom']) is bool,'invalid-current-bom')
+        if 'eol' in change:require(change['eol'] in SUPPORTED_EOL,'invalid-current-eol')
+        if 'final_newline' in change:require(type(change['final_newline']) is bool,'invalid-current-final-newline')
+        require(not (change.get('encoding','utf-8')!='utf-8' and change.get('bom') is False),'unmarked-wide-encoding-unsupported')
+    return changes
+
+
 def normalize(text,catalog,config,pending=None,templates=None,environment=None):
     validate(config)
     summaries=[]
@@ -153,7 +178,6 @@ def normalize(text,catalog,config,pending=None,templates=None,environment=None):
     from .procedure_templates import parameters
     parameters(result['parameters'],complete=False)
     require(isinstance(result['parameter_quotes'],dict) and set(result['parameter_quotes'])<=set(result['parameters']) and all(isinstance(v,str) and len(v)<=1000 for v in result['parameter_quotes'].values()),'invalid-parameter-quotes')
-    from .text_format import validate_changes
     validate_changes(result['format_changes'])
     if result['format_changes']:
         require(result['intent']=='none' and result['format_quote'] and result['format_quote'] in text,'normalizer-format-source-mismatch')

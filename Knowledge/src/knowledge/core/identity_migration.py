@@ -206,7 +206,7 @@ def files(folder):
             # SQLite SHM and lock files are volatile coordination, not artifacts.
             # Originals are still archived by directory rename, never deleted.
             if p.name in ('writer.lock','init.lock') or p.name.endswith('-shm'):continue
-            primary='runs.sqlite3' if folder.name=='.harness' else 'store.sqlite3'
+            primary='store.sqlite3'
             if primary and p.parent==folder and p.name in (primary,primary+'-wal',primary+'-journal'):continue
             require(p.stat().st_size<=LIMIT,'identity-artifact-too-large')
             result[p.relative_to(folder).as_posix()]=m.sha(p.read_bytes())
@@ -237,52 +237,25 @@ def _preview(project,old,workspace):
     require(all(j.get('status')=='COMPLETED' for j in existing['transactions']),'identity-existing-maintenance-recovery-required')
     identity_journals=list((project.runtime.maintenance).glob('identity-*.json'))
     require(all(loads(p.read_text(encoding='utf-8')).get('state') in ('COMPLETED','ROLLED_BACK') for p in identity_journals),'identity-existing-migration-recovery-required')
-    harness,_=harness_snapshot(project,old)
-    artifacts={'knowledge':files(project.base),'harness':files(project.root/'.harness'),
+    artifacts={'knowledge':files(project.base),
                'maintenance':files(project.runtime.maintenance)}
     value={'version':1,'operation':'sqlite-identity-migration','rule':RULE,'root':str(project.root),
            'new_identity':project.identity,'old_identity':old,'workspace':str(work),
-           'source':result,'harness':harness,'artifacts':artifacts,
+           'source':result,'artifacts':artifacts,
            'mapping':{'records':'active byte-identical payloads','revisions':'active identical lifecycle history',
                       'history':'active immutable audit events',
                       'other_rows':'identity_archive; read with identity-history; never execution authority',
-                      '.knowledge/*':str(work/'knowledge-original'),'.harness/*':str(work/'harness-original'),
+                      '.knowledge/*':str(work/'knowledge-original'),
                       'absolute_evidence':'unchanged and unresolved; no old root inferred, no freshness asserted'},
            'collision_policy':'in-place only; exact approved source, no unrelated destination merge'}
     return {'ok':True,'preview':value,'fingerprint':fingerprint(value),
             'warning':'Old queue/plans/sessions and all operational memory become accessible history only. Revalidation/re-enrollment is explicit; no automatic apply or grant.'}
 
 def no_hot_journal(project):
-    for relative in ('.knowledge/store.sqlite3-journal','.harness/runs.sqlite3-journal'):
+    for relative in ('.knowledge/store.sqlite3-journal',):
         path=safe_path(project.root/relative)
         require(not path.exists() or path.stat().st_size==0,'identity-unresolved-rollback-journal',
                 {'path':str(path),'next_action':'Use the original runtime recovery procedure first; this migration does not delete recovery journals.'})
-
-
-def harness_snapshot(project,old):
-    path=project.root/'.harness/runs.sqlite3'
-    if not path.exists():return None,None
-    with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
-        db.execute('BEGIN')
-        expected={'meta','runs','events','actions','outbox','cancels'}
-        schema=list(db.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name'))
-        require({n for t,n,_,_ in schema if t=='table'}==expected and all(t not in ('trigger','view') for t,_,_,_ in schema)
-                and all(t!='index' or sql is None or n=='ix_outbox_run' for t,n,_,sql in schema),'identity-unknown-harness-schema')
-        from .sqlite_indexes import check
-        check(db)  # Only the supported optional outbox index.
-        identity=dict(db.execute('SELECT key,value FROM meta')).get('project')
-        require(identity in (old,project.identity),'identity-unrelated-harness-store')
-        tables={}
-        for table in sorted(expected):
-            columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')')]
-            expected_columns={'meta':['key','value'],'runs':['id','payload'],'events':['run','sequence','payload'],
-                              'actions':['run','id','payload'],'outbox':['id','run','payload'],'cancels':['run','at']}
-            require(columns==expected_columns[table],'identity-unknown-harness-columns',{'table':table})
-            rows=list(db.execute('SELECT * FROM '+table+' ORDER BY '+','.join(str(n+1) for n in range(len(columns)))))
-            tables[table]={'columns':columns,'count':len(rows),'rows':[digest(list(row)) for row in rows]}
-    prior=copy(project);prior.identity=identity
-    data,_=m.database(path,prior)
-    return {'identity':identity,'schema':[list(r) for r in schema],'tables':tables},data
 
 
 def physical_copy(source,target):
@@ -387,6 +360,7 @@ def read_journal(project,tid):
             and value.get('version')==1 and value.get('operation')=='sqlite-identity-migration' and value.get('rule')==RULE
             and journal.get('approval')==fingerprint(value) and digest(value)[:32]==tid
             and value.get('root')==str(project.root) and value.get('new_identity')==project.identity,'identity-invalid-recovery-journal')
+    require('harness' not in value and 'harness' not in value['artifacts'], 'legacy-harness-identity-requires-original-runtime')
     work=Path(value['workspace'])
     require(work.is_absolute() and '..' not in work.parts and not work.is_relative_to(project.root)
             and not project.root.is_relative_to(work),'identity-invalid-recovery-workspace')
@@ -419,27 +393,19 @@ def apply(root,value,approval):
         with closing(sqlite3.connect((work/'source.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
             backed,_=inventory_connection(db,project,value['old_identity']);require(backed==source,'identity-backup-mismatch')
         staged=stage(project,value,source,rows,work,tid)
-        harness,data=harness_snapshot(project,value['old_identity'])
-        require(harness==value['harness'],'identity-harness-changed')
-        if data is not None:
-            with (work/'harness-source.sqlite3').open('xb') as out:out.write(data);out.flush();os.fsync(out.fileno())
-        physical={'knowledge':physical_copy(project.base,work/'physical-knowledge'),
-                  'harness':physical_copy(project.root/'.harness',work/'physical-harness')}
+        physical={'knowledge':physical_copy(project.base,work/'physical-knowledge')}
         m.write(work/'physical-manifest.json',physical)
         expected={'store.sqlite3':m.sha((staged/'store.sqlite3').read_bytes()),**files(staged)}
-        require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge']
-                and files(project.root/'.harness')==value['artifacts']['harness'],'identity-source-changed-before-publication')
+        require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-source-changed-before-publication')
         journal.update(state='PREPARED',published_files=expected)
         m.write(jp,journal)
         fence=project.runtime.fence;m.write(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid})
         fault('identity-fenced')
-        m.release_reservations(project);project._maintenance_execution.release_metadata_handle()
+        m.release_reservations(project)
         move_entries(project.base, work/'knowledge-original')
         journal['knowledge_archived'] = True
         m.write(jp, journal)
         fault('identity-old-knowledge-archived')
-        if (project.root/'.harness').exists():os.rename(project.root/'.harness',work/'harness-original')
-        fault('identity-old-harness-archived')
         move_entries(staged, project.base)
         fault('identity-published')
         _validate_staged(project,project.base)
@@ -483,7 +449,7 @@ def recover(root,tid,rollback=False,approval=None):
             _validate_staged(project,project.base);fence.unlink(missing_ok=True);return {'ok':True,'state':'COMPLETED','transaction':tid}
         require(journal['state'] in ('BUILDING','PREPARED','ROLLED_BACK') or rollback,'identity-unsupported-recovery-state')
         m.write(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid})
-        m.release_reservations(project);project._maintenance_execution.release_metadata_handle()
+        m.release_reservations(project)
         original=work/'knowledge-original'
         if original.exists():
             if not journal.get('rollback_restoring'):
@@ -510,14 +476,7 @@ def recover(root,tid,rollback=False,approval=None):
                     'identity-original-changed')
             move_entries(original, project.base)
         else:require(inventory(root,value['old_identity'])==value['source'],'identity-original-unavailable')
-        original_harness=work/'harness-original'
-        if original_harness.exists():
-            require(not (project.root/'.harness').exists(),'identity-rollback-harness-conflict')
-            os.rename(original_harness,project.root/'.harness')
-        require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge']
-                and files(project.root/'.harness')==value['artifacts']['harness'],'identity-rollback-validation-failed')
-        harness,_=harness_snapshot(project,value['old_identity'])
-        require(harness==value['harness'],'identity-rollback-harness-validation-failed')
+        require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-rollback-validation-failed')
         journal['state']='ROLLED_BACK';m.write(jp,journal);fence.unlink()
         return {'ok':True,'state':'ROLLED_BACK','transaction':tid,'warning':'Original identity mismatch is restored intentionally; no data was initialized or rescanned.'}
 

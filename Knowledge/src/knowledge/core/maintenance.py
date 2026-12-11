@@ -1,5 +1,5 @@
 from contextlib import closing
-"""Exact-approved lifecycle tooling for root-bound Knowledge/Harness state.
+"""Exact-approved lifecycle tooling for root-bound Knowledge state.
 
 Execution lease -> exclusive maintenance gate -> SQLite backup/read snapshots.
 No competing Knowledge writer and no canonical SQL mutation. Restore touches only
@@ -41,24 +41,11 @@ def frozen(root,recovery=False):
     from .access import require_maintainer
     require_maintainer()
     project=Project(root);lock=None;project._maintenance_reservations=[]
-    safe_tree(project.root/'.harness');lock=ProjectExecutionLock(project.root).acquire()
+    lock=ProjectExecutionLock(project.root).acquire()
     project._maintenance_execution=lock
     try:
         with gate(project.root,exclusive=True,recovery=recovery):
-            harness_db=project.root/'.harness/runs.sqlite3'
-            if harness_db.exists():
-                try:
-                    with closing(sqlite3.connect(harness_db.as_uri()+'?mode=ro',uri=True)) as db:
-                        rows=[(r,i,loads(p)) for r,i,p in db.execute('SELECT run,id,payload FROM actions')]
-                except sqlite3.DatabaseError as e:raise KnowledgeError('maintenance-database-corrupt-or-unsupported') from e
-                if any(a.get('process_spec') and not a.get('process_result') for _,_,a in rows):
-                    try:from harness.platform import fence_pending
-                    except ImportError as e:raise KnowledgeError('harness-required-to-verify-pending-processes') from e
-                    class Pending:
-                        def runs(self):return [{'id':r} for r in {r for r,_,_ in rows}]
-                        def actions(self,run):return {i:a for r,i,a in rows if r==run}
-                    fence_pending(Pending())
-            for relative in ('.knowledge/store.sqlite3','.harness/runs.sqlite3'):
+            for relative in ('.knowledge/store.sqlite3',):
                 path=project.root/relative
                 if not path.exists():continue
                 connection=sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,timeout=.15)
@@ -79,8 +66,9 @@ def release_reservations(project):
 
 def source_identity(root):
     files={};ignored={'.git','.knowledge','.harness','.maintenance','.venv','.local','.opencode','bin','obj','node_modules','__pycache__','TestResults'}
-    from .source_coverage import strict_source,enumeration_error
-    with strict_source(root,'maintenance-source-incomplete'):
+    def enumeration_error(error):
+        raise error
+    try:
         for directory,dirs,names in os.walk(root,followlinks=False,onerror=enumeration_error):
             dirs[:]=[n for n in dirs if n not in ignored and not n.startswith('.')]
             for name in dirs:safe_path(Path(directory)/name)
@@ -89,25 +77,21 @@ def source_identity(root):
                 if name.startswith('.') or p.suffix.lower() in ('.zip','.pyc','.dll','.pdb','.exe','.png','.jpg','.pdf'):continue
                 safe_path(p);require(p.stat().st_size<=2*1024*1024,'maintenance-source-too-large')
                 files[p.relative_to(root).as_posix()]=sha(p.read_bytes())
+    except OSError as error:
+        try:path=Path(error.filename).relative_to(root).as_posix() if error.filename else '.'
+        except ValueError:path='.'
+        raise KnowledgeError('maintenance-source-incomplete',{'path':path,'errno':error.errno,'coverage':'incomplete'}) from error
     return digest(files)
 
 def database(path,project):
     db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15)
     try:
         require(db.execute('PRAGMA quick_check').fetchone()==('ok',),'maintenance-database-corrupt')
-        if path.parent.name=='.knowledge':
-            metadata=dict(db.execute('SELECT key,value FROM metadata'))
-            require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
-            legacy=project.root/'.ai'
-            require(not (legacy.exists() and any(legacy.iterdir())) or 'migration' in metadata,'ambiguous-dual-stores')
-            store=Store(project.root);store._check_control(db);store._records(db)
-        else:
-            require(dict(db.execute('SELECT key,value FROM meta'))=={'project':project.identity,'version':'1'},'unsupported-harness-state')
-            for payload, in db.execute('SELECT payload FROM runs'):
-                r=loads(payload);require(type(r.get('version')) is int and r.get('version') in (1,2,3) and r.get('project')==project.identity,'unsupported-harness-run')
-                require(('automatic_tests' in r)==(r['version']==3),'unsupported-harness-run')
-                if r['version']==3:
-                    a=r['automatic_tests'];require(isinstance(a,dict) and a.get('version')==1 and a.get('policy')=='dotnet-tests-suffix-v1' and r.get('task',{}).get('version')==2 and r['task'].get('kind')=='coding','unsupported-harness-run')
+        metadata=dict(db.execute('SELECT key,value FROM metadata'))
+        require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
+        legacy=project.root/'.ai'
+        require(not (legacy.exists() and any(legacy.iterdir())) or 'migration' in metadata,'ambiguous-dual-stores')
+        store=Store(project.root);store._check_control(db);store._records(db)
         tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         require(all(t.replace('_','').isalnum() for t in tables),'unsafe-database-table')
         counts={t:db.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
@@ -121,19 +105,17 @@ def database(path,project):
 
 def snapshot(project,allow_absent=False):
     files={};counts={};first=source_identity(project.root)
-    for folder in ('.knowledge','.harness'):
+    for folder in ('.knowledge',):
         base=project.root/folder;safe_tree(base)
         if not base.exists():continue
         for path in sorted(storage_files(base)):
             if path.name in ('writer.lock','init.lock') or path.name.endswith(('.sqlite3-journal','.sqlite3-wal','.sqlite3-shm')):continue
             require(not any(word in path.name.casefold() for word in ('credential','secret','privatekey')) and path.suffix.lower() not in ('.pem','.key','.pfx'),'backup-sensitive-file')
             rel=path.relative_to(project.root).as_posix()
-            if rel in ('.knowledge/store.sqlite3','.harness/runs.sqlite3'):
+            if rel == '.knowledge/store.sqlite3':
                 files[rel],counts[folder]=database(path,project)
             else:
                 files[rel]=path.read_bytes()
-                if rel in ('.harness/runner.json','.harness/companion.json'):
-                    version=loads(files[rel].decode('utf-8')).get('version');require(type(version) is int and version in ((1,2) if rel=='.harness/runner.json' else (1,)),'unsupported-state-configuration')
     require(files or allow_absent,'maintenance-state-absent')
     require(sum(map(len,files.values()))<=MAX_BYTES,'backup-too-large')
     require(first==source_identity(project.root),'source-changed-during-maintenance')
@@ -143,7 +125,7 @@ def snapshot(project,allow_absent=False):
     extension=None
     if '.knowledge' in counts:
         with closing(sqlite3.connect((project.root/'.knowledge/store.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:extension=1 if dict(db.execute('SELECT key,value FROM metadata')).get('p1')=='1' else None
-    formats={'knowledge':'knowledge-sqlite-v1' if '.knowledge' in counts else None,'extension':extension,'harness':1 if '.harness' in counts else None}
+    formats={'knowledge':'knowledge-sqlite-v1' if '.knowledge' in counts else None,'extension':extension,'harness':None}
     return dict(version=1,project=project.identity,root=str(project.root),platform=profile(),product=__version__,formats=formats,source=first,files={p:sha(data) for p,data in files.items()},counts=counts,product_state=product_state),files
 
 def absent_destination(path,root):
@@ -153,22 +135,19 @@ def absent_destination(path,root):
     return path
 
 def preview(root,operation,destination=None,archive=None,recovery=None):
-    require(operation in ('backup','upgrade','restore','index-upgrade','index-rollback'),'unsupported-maintenance-operation')
+    require(operation in ('backup','upgrade','restore'),'unsupported-maintenance-operation')
     if operation != 'restore':
         project = Project(root)
         project.runtime.check_legacy()
-        require(data_entries(project.base) or (project.root/'.harness').exists(), 'maintenance-state-absent')
+        require(data_entries(project.base), 'maintenance-state-absent')
     with frozen(root) as project:
         state,_=snapshot(project,operation=='restore')
         value=dict(version=1,operation=operation,project=project.identity,root=str(project.root),state=state,product=__version__)
-        if operation in ('backup','upgrade','index-upgrade','index-rollback'):value['destination']=str(absent_destination(destination,project.root))
+        if operation in ('backup','upgrade'):value['destination']=str(absent_destination(destination,project.root))
         else:
             manifest,_=read_backup(archive,project)
             value.update(archive=str(Path(archive).absolute()),archive_sha256=sha(Path(archive).read_bytes()),manifest=manifest,recovery=str(absent_destination(recovery,project.root)))
         if operation=='upgrade':value['transition']={'from':state['product_state'].get('product') if state['product_state'] else None,'to':__version__,'formats_unchanged':True}
-        if operation.startswith('index-'):
-            from . import sqlite_indexes
-            value['index_state']=sqlite_indexes.identity(project)
         return {'ok':True,'preview':value,'fingerprint':fingerprint(value),'quiescence':'execution lease, exclusive gate; ordinary writers/readers refused during apply','relocation':'root-bound state; package transfer and fresh-project initialization supported'}
 
 def create_backup(project,path,state,files):
@@ -195,14 +174,14 @@ def read_backup(archive,project):
                 p=Path(info.filename)
                 require(not p.is_absolute() and '..' not in p.parts and '\\' not in info.filename and ':' not in info.filename and not info.is_dir(),'unsafe-backup-path')
                 require(stat.S_IFMT(info.external_attr>>16) in (0,stat.S_IFREG),'backup-links-denied')
-                require(info.filename=='MANIFEST.json' or p.parts[0] in ('.knowledge','.harness'),'unsafe-backup-path')
+                require(info.filename=='MANIFEST.json' or p.parts[0] == '.knowledge','unsafe-backup-path')
                 require(p.parts[0] != '.knowledge' or (len(p.parts) > 1 and p.parts[1].casefold() not in INFRASTRUCTURE),
                         'backup-runtime-infrastructure-conflict')
                 safe_path(project.root/p)
             manifest=loads(z.read('MANIFEST.json').decode('utf-8'))
             require(isinstance(manifest,dict) and isinstance(manifest.get('files'),dict) and isinstance(manifest.get('counts'),dict),'invalid-backup-manifest')
             require(type(manifest.get('archive_version')) is int and type(manifest.get('version')) is int,'unsupported-backup-version')
-            require(manifest.get('archive_version')==1 and manifest.get('version')==1 and isinstance(manifest.get('formats'),dict) and set(manifest['formats'])=={'knowledge','extension','harness'} and manifest['formats']['knowledge'] in (None,'knowledge-sqlite-v1') and manifest['formats']['extension'] in (None,1) and manifest['formats']['harness'] in (None,1),'unsupported-backup-version')
+            require(manifest.get('archive_version')==1 and manifest.get('version')==1 and isinstance(manifest.get('formats'),dict) and set(manifest['formats'])=={'knowledge','extension','harness'} and manifest['formats']['knowledge'] in (None,'knowledge-sqlite-v1') and manifest['formats']['extension'] in (None,1) and manifest['formats']['harness'] is None,'unsupported-backup-version')
             require(manifest['project']==project.identity and manifest['root']==str(project.root),'backup-project-mismatch-no-relocation')
             require(manifest.get('product') in SUPPORTED_PRODUCTS and valid_marker(manifest.get('product_state')),'unsupported-backup-product')
             require(manifest['platform']==profile(),'cross-platform-state-restore-unsupported')
@@ -211,7 +190,7 @@ def read_backup(archive,project):
             require(all(sha(data)==manifest['files'][name] for name,data in files.items()),'backup-checksum-mismatch')
             require(len(files)==manifest['file_count'],'backup-count-mismatch')
             for name,data in files.items():
-                if name in ('.knowledge/store.sqlite3','.harness/runs.sqlite3'):
+                if name == '.knowledge/store.sqlite3':
                     actual=validate_database_bytes(data,name,project)
                     require(actual==manifest['counts'].get(name.split('/')[0]),'backup-semantic-count-mismatch')
             return manifest,files
@@ -223,11 +202,9 @@ def validate_database_bytes(data,name,project):
         db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
         try:
             require(db.execute('PRAGMA quick_check').fetchone()==('ok',),'backup-database-corrupt')
-            if name.startswith('.knowledge/'):
-                metadata=dict(db.execute('SELECT key,value FROM metadata'))
-                require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
-                store=Store(project.root);store._check_control(db);store._records(db)
-            else:require(dict(db.execute('SELECT key,value FROM meta'))=={'project':project.identity,'version':'1'},'backup-database-incompatible')
+            metadata=dict(db.execute('SELECT key,value FROM metadata'))
+            require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
+            store=Store(project.root);store._check_control(db);store._records(db)
             tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
             require(all(t.replace('_','').isalnum() for t in tables),'unsafe-database-table')
             return {t:db.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
@@ -240,15 +217,11 @@ def apply(root,value,approval):
     require(approval==fingerprint(value),'maintenance-approval-required')
     with frozen(root) as project:
         require(value['project']==project.identity and value['root']==str(project.root) and value['product']==__version__,'maintenance-project-or-version-mismatch')
-        op=value['operation'];require(op in ('backup','upgrade','restore','index-upgrade','index-rollback'),'unsupported-maintenance-operation')
+        op=value['operation'];require(op in ('backup','upgrade','restore'),'unsupported-maintenance-operation')
         state,files=snapshot(project,op=='restore')
         for path in (project.runtime.maintenance/'transactions').glob('*/journal.json'):
             prior=loads(read_text(path))
             if prior.get('status')=='COMPLETED' and prior.get('preview')==value and prior.get('approval')==approval:
-                if op.startswith('index-'):
-                    from .sqlite_indexes import unchanged
-                    unchanged(project,value)
-                    return dict(ok=True,status='COMPLETED',result='already-completed',transaction=prior['id'])
                 expected=prior.get('desired_files',value['state']['files'])
                 require(state['files']==expected and state['source']==value['state']['source'],'stale-maintenance-preview')
                 return dict(ok=True,status='COMPLETED',result='already-completed',transaction=prior['id'])
@@ -256,7 +229,7 @@ def apply(root,value,approval):
         if op=='backup':return dict(ok=True,operation=op,backup=create_backup(project,value['destination'],state,files))
         txn=uuid.uuid4().hex;base=project.runtime.maintenance/'transactions'/txn;base.mkdir(parents=True);safe_path(base)
         journal=dict(version=1,id=txn,operation=op,project=project.identity,status='PREPARED',preview=value,approval=approval)
-        if op in ('upgrade','index-upgrade','index-rollback'):
+        if op in ('upgrade',):
             journal['backup']=create_backup(project,value['destination'],state,files)
         else:
             require(sha(Path(value['archive']).read_bytes())==value['archive_sha256'],'backup-changed-after-preview')
@@ -278,60 +251,34 @@ def _finish(project,journal,base):
         safe_tree(Path(journal['saved']))
     require(value.get('product') in SUPPORTED_PRODUCTS,'unsupported-maintenance-journal-product')
     require(journal['version']==1 and journal['project']==project.identity and journal['approval']==fingerprint(value),'invalid-maintenance-journal')
-    if journal['operation'] in ('index-upgrade','index-rollback'):
-        from .sqlite_indexes import finish
-        return finish(project,journal,base)
+    require(journal['operation'] in ('upgrade','restore') and value['state']['formats'].get('harness') is None, 'legacy-harness-maintenance-requires-original-runtime')
+    require(all(p.startswith('.knowledge/') for p in value['state']['files']), 'legacy-harness-maintenance-requires-original-runtime')
     if journal['operation']=='restore':
-        harness_staged = base/'staged/.harness'
-        harness_saved = Path(journal['saved'])/'.harness'
-        for folder, source in ((harness_staged, journal['desired_files']), (harness_saved, value['state']['files'])):
-            if folder.exists():
-                expected = {p: h for p, h in source.items() if p.startswith('.harness/')}
-                require(_folder_files(folder, project) == expected,
-                        'restore-staged-state-conflict' if folder == harness_staged else 'restore-preserved-state-conflict')
-        # Participating clients remain fenced. Legacy programs must be quiescent;
-        # initial SQLite reservations reject active legacy transactions. Close our
-        # own DB handles before native directory replacement (Windows sharing).
+        require(all(p.startswith('.knowledge/') for p in journal['desired_files']), 'legacy-harness-maintenance-requires-original-runtime')
         release_reservations(project)
-        # Stable root ownership and the exclusive gate remain held throughout.
-        project._maintenance_execution.release_metadata_handle()
-        for folder in ('.knowledge','.harness'):
-            target=project.root/folder;staged=base/'staged'/folder;saved=Path(journal['saved'])/folder
-            expected={p:h for p,h in journal['desired_files'].items() if p.startswith(folder+'/')}
-            old={p:h for p,h in value['state']['files'].items() if p.startswith(folder+'/')}
-            if folder == '.knowledge':
-                if not journal.get('knowledge_archived'):
-                    preserved = _folder_files(saved, project)
-                    if preserved != old or not saved.exists():
-                        live = _folder_files(target, project)
-                        require(not (preserved.keys() & live.keys()) and {**preserved, **live} == old,
-                                'restore-intervening-state-conflict')
-                        require(_folder_files(staged, project) == expected, 'restore-staged-state-conflict')
-                        move_entries(target, saved)
-                        fault('restore-old-moved')
-                    journal['knowledge_archived'] = True
-                    write(base/'journal.json', journal)
-                require(_folder_files(saved, project) == old, 'restore-preserved-state-conflict')
-                live, pending = _folder_files(target, project), _folder_files(staged, project)
-                require(not (live.keys() & pending.keys()) and {**live, **pending} == expected,
-                        'restore-staged-state-conflict')
-                if data_entries(staged):
-                    move_entries(staged, target)
-                    fault('restore-new-moved')
-                require(_folder_files(target, project) == expected, 'restore-target-integrity-failed')
-                continue
-            if saved.exists():require(_folder_files(saved,project)==old,'restore-preserved-state-conflict')
-            if staged.exists():require(_folder_files(staged,project)==expected,'restore-staged-state-conflict')
-            if not saved.exists() and target.exists() and folder not in journal.get('installed',[]):
-                # Validate the replaced state; do not move unrelated intervening bytes.
-                got=_folder_files(target,project)
-                require(got==old,'restore-intervening-state-conflict')
-                os.replace(target,saved);fault('restore-old-moved')
-            if staged.exists():
-                require(not target.exists(),'restore-target-conflict');os.replace(staged,target);fault('restore-new-moved')
-            require(_folder_files(target,project)==expected,'restore-target-integrity-failed')
-            if folder not in journal.setdefault('installed',[]):journal['installed'].append(folder)
-            write(base/'journal.json',journal)
+        folder = '.knowledge'
+        target=project.root/folder;staged=base/'staged'/folder;saved=Path(journal['saved'])/folder
+        expected={p:h for p,h in journal['desired_files'].items() if p.startswith(folder+'/')}
+        old={p:h for p,h in value['state']['files'].items() if p.startswith(folder+'/')}
+        if not journal.get('knowledge_archived'):
+            preserved = _folder_files(saved, project)
+            if preserved != old or not saved.exists():
+                live = _folder_files(target, project)
+                require(not (preserved.keys() & live.keys()) and {**preserved, **live} == old,
+                        'restore-intervening-state-conflict')
+                require(_folder_files(staged, project) == expected, 'restore-staged-state-conflict')
+                move_entries(target, saved)
+                fault('restore-old-moved')
+            journal['knowledge_archived'] = True
+            write(base/'journal.json', journal)
+        require(_folder_files(saved, project) == old, 'restore-preserved-state-conflict')
+        live, pending = _folder_files(target, project), _folder_files(staged, project)
+        require(not (live.keys() & pending.keys()) and {**live, **pending} == expected,
+                'restore-staged-state-conflict')
+        if data_entries(staged):
+            move_entries(staged, target)
+            fault('restore-new-moved')
+        require(_folder_files(target, project) == expected, 'restore-target-integrity-failed')
     else:
         current=snapshot(project)[0];marker=current['product_state']
         current['product']=value['state']['product'] # Finish an already-approved supported predecessor operation without changing its meaning.
@@ -360,7 +307,7 @@ def _folder_files(base,project):
         if p.name in ('writer.lock','init.lock') or p.name.endswith(('.sqlite3-journal','.sqlite3-wal','.sqlite3-shm')):continue
         rel=base.name+'/'+p.relative_to(base).as_posix()
         # Backup-API copies are deterministic snapshots, including live DB control pages.
-        data=database(p,project)[0] if p.name in ('store.sqlite3','runs.sqlite3') else p.read_bytes()
+        data=database(p,project)[0] if p.name == 'store.sqlite3' else p.read_bytes()
         result[rel]=sha(data)
     return result
 

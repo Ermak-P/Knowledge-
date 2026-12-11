@@ -453,29 +453,9 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
     return result
 
 
-def capture_experience(root, event_id, action, environment, diagnostics, interventions, outcome, evidence, *, shared=None):
-    """Observation only, project scoped, stable event identity; never mandatory."""
-    store=OperationalStore(root,'project',shared);store.ensure()
-    identifier=digest({'experience':event_id});now=time.time()
-    # Inputs are structured receipt references, never raw command output/source.
-    value=dict(version=1,id=identifier,revision=1,kind='experience',status='candidate',scope='project',
-        project=Project(root).identity,original='',normalized='Observed recovery; causality not established',
-        provenance={'type':'execution-receipts','id':event_id},authority='observation',
-        applicability=deepcopy(environment),trigger=deepcopy(action),behavior=None,
-        recovery_authorized=False,technical={'state':'unverified','evidence':deepcopy(evidence)},
-        created=now,updated=now,last_verified=None,supersedes=None,stale=None,evidence=deepcopy(evidence),
-        experience={'operation':action,'diagnostics':diagnostics,'interventions':interventions,
-            'outcome':outcome,'uncertainty':'Retry outcome is not proof of root cause; interventions are not independent evidence.'})
-    with store.connection(True) as db:
-        old=next((r for r in current(db) if r['id']==identifier),None)
-        if not old:append(db,value)
-    return {'ok':True,'candidate':identifier,'status':'candidate'}
-
 
 TEACHING = re.compile(r'(?i)^\s*(?:remember\b|please remember\b|from now on\b|always\b|never\b|запомни(?:те)?\b|впредь\b|теперь всегда\b|всегда\b|никогда\b)')
 SHARED = re.compile(r'(?i)\b(?:all projects|across projects|shared memory|shared rule|for projects|для всех проектов|для проектов|общее правило|общую память)\b')
-ALLOW = re.compile(r'(?i)\b(?:you may start (?:that |the |this |specific |local |configured )*(?:container|service)|(?:разрешаю запуск|можно запускать|можешь запускать) (?:этого |этот |конкретного |конкретный |локального |локальный )*(?:контейнер|сервис))')
-RESTRICT = re.compile(r'(?i)(?:do not start services|don.t start services|не запускай сервис|не запускать сервис|запрещаю запуск сервис)')
 
 
 def supported_binding(policy,binding):

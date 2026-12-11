@@ -1,9 +1,7 @@
 """Resolve an explicit shared provider; effective bytes participate in authority.
 
-Inline providers remain a legacy Harness contract. Shared configurations must
-specify evidence explicitly: demo settings can never silently become live.
+Provider configurations specify evidence explicitly: demo settings cannot become live.
 """
-import copy
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -90,17 +88,3 @@ def verify_semantic_bindings(db,candidates):
     return bindings
 
 
-def resolve_runner(value):
-    require(isinstance(value, dict), 'invalid-runner-config')
-    if 'provider_ref' in value:
-        require('provider' not in value and 'provider_reference' not in value, 'ambiguous-provider-configuration')
-        provider, binding = shared(value['provider_ref'])
-        value = copy.deepcopy(value)
-        del value['provider_ref']
-        value.update(provider=provider, provider_reference=binding)
-    elif 'provider_reference' in value:
-        binding = value['provider_reference']
-        require(isinstance(binding, dict) and set(binding) == {'path', 'hash'}, 'invalid-provider-reference')
-        provider, current = shared(binding['path'])
-        require(current == binding and provider == value.get('provider'), 'provider-configuration-drift')
-    return value

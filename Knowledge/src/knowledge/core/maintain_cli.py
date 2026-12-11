@@ -5,8 +5,8 @@ from . import maintenance as m
 from .util import KnowledgeError,loads,read_text,canonical_json,emit_json
 
 def main():
-    p=argparse.ArgumentParser(description='Approved Knowledge/Harness maintenance')
-    p.add_argument('command',choices=['identity-inventory','identity-preview','identity-apply','identity-recover','identity-rollback-preview','identity-rollback','identity-history','backup-preview','upgrade-preview','restore-preview','index-upgrade-preview','index-rollback-preview','apply','status','recover','doctor','runtime-migrate','storage','plans-preview','plans-clean'])
+    p=argparse.ArgumentParser(description='Approved Knowledge maintenance')
+    p.add_argument('command',choices=['identity-inventory','identity-preview','identity-apply','identity-recover','identity-rollback-preview','identity-rollback','identity-history','backup-preview','upgrade-preview','restore-preview','apply','status','recover','doctor','runtime-migrate','storage','plans-preview','plans-clean'])
     p.add_argument('--root',required=True);p.add_argument('--destination');p.add_argument('--archive');p.add_argument('--recovery');p.add_argument('--input',type=Path);p.add_argument('--approve')
     p.add_argument('--old-identity');p.add_argument('--workspace');p.add_argument('--transaction')
     p.add_argument('--offline', action='store_true')

@@ -25,11 +25,9 @@ to Knowledge's interfaces. OS permissions govern direct file access.
 | `.knowledge-control.lock` | `.knowledge/locks/.knowledge-control.lock` |
 | Initialization and import staging directories in the project root | `.knowledge/tmp/` |
 
-Knowledge and Harness share the stable project writer lock. Knowledge's ordinary
+Knowledge retains the stable project writer lock path to preserve coordination. Knowledge's ordinary
 transactions take the control lock in shared mode. Maintenance takes the writer
-lock before the exclusive control lock. Harness also retains its project
-metadata lease in `.harness/` for compatibility with its process recovery
-protocol. Machine worker diagnostics live in per-installation state outside the
+lock before the exclusive control lock. Knowledge does not acquire the legacy `.harness/` metadata lease. Machine worker diagnostics live in per-installation state outside the
 project. Shared Knowledge continues to use its existing storage directory.
 
 1. Stop all Knowledge and Harness processes for the project, including detached
@@ -102,3 +100,5 @@ receipts in place. Plans and receipts stay in the same database. Back up the
 database before downgrading to a runtime that only supports full receipts.
 Restoring a pre-upgrade backup restores its earlier canonical state, so
 retain the current database if it contains subsequent changes.
+
+Knowledge maintenance does not back up, restore or migrate `.harness/`. Finish any unfinished combined legacy transactions using the archived runtime before upgrading. The old Harness index commands are removed.

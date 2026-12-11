@@ -25,6 +25,27 @@ def resource(binding,template_id,parameters,applicability):
     return digest({'resource':identity,'applicability':applicability})
 
 
+def degraded(root,text,message_id,policy,previous,error):
+    from .startup_authorization import restriction
+    denied=restriction(text,'unchanged')=='deny'
+    result={'ok':True,'saved':False}
+    if op.TEACHING.search(text) and not (previous and previous['status']=='active'):
+        if previous and previous['provenance']['id']==message_id:result=op.ack(previous,duplicate=True)
+        elif previous is None:
+            bindings=[b for b in policy.get('bindings',[]) if any(alias.casefold() in text.casefold() for alias in b['aliases'])]
+            chosen=bindings[0] if len(bindings)==1 else None
+            result=op.teach(root,text,{'type':'user-message','id':message_id},
+                scope='shared' if op.SHARED.search(text) else 'project',shared=policy.get('shared_root'),
+                binding=None,intent_trigger=(chosen or {}).get('trigger'),receipt_stage='intent',
+                missing=['Local normalization unavailable; retry this trusted source before effects.'],
+                normalization={'method':'local-model','state':'degraded','error':error.code},
+                recovery_authorized=False,authorization_intent=False)
+    return {**result,'restriction':'no-service-start' if denied else None,'format_changes':[],
+        'degraded':{'reason':error.code,'state':'unparsed','blocks':['patch','recipe','service-start']},
+        'notice':'Knowledge: локальная нормализация недоступна ('+error.code+'). Чат и чтение доступны; неразобранный запрос не разрешает эффекты. Нужен retry или явное operator resolution.',
+        'normalization':{'method':'local-model','state':'degraded','error':error.code}}
+
+
 def ingest(root,text,message_id,policy,reply_to=None):
     try:op.clean_text(text)
     except KnowledgeError as error:
@@ -47,7 +68,6 @@ def ingest(root,text,message_id,policy,reply_to=None):
     try:
         result,metadata=normalize(text,policy.get('bindings',[]),policy['normalizer'],previous,policy.get('procedure_templates',[]),environment)
     except KnowledgeError as error:
-        from .ingress_failure import degraded
         return degraded(root,text,message_id,policy,previous,error)
     from .startup_authorization import restriction as current_restriction,startup
     result['current_start']=current_restriction(text,result['current_start'])

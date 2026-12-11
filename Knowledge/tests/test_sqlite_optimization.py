@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from knowledge.core import operations as op,maintenance as m,sqlite_indexes as ix
+from knowledge.core import operations as op,maintenance as m
 from knowledge.core.sqlite_snapshot import Connection
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
@@ -27,9 +27,6 @@ class SQLiteOptimization(unittest.TestCase):
             binding={'trigger':{'tool':'patch','name':'Fixture.cs'},'behavior':{'adapter':'preserve-format'}})
         self.record=self.store.records()['records'][0]
     def tearDown(self):self.tmp.cleanup()
-    def preview(self,operation='index-upgrade',suffix='first'):
-        return m.preview(self.root,operation,Path(self.tmp.name)/(suffix+'.zip'))
-    def apply(self,p):return m.apply(self.root,p['preview'],p['fingerprint'])
     def mutate(self,sql,args=()):
         with closing(sqlite3.connect(self.store.path)) as db, db:db.execute(sql,args)
     def lookup(self):return op.lookup(self.root,{'tool':'patch','name':'Fixture.cs'},{},shared=self.shared)
@@ -148,13 +145,16 @@ class SQLiteOptimization(unittest.TestCase):
         with closing(sqlite3.connect(store.path)) as db, db:db.execute('UPDATE queue SET payload=? WHERE id=?',(canonical_json(addition('wrong','Wrong payload')),digest(first)))
         with self.assertRaises(KnowledgeError):store.submit(first)
 
-    def test_standalone_no_journal_index_cli_is_an_explicit_backed_up_noop(self):
-        before=self.store.path.read_bytes()
-        cmd=[sys.executable,'-I','-m','knowledge.core.maintain_cli','index-upgrade-preview','--root',str(self.root),'--destination',str(Path(self.tmp.name)/'cli-backup.zip')]
-        result=subprocess.run(cmd,text=True,capture_output=True);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        value=json.loads(result.stdout);self.assertIsNone(value['preview']['index_state'])
-        path=Path(self.tmp.name)/'preview.json';path.write_text(canonical_json(value['preview']))
-        result=subprocess.run([sys.executable,'-I','-m','knowledge.core.maintain_cli','apply','--root',str(self.root),'--input',str(path),'--approve',value['fingerprint']],text=True,capture_output=True)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.assertEqual(self.store.path.read_bytes(),before)
+    def test_backup_does_not_include_harness(self):
+        harness = self.root / '.harness'
+        harness.mkdir()
+        sentinel = harness / 'runs.sqlite3'
+        sentinel.write_bytes(b'not a Knowledge database')
+        archive = Path(self.tmp.name) / 'knowledge.zip'
+        preview = m.preview(self.root, 'backup', archive)
+        result = m.apply(self.root, preview['preview'], preview['fingerprint'])
+        self.assertTrue(result['ok'])
+        self.assertEqual(sentinel.read_bytes(), b'not a Knowledge database')
+        self.assertTrue(all(name.startswith('.knowledge/') for name in result['backup']['manifest']['files']))
 
 if __name__=='__main__':unittest.main()

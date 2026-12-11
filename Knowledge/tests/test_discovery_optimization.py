@@ -45,7 +45,7 @@ class DiscoveryOptimization(unittest.TestCase):
             self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
         output = self.root.parent / 'results'
         with (patch.object(discovery, 'inventory', wraps=discovery.inventory) as inventories,
-              patch.object(auto_init.subprocess, 'run', side_effect=AssertionError('per-chunk Python')),
+              patch.object(subprocess, 'run', side_effect=AssertionError('per-chunk Python')),
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(auto_init.run(self.root, output, max_files=1), 0)
         result = auto_init.read_json(output / 'last-result.json')

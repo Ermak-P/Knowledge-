@@ -1,4 +1,4 @@
-"""Exclusive inheritable execution ownership shared by Harness and maintenance."""
+"""Exclusive project execution ownership."""
 import os
 from pathlib import Path
 from .project import safe_path
@@ -30,17 +30,12 @@ class ExecutionLock:
             self.fd=None
 
 class ProjectExecutionLock:
-    """Stable root ownership plus the prior executor's metadata-file lease."""
+    """Stable root ownership for Knowledge writers."""
     def __init__(self,root,migration=False):
         root=Path(root)
         self.runtime = RuntimePaths(root)
         self.migration = migration
         self.stable=ExecutionLock(self.runtime.writer)
-        self.legacy=ExecutionLock(root/'.harness/writer.lock') if (root/'.harness').is_dir() else None
-    @property
-    def fd(self):return self.legacy.fd if self.legacy else self.stable.fd
-    @property
-    def fds(self):return tuple(lock.fd for lock in (self.stable,self.legacy) if lock and lock.fd is not None)
     def acquire(self):
         if not self.migration:
             self.runtime.check_legacy()
@@ -49,11 +44,6 @@ class ProjectExecutionLock:
             ignore_runtime(self.runtime)
         safe_path(self.runtime.locks).mkdir(parents=True, exist_ok=True)
         self.stable.acquire()
-        try:
-            if self.legacy:self.legacy.acquire()
-        except BaseException:self.stable.close();raise
         return self
-    def release_metadata_handle(self):
-        if self.legacy:self.legacy.close()
     def close(self):
-        self.release_metadata_handle();self.stable.close()
+        self.stable.close()
