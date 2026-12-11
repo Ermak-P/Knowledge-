@@ -4,7 +4,7 @@ All participating writers use BEGIN IMMEDIATE (bounded contention). Readers use
 one snapshot. SQLite rollback journaling and FULL sync provide atomic commit;
 apply and acknowledgment are deliberately separate durable transactions.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
@@ -75,19 +75,20 @@ def shape(records):
 
 
 def validate_records(records):
-    shape(records)
-    cache = _schema_snapshot.get()
-    for kind in KINDS.values():
-        path = SCHEMAS / (kind + '.schema.json')
-        schema = cache.get(path) if cache is not None else None
-        if schema is None:
-            schema = loads(path.read_text(encoding='utf-8'))
-            if cache is not None:cache[path] = schema
-        legacy.check_schema(schema)
-        hashed = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
-        supported = {legacy.SCHEMA_HASHES[kind]}
-        if kind == 'evidence':supported.update((legacy.CONFLUENCE_EVIDENCE_SCHEMA, legacy.CONFLUENCE_STAGE2_SCHEMA))
-        require(hashed in supported, 'invalid-dataset', [str(path) + ': unsupported schema'])
+    with validation_schemas() if _schema_snapshot.get() is None else nullcontext():
+        shape(records)
+        cache = _schema_snapshot.get()
+        for kind in KINDS.values():
+            path = SCHEMAS / (kind + '.schema.json')
+            if ('validated',path) in cache:continue
+            if path not in cache:cache[path]=loads(path.read_text(encoding='utf-8'))
+            schema=cache[path]
+            legacy.check_schema(schema)
+            hashed=hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest()
+            supported={legacy.SCHEMA_HASHES[kind]}
+            if kind=='evidence':supported.update((legacy.CONFLUENCE_EVIDENCE_SCHEMA,legacy.CONFLUENCE_STAGE2_SCHEMA))
+            require(hashed in supported,'invalid-dataset',[str(path)+': unsupported schema'])
+            cache['validated',path]=True
     indexed = {KINDS[group]: {item['id']:item for item in items} for group,items in records.items()}
     names = {item['id']:GROUPS[group]+'/'+str(index)+'.json' for group,items in records.items() for index,item in enumerate(items)}
     # Reject values that cannot be persisted as canonical UTF-8 JSON.

@@ -9,10 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from knowledge.core import auto_init, discovery, lifecycle
-from knowledge.core.store import Store
+from knowledge.core import auto_init, discovery
 from knowledge.core.util import KnowledgeError
-from fixtures import git
+from fixtures import git, upgraded
 
 
 class DiscoveryOptimization(unittest.TestCase):
@@ -21,9 +20,7 @@ class DiscoveryOptimization(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / 'source'
         self.root.mkdir()
-        self.store = Store(self.root)
-        self.store.init()
-        lifecycle.upgrade(self.store, lifecycle.upgrade_preview(self.store)['fingerprint'])
+        self.store = upgraded(self.root)
 
     def write(self, path, text):
         item = self.root / path
@@ -40,13 +37,14 @@ class DiscoveryOptimization(unittest.TestCase):
         git(self.root, 'commit', '-m', 'fixture')
         return git(self.root, 'rev-parse', 'HEAD')
 
-    def test_worker_completes_bounded_scan_without_child_processes(self):
+    def test_worker_completes_bounded_scan_without_python_children(self):
         for i in range(8):
             self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
         output = self.root.parent / 'results'
-        with (patch.object(subprocess, 'Popen', side_effect=AssertionError('unexpected child process')),
+        with (patch.object(subprocess, 'Popen', wraps=subprocess.Popen) as children,
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(auto_init.run(self.root, output, max_files=1), 0)
+        self.assertTrue(all(Path(call.args[0][0]).stem.casefold()=='git' for call in children.call_args_list),children.call_args_list)
         result = auto_init.read_json(output / 'last-result.json')
         self.assertTrue(result['source_verified'])
         self.assertEqual(len(result['observations']), 8)

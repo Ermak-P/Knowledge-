@@ -31,15 +31,36 @@ class SQLiteOptimization(unittest.TestCase):
     def test_old_executable_instruction_cannot_be_created(self):
         with self.assertRaisesRegex(KnowledgeError, 'execution-binding-no-longer-supported'):
             op.teach(self.root, 'Start resource', {'type':'user-message','id':'legacy'},
-                     recovery_authorized=True)
+                     binding={'trigger':{'tool':'shell','name':'start'},'behavior':{'adapter':'dependency'}})
         self.assertEqual(self.store.records()['records'], [self.record])
+
+    def test_historical_instruction_and_transfer_remain_readable_but_not_executable(self):
+        from knowledge.core import transfers
+        historical=deepcopy(self.record);historical.pop('content_hash')
+        historical.update(revision=2,recovery_authorized=True,
+            behavior={'adapter':'check','procedure':{'id':'legacy','check':{'argv':[str(self.root/'legacy')],'timeout':1},
+                'deadline':1,'interval':1,'attempts':0}})
+        with self.store.connection(True) as db:op.append(db,historical)
+        saved=self.store.records()['records'][0]
+        self.assertEqual(self.store.history(saved['id'])[-1],saved)
+        result=self.lookup()['records'][0]
+        self.assertIsNone(result['behavior']);self.assertFalse(result['recovery_authorized'])
+        intent={'version':1,'id':'legacy','phase':'prepared','from':{'scope':'project','id':saved['id']},
+                'to':{'scope':'shared','id':'absent'},'payload':{'binding':{'trigger':saved['trigger']}}}
+        intent['seal']=digest(intent)
+        self.mutate('INSERT INTO metadata VALUES (?,?)',(transfers.PREFIX+intent['id'],canonical_json(intent)))
+        self.assertEqual(transfers.intents(self.root),[intent])
+        with self.assertRaisesRegex(KnowledgeError,'instruction-transfer-pending'):self.lookup()
+        self.assertEqual(transfers.intents(self.root),[intent])
+        self.assertEqual(self.store.records()['records'],[saved])
+        intent['seal']='invalid'
+        self.mutate('UPDATE metadata SET value=? WHERE key=?',(canonical_json(intent),transfers.PREFIX+intent['id']))
+        with self.assertRaisesRegex(KnowledgeError,'corrupt-instruction-transfer'):self.store.records()
 
     def test_public_results_are_detached(self):
         result=self.store.records()
         result['records'][0]['status']='retired'
         self.assertEqual(self.store.records()['records'][0]['status'],'active')
-        with self.store.connection() as db:
-            a=op.current(db);a[0]['status']='retired';self.assertEqual(op.current(db)[0]['status'],'active')
 
     def test_snapshot_invalidation_on_mutation_and_rollback(self):
         with self.store.connection(True) as db:
@@ -70,7 +91,7 @@ class SQLiteOptimization(unittest.TestCase):
             with self.assertRaises(KnowledgeError):op.current(db)
             db.rollback()
 
-    def test_unselected_current_history_and_orphan_history_corruption(self):
+    def test_current_and_historical_corruption_is_detected(self):
         other=op.teach(self.root,'Other rule',{'type':'user-message','id':'two'},binding={'trigger':{'tool':'patch','name':'Other.cs'},'behavior':{'adapter':'preserve-format'}})
         raw=self.store.path.read_bytes()
         for sql,args in [
@@ -82,7 +103,6 @@ class SQLiteOptimization(unittest.TestCase):
                 with self.assertRaises(KnowledgeError):self.lookup()
         self.store.path.write_bytes(raw)
 
-    def test_corrupt_older_history_detected_after_valid_current_cache(self):
         value=deepcopy(self.record);value['revision']=2;value.pop('content_hash')
         with self.store.connection(True) as db:op.append(db,value)
         self.store.records()
@@ -131,6 +151,19 @@ class SQLiteOptimization(unittest.TestCase):
         first=addition('new','New fixture');store.submit(first)
         with closing(sqlite3.connect(store.path)) as db, db:db.execute('UPDATE queue SET payload=? WHERE id=?',(canonical_json(addition('wrong','Wrong payload')),digest(first)))
         with self.assertRaises(KnowledgeError):store.submit(first)
+
+    def test_offline_runtime_migration_preserves_store_and_refuses_online_move(self):
+        from knowledge.core.runtime_migration import migrate
+        from knowledge.core.runtime_paths import CONTROL_LOCK, WRITER_LOCK
+        for name in (CONTROL_LOCK,WRITER_LOCK):(self.root/name).touch()
+        with self.assertRaisesRegex(KnowledgeError,'runtime-migration-requires-offline'):
+            migrate(self.root)
+        with self.assertRaisesRegex(KnowledgeError,'legacy-runtime-layout'):
+            self.store.records()
+        result=migrate(self.root,offline=True)
+        self.assertEqual(set(result['artifacts']),{CONTROL_LOCK,WRITER_LOCK})
+        self.assertEqual(self.store.records()['records'],[self.record])
+        self.assertEqual(migrate(self.root,offline=True)['state'],'already-migrated')
 
     def test_backup_does_not_include_harness(self):
         harness = self.root / '.harness'

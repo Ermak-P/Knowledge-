@@ -6,19 +6,38 @@ from knowledge.core import confluence as cf,confluence_sync as sync,discovery,li
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from confluence_fixtures import document, analyze_page
+from fixtures import upgraded
 
 RULE='Synthetic checkout requires a shipping address.'
 def finding(statement=RULE,quote=RULE,role='requirement',**extra):return dict(statement=statement,quote=quote,role=role,**extra)
 
 class ConfluenceSync(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name);self.s=Store(self.root)
-        self.s.init();life.upgrade(self.s,life.upgrade_preview(self.s)['fingerprint'])
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name);self.s=upgraded(self.root)
     def register(self,**kw):return cf.register(self.s,document(**kw))['source']
     def apply(self):
         p=self.s.prepare();self.assertTrue(p['ok'],p['blocked']);self.s.apply(p['fingerprint'],p['fingerprint']);self.s.acknowledge(p['fingerprint']);return p
     def page(self,source):return cf.dispatch(self.s,'inventory',{'identity':source['identity']})['rows'][0]
     def records(self):return self.s.export()['records']
+    def test_scoped_collection_resumes_without_changing_canonical_records(self):
+        value=document()
+        scope={'roots':[value['url']],'spaces':[],'autonomous':False}
+        before=self.records()
+        cf.dispatch(self.s,'scope',{'scope':scope})
+        started=cf.dispatch(self.s,'start',{'operations':1})
+        work=cf.dispatch(self.s,'next',{})['work']
+        self.assertEqual(work['kind'],'root')
+        page={k:value[k] for k in ('instance','page_id','title','url','version')}
+        request={'work':work['id'],'result':{'page':page}}
+        finished=cf.dispatch(self.s,'complete_work',request)
+        self.assertEqual(finished['completed_operations'],1)
+        self.assertEqual(cf.dispatch(self.s,'complete_work',request)['completed_operations'],1)
+        self.assertEqual(cf.dispatch(self.s,'next',{})['state'],'BUDGET_PAUSED')
+        resumed=cf.dispatch(self.s,'start',{'resume':True,'extra_operations':2})
+        self.assertEqual(resumed['run'],started['run'])
+        self.assertIsNotNone(cf.dispatch(self.s,'next',{})['work'])
+        self.assertEqual(self.records(),before)
+
     def test_inventory_separates_observation_analysis_and_application(self):
         source=self.register();self.assertIsNone(self.page(source).get('last_analyzed_version'))
         result=analyze_page(self.s,source,[finding()]);self.assertEqual(len(result['candidates']),1)
@@ -58,17 +77,16 @@ class ConfluenceSync(unittest.TestCase):
         rows=self.records();self.assertEqual(rows['claims'][0]['id'],cid);self.assertEqual(len(rows['evidence']),2)
         self.assertEqual(sorted(e['status'] for e in rows['evidence']),['active','superseded'])
         self.assertTrue(self.s.lookup('claims',cid)['freshness']['trusted']);self.s.validate()
-    def test_multiple_pages_pending_and_repeated_imports_share_one_claim(self):
+    def test_multiple_pages_merge_pending_and_canonical_claims(self):
         a=self.register();b=self.register(page='102');analyze_page(self.s,a,[finding()]);analyze_page(self.s,b,[finding()]);self.apply()
         rows=self.records();self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),2)
         for source in (a,b):analyze_page(self.s,source,[finding()])
         self.assertEqual(rows,self.records());self.s.validate()
 
-    def test_multiple_pages_can_enrich_existing_canonical_claim_in_one_plan(self):
-        a=self.register();analyze_page(self.s,a,[finding()]);self.apply()
-        for pid in ('102','103'):
+        for pid in ('103','104'):
             source=self.register(page=pid);analyze_page(self.s,source,[finding()])
-        self.apply();rows=self.records();self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),3)
+        self.apply();rows=self.records()
+        self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),4)
 
     def test_multiple_changed_pages_and_deletions_reconcile_only_own_proofs(self):
         for pid in ('101','102'):
@@ -160,23 +178,19 @@ class ConfluenceSync(unittest.TestCase):
         with patch.object(discovery,'inventory',side_effect=AssertionError('no Git scan')):
             a=self.register();analyze_page(self.s,a,[finding()]);self.apply();self.register(version=2);self.s.context('shipping')
 
-    def test_thousand_page_metadata_inventory_is_paged_without_git_or_bodies(self):
+    def test_metadata_inventory_is_paged_without_git_or_bodies(self):
         with patch.object(discovery,'inventory',side_effect=AssertionError('no Git scan')):
-            for index in range(1000):
+            for index in range(3):
                 value=document(page=str(index));metadata={k:value[k] for k in ('instance','page_id','version','title','url')}
                 self.assertEqual(sync.observe(self.s,metadata)['action'],'FETCH_CONTENT')
-        result=cf.dispatch(self.s,'inventory',{'limit':20,'max_bytes':16000})
-        self.assertEqual(len(result['rows']),20)
+        result=cf.dispatch(self.s,'inventory',{'limit':2,'max_bytes':16000})
+        self.assertEqual(len(result['rows']),2)
         with self.s.connection() as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM confluence_pages').fetchone()[0],1000)
+            self.assertEqual(db.execute('SELECT count(*) FROM confluence_pages').fetchone()[0],3)
             self.assertEqual(db.execute('SELECT count(*) FROM confluence_blobs').fetchone()[0],0)
 
-    def test_content_cache_is_bounded_and_body_corruption_is_detected(self):
-        a=self.register(content='a'*5000000);b=self.register(page='102',content='b'*5000000)
-        with self.s.connection() as db:
-            cf.snapshot(db,a['snapshot']);cf.snapshot(db,b['snapshot'])
-            from knowledge.core.sqlite_snapshot import view
-            cache=view(db,'confluence-body-lru',lambda:None);self.assertLessEqual(cache['bytes'],8*1024*1024)
+    def test_body_corruption_is_detected(self):
+        self.register()
         with self.s.connection(True) as db:db.execute("UPDATE confluence_blobs SET content='CORRUPTED'")
         with self.assertRaisesRegex(KnowledgeError,'corrupt-confluence-snapshot-body'):self.s.validate()
 

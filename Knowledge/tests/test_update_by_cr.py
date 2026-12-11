@@ -28,12 +28,18 @@ class UpdateByCR(unittest.TestCase):
         inspected=self.w.inspect(s['session'],['Transport.cs','Caller.cs']);self.assertEqual(inspected['inspection']['actual_changed'],['Retry.cs'])
         s=self.w.analyze(s['session'],decisions(self.snapshot),s['revision']);self.assertEqual(s['state'],'awaiting_answers')
         self.assertTrue(any('Transport.cs' in q['text'] and 'ownership' in q['text'] for q in s['questions']))
-    def test_apply_acknowledge_and_fresh_process_retrieval(self):
+    def test_apply_retrieve_and_repeat_completed_workflow(self):
         result=self.save();self.assertIn(result['state'],('saved','partial_saved'));self.assertEqual(len(result['receipt']['records']),3)
         out=subprocess.run([sys.executable,'-I','-m','knowledge.core.cli','context','--root',str(self.root),'--task','transient retry transport deadline','--max-items','10'],capture_output=True,text=True)
         self.assertEqual(out.returncode,0,out.stdout+out.stderr);value=json.loads(out.stdout);statements=' '.join(c['statement'] for c in value['claims'])
         self.assertIn('four total',statements);self.assertIn('120 ms',statements);self.assertIn('Transport unchanged',statements)
         for r in result['receipt']['records']:self.assertTrue(self.w.store.lookup('claims',r['id'])['freshness']['trusted'])
+        saved=result;before=self.w.store.export()['revisions'];again=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])
+        self.assertEqual(again['session'],saved['session']);self.assertEqual(again['receipt'],saved['receipt']);self.assertEqual(before,self.w.store.export()['revisions'])
+        draft=self.w.start(language='ru')
+        continued=self.w.start(session=draft['session'],arguments=self.snapshot['cr']['url']+' '+self.snapshot['pr']['url'])
+        self.assertEqual(continued['session'],saved['session']);self.assertEqual(continued['receipt'],saved['receipt'])
+        self.assertEqual(self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])['session'],saved['session'])
     def test_answer_dedup_and_correction_history(self):
         s=self.ready();q=self.w.get(s['session'])['questions'][0]
         old=self.w.get(s['session'])['answers'][q['id']]
@@ -116,13 +122,6 @@ class UpdateByCR(unittest.TestCase):
         s=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url']);s=self.w.sources(s['session'],self.snapshot,s['revision']);items=decisions(self.snapshot)
         for i in items:i['reason']={'text':'Preserve independent ownership to avoid multiplied recovery.','refs':['pr:discussion:reason']}
         s=self.w.analyze(s['session'],items,s['revision']);self.assertEqual(s['questions'],[]);self.assertEqual(s['state'],'ready_for_review')
-    def test_repeated_completed_command_is_deduplicated(self):
-        saved=self.save();before=self.w.store.export()['revisions'];again=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])
-        self.assertEqual(again['session'],saved['session']);self.assertEqual(again['receipt'],saved['receipt']);self.assertEqual(before,self.w.store.export()['revisions'])
-        draft=self.w.start(language='ru')
-        continued=self.w.start(session=draft['session'],arguments=self.snapshot['cr']['url']+' '+self.snapshot['pr']['url'])
-        self.assertEqual(continued['session'],saved['session']);self.assertEqual(continued['receipt'],saved['receipt'])
-        self.assertEqual(self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])['session'],saved['session'])
     def test_changed_head_invalidates_analysis_keeps_bound_answers(self):
         s=self.ready();old=self.w.get(s['session']);(self.root/'Retry.cs').write_text('public class Revised {}\n');git(self.root,'add','.');git(self.root,'commit','-m','synthetic force-push replacement')
         self.assertEqual(self.w.resume(s['session'])['state'],'stale')

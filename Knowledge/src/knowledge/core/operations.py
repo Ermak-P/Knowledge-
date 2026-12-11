@@ -12,7 +12,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from .project import Project, safe_path, safe_tree
+from .project import Project, safe_tree
 from .store import Store, create_tables, normalized
 from .coordination import gate
 from .util import KnowledgeError, canonical_json, digest, loads, require
@@ -170,6 +170,7 @@ def validate_binding(trigger, behavior):
 
 
 def validate_procedure(p):
+    """Validate historical records only; no procedure can be created or executed here."""
     require(isinstance(p,dict) and {'id','check','deadline','interval','attempts'}<=set(p)<={'id','check','deadline','interval','attempts','docker'}, 'invalid-memory-procedure')
     require(isinstance(p['id'],str) and p['id'].isidentifier(), 'invalid-procedure-id')
     c=p['check'];require(isinstance(c,dict) and set(c)=={'argv','timeout'},'invalid-readiness-check')
@@ -214,34 +215,21 @@ def append(db, value):
 
 
 def _teach(root, text, source, *, scope='project', shared=None, binding=None,
-          applicability=None, identifier=None, expected_revision=None, recovery_authorized=False,
-          summary=None, missing=None, normalization=None, original=None, predecessor=None,
-          semantic=False, receipt_stage=None, intent_trigger=None, authorization_intent=None,
-          binding_template=None, binding_parameters=None, authorization_revoked=None, authorization_resource=None, receipt_controls=None, creation_id=None, execution_override=None):
-    """Trusted *local user ingress*. Never exposed as a writable MCP tool.
-
-    OS callers are trusted like the existing Knowledge operator CLI. A model
-    tool/result cannot manufacture user authority through the read-only MCP.
-    """
-    clean_text(text)
-    normalized_text=clean_text(summary if summary else text)
-    if original is not None:clean_text(original)
-    if normalization is not None:reject_secrets(canonical_json(normalization))
-    require(missing is None or isinstance(missing,list) and len(missing)<=8 and all(isinstance(x,str) and 0<len(x)<=500 for x in missing),'invalid-instruction-missing-details')
+           applicability=None, identifier=None, expected_revision=None):
+    """Persist explicit user-authored passive knowledge."""
+    normalized_text=clean_text(text)
     require(isinstance(source,dict) and set(source)=={'type','id'} and source.get('type')=='user-message' and isinstance(source.get('id'),str) and 0<len(source['id'])<=300,'user-source-required')
     reject_secrets(canonical_json(source))
     applicability=deepcopy(applicability or {});validate_applicability(applicability)
-    if binding:
-        validate_binding(binding['trigger'],binding['behavior']);reject_secrets(canonical_json(binding))
-    # New instructions are knowledge, not executable capabilities.
-    require(not recovery_authorized and (binding is None or binding['behavior']['adapter']=='preserve-format'),
-            'execution-binding-no-longer-supported')
-    execution = {'version':1,'state':'portable','files':{}} if binding else None
+    if binding is not None:
+        require(isinstance(binding,dict) and set(binding)=={'trigger','behavior'}
+                and binding['behavior']=={'adapter':'preserve-format'}, 'execution-binding-no-longer-supported')
+        validate_binding(binding['trigger'],binding['behavior'])
+        reject_secrets(canonical_json(binding))
     store=OperationalStore(root,scope,shared);store.ensure()
     event_key={'source':source['id'],'scope':scope}
-    if receipt_stage:event_key['phase']=receipt_stage
     event_id=digest(event_key)
-    request=digest({'text':text,'binding':binding,'applicability':applicability,'identifier':identifier,'recovery_authorized':recovery_authorized})
+    request=digest({'text':text,'binding':binding,'applicability':applicability,'identifier':identifier,'recovery_authorized':False})
     with store.connection(True) as db:
         records=current(db)
         event=db.execute('SELECT payload FROM operational_events WHERE id=?',(event_id,)).fetchone()
@@ -250,16 +238,8 @@ def _teach(root, text, source, *, scope='project', shared=None, binding=None,
             saved=next(r for r in records if r['id']==receipt['result']['id'])
             result=ack(saved,duplicate=True)
         else:
-            key=digest({'scope':scope,'trigger':binding['trigger'],'behavior':binding['behavior'],'applicability':applicability,'recovery':recovery_authorized}) if semantic and binding else digest({'scope':scope,'text':normalized(normalized_text),'applicability':applicability})
-            if creation_id:key=creation_id
+            key=digest({'scope':scope,'text':normalized(normalized_text),'applicability':applicability})
             old=next((r for r in records if r['id']==(identifier or key)),None)
-            if semantic and binding and not identifier and not creation_id:
-                # An intent first saved unbound keeps its original stable ID.
-                # Compare represented behavior, not the ID's creation strategy.
-                equivalents=[r for r in records if r['kind']=='instruction' and r['behavior'] is not None and
-                    digest({'scope':r['scope'],'trigger':r['trigger'],'behavior':r['behavior'],
-                        'applicability':r['applicability'],'recovery':r['recovery_authorized']})==key]
-                old=next((r for r in equivalents if r['status']=='active'),old or next(iter(equivalents),None))
             if identifier:
                 require(old is not None,'unknown-instruction')
                 require(old['kind']=='instruction','experience-requires-new-explicit-instruction')
@@ -274,63 +254,52 @@ def _teach(root, text, source, *, scope='project', shared=None, binding=None,
                 value=dict(version=1,id=identifier or key,revision=old['revision']+1 if old else 1,
                     kind='instruction',status='active' if binding else 'unbound',scope=scope,
                     project=Project(root).identity if scope=='project' else None,
-                    original=old['original'] if old else original if original is not None else text,
-                    source_text=text if old or original is not None else None,normalized=normalized_text,missing=deepcopy(missing or []),
+                    original=old['original'] if old else text,
+                    source_text=text if old else None,normalized=normalized_text,missing=[],
                     provenance=deepcopy(source),authority='user',applicability=applicability,
-                    trigger=deepcopy(binding['trigger']) if binding else deepcopy(intent_trigger),
+                    trigger=deepcopy(binding['trigger']) if binding else None,
                     behavior=deepcopy(binding['behavior']) if binding else None,
-                    recovery_authorized=bool(recovery_authorized),
-                    authorization_intent=bool(recovery_authorized if authorization_intent is None else authorization_intent),
-                    authorization_revoked=bool(authorization_revoked) if authorization_revoked is not None else bool(old and old.get('authorization_intent',old['recovery_authorized']) and not recovery_authorized),
-                    authorization_resource=authorization_resource,
-                    binding_template=binding_template,binding_parameters=deepcopy(binding_parameters or {}),
-                    execution_binding=execution,
-                    technical={'state':'configured' if binding else 'unverified','evidence':[],
-                        'normalization':deepcopy(normalization)},
+                    recovery_authorized=False,
+                    technical={'state':'configured' if binding else 'unverified','evidence':[]},
                     created=old['created'] if old else now,updated=now,last_verified=None,
-                    supersedes={'id':old['id'],'revision':old['revision']} if old else predecessor,
+                    supersedes={'id':old['id'],'revision':old['revision']} if old else None,
                     stale=None,evidence=[])
                 append(db,value);result=ack(value)
             db.execute('INSERT INTO operational_events VALUES (?,?)',(event_id,canonical_json({'request':request,'result':result,
-                'source_hash':digest(text),'controls':deepcopy(receipt_controls or {})})))
+                'source_hash':digest(text)})))
     # Acknowledgement is returned ONLY after the context commits and a fresh
     # transaction validates durable bytes. No in-memory cache is authoritative.
     with store.connection() as db: current(db)
-    state=store.records().get('bindings',{}).get(result['id'])
-    if state and state['state'] in ('blocked','attempted'):
-        result.update(executable=False,execution_state=state['state'],binding_reason=state.get('reason'))
     return result
 
 
-def teach(*args,**kwargs):
+def teach(root,text,source,*,scope='project',shared=None,binding=None,applicability=None,identifier=None,expected_revision=None):
     for attempt in range(6):
-        try:return _teach(*args,**kwargs)
+        try:return _teach(root,text,source,scope=scope,shared=shared,binding=binding,
+                          applicability=applicability,identifier=identifier,expected_revision=expected_revision)
         except KnowledgeError as error:
             if error.code not in ('store-busy-retry','maintenance-busy','store-publication-conflict') or attempt==5:raise
             time.sleep(.03*(attempt+1))
 
 
 def ack(r,duplicate=False):
-    execution=r.get('execution_binding') or {}
     action=r['behavior'] if (r['behavior'] or {}).get('adapter')=='preserve-format' else None
     return {'ok':True,'saved':True,'duplicate':duplicate,'id':r['id'],'revision':r['revision'],
         'scope':r['scope'],'status':r['status'],'behavior':r['normalized'],
         'trigger':r['trigger'],'action':action,'recovery_authorized':False,
-        'execution_state':execution.get('state','unbound'),'executable':False,
-        'binding_reason':execution.get('reason'),
+        'executable':False,
         'message':f"Сохранено ({r['scope']}, {r['status']}): {r['normalized']}",
         'missing':(r.get('missing') or ['instruction name and applicability']) if r['status']=='unbound' else [],
         'question':None if duplicate or r['status']!='unbound' else (r.get('missing') or ['К какому действию относится правило? Укажите его имя.'])[0]}
 
 
-def retire(root, identifier, *, scope='project', shared=None, expected_revision=None,successor=None):
+def retire(root, identifier, *, scope='project', shared=None, expected_revision=None):
     store=OperationalStore(root,scope,shared)
     with store.connection(True) as db:
         old=next((r for r in current(db) if r['id']==identifier),None);require(old,'unknown-instruction')
         if expected_revision is not None:require(old['revision']==expected_revision,'instruction-revision-conflict')
         if old['status']!='retired':
             value=deepcopy(old);value.pop('content_hash');value.update(status='retired',revision=old['revision']+1,updated=time.time(),supersedes={'id':identifier,'revision':old['revision']})
-            if successor:value['successor']=deepcopy(successor)
             append(db,value)
     return {'ok':True,'retired':identifier}
 
@@ -354,7 +323,8 @@ def context_view(record):
     value['view']='operational-context-v1'
     value['recovery_authorized']=False
     value['authorization_intent']=False
-    value['execution_binding']=None
+    for field in ('execution_binding','binding_template','binding_parameters','authorization_resource','authorization_revoked'):
+        value.pop(field,None)
     if (value.get('behavior') or {}).get('adapter') in ('check','dependency'):
         value['behavior']=None
         value['execution_state']='historical-procedure-not-supported'
@@ -375,12 +345,10 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
     from .transfers import pending
     waiting=pending(root,action,shared)
     require(not waiting,'instruction-transfer-pending',waiting)
-    selected=[];decisions=[];states={};signals={};bindings={}
+    selected=[];decisions=[];states={}
     for scope in SCOPES:
         store=OperationalStore(root,scope,shared)
         result=store.records();states[scope]=result['state']
-        signals.update(result.get('signals',{}))
-        bindings.update(result.get('bindings',{}))
         for r in result['records']:
             if r['status']=='unbound':
                 # Surface missing binding without pretending an absent trigger
@@ -413,9 +381,7 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
             conflicts.append([{'id':r['id'],'revision':r['revision']} for r in narrow])
         resolved.extend(narrow)
     result={'ok':True,'state':'conflict' if conflicts else 'matched' if resolved else 'no-match',
-        'stores':states,'records':[context_view(r) for r in resolved],'decisions':decisions,'conflicts':conflicts,'partial':False,
-        'signals':{r['id']:signals[r['id']] for r in resolved if r['id'] in signals}}
-    result['bindings']={r['id']:bindings[r['id']] for r in resolved if r['id'] in bindings}
+        'stores':states,'records':[context_view(r) for r in resolved],'decisions':decisions,'conflicts':conflicts,'partial':False}
     require(len(resolved)<=max_items, 'memory-context-item-limit')
     result['payload_bytes']=0
     for _ in range(3):result['payload_bytes']=len(canonical_json(result).encode())

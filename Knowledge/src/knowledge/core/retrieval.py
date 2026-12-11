@@ -1,4 +1,5 @@
 """Provided lexical ranking/assembly, refactored to consume an in-memory snapshot."""
+from copy import deepcopy
 import json
 import math
 import re
@@ -130,13 +131,30 @@ def estimated_tokens(text):
     return max(1, len(text.encode('utf-8')) // 4)
 
 
-def conflict_note(partner_claim):
-    """Stable note for one side of a conflict pair (shared by the engine and the MCP server)."""
+def conflict_ref(claim_id, partner_id, partner_claim):
     if partner_claim is None:
-        return 'conflict partner record missing; canonical dataset must be revalidated'
-    if partner_claim['status'] != CONFIRMED:
-        return 'partner is not CONFIRMED; historical/uncertain assertion, not an active rule'
-    return 'both sides CONFIRMED; unresolved conflict requires human decision'
+        note='conflict partner record missing; canonical dataset must be revalidated'
+    elif partner_claim['status'] != CONFIRMED:
+        note='partner is not CONFIRMED; historical/uncertain assertion, not an active rule'
+    else:
+        note='both sides CONFIRMED; unresolved conflict requires human decision'
+    return {'claim_id':claim_id,'partner_id':partner_id,
+            'partner_status':partner_claim['status'] if partner_claim else None,
+            'partner_statement':partner_claim['statement'] if partner_claim else None,
+            'partner_confirmed':bool(partner_claim and partner_claim['status']==CONFIRMED),
+            'note':note}
+
+
+def entry(claim):
+    value={k:deepcopy(claim[k]) for k in ('id','status','type','statement','last_verified','provenance','conflicts_with','depends_on')}
+    value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=list(claim['evidence']),revision=claim.get('_p1',{}).get('revision'))
+    if '_p1' in claim:value['current']=deepcopy(claim['_p1'])
+    return value
+
+
+def evidence_ref(item):
+    return {'id':item['id'],'provenance':item['provenance'],'status':item['status'],'source':canonical_source(item),
+        'location':item.get('location',{}).get('reference') if isinstance(item.get('location'),dict) else item.get('location')}
 
 
 class ContextEngine:
@@ -249,12 +267,6 @@ class ContextEngine:
         def size(payload):
             return estimated_tokens(json.dumps(payload, sort_keys=True, ensure_ascii=False))
 
-        def evidence_ref(evidence_id):
-            item = evidence[evidence_id]
-            ref = {'id': evidence_id, 'provenance': item['provenance'], 'status': item['status'],
-                   'source': canonical_source(item), 'location': _reference(item.get('location'))}
-            return ref
-
         selected_evidence = []
         conflict_pairs = set()
         reason = None
@@ -263,12 +275,6 @@ class ContextEngine:
                 reason = 'max-items'
                 break
             claim = doc['claim']
-            entry = {'id': claim['id'], 'status': claim['status'],
-                     'confirmed': claim['status'] == CONFIRMED, 'type': claim['type'],
-                     'statement': claim['statement'], 'last_verified': claim['last_verified'],
-                     'depends_on':list(claim['depends_on']), 'revision':claim.get('_p1',{}).get('revision'),
-                     'provenance': claim['provenance'], 'evidence_ids': claim['evidence'], 'conflicts_with': claim['conflicts_with']}
-            if '_p1' in claim:entry['current']=claim['_p1']
             new_evidence = [i for i in claim['evidence'] if i in evidence and i not in selected_evidence]
             new_conflicts = []
             for partner in claim['conflicts_with']:
@@ -277,17 +283,10 @@ class ContextEngine:
                     continue
                 conflict_pairs.add(pair)
                 partner_claim = next((c for c in claims if c['id'] == partner), None)
-                note = conflict_note(partner_claim)
-                conflict = {
-                    'claim_id': claim['id'], 'partner_id': partner,
-                    'partner_status': partner_claim['status'] if partner_claim else None,
-                    'partner_statement': partner_claim['statement'] if partner_claim else None,
-                    'partner_confirmed': bool(partner_claim and partner_claim['status'] == CONFIRMED),
-                    'note': note}
-                new_conflicts.append(conflict)
+                new_conflicts.append(conflict_ref(claim['id'],partner,partner_claim))
             trial = dict(result)
-            trial['claims'] = result['claims'] + [entry]
-            trial['evidence'] = result['evidence'] + [evidence_ref(i) for i in new_evidence]
+            trial['claims'] = result['claims'] + [entry(claim)]
+            trial['evidence'] = result['evidence'] + [evidence_ref(evidence[i]) for i in new_evidence]
             trial['conflicts'] = result['conflicts'] + new_conflicts
             if size(trial) > max_tokens:
                 reason = 'budget-exhausted-by-envelope' if not result['claims'] else 'token-budget'

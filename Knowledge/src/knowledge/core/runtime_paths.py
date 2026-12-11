@@ -27,7 +27,7 @@ class RuntimePaths:
 
         present = [name for name in LEGACY if safe_path(self.root / name).exists()]
         require(not present, 'legacy-runtime-layout', {'artifacts': present,
-                'next_action': 'Stop all Knowledge and Harness processes and run knowledge-maintain runtime-migrate --offline.'})
+                'next_action': 'Stop Knowledge and any legacy processes using these locks, then run knowledge-maintain runtime-migrate --offline.'})
 
 
 def data_entries(base):

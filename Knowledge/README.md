@@ -8,7 +8,7 @@ Project-local evidence-backed knowledge (Python 3.12). DSH is the supported agen
 - `src/knowledge/adapters/dsh/`: single stdio MCP server for DSH.
 - `src/knowledge/adapters/opencode/`: reserved namespace, no implementation or support.
 - `src/knowledge/schemas/`: packaged data contracts.
-- `tests/`: regression tests.
+- `tests/`: functional regressions (`test_*.py`) and opt-in load checks (`load_*.py`).
 
 Core must not import adapters. Adapters may depend on core. No custom installer.
 
@@ -21,6 +21,8 @@ python -m pip install -r requirements-dev.lock
 python -m pip install --no-build-isolation .
 python -m unittest discover -s tests -v
 ```
+
+Run the separate load suite explicitly: `python -m unittest discover -s tests -p "load_*.py" -v`. This includes the 1,000-page inventory and large snapshot cache tests; ordinary CI retains the small pagination and corruption cases.
 
 The public commands remain `knowledge`, `knowledge-mcp`, `knowledge-maintain` and `knowledge-update-cr`.
 For the read-only MCP, launch `knowledge-mcp --root <project>` using DSH's stdio MCP configuration, or invoke `python -m knowledge.adapters.dsh.mcp --root <project>` with the same Python environment.
@@ -45,6 +47,8 @@ Legacy automatic capture and external Harness candidate queues are not supported
 
 Use the DSH MCP for durable scanning, diagnostics, candidate submission, plan preparation/application, Confluence and change review. The operator CLI retains `scan` for synchronous maintenance/debugging, but the old `knowledge-init`, `knowledge-candidates-update`, `knowledge-candidates-push` aliases and standalone `project_commands` / `auto_init` command-line entry points are removed. Runtime source and schema identity is cached while the file inventory and file metadata are unchanged; restart the MCP after changing installed code.
 
-Operational memory is passive: explicit `memory-teach`, lookup, inspection, history and retirement remain available. No Docker/Kafka probes, automatic message ingestion, new execution bindings or recovery grants are provided. Existing instruction history and stored receipts are preserved; historic procedure bindings are not exposed as executable instructions through MCP. Complete pending legacy executable instruction transfers with the archived runtime before upgrading. No new transfers can be created through the current interfaces.
+Operational memory is passive: explicit `memory-teach`, lookup, inspection, history and retirement remain available. No Docker/Kafka probes, automatic message ingestion, new execution bindings or recovery grants are provided. Existing instruction history and stored receipts are preserved; historic procedure bindings are not exposed as executable instructions through MCP. Complete pending legacy executable instruction transfers with the archived runtime before upgrading. Historical transfers are inspected and validated only; no transfer can be created or resumed through current interfaces.
 
 SQLite record validation checks the pinned package schemas and the record graph directly in memory. The `.ai` migration still verifies its source layout and schema compatibility. Context delivery supports the compact representation only.
+
+The maintenance modules are intentionally retained: `confluence_command.py` owns scoped, resumable collection work exposed by MCP; `plan_storage.py` owns approved plan retention and receipt protection; `runtime_migration.py` resolves the offline legacy-layout fence without overwriting user data. These are not obsolete installer routes.

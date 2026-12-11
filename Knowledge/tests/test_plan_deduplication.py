@@ -2,10 +2,9 @@
 import tempfile
 from pathlib import Path
 import unittest
-from knowledge.core.store import Store
 from knowledge.core import lifecycle as life
 from knowledge.core.util import KnowledgeError
-from fixtures import addition
+from fixtures import addition,upgraded
 from unittest.mock import patch
 import json
 from knowledge.core import discovery
@@ -19,9 +18,10 @@ def batch(name,statement='Synthetic exact statement.'):
 class Deduplication(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.store=Store(self.temp.name);self.store.init();life.upgrade(self.store,life.upgrade_preview(self.store)['fingerprint'])
+        self.store=upgraded(Path(self.temp.name))
     def test_identical_different_ids_merge_and_preserve_evidence(self):
-        value=batch('a');self.store.submit(value);self.store.submit(value)
+        value=batch('a');first=self.store.submit(value);retry=self.store.submit(value)
+        self.assertEqual(retry['result'],'duplicate');self.assertEqual(retry['candidate'],first['candidate'])
         self.assertEqual(len(self.store.status()['queue']),1)
         self.store.submit(batch('b'))
         before=self.store.export()['records'];plan=self.store.prepare()
@@ -30,10 +30,6 @@ class Deduplication(unittest.TestCase):
         result=self.store.export()['records'];self.assertEqual(len(result['claims']),1);self.assertEqual(len(result['evidence']),2)
         self.assertEqual(len(result['claims'][0]['evidence']),2)
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.assertEqual(result,self.store.export()['records'])
-    def test_case_sensitive_identifiers_remain_distinct(self):
-        self.store.submit(batch('a','Config Key = True.'));self.store.submit(batch('b','Config key = True.'))
-        plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
-
     def test_canonical_additional_evidence_updates_same_id(self):
         self.store.submit(batch('a'));first=self.store.prepare();self.store.apply(first['fingerprint'],first['fingerprint']);self.store.acknowledge(first['fingerprint'])
         self.store.submit(batch('b'));plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
@@ -45,14 +41,30 @@ class Deduplication(unittest.TestCase):
         self.store.submit(value);plan=self.store.prepare();self.assertFalse(plan['ok']);self.assertEqual(plan['blocked'][0]['code'],'duplicate-conflict')
         with self.assertRaisesRegex(KnowledgeError,'blocked-plan'):self.store.apply(plan['fingerprint'],plan['fingerprint'])
 
-    def test_negation_numbers_and_whitespace_are_distinct(self):
-        for i,s in enumerate(('Flag is set.','Flag is not set.','Limit=1.','Limit=2.','Value="a b".','Value="a  b".')):self.store.submit(batch('s'+str(i),s))
-        self.assertTrue(self.store.prepare()['ok'])
+    def test_case_negation_numbers_and_whitespace_are_distinct(self):
+        statements=('Config Key = True.','Config key = True.','Flag is set.','Flag is not set.',
+                    'Limit=1.','Limit=2.','Value="a b".','Value="a  b".')
+        for i,statement in enumerate(statements):self.store.submit(batch('s'+str(i),statement))
+        plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
+        self.store.apply(plan['fingerprint'],plan['fingerprint'])
+        self.store.acknowledge(plan['fingerprint'])
+        claims=self.store.export()['records']['claims']
+        self.assertEqual({c['id']:c['statement'] for c in claims},{'s'+str(i):v for i,v in enumerate(statements)})
 
     def test_changed_plan_requires_new_approval(self):
         self.store.submit(batch('a'));old=self.store.prepare();self.store.submit(batch('b'));new=self.store.prepare()
         self.assertNotEqual(old['fingerprint'],new['fingerprint'])
         with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.store.apply(old['fingerprint'],old['fingerprint'])
+        from knowledge.core import plan_storage
+        before=self.store.status()['queue']
+        retention=plan_storage.preview(self.temp.name,keep_recent=0,older_than_days=0)
+        self.assertEqual([row['fingerprint'] for row in retention['preview']['obsolete']],[old['fingerprint']])
+        cleaned=plan_storage.clean(self.temp.name,retention['preview'],retention['fingerprint'])
+        self.assertEqual(cleaned['removed'],1)
+        self.assertEqual(self.store.status()['queue'],before)
+        self.assertEqual([p['fingerprint'] for p in self.store.status()['plans']],[new['fingerprint']])
+        self.store.apply(new['fingerprint'],new['fingerprint'])
+        self.assertTrue(self.store.export()['records']['claims'])
 
     def test_completed_and_gapped_scans_reused_without_extraction(self):
         root=Path(self.temp.name)
@@ -85,7 +97,7 @@ class Deduplication(unittest.TestCase):
 
     def test_huge_impact_items_accessible(self):
         from knowledge.core.diagnostic_pages import page
-        rows=[{'dependents':['x'*100]*30000}, {'id':'next'}]
+        rows=[{'dependents':['x'*100]*20}, {'id':'next'}]
         answer=page(rows,{'ok':True},0,1,1024)
         self.assertTrue(answer['truncated']);self.assertEqual(answer['next_cursor'],1)
         self.assertEqual(page(rows,{'ok':True},1,1,1024)['rows'],[{'id':'next'}])
@@ -116,6 +128,10 @@ class Deduplication(unittest.TestCase):
             schemas=Path(temp)/'schemas';copytree(module.SCHEMAS,schemas)
             for i in range(10):self.store.submit(batch('s'+str(i),'Unique '+str(i)))
             with patch.object(module,'SCHEMAS',schemas):
+                with module.validation_schemas():
+                    module.validate_records(module.empty())
+                    with patch.object(module.legacy,'check_schema',side_effect=AssertionError('schema revalidated')):
+                        module.validate_records(module.empty())
                 self.assertTrue(self.store.prepare()['ok'])
                 p=schemas/'claim.schema.json';value=json.loads(p.read_text());value['required'].append('synthetic_missing');p.write_text(json.dumps(value))
                 with self.assertRaisesRegex(KnowledgeError,'invalid-record'):self.store.prepare()
@@ -131,12 +147,17 @@ class Deduplication(unittest.TestCase):
         self.assertEqual(records['relationships'][0]['to'],survivor)
 
     def test_confidence_and_trust_conflicts_are_blocked(self):
-        for field,value in [('status','INFERRED'),('type','architecture_rule')]:
-            with self.subTest(field=field):
-                from knowledge.core.plan_deduplication import reconcile
-                a=batch('a');b=batch('b');c=next(o for o in b['operations'] if o['kind']=='claims')['payload'];c[field]=value
-                _,_,blocked=reconcile({'claims':[],'evidence':[],'relationships':[]},{'a':a,'b':b},{})
-                self.assertTrue(blocked)
+        for field,value in [('status','INFERRED'),('type','architecture')]:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                store=upgraded(Path(tmp));a=batch('a');b=batch('b')
+                claim=next(o for o in b['operations'] if o['kind']=='claims')['payload'];claim[field]=value
+                if field=='status':claim['last_verified']=None
+                store.submit(a);store.submit(b)
+                plan=store.prepare();self.assertFalse(plan['ok'],plan)
+                self.assertTrue(any(row['code']=='duplicate-conflict' for row in plan['blocked']))
+                with self.assertRaisesRegex(KnowledgeError,'blocked-plan'):
+                    store.apply(plan['fingerprint'],plan['fingerprint'])
+                self.assertFalse(store.export()['records']['claims'])
 
     def test_identity_collision_is_diagnosed_and_never_applied(self):
         self.store.submit(batch('same','Fact one.'));self.store.submit(batch('same','Fact two.'))

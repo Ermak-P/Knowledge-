@@ -9,10 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from knowledge.core import discovery, lifecycle, project
-from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
-from fixtures import addition
-from fixtures import approve, upgraded
+from fixtures import addition, approve, upgraded
 
 
 class ContextPathPerformanceTests(unittest.TestCase):

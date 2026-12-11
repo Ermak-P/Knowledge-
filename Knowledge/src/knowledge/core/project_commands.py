@@ -130,7 +130,7 @@ def job_summary(folder, binding, provider):
               'next_action': 'Poll status until terminal; then /knowledge-candidates-push for separate plan review.'}
     if state['state'] == 'COMPLETED': result.update(state='PARTIAL', next_action='/knowledge-candidates-push; review semantic gaps before approval.')
     if result['semantic_status'] == 'BLOCKED_CAPABILITY':
-        result['next_action'] = 'Inspect identity diagnostics, then explicitly run full knowledge-init or submit reviewed candidates.'
+        result['next_action'] = 'Inspect identity diagnostics, then explicitly run a full knowledge_scan or submit reviewed candidates.'
     if 'error' in state: result.update(error=state['error'], next_action=state['next_action'])
     if state['state'] in ('CANCELLED', 'OUTCOME_UNKNOWN') or state.get('checkpoint_error'):
         result['next_action'] = compatibility['next_action']

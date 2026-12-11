@@ -42,7 +42,7 @@ def fault(phase):
 def migrate(root, offline=False):
     require_maintainer()
     require(offline, 'runtime-migration-requires-offline',
-            {'next_action': 'Stop all versions of Knowledge and Harness, including detached workers, then rerun with --offline.'})
+            {'next_action': 'Stop Knowledge and any legacy processes using these locks, including detached workers, then rerun with --offline.'})
     project = Project(root)
     runtime = project.runtime
     writer, control = (safe_path(project.root / name) for name in (WRITER_LOCK, CONTROL_LOCK))
@@ -90,7 +90,7 @@ def migrate(root, offline=False):
     except KnowledgeError as error:
         if error.code in ('maintenance-busy', 'project-writer-busy', 'maintenance-lock-open-failed'):
             raise KnowledgeError('runtime-migration-active-lock', {
-                'next_action': 'Stop all Knowledge and Harness processes and retry the offline migration.'}) from error
+                'next_action': 'Stop Knowledge and any legacy processes using these locks, then retry the offline migration.'}) from error
         raise
     finally:
         lease.close()

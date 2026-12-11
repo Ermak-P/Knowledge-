@@ -412,7 +412,7 @@ def apply(root,value,approval):
         journal['state']='COMPLETED';write_json(jp,journal, compact=True);fault('identity-committed');fence.unlink()
         return {'ok':True,'state':'COMPLETED','transaction':tid,'backup':str(work/'source.sqlite3'),
                 'original_state':str(work),'validation':'integrity, full product and row-preservation checks passed',
-                'next_action':'Inspect identity-history; re-enroll operational instructions explicitly. knowledge-init reconciles retained canonical data; no candidate approval was transferred.'}
+                'next_action':'Inspect identity-history; re-enroll operational instructions explicitly. Run knowledge_scan to reconcile retained canonical data; no candidate approval was transferred.'}
 
 
 def rollback_value(project,journal):

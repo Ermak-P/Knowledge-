@@ -113,3 +113,5 @@ preparation, and approval sequentially.
 ## Current boundary
 
 The active context representation is compact. `knowledge_instructions` returns passive instruction knowledge only: it does not authorize or execute tools, shell commands or Docker/Kafka procedures. Historical stored procedures are not active executable capabilities. For change review use the workflow `session` ID and explicit user answers, not a native chat binding. For scans and plans use the MCP actions described above rather than historical CLI aliases.
+
+Passive instruction lookup omits historical execution bindings and event signals; operator inspection/history preserves the original sealed records. Unfinished historical transfers must be resolved using the archived runtime; current Knowledge validates and reports them but never executes or completes them.

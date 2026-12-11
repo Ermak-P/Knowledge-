@@ -8,7 +8,7 @@ from .util import loads, emit_json, canonical_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-lookup','memory-inspect','memory-history','memory-retire','memory-transfer-recover'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--plan')
@@ -42,9 +42,6 @@ def execute(a):
         require_maintainer()
     if a.command.startswith('memory-'):
         from . import operations as op
-        if a.command=='memory-transfer-recover':
-            from .transfers import recover
-            return recover(a.root,a.shared_root)
         if a.command=='memory-inspect':
             from .transfers import intents
             return {'ok':True,**op.OperationalStore(a.root,a.scope,a.shared_root).records(),'transfers':intents(a.root)}
@@ -53,7 +50,10 @@ def execute(a):
         raw=read_text(a.input) if a.input else sys.stdin.buffer.read(65537).decode('utf-8')
         if len(raw)>65536:raise KnowledgeError('memory-input-too-large')
         value=loads(raw)
-        if a.command=='memory-teach':return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision,recovery_authorized=value.get('recovery_authorized',False))
+        if a.command=='memory-teach':
+            if not isinstance(value,dict) or set(value)-{'text','source','binding','applicability'}:
+                raise KnowledgeError('unsupported-memory-teaching-field')
+            return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision)
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes,include_candidates=a.include_unconfirmed)
     store=Store(a.root)
     from . import lifecycle as life, discovery

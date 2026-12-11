@@ -4,9 +4,8 @@ Never promotes facts or executes guards. All budgets include actually returned
 records, dependency closure, evidence and diagnostics. No historical statements
 are copied into filtered diagnostics.
 """
-from copy import deepcopy
 from . import lifecycle as life
-from .retrieval import ContextEngine,tokenize,expand,STOPWORDS
+from .retrieval import ContextEngine,tokenize,expand,STOPWORDS,entry,evidence_ref,conflict_ref
 from .util import canonical_json,canonical_source,require
 
 MAX_DEPTH=4
@@ -17,18 +16,6 @@ def relevant(task,claim,evidence):
     query=expand(tokenize(task)-STOPWORDS)
     text=' '.join([claim['id'],claim['statement'],*[str(canonical_source(evidence[e]))+' '+str(evidence[e].get('description','')) for e in claim['evidence'] if e in evidence]])
     return claim['id'].casefold() in task.casefold() or bool(expand(tokenize(text))&query)
-
-
-def entry(claim):
-    value={k:deepcopy(claim[k]) for k in ('id','status','type','statement','last_verified','provenance','conflicts_with','depends_on')}
-    value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=list(claim['evidence']),revision=claim.get('_p1',{}).get('revision'))
-    if '_p1' in claim:value['current']=deepcopy(claim['_p1'])
-    return value
-
-
-def evidence_ref(item):
-    return {'id':item['id'],'provenance':item['provenance'],'status':item['status'],'source':canonical_source(item),
-        'location':item.get('location',{}).get('reference') if isinstance(item.get('location'),dict) else item.get('location')}
 
 
 def prune(result):
@@ -107,9 +94,11 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
             pair=tuple(sorted((claim['id'],partner)))
             if pair in pairs:continue
             pairs.add(pair);other=available.get(partner);hidden=excluded.get(partner)
-            conflicts.append({'claim_id':claim['id'],'partner_id':partner,'partner_status':other['status'] if other else hidden['claim']['status'] if hidden else None,
-                'partner_statement':other['statement'] if other else None,'partner_confirmed':bool(other and other['status']=='CONFIRMED'),
-                'partner_current':other is not None,'note':'unresolved conflict; independent review required' if other else 'partner context withheld: '+(hidden['reason'] if hidden else 'missing')})
+            ref=conflict_ref(claim['id'],partner,other)
+            if hidden and not other:ref['partner_status']=hidden['claim']['status']
+            ref.update(partner_current=other is not None,
+                note='unresolved conflict; independent review required' if other else 'partner context withheld: '+(hidden['reason'] if hidden else 'missing'))
+            conflicts.append(ref)
     result['conflicts']=conflicts
     prune(result)
     while True:

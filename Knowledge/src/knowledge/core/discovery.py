@@ -565,7 +565,7 @@ def incremental_scope(db, state, by_file=None):
                        file_cache.configuration(state['snapshot']), lambda: None))
     scope = _cached_scope(db, project, state, by_file)
     verification = state['identity_verification']
-    gaps = [{'path': path, 'reason': 'missing compatible cached analysis; explicitly run full knowledge-init or submit reviewed v2 candidates',
+    gaps = [{'path': path, 'reason': 'missing compatible cached analysis; explicitly run a full knowledge_scan or submit reviewed v2 candidates',
              'capability': 'incremental-global-identity'} for path in verification['missing_files']]
     gaps.extend({'id': o['id'], 'path': o['path'], 'reason': 'identity is ambiguous against current cached or changed source; withheld',
                  'capability': 'incremental-global-identity'} for o in state['observations'] if o['id'] in scope['ambiguous'])

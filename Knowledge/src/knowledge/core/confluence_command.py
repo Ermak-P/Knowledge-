@@ -60,7 +60,7 @@ def integrity(db):
 
 
 def scope_value(value):
-    require(isinstance(value,dict) and {'roots','spaces','autonomous'}<=set(value)<= {'roots','spaces','autonomous'},'invalid-confluence-discovery-scope')
+    require(isinstance(value,dict) and set(value)=={'roots','spaces','autonomous'},'invalid-confluence-discovery-scope')
     require(type(value['autonomous']) is bool and isinstance(value['roots'],list) and len(value['roots'])<=100 and isinstance(value['spaces'],list) and len(value['spaces'])<=100,'invalid-confluence-discovery-scope')
     roots=sorted({cf.url(r) for r in value['roots']});spaces=sorted(set(value['spaces']))
     require(all(isinstance(s,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',s) for s in spaces),'invalid-confluence-space-scope')
@@ -142,7 +142,6 @@ def start(store,request):
         require(all(type(request[k]) is bool for k in ('resume','fresh') if k in request) and not (request.get('resume') and request.get('fresh')),'invalid-confluence-resume-controls')
         caps=request.get('capabilities',{})
         require(isinstance(caps,dict) and set(caps)<= {'metadata_only','children','search','content'} and all(type(v) is bool for v in caps.values()),'invalid-confluence-mcp-capabilities')
-        require(type(request.get('fresh',False)) is bool and type(request.get('resume',False)) is bool and not (request.get('fresh') and request.get('resume')),'invalid-confluence-resume-mode')
         if request.get('resume'):
             require(run is not None,'confluence-run-required');require(run['scope']==scope and run['status']!='SCOPE_CHANGED','confluence-scope-changed-restart-required')
         if run and run['scope']==scope and not request.get('fresh') and (request.get('resume') or run['status'] not in ('COMPLETE','SCOPE_CHANGED')):
