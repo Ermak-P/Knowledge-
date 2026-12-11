@@ -5,8 +5,7 @@ from unittest.mock import patch
 from knowledge.core import confluence as cf,confluence_sync as sync,discovery,lifecycle as life
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
-from test_confluence_source import document
-from confluence_fixtures import analyze_page
+from confluence_fixtures import document, analyze_page
 
 RULE='Synthetic checkout requires a shipping address.'
 def finding(statement=RULE,quote=RULE,role='requirement',**extra):return dict(statement=statement,quote=quote,role=role,**extra)

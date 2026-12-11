@@ -8,7 +8,7 @@ from .util import loads, emit_json, canonical_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','knowledge-init','knowledge-candidates-update','knowledge-candidates-push','memory-ingest','memory-teach','memory-lookup','memory-inspect','memory-history','memory-retire','memory-rebind','memory-transfer-recover'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-lookup','memory-inspect','memory-history','memory-retire','memory-transfer-recover'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--plan')
@@ -53,9 +53,7 @@ def execute(a):
         raw=read_text(a.input) if a.input else sys.stdin.buffer.read(65537).decode('utf-8')
         if len(raw)>65536:raise KnowledgeError('memory-input-too-large')
         value=loads(raw)
-        if a.command=='memory-ingest':return op.ingest(a.root,value['text'],value['message_id'],{**value.get('policy',{}),**({'shared_root':a.shared_root} if a.shared_root else {})})
         if a.command=='memory-teach':return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision,recovery_authorized=value.get('recovery_authorized',False))
-        if a.command=='memory-rebind':return op.rebind(a.root,a.id,value['text'],value['source'],scope=a.scope,shared=a.shared_root,expected_revision=a.expected_revision,recovery_authorized=value.get('recovery_authorized',False))
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes,include_candidates=a.include_unconfirmed)
     store=Store(a.root)
     from . import lifecycle as life, discovery
@@ -65,18 +63,9 @@ def execute(a):
     if a.command=='history':return life.history(store,a.id)
     if a.command=='scan-status':return discovery.status(store,a.scan_id)
     if a.command=='reconcile':return discovery.reconcile(store,a.scan_id)
-    if a.command=='knowledge-init':
-        life.initialize_new(store)
-        preview=life.upgrade_preview(store)
-        if not preview['already_upgraded']:
-            return {'ok':False,'error':'upgrade-required','preview':preview}
-        result=discovery.scan(store,a.scan_id,a.max_files,a.base,a.head,a.restart,a.incremental,a.retry_blocked)
-        result['reconciliation']=discovery.reconcile(store,result['id'])
-        return result
-    if a.command in ('scan','knowledge-candidates-update'):return discovery.scan(store,a.scan_id,a.max_files,a.base,a.head,a.restart,a.incremental,a.retry_blocked)
-    if a.command=='knowledge-candidates-push':return store.apply(a.plan,a.approve) if a.approve else store.prepare()
+    if a.command=='scan':return discovery.scan(store,a.scan_id,a.max_files,a.base,a.head,a.restart,a.incremental,a.retry_blocked)
     if a.command=='version':
-        return {'ok':True,'version':__version__,'candidate_version':1,'store_format':'knowledge-sqlite-v1','operations':['add'],'v2_operations':['add','update','retire','supersede','reactivate','relationship-change'],'candidate_versions':[1,2],'discovery':True,'runner':False}
+        return {'ok':True,'version':__version__,'candidate_version':1,'store_format':'knowledge-sqlite-v1','operations':['add'],'v2_operations':['add','update','retire','supersede','reactivate','relationship-change'],'candidate_versions':[1,2],'discovery':True}
     if a.command=='submit':
         if not a.input:
             raise KnowledgeError('input-required')

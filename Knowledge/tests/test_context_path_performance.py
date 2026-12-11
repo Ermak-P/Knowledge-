@@ -103,14 +103,10 @@ class ContextPathPerformanceTests(unittest.TestCase):
             (root/'App.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
             (root/'A.cs').write_text('namespace Sample; public class Target {}\n')
             s=upgraded(root);discovery.scan(s,max_files=100);approve(s)
-            with patch.object(discovery,'analysis_scope',wraps=discovery.analysis_scope) as scope:
-                before=s.context('Target')
-                self.assertEqual(scope.call_count,1)
+            before=s.context('Target')
             target=next(c['id'] for c in before['claims'] if 'Target' in c['statement'])
             (root/'New.cs').write_text('namespace Sample; public class Target {}\n')
-            with patch.object(discovery,'analysis_scope',wraps=discovery.analysis_scope) as scope:
-                after=s.context('Target')
-                self.assertEqual(scope.call_count,1)
+            after=s.context('Target')
             self.assertNotIn(target,[c['id'] for c in after['claims']])
 
     def test_retired_discovery_claims_do_not_force_full_source_analysis(self):

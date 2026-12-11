@@ -55,7 +55,7 @@ def receipt(root,value,duplicate=False):
     require(target is not None,'instruction-transfer-target-missing')
     return {**op.ack(target,duplicate=duplicate),**value['payload'].get('receipt_controls',{}),
         'transfer':{'id':value['id'],'phase':'completed','from':value['from'],'to':value['to']},
-        'normalization':{'method':'durable-transfer-recovery'}}
+        'normalization':{'method':'durable-transfer-recovery'},'executable':False,'recovery_authorized':False}
 
 
 def complete(root,value):
@@ -92,37 +92,6 @@ def complete(root,value):
             if error.code not in ('instruction-revision-conflict','teaching-source-reused'):raise
             value['phase']='conflict';value['reason']=error.code;save(root,value)
             raise KnowledgeError('instruction-transfer-conflict',{'id':value['id'],'reason':error.code}) from error
-
-
-def begin(root,old,text,message_id,shared,kwargs):
-    shared=str(op.shared_root(shared));op.clean_text(text);op.reject_secrets(canonical_json(kwargs))
-    for scope in op.SCOPES:op.OperationalStore(root,scope,shared).ensure()
-    with ownership(root,shared):
-        identifier=digest({'project':Project(root).identity,'message':message_id})
-        prior=next((v for v in intents(root) if v['id']==identifier),None)
-        if prior:
-            require(prior['source_hash']==digest(text),'teaching-source-reused');return complete(root,prior)
-        target_scope=kwargs.pop('scope');kwargs=deepcopy(kwargs)
-        side={'scope':old['scope'],'id':old['id'],'revision':old['revision']}
-        target={'scope':target_scope,'id':digest({'transfer':identifier,'scope':target_scope}),'revision':1}
-        kwargs.update(original=old['original'],predecessor=side)
-        # Scope movement cannot silently refresh an existing executable binding.
-        if kwargs.get('binding') and old['behavior']==kwargs['binding']['behavior']:
-            kwargs['execution_override']=old.get('execution_binding') or {'version':1,'state':'unavailable','reason':'scope transfer requires existing binding revalidation'}
-        value={'version':1,'id':identifier,'phase':'prepared','message_id':message_id,'source_hash':digest(text),
-            'text':text,'shared':shared,'from':side,'to':target,'source_record_hash':old['content_hash'],
-            'payload':kwargs,'request_fingerprint':digest(kwargs)}
-        fault('before-intent');value=save(root,value);fault('prepared')
-        return complete(root,value)
-
-
-def replay(root,text,message_id,shared=None):
-    found=[v for v in intents(root) if v['message_id']==message_id]
-    require(len(found)<=1,'ambiguous-instruction-transfer')
-    if not found:return None
-    value=found[0];require(value['source_hash']==digest(text),'teaching-source-reused')
-    require(str(op.shared_root(shared))==value['shared'],'instruction-transfer-environment-changed')
-    return complete(root,value)
 
 
 def recover(root,shared=None):

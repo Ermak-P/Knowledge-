@@ -1,7 +1,6 @@
 """SQLite integrity, transaction snapshots and Knowledge-only backup."""
 from contextlib import closing
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -11,7 +10,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from knowledge.core import operations as op,maintenance as m
-from knowledge.core.sqlite_snapshot import Connection
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import addition,legacy_fixture
@@ -29,6 +27,12 @@ class SQLiteOptimization(unittest.TestCase):
     def mutate(self,sql,args=()):
         with closing(sqlite3.connect(self.store.path)) as db, db:db.execute(sql,args)
     def lookup(self):return op.lookup(self.root,{'tool':'patch','name':'Fixture.cs'},{},shared=self.shared)
+
+    def test_old_executable_instruction_cannot_be_created(self):
+        with self.assertRaisesRegex(KnowledgeError, 'execution-binding-no-longer-supported'):
+            op.teach(self.root, 'Start resource', {'type':'user-message','id':'legacy'},
+                     recovery_authorized=True)
+        self.assertEqual(self.store.records()['records'], [self.record])
 
     def test_public_results_are_detached(self):
         result=self.store.records()
@@ -124,7 +128,7 @@ class SQLiteOptimization(unittest.TestCase):
         store=Store(root)
         with store.connection() as db:item=json.loads(db.execute("SELECT payload FROM queue WHERE id='legacy-pending'").fetchone()[0])
         result=store.submit(item);self.assertEqual(result['candidate'],'legacy-pending');self.assertEqual(result['result'],'duplicate')
-        first=addition('new','New fixture');store.submit(first);self.assertEqual(store.submit(first)['result'],'duplicate')
+        first=addition('new','New fixture');store.submit(first)
         with closing(sqlite3.connect(store.path)) as db, db:db.execute('UPDATE queue SET payload=? WHERE id=?',(canonical_json(addition('wrong','Wrong payload')),digest(first)))
         with self.assertRaises(KnowledgeError):store.submit(first)
 

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -75,19 +76,25 @@ def shape(records):
 
 def validate_records(records):
     shape(records)
-    with tempfile.TemporaryDirectory(prefix='knowledge-validation-') as tmp:
-        base = Path(tmp)
-        (base/'schema').mkdir()
-        (base/'manifest.yaml').write_text(canonical_json(legacy.MANIFEST),encoding='utf-8')
-        for p in SCHEMAS.glob('*.json'):
-            shutil.copyfile(p, base/'schema'/p.name)
-        for g, path in GROUPS.items():
-            (base/path).mkdir(parents=True)
-            for index, record in enumerate(records[g]):
-                (base/path/f'{index}.json').write_text(canonical_json(record),encoding='utf-8')
-        errors, warnings = legacy.validate(base)
-        require(not errors, 'invalid-dataset', errors)
-        return warnings
+    cache = _schema_snapshot.get()
+    for kind in KINDS.values():
+        path = SCHEMAS / (kind + '.schema.json')
+        schema = cache.get(path) if cache is not None else None
+        if schema is None:
+            schema = loads(path.read_text(encoding='utf-8'))
+            if cache is not None:cache[path] = schema
+        legacy.check_schema(schema)
+        hashed = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+        supported = {legacy.SCHEMA_HASHES[kind]}
+        if kind == 'evidence':supported.update((legacy.CONFLUENCE_EVIDENCE_SCHEMA, legacy.CONFLUENCE_STAGE2_SCHEMA))
+        require(hashed in supported, 'invalid-dataset', [str(path) + ': unsupported schema'])
+    indexed = {KINDS[group]: {item['id']:item for item in items} for group,items in records.items()}
+    names = {item['id']:GROUPS[group]+'/'+str(index)+'.json' for group,items in records.items() for index,item in enumerate(items)}
+    # Reject values that cannot be persisted as canonical UTF-8 JSON.
+    canonical_json(records)
+    errors, warnings = legacy.validate_graph(indexed, names, [])
+    require(not errors, 'invalid-dataset', errors)
+    return warnings
 
 
 def candidate(value):

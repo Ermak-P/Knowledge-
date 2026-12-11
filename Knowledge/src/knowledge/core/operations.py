@@ -160,9 +160,12 @@ def validate_binding(trigger, behavior):
     expected={'adapter'} if behavior['adapter']=='preserve-format' else {'adapter','procedure'}
     require(expected<=set(behavior)<=expected|({'capability'} if behavior['adapter']=='dependency' else set()),'invalid-memory-behavior')
     if 'capability' in behavior:
-        from .procedure_templates import parameters
         cap=behavior['capability'];require(isinstance(cap,dict) and set(cap)=={'template','parameters'} and isinstance(cap['template'],str),'invalid-procedure-capability')
-        parameters(cap['parameters'])
+        parameters = cap['parameters']
+        require(isinstance(parameters,dict) and set(parameters)=={'container','host','port'},'invalid-template-parameters')
+        if 'container' in parameters:require(isinstance(parameters['container'],str) and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',parameters['container']),'invalid-container-binding')
+        if 'host' in parameters:require(parameters['host'] in ('127.0.0.1','localhost','::1'),'template-requires-loopback-readiness')
+        if 'port' in parameters:require(type(parameters['port']) is int and 1<=parameters['port']<=65535,'invalid-template-port')
     if behavior['adapter'] != 'preserve-format': validate_procedure(behavior['procedure'])
 
 
@@ -230,9 +233,10 @@ def _teach(root, text, source, *, scope='project', shared=None, binding=None,
     applicability=deepcopy(applicability or {});validate_applicability(applicability)
     if binding:
         validate_binding(binding['trigger'],binding['behavior']);reject_secrets(canonical_json(binding))
-    # Read installation inputs before taking any store write lock.
-    from .bindings import snapshot
-    execution=deepcopy(execution_override) if execution_override is not None else snapshot(binding['behavior'],root) if binding else None
+    # New instructions are knowledge, not executable capabilities.
+    require(not recovery_authorized and (binding is None or binding['behavior']['adapter']=='preserve-format'),
+            'execution-binding-no-longer-supported')
+    execution = {'version':1,'state':'portable','files':{}} if binding else None
     store=OperationalStore(root,scope,shared);store.ensure()
     event_key={'source':source['id'],'scope':scope}
     if receipt_stage:event_key['phase']=receipt_stage
@@ -308,14 +312,15 @@ def teach(*args,**kwargs):
 
 def ack(r,duplicate=False):
     execution=r.get('execution_binding') or {}
+    action=r['behavior'] if (r['behavior'] or {}).get('adapter')=='preserve-format' else None
     return {'ok':True,'saved':True,'duplicate':duplicate,'id':r['id'],'revision':r['revision'],
         'scope':r['scope'],'status':r['status'],'behavior':r['normalized'],
-        'trigger':r['trigger'],'action':r['behavior'],'recovery_authorized':r['recovery_authorized'],
-        'execution_state':execution.get('state','unbound'),'executable':r['status']=='active' and execution.get('state') in ('bound','portable'),
+        'trigger':r['trigger'],'action':action,'recovery_authorized':False,
+        'execution_state':execution.get('state','unbound'),'executable':False,
         'binding_reason':execution.get('reason'),
         'message':f"Сохранено ({r['scope']}, {r['status']}): {r['normalized']}",
-        'missing':(r.get('missing') or ['action/procedure binding and applicability; no resource guessed']) if r['status']=='unbound' else [],
-        'question':None if duplicate or r['status']!='unbound' else (r.get('missing') or ['К какой настроенной операции или процедуре относится правило? Укажите её имя; ресурс и параметры не выбраны.'])[0]}
+        'missing':(r.get('missing') or ['instruction name and applicability']) if r['status']=='unbound' else [],
+        'question':None if duplicate or r['status']!='unbound' else (r.get('missing') or ['К какому действию относится правило? Укажите его имя.'])[0]}
 
 
 def retire(root, identifier, *, scope='project', shared=None, expected_revision=None,successor=None):
@@ -328,17 +333,6 @@ def retire(root, identifier, *, scope='project', shared=None, expected_revision=
             if successor:value['successor']=deepcopy(successor)
             append(db,value)
     return {'ok':True,'retired':identifier}
-
-
-def rebind(root,identifier,text,source,*,scope='project',shared=None,expected_revision=None,recovery_authorized=False):
-    old=next((r for r in OperationalStore(root,scope,shared).records()['records'] if r['id']==identifier),None)
-    require(old and old['kind']=='instruction' and old['status']=='active','executable-instruction-required')
-    require(type(expected_revision) is int and old['revision']==expected_revision,'instruction-revision-conflict')
-    return teach(root,text,source,scope=scope,shared=shared,identifier=identifier,expected_revision=expected_revision,
-        binding={'trigger':old['trigger'],'behavior':old['behavior']},applicability=old['applicability'],
-        summary=old['normalized'],original=old['original'],recovery_authorized=recovery_authorized,
-        binding_template=old.get('binding_template'),binding_parameters=old.get('binding_parameters'),
-        authorization_intent=recovery_authorized,authorization_resource=old.get('authorization_resource'))
 
 
 def matches(trigger, action):
@@ -358,6 +352,12 @@ def context_view(record):
     value=deepcopy(record)
     original=value.pop('original','');latest=value.pop('source_text',None)
     value['view']='operational-context-v1'
+    value['recovery_authorized']=False
+    value['authorization_intent']=False
+    value['execution_binding']=None
+    if (value.get('behavior') or {}).get('adapter') in ('check','dependency'):
+        value['behavior']=None
+        value['execution_state']='historical-procedure-not-supported'
     from hashlib import sha256
     value['source_refs']={'original_sha256':sha256(original.encode('utf-8')).hexdigest(),'original_bytes':len(original.encode('utf-8')),
         'latest_sha256':sha256((latest if latest is not None else original).encode('utf-8')).hexdigest(),'read':'memory-inspect / memory-history'}
@@ -421,101 +421,3 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
     for _ in range(3):result['payload_bytes']=len(canonical_json(result).encode())
     require(result['payload_bytes']<=max_bytes,'memory-context-byte-limit')
     return result
-
-
-
-TEACHING = re.compile(r'(?i)^\s*(?:remember\b|please remember\b|from now on\b|always\b|never\b|запомни(?:те)?\b|впредь\b|теперь всегда\b|всегда\b|никогда\b)')
-SHARED = re.compile(r'(?i)\b(?:all projects|across projects|shared memory|shared rule|for projects|для всех проектов|для проектов|общее правило|общую память)\b')
-
-
-def supported_binding(policy,binding):
-    paths=policy.get('activation_paths')
-    return paths is None or binding.get('behavior',{}).get('adapter','dependency' if binding.get('template') else None) in paths.get(binding['trigger']['tool'],[])
-
-
-def binding_receipt(root,text,message_id,shared=None,policy=None):
-    """Replay a completed trusted source without reclassifying it or revising it."""
-    from .transfers import replay as transfer_replay
-    recovered=transfer_replay(root,text,message_id,shared)
-    if recovered:return recovered
-    for scope in SCOPES:
-        store=OperationalStore(root,scope,shared);state=store.records()
-        if state['state']=='absent':continue
-        with store.connection() as db:
-            if not enabled(db):continue
-            key=digest({'source':message_id,'scope':scope,'phase':'binding'})
-            row=db.execute('SELECT payload FROM operational_events WHERE id=?',(key,)).fetchone()
-            if not row:row=db.execute('SELECT payload FROM operational_events WHERE id=?',(digest({'source':message_id,'scope':scope}),)).fetchone()
-            if not row:continue
-            event=loads(row[0])
-            if 'source_hash' not in event:continue  # Compatible legacy receipt path.
-            require(event['source_hash']==digest(text),'teaching-source-reused')
-        record=next(r for r in state['records'] if r['id']==event['result']['id'])
-        from .startup_authorization import restriction,startup
-        catalog=(policy or {}).get('bindings',[])
-        aliases=[alias for b in catalog if b.get('behavior')==record.get('behavior') or
-            b.get('template') is not None and b['template']==record.get('binding_template') for alias in b['aliases']]
-        resource_count=sum(bool(b.get('template') or b.get('behavior',{}).get('procedure',{}).get('docker')) for b in catalog)
-        auth=startup(text,{'behavior':record.get('behavior') or {},'aliases':aliases},True,text,resource_count)
-        denied=restriction(text,'unchanged')=='deny'
-        if record['provenance']['id']==message_id and record['recovery_authorized'] and (denied or policy is not None and auth.get('uncertain')):
-            # Targeted revalidation of a genuine replay, not a store migration.
-            with store.connection(True) as writer:
-                latest=next(r for r in current(writer) if r['id']==record['id'])
-                require(latest['revision']==record['revision'],'instruction-revision-conflict')
-                record=deepcopy(latest);record.pop('content_hash')
-                record.update(revision=latest['revision']+1,recovery_authorized=False,authorization_intent=False,authorization_revoked=True,updated=time.time(),supersedes={'id':latest['id'],'revision':latest['revision']})
-                append(writer,record)
-        result=ack(record,duplicate=True);binding=state.get('bindings',{}).get(record['id'])
-        if binding and binding['state'] in ('blocked','attempted'):
-            result.update(executable=False,execution_state=binding['state'],binding_reason=binding.get('reason'))
-        controls=deepcopy(event.get('controls',{}))
-        proposed='clear-denial' if controls.get('restriction')=='clear-service-start-denial' else 'unchanged'
-        checked=restriction(text,proposed)
-        controls['restriction']={'deny':'no-service-start','clear-denial':'clear-service-start-denial','unchanged':None}[checked]
-        return {**result,**controls,'normalization':{'method':'durable-source-replay'}}
-
-
-def ingest(root, text, message_id, policy, reply_to=None):
-    """Small transparent local normalizer for explicit teaching + named bindings.
-
-    Unknown language/intent remains unbound, never guessed. Configuration aliases
-    identify supported actions, not arbitrary natural-language command execution.
-    """
-    if policy.get('normalizer') is not None and policy.get('teaching_mode')!='catalog':
-        from .semantic_ingress import ingest as semantic_ingest
-        return semantic_ingest(root,text,message_id,policy,reply_to)
-    replay=binding_receipt(root,text,message_id,policy.get('shared_root'),policy)
-    if replay:return replay
-    target=re.search(r'(?i)(?:rule|правило)\s+([0-9a-f]{64})\b',text)
-    bindings=[b for b in policy.get('bindings',[]) if any(re.search(r'(?<!\w)'+re.escape(alias)+r'(?!\w)',text,re.I) for alias in b['aliases'])]
-    target_id=target.group(1) if target else reply_to if reply_to and bindings and not TEACHING.search(text) else None
-    teaching=TEACHING.search(text) or (target and re.search(r'(?i)bind|update|correct|привяжи|уточни|исправь',text)) or (reply_to and target_id)
-    from .startup_authorization import restriction,startup
-    denied=restriction(text,'unchanged')=='deny'
-    if not teaching:return {'ok':True,'saved':False,'restriction':'no-service-start' if denied else None}
-    clean_text(text)
-    scope='shared' if SHARED.search(text) else 'project'
-    old=None
-    if target_id:
-        found=[r for s in SCOPES for r in OperationalStore(root,s,policy.get('shared_root')).records()['records'] if r['id']==target_id]
-        require(len(found)==1,'unknown-or-ambiguous-instruction');old=found[0];scope=old['scope']
-    require(len(bindings)<=1,'ambiguous-teaching-binding')
-    binding=bindings[0] if bindings else ({'trigger':old['trigger'],'behavior':old['behavior'],'applicability':old['applicability']} if old and old['status']=='active' else None)
-    unsupported=binding is not None and not supported_binding(policy,binding)
-    if not old:
-        key=digest({'scope':scope,'text':normalized(text),'applicability':(binding or {}).get('applicability',{})})
-        old=next((r for r in OperationalStore(root,scope,policy.get('shared_root')).records()['records'] if r['id']==key),None)
-    auth=startup(text,binding,True,text,sum(bool(b.get('template') or b.get('behavior',{}).get('procedure',{}).get('docker')) for b in policy.get('bindings',[])))
-    same=bool(old and binding and old['trigger']==binding['trigger'] and old['behavior']==binding.get('behavior') and old['applicability']==binding.get('applicability',{}))
-    grant=not (denied or auth.get('uncertain')) and bool(auth['granted'] or same and old['recovery_authorized'])
-    if old and old['recovery_authorized']!=grant:target_id=old['id']
-    result=teach(root,text,{'type':'user-message','id':message_id},scope=scope,shared=policy.get('shared_root'),
-        binding=None if unsupported else binding,applicability=(binding or {}).get('applicability',{}),
-        intent_trigger=binding['trigger'] if unsupported else None,
-        missing=['Намерение сохранено; этот trigger/action не поддержан текущим хостом. Какой поддержанный путь должен его активировать?'] if unsupported else None,
-        identifier=target_id,expected_revision=old['revision'] if old else None,
-        recovery_authorized=grant,normalization={'method':'catalog','startup_authorization':auth},
-        receipt_stage='binding' if binding and not unsupported else 'intent',
-        receipt_controls={'restriction':'no-service-start' if denied else None})
-    return {**result,'restriction':'no-service-start' if denied else None}

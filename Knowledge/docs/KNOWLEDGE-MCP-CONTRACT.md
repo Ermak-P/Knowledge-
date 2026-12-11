@@ -109,3 +109,7 @@ Transient failures and configuration drift use the documented recovery paths.
 After a timeout or unknown mutating outcome, observe the durable job or
 approval status before sending another mutation. Run scan control, plan
 preparation, and approval sequentially.
+
+## Current boundary
+
+The active context representation is compact. `knowledge_instructions` returns passive instruction knowledge only: it does not authorize or execute tools, shell commands or Docker/Kafka procedures. Historical stored procedures are not active executable capabilities. For change review use the workflow `session` ID and explicit user answers, not a native chat binding. For scans and plans use the MCP actions described above rather than historical CLI aliases.

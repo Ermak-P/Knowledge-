@@ -2,7 +2,6 @@
 import json
 import math
 import re
-from . import legacy_validator as kb
 from .util import canonical_json, digest, canonical_source
 
 VERSION = 'context-engine-v2'
@@ -74,10 +73,6 @@ CROSS_LINGUAL = {
 }
 
 
-class ContextEngineError(ValueError):
-    """Stable actionable error code, never a source-content or OS-path dump."""
-
-
 def split_query(text):
     """Query tokens as (primary, fragments): full word runs vs camel-case parts.
 
@@ -147,8 +142,8 @@ def conflict_note(partner_claim):
 class ContextEngine:
     """Read-only retrieval and context assembly over validated canonical records."""
 
-    def assemble(self, records, task, scope=(), max_tokens=DEFAULT_MAX_TOKENS,
-                 include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS, compact=False):
+    def assemble(self, records, task, max_tokens=DEFAULT_MAX_TOKENS,
+                 include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS):
         claims = records['claims']
         evidence = {item['id']: item for item in records['evidence']}
         task_lower = task.lower()
@@ -171,7 +166,6 @@ class ContextEngine:
                 'evidence_tokens': tokenize(evidence_text),
                 'evidence_items': evidence_items,
                 'category': claim['id'].split('.', 1)[0],
-                'scope_text': (claim['id'] + ' ' + claim['statement'] + ' ' + evidence_text).lower(),
             })
         total = len(docs)
         doc_frequency = {}
@@ -201,31 +195,22 @@ class ContextEngine:
             claim = doc['claim']
             if claim['status'] != CONFIRMED and not include_unconfirmed:
                 continue
-            if scope and not any(value.lower() in doc['scope_text']
-                                 for value in scope if value.strip()):
-                continue
-            breakdown, reasons = {}, []
+            breakdown = {}
             if claim['id'].lower() in task_lower:
                 breakdown['id_exact'] = 100.0
-                reasons.append('claim id appears verbatim in the task')
             id_hits = hits(doc['id_tokens'])
             if id_hits[0] or id_hits[1]:
                 breakdown['id_tokens'] = round(min(15.0, 3.0 * weighted_sum(id_hits)), 6)
-                reasons.append('claim id tokens: ' + ', '.join(sorted(id_hits[0] | id_hits[1])))
             statement_hits = hits(doc['statement_tokens'])
             if statement_hits[0] or statement_hits[1]:
                 breakdown['statement'] = round(weighted_sum(statement_hits), 6)
-                reasons.append('statement tokens: ' + ', '.join(sorted(statement_hits[0] | statement_hits[1])))
             if doc['category'] in query:
                 breakdown['category'] = 1.5
-                reasons.append('claim category ' + doc['category'])
             if claim['type'] in task_lower or claim['type'].replace('_', ' ') in task_lower:
                 breakdown['type'] = 2.0
-                reasons.append('claim type ' + claim['type'])
             evidence_hits = hits(doc['evidence_tokens'])
             if evidence_hits[0] or evidence_hits[1]:
                 breakdown['evidence'] = round(min(5.0, 0.5 * weighted_sum(evidence_hits)), 6)
-                reasons.append('evidence tokens: ' + ', '.join(sorted(evidence_hits[0] | evidence_hits[1])))
             if not breakdown:
                 continue
             quality = sum(1 for item in doc['evidence_items']
@@ -234,15 +219,10 @@ class ContextEngine:
                           and item.get('location'))
             if quality:
                 breakdown['evidence_quality'] = round(0.25 * min(4, quality), 6)
-                reasons.append(str(quality) + ' active direct evidence reference(s) with location')
             if claim['status'] == CONFIRMED:
                 breakdown['status_confirmed'] = 0.5
-                reasons.append('status CONFIRMED')
             if claim['last_verified'] is not None:
                 breakdown['freshness'] = 0.25
-                reasons.append('last_verified ' + claim['last_verified'])
-            doc['breakdown'] = breakdown
-            doc['reasons'] = reasons
             candidates.append((round(sum(breakdown.values()), 6), claim['id'], doc))
         candidates.sort(key=lambda item: (-item[0], item[1]))
         self.candidate_ids=frozenset(item[1] for item in candidates)
@@ -263,17 +243,8 @@ class ContextEngine:
             'truncation': {'candidates': len(candidates), 'returned': 0, 'dropped': 0, 'reason': None},
             'budget': {'max_tokens': max_tokens, 'estimated_tokens': 0, 'estimation': TOKEN_ESTIMATION},
         }
-        if compact:
-            # LLM-consumption view: no query echo, no diagnostic ranking internals.
-            # The budget below is enforced against THIS representation.
-            result['view'] = 'compact'
-            result['knowledge_base'] = {'fingerprint': fingerprint}
-        else:
-            result['query'] = {'task': task, 'scope': sorted(set(scope)), 'max_tokens': max_tokens,
-                               'include_unconfirmed': include_unconfirmed, 'max_items': max_items}
-            result['knowledge_base'] = {'fingerprint': fingerprint, 'claim_count': len(claims),
-                                        'evidence_count': len(records['evidence']),
-                                        'schema_versions': dict(kb.MANIFEST['schema_versions'])}
+        result['view'] = 'compact'
+        result['knowledge_base'] = {'fingerprint': fingerprint}
 
         def size(payload):
             return estimated_tokens(json.dumps(payload, sort_keys=True, ensure_ascii=False))
@@ -282,9 +253,6 @@ class ContextEngine:
             item = evidence[evidence_id]
             ref = {'id': evidence_id, 'provenance': item['provenance'], 'status': item['status'],
                    'source': canonical_source(item), 'location': _reference(item.get('location'))}
-            if not compact:
-                ref['type'] = item['type']
-                ref['captured_at'] = item['captured_at']
             return ref
 
         selected_evidence = []
@@ -301,10 +269,6 @@ class ContextEngine:
                      'depends_on':list(claim['depends_on']), 'revision':claim.get('_p1',{}).get('revision'),
                      'provenance': claim['provenance'], 'evidence_ids': claim['evidence'], 'conflicts_with': claim['conflicts_with']}
             if '_p1' in claim:entry['current']=claim['_p1']
-            if not compact:
-                entry['score'] = score
-                entry['score_breakdown'] = doc['breakdown']
-                entry['reasons'] = doc['reasons']
             new_evidence = [i for i in claim['evidence'] if i in evidence and i not in selected_evidence]
             new_conflicts = []
             for partner in claim['conflicts_with']:
@@ -320,8 +284,6 @@ class ContextEngine:
                     'partner_statement': partner_claim['statement'] if partner_claim else None,
                     'partner_confirmed': bool(partner_claim and partner_claim['status'] == CONFIRMED),
                     'note': note}
-                if not compact:
-                    conflict['partner_type'] = partner_claim['type'] if partner_claim else None
                 new_conflicts.append(conflict)
             trial = dict(result)
             trial['claims'] = result['claims'] + [entry]
@@ -337,7 +299,7 @@ class ContextEngine:
                                     reason=reason)
         if not candidates and not result['claims']:
             result['result'] = 'insufficient-evidence'
-            result['message'] = ('No canonical claim matches the query under the status policy, scope '
+            result['message'] = ('No canonical claim matches the query under the status policy '
                                  'and lexical retrieval; no architecture knowledge is asserted for this question.')
         result['budget']['estimated_tokens'] = size(result)
         return result

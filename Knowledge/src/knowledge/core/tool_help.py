@@ -28,7 +28,7 @@ HELP = {
     'knowledge_semantic_preflight': ('Check semantic provider readiness and explicit test authorization before reviewing Git proposals.', {}),
     'knowledge_plan': ('Prepare, observe the job until terminal, and review dispositions. Apply only after explicit user authorization of the exact fingerprint. Observe status after an unknown outcome.', {'action': 'status'}),
     'knowledge_confluence': ('Observe scoped synchronization before advancing. Source snapshots require the configured Confluence integration.', {'action': 'status', 'request': {}}),
-    'knowledge_change_review': ('Use the installed /update-by-CR workflow to establish its native session and reviewed source.', None),
+    'knowledge_change_review': ('Start a change review with CR/PR links and resume using its workflow session ID. Provide reviewed source snapshots and explicit user answers.', None),
 }
 
 

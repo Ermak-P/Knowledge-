@@ -3,7 +3,6 @@
 The host supplies its active directory. Full scans run in durable workers; push
 uses a separate provider/root/source-bound approval around the existing plan API.
 """
-import argparse
 from collections import Counter
 import json
 import os
@@ -20,9 +19,6 @@ from .project import Project, safe_path
 from .providers import shared
 from .store import Store
 from .util import KnowledgeError, require, digest, fingerprint, loads, emit_json
-
-COMMANDS = ('knowledge-init', 'knowledge-candidates-update', 'knowledge-candidates-push','knowledge-confluence','knowledge-update')
-
 
 def resolve_root(directory, roots=None):
     if roots is not None:
@@ -44,19 +40,31 @@ def runtime_at(path):
     return path
 
 
+_release_cache = None
+
+
 def runtime_release():
     # Bind approvals and resume to the actual installed Python source, not an installer receipt.
     import hashlib
     package = Path(__file__).resolve().parents[1]
+    global _release_cache
+    sources = sorted(package.rglob('*.py'))
+    schemas = sorted((package / 'schemas').glob('*.json'))
+    signature = tuple((path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                      for path in sources + schemas for stat in (path.stat(),))
+    if _release_cache is not None and _release_cache[0] == signature:
+        return _release_cache[1]
     value = hashlib.sha256()
-    for path in sorted(package.rglob('*.py')):
+    for path in sources:
         value.update(path.relative_to(package).as_posix().encode())
         value.update(b'\0')
         value.update(path.read_bytes())
-    for path in sorted((package / 'schemas').glob('*.json')):
+    for path in schemas:
         value.update(path.name.encode())
         value.update(path.read_bytes())
-    return value.hexdigest()
+    release = value.hexdigest()
+    _release_cache = (signature, release)
+    return release
 
 
 def scan_binding(runtime, project):
@@ -216,8 +224,7 @@ def lexical_scan(runtime, project, store, state_dir, kind, action, value):
 
 
 def execute(command, runtime, directory, value):
-    if command=='knowledge-update':command='knowledge-candidates-push'
-    extra={'scope','operations','extra_operations','capabilities','request'} if command=='knowledge-confluence' else {'recovery_of'} if command in ('knowledge-init','knowledge-candidates-update') else set()
+    extra={'recovery_of'} if command in ('knowledge-init','knowledge-candidates-update') else set()
     if command == 'knowledge-candidates-push':
         extra = {'job_id', 'wait_seconds', 'execution_seconds'}
     require(isinstance(value, dict) and set(value) <= {'roots', 'directory', 'action', 'approve', 'plan', 'upgrade_approval', 'migration_approval', 'base', 'head', 'max_files', 'candidates', 'resume', 'fresh', 'allow_test_double','observed_scan_id','rebuild_scan_id'}|extra, 'invalid-command-input')
@@ -226,9 +233,6 @@ def execute(command, runtime, directory, value):
     runtime = runtime_at(runtime)
     from .access import readonly, require_maintainer
     if readonly():
-        if value.get('action') == 'capabilities':
-            from .tool_help import READ_TOOLS
-            return {'ok': True, 'contract': 'knowledge-machine-v2', 'mode': 'readonly', 'tools': sorted(READ_TOOLS)}
         require_maintainer()
     root = resolve_root(directory, value.get('roots'))
     require(not root.is_relative_to(runtime) and not runtime.is_relative_to(root), 'runtime-and-project-must-be-separate')
@@ -236,11 +240,10 @@ def execute(command, runtime, directory, value):
     store = Store(root)
     state_dir = safe_path(runtime / 'state/projects' / project.identity)
     action = value.get('action', 'start')
-    if action != 'capabilities' and (command == 'knowledge-init' or
-            (command == 'knowledge-candidates-update' and 'candidates' not in value)):
+    if command == 'knowledge-init' or (command == 'knowledge-candidates-update' and 'candidates' not in value):
         kind = 'full' if command == 'knowledge-init' else 'incremental'
         return lexical_scan(runtime, project, store, state_dir, kind, action, value)
-    if command == 'knowledge-candidates-push' and action != 'capabilities':
+    if command == 'knowledge-candidates-push':
         from . import plan_jobs
         if action in ('status', 'cancel', 'resume', 'prepare') or action == 'start' and 'approve' not in value:
             require('approve' not in value and 'plan' not in value, 'prepare-is-not-approval')
@@ -250,22 +253,6 @@ def execute(command, runtime, directory, value):
         require(action in ('start', 'apply', 'recover'), 'invalid-push-action')
         require(not ({'job_id', 'wait_seconds', 'execution_seconds'} & value.keys()), 'invalid-plan-job-control')
     binding, provider = scan_binding(runtime, project)
-    if action=='capabilities':
-        from .tool_help import TOOL_NAMES
-        return {'ok':True,'contract':'knowledge-machine-v2','tools':sorted(TOOL_NAMES),'root':str(root),
-                'scan_actions':['start','status','resume','fresh','cancel','recover'],
-                'plan_actions':['prepare','rebuild','status','cancel','resume','apply','recover'],
-                'provider':{k:provider[k] for k in ('endpoint','model','evidence')} if provider else None,
-                'provider_reference':binding.get('provider_reference'),'host_permission':'Not granted by backend discovery; actual MCP calls remain host-authorized.'}
-    if command=='knowledge-confluence':
-        from .confluence import dispatch
-        initialize(store, value)
-        if 'scope' in value:dispatch(store,'scope',{'scope':value['scope']})
-        state=dispatch(store,'status',{})
-        if state['state']=='SCOPE_REQUIRED':return state
-        requested=value.get('action','start')
-        request=value.get('request',{k:v for k,v in value.items() if k in ('operations','extra_operations','capabilities','resume','fresh')})
-        return dispatch(store,requested,request)
     ready(store)
     if command == 'knowledge-candidates-update':
         from .confluence import is_binding
@@ -516,25 +503,3 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
                'diagnostics': str(path), 'next_action': next_action}
     write_json(path, {'version': 2, 'diagnostic_projection': True, **summary})
     return summary
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--state-dir', required=True, dest='runtime')
-    parser.add_argument('--root')
-    parser.add_argument('command', choices=COMMANDS)
-    args = parser.parse_args()
-    try:
-        raw = sys.stdin.buffer.read(1000001)
-        require(len(raw) <= 1000000, 'command-input-too-large')
-        value = loads(raw.decode('utf-8')) if raw.strip() else {}
-        directory = args.root or value.get('directory') or os.getcwd()
-        output = execute(args.command, args.runtime, directory, value)
-    except (KnowledgeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-        output = {'ok': False, 'error': getattr(error, 'code', 'command-or-filesystem-error'), 'details': getattr(error, 'details', None)}
-    emit_json(output)
-    return 0 if output['ok'] else 1
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

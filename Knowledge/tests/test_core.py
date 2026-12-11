@@ -15,7 +15,7 @@ from knowledge.core.project import Project
 from knowledge.core.util import KnowledgeError, canonical_json, loads
 from knowledge.core import migration
 
-from fixtures import addition,legacy_fixture,fixture,git
+from fixtures import addition,legacy_fixture
 
 
 def competing(root,barrier,results,automatic):
@@ -208,7 +208,21 @@ class CoreTests(unittest.TestCase):
         for size in [-1,True,255,1000001]:
             with self.assertRaises(KnowledgeError):self.s.context('query',size)
 
-    def test_legacy_schema_hashes_and_confidence_semantics(self):
+    def test_runtime_release_reuses_hash_until_files_change(self):
+        from knowledge.core import project_commands
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / 'knowledge'
+            source = package / 'core' / 'project_commands.py'
+            source.parent.mkdir(parents=True)
+            source.write_text('initial source', encoding='utf-8')
+            with patch.object(project_commands, '__file__', str(source)):
+                first = project_commands.runtime_release()
+                with patch.object(Path, 'read_bytes', side_effect=AssertionError('unchanged source reread')):
+                    self.assertEqual(project_commands.runtime_release(), first)
+                source.write_text('updated source with new length', encoding='utf-8')
+                self.assertNotEqual(project_commands.runtime_release(), first)
+
+    def test_legacy_schema_hashes(self):
         import hashlib
         from knowledge.core.store import SCHEMAS
         from knowledge.core import legacy_validator as v
@@ -221,6 +235,7 @@ class CoreTests(unittest.TestCase):
                 # pinned legacy schema, including original confidence semantics.
                 schema['properties']['source']['anyOf'].pop()
                 self.assertEqual(hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest(),v.SCHEMA_HASHES[kind])
+    def test_business_rule_requires_authoritative_evidence(self):
         item=addition();item['records']['claims'][0]['type']='business_rule'
         with self.assertRaisesRegex(KnowledgeError,'invalid-dataset'):validate_records(item['records'])
 
@@ -278,18 +293,3 @@ class MigrationTests(unittest.TestCase):
         Store(self.root).init();shutil.move(backup,self.root/'.ai')
         with self.assertRaisesRegex(KnowledgeError,'ambiguous-dual'):Store(self.root).validate()
         with self.assertRaises(KnowledgeError):migration.apply(self.root,migration.preview(self.root)['fingerprint'])
-
-
-class CommandAdapterTests(unittest.TestCase):
-    def test_three_actual_command_adapters_and_canonical_preview(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root)
-            def cli(command,*args):
-                p=subprocess.run([sys.executable,'-m','knowledge.core.cli',command,'--root',str(root),*args],capture_output=True,text=True)
-                self.assertEqual(p.returncode,0,p.stdout);return loads(p.stdout)
-            start=cli('knowledge-init','--max-files','100');self.assertTrue(start['complete']);self.assertIn('reconciliation',start)
-            s=Store(root);self.assertFalse(s.export()['records']['claims'])
-            base=git(root,'rev-parse','HEAD');update=cli('knowledge-candidates-update','--base',base,'--head','HEAD','--max-files','100')
-            self.assertTrue(update['complete']);preview=cli('knowledge-candidates-push');self.assertFalse(s.export()['records']['claims'])
-            cli('knowledge-candidates-push','--plan',preview['fingerprint'],'--approve',preview['fingerprint']);cli('acknowledge','--plan',preview['fingerprint'])
-            self.assertTrue(s.export()['records']['claims']);self.assertTrue(cli('context','--task','Independent')['claims'])

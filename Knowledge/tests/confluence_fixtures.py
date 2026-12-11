@@ -1,6 +1,22 @@
 """Explicit client coverage/review declarations for synthetic integration tests."""
-import hashlib,inspect
+import hashlib
 from knowledge.core import confluence as cf,confluence_sync as cs,lifecycle as life
+
+
+def document(page='101',version=1,content='Synthetic checkout requires a shipping address.\n',**changes):
+    return dict(instance='synthetic-cloud-id',page_id=page,version=version,title='Synthetic shipping rule',
+                url='https://docs.example.invalid/wiki/pages/'+page,content=content,
+                retrieved_at='2026-11-25T00:00:00Z',representation='text',**changes)
+
+
+def proposal(store,source,name='cf.claim',quote='Synthetic checkout requires a shipping address.'):
+    with store.connection() as db:snapshot=cf.verify_binding(db,source)
+    evidence=dict(id='e.'+name,type='direct-authoritative',status='active',source={**source,'reference':snapshot['url']},
+                  location='normalized-text#L1',content_hash=snapshot['content_hash'],description=quote,substantiates=[name],
+                  captured_at=snapshot['retrieved_at'],provenance={'actor':'synthetic-confluence-MCP','method':'confluence-documentation-v1'})
+    claim=dict(id=name,statement=quote,type='business_rule',status='CONFIRMED',evidence=[evidence['id']],provenance=evidence['provenance'],
+               last_verified='2026-11-25',depends_on=[],conflicts_with=[])
+    return life.batch([life.op('add','evidence',evidence['id'],0,evidence),life.op('add','claims',name,0,claim)],'Synthetic documentation requirement, not implementation proof',source)
 
 
 def coverage(store,source,starts=None):
@@ -21,13 +37,5 @@ def targeted_reviews(store,source,findings):
 
 
 def analyze_page(store,source,findings,**kw):
-    if 'coverage' in inspect.signature(cs.analyze).parameters:
-        kw.setdefault('coverage',coverage(store,source));kw.setdefault('revalidations',targeted_reviews(store,source,findings) if kw.get('complete',True) else [])
+    kw.setdefault('coverage',coverage(store,source));kw.setdefault('revalidations',targeted_reviews(store,source,findings) if kw.get('complete',True) else [])
     return cs.analyze(store,source,findings,**kw)
-
-
-def work_result(store,work,result):
-    if work['kind']!='analysis' or 'findings' not in result:return result
-    with store.connection() as db:source=cs.source_now(cf.page(db,work['target']))
-    value=dict(result);value.setdefault('coverage',coverage(store,source));value.setdefault('revalidations',targeted_reviews(store,source,value['findings']) if value.get('complete',True) else [])
-    return value

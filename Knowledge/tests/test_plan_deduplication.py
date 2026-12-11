@@ -21,7 +21,9 @@ class Deduplication(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.store=Store(self.temp.name);self.store.init();life.upgrade(self.store,life.upgrade_preview(self.store)['fingerprint'])
     def test_identical_different_ids_merge_and_preserve_evidence(self):
-        self.store.submit(batch('a'));self.store.submit(batch('b'))
+        value=batch('a');self.store.submit(value);self.store.submit(value)
+        self.assertEqual(len(self.store.status()['queue']),1)
+        self.store.submit(batch('b'))
         before=self.store.export()['records'];plan=self.store.prepare()
         self.assertTrue(plan['ok'],plan['blocked']);self.assertEqual(before,self.store.export()['records'])
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.store.acknowledge(plan['fingerprint'])
@@ -51,10 +53,6 @@ class Deduplication(unittest.TestCase):
         self.store.submit(batch('a'));old=self.store.prepare();self.store.submit(batch('b'));new=self.store.prepare()
         self.assertNotEqual(old['fingerprint'],new['fingerprint'])
         with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.store.apply(old['fingerprint'],old['fingerprint'])
-
-    def test_repeated_candidate_stays_single_queue_entry(self):
-        value=batch('a');self.store.submit(value);self.store.submit(value)
-        self.assertEqual(len(self.store.status()['queue']),1)
 
     def test_completed_and_gapped_scans_reused_without_extraction(self):
         root=Path(self.temp.name)

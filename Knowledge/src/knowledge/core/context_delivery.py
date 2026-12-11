@@ -69,7 +69,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
             if claim['status']!='CONFIRMED' and relevant(task,claim,evidence):
                 filtered.append({'id':claim['id'],'revision':claim.get('_p1',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
     engine=ContextEngine()
-    result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed,compact=True)
+    result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed)
     result['delivery_version']=2
     result['diagnostics']={'store':'available','selection':'matches' if result['claims'] else 'filtered' if filtered else 'budget-exhausted' if result['truncation']['candidates'] else 'lexical-no-match',
         'filtered':filtered[:MAX_DIAGNOSTICS],'filtered_count':len(filtered),'omitted':max(0,len(filtered)-MAX_DIAGNOSTICS)}

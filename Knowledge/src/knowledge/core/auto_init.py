@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Continue a durable lexical scan without applying candidates.
 
-Run with python -m knowledge.core.auto_init --root PROJECT.
+Used by the durable scan worker.
 Diagnostic output and checkpoints stay outside the scanned project.
 """
-import argparse
 import hashlib
 import json
 import os
@@ -220,44 +219,3 @@ def positive(value):
     if number < 1:
         raise argparse.ArgumentTypeError('must be greater than zero')
     return number
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--root', required=True, help='Existing project directory')
-    parser.add_argument('--base')
-    parser.add_argument('--head')
-    parser.add_argument('--retry-blocked', action='store_true', help='Explicitly retry eligible transient read failures of the observed scan once; never bypass snapshot errors')
-    parser.add_argument('--incremental', action='store_true')
-    parser.add_argument('--scan-id', help='Continue an already started scan')
-    parser.add_argument('--max-files', type=positive, default=100)
-    parser.add_argument('--max-calls', type=positive, default=10000)
-    parser.add_argument('--command-timeout', type=positive, default=600, help='Seconds per scan chunk')
-    parser.add_argument('--output', help='Diagnostic directory outside the project')
-    parser.add_argument('--fresh', action='store_true', help='Create a new execution for the current snapshot; preserve canonical knowledge, candidates and prior scans')
-    args = parser.parse_args()
-    if args.max_files > 10000:
-        parser.error('--max-files cannot exceed 10000')
-    if args.fresh and args.scan_id:
-        parser.error('--fresh and --scan-id cannot be used together')
-    root_key = os.path.normcase(str(Path(args.root).resolve()))
-    key = hashlib.sha256(root_key.encode('utf-8')).hexdigest()[:20]
-    base = Path(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir())
-    output = args.output or str(base / 'Knowledge' / 'scan-helper' / key)
-    from .util import KnowledgeError
-    try:
-        return run(args.root, output, args.scan_id, args.max_files, args.max_calls,
-                   args.command_timeout, args.fresh, args.base, args.head, args.incremental,
-                   args.retry_blocked)
-    except KeyboardInterrupt:
-        print('\nInterrupted. Inspect diagnostics/scan-status before resuming; '
-              'a completed chunk remains durable.', file=sys.stderr)
-        return 130
-    except (ScanError, KnowledgeError, OSError, ValueError, UnicodeError) as error:
-        print('STOP: ' + short_message(error), file=sys.stderr)
-        print('Full diagnostics: ' + str(Path(output).resolve()), file=sys.stderr)
-        return 1
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

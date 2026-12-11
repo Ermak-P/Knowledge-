@@ -8,20 +8,7 @@ from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import addition
 
 
-def document(page='101',version=1,content='Synthetic checkout requires a shipping address.\n',**changes):
-    return dict(instance='synthetic-cloud-id',page_id=page,version=version,title='Synthetic shipping rule',
-                url='https://docs.example.invalid/wiki/pages/'+page,content=content,
-                retrieved_at='2026-11-25T00:00:00Z',representation='text',**changes)
-
-
-def proposal(store,source,name='cf.claim',quote='Synthetic checkout requires a shipping address.'):
-    with store.connection() as db:snapshot=cf.verify_binding(db,source)
-    evidence=dict(id='e.'+name,type='direct-authoritative',status='active',source={**source,'reference':snapshot['url']},
-                  location='normalized-text#L1',content_hash=snapshot['content_hash'],description=quote,substantiates=[name],
-                  captured_at=snapshot['retrieved_at'],provenance={'actor':'synthetic-confluence-MCP','method':'confluence-documentation-v1'})
-    claim=dict(id=name,statement=quote,type='business_rule',status='CONFIRMED',evidence=[evidence['id']],provenance=evidence['provenance'],
-               last_verified='2026-11-25',depends_on=[],conflicts_with=[])
-    return life.batch([life.op('add','evidence',evidence['id'],0,evidence),life.op('add','claims',name,0,claim)],'Synthetic documentation requirement, not implementation proof',source)
+from confluence_fixtures import document, proposal
 
 
 class ConfluenceSource(unittest.TestCase):

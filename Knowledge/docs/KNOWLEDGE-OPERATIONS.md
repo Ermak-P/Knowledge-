@@ -89,3 +89,7 @@ retain the current database if it contains subsequent changes.
 Knowledge maintenance does not back up, restore or migrate `.harness/`. Finish any unfinished combined legacy transactions using the archived runtime before upgrading. The old Harness index commands are removed.
 
 Automatic capture from the old Harness is not supported. Use explicit full or incremental scans. Convert any old external candidate queue using the archived runtime before migrating `.ai`; the current migration reads only `.ai`.
+
+## Passive instructions and retired interfaces
+
+`knowledge memory-teach` accepts explicit user-authored text and optional declarative preserve-format bindings. The DSH tool `knowledge_instructions` reads those records; it grants no execution or resource startup permission. `memory-ingest`, `memory-rebind`, Docker/Kafka procedure templates and protocol probes have been removed. Historical operational records remain readable and their seals are checked. Existing incomplete legacy executable transfers require the archived runtime; `memory-transfer-recover` is retained only for compatible existing transfers, not for creating new ones. The old scan command aliases and standalone worker command interfaces are removed; use `knowledge_scan` for the durable DSH workflow or `knowledge scan` for explicit synchronous operator use. Restart MCP and workers after installing updated source.

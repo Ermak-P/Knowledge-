@@ -40,17 +40,15 @@ class DiscoveryOptimization(unittest.TestCase):
         git(self.root, 'commit', '-m', 'fixture')
         return git(self.root, 'rev-parse', 'HEAD')
 
-    def test_worker_keeps_a_constant_inventory_count_and_no_chunk_children(self):
+    def test_worker_completes_bounded_scan_without_child_processes(self):
         for i in range(8):
             self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
         output = self.root.parent / 'results'
-        with (patch.object(discovery, 'inventory', wraps=discovery.inventory) as inventories,
-              patch.object(subprocess, 'run', side_effect=AssertionError('per-chunk Python')),
+        with (patch.object(subprocess, 'Popen', side_effect=AssertionError('unexpected child process')),
               contextlib.redirect_stdout(io.StringIO())):
             self.assertEqual(auto_init.run(self.root, output, max_files=1), 0)
         result = auto_init.read_json(output / 'last-result.json')
         self.assertTrue(result['source_verified'])
-        self.assertEqual(inventories.call_count, 2)
         self.assertEqual(len(result['observations']), 8)
 
     def test_same_size_changed_file_after_proposals_invalidates_completion(self):

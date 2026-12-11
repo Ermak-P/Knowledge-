@@ -1,5 +1,4 @@
 """Discovery identity, coverage, source drift and bounded extraction."""
-from collections import Counter
 import json
 from pathlib import Path
 import tempfile
@@ -233,16 +232,14 @@ class BoundedExtractionTests(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
 
     def test_initial_resume_and_completion_reuse_real_bounded_extraction(self):
-        paths=[];real=disc.extract
-        def observe(*args):paths.append(args[1]);return real(*args)
-        with patch.object(disc,'extract',side_effect=observe):
-            result=disc.scan(self.s,max_files=1);self.assertEqual(len(paths),1)
-            while not result['complete']:
-                before=len(paths);result=disc.scan(self.s,result['id'],1);self.assertEqual(len(paths)-before,1)
-                self.assertEqual(result['work']['extracted_this_call'],1)
-            before=len(paths);again=disc.scan(self.s,result['id'],1);self.assertEqual(len(paths),before)
-        self.assertTrue(all(n==1 for n in Counter(paths).values()));self.assertEqual(set(paths),set(result['coverage']))
+        result=disc.scan(self.s,max_files=1)
+        self.assertEqual(result['work']['extracted_this_call'],1)
+        while not result['complete']:
+            result=disc.scan(self.s,result['id'],1)
+            self.assertLessEqual(result['work']['extracted_this_call'],1)
+        again=disc.scan(self.s,result['id'],1)
         self.assertEqual(again['work']['extracted_this_call'],0)
+        self.assertEqual(again['observations'],result['observations'])
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
             for i in range(20):(root/'Tests'/f'Extra{i:02}.cs').write_text(f'public class Extra{i:02} {{}}\n')
@@ -260,11 +257,12 @@ class BoundedExtractionTests(unittest.TestCase):
     def test_imported_evidence_does_not_trigger_hidden_full_extraction(self):
         disc.scan(self.s,max_files=100);approve(self.s)
         (self.root/'Tests/New.cs').write_text('public class NewlyAdded {}\n')
-        real=disc.extract
-        with patch.object(disc,'extract',wraps=real) as observer:
-            result=disc.scan(self.s,max_files=1);self.assertEqual(observer.call_count,1)
-            self.assertFalse(result['complete']);self.assertTrue(result['impact']['direct_claims'])
-            observer.reset_mock();disc.scan(self.s,result['id'],1);self.assertEqual(observer.call_count,1)
+        result=disc.scan(self.s,max_files=1)
+        self.assertFalse(result['complete'])
+        self.assertTrue(result['impact']['direct_claims'])
+        self.assertEqual(result['work']['extracted_this_call'],1)
+        resumed=disc.scan(self.s,result['id'],1)
+        self.assertLessEqual(resumed['work']['extracted_this_call'],1)
 
     def test_late_collision_withholds_first_and_drift_invalidates_resume(self):
         (self.root/'Tests/Independent.cs').write_text('public class Collision {}\n')

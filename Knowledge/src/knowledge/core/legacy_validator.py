@@ -1,12 +1,7 @@
 """Provided Contract v1 validator; retained for semantic compatibility. Filesystem installer removed; semantic validation retained."""
-import argparse
-from contextlib import ExitStack
-import hashlib
 from datetime import date, datetime
 import json
-from pathlib import Path
 import re
-import sys
 
 
 VERSION = '1.0.0'
@@ -24,34 +19,6 @@ SCHEMA_HASHES = {
 }
 CONFLUENCE_EVIDENCE_SCHEMA='0fc053f3e500a90ac28c44c2922c8acd8900db8b7a042b124c83a7bc40bce8ed'
 CONFLUENCE_STAGE2_SCHEMA='c3dbbcd09efd0f82e979b1a047c9941590f0b5d7d1a7838c65ce13eefca9c2c8'
-
-
-def read_json(path):
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError('duplicate JSON key: ' + key)
-            result[key] = value
-        return result
-
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=pairs,
-                      parse_constant=lambda value: (_ for _ in ()).throw(ValueError('invalid JSON: ' + value)))
-
-
-def linked(path):
-    return path.is_symlink() or path.is_junction()
-
-
-def check_paths(base):
-    if linked(base):
-        raise ValueError('.ai must not be a symbolic link or junction')
-    if base.exists():
-        if not base.is_dir():
-            raise ValueError('.ai must be a directory')
-        for path in sorted(base.rglob('*')):
-            if linked(path):
-                raise ValueError('symbolic links and junctions are not allowed: ' + str(path.relative_to(base)))
 
 
 def schema_errors(value, schema, location='$'):
@@ -120,55 +87,7 @@ def check_schema(schema):
         check_schema(schema['items'])
 
 
-def manifest_errors(base):
-    value = read_json(base / 'manifest.yaml')
-    if value != MANIFEST:
-        return ['manifest.yaml: unsupported or malformed manifest; expected format and schema versions 1.0.0']
-    return []
-
-
-def validate(base):
-    errors = manifest_errors(base)
-    if errors:
-        return errors, []
-    groups = {'claim': 'knowledge/claims', 'evidence': 'evidence', 'relationship': 'knowledge/relationships'}
-    records = {kind: {} for kind in groups}
-    all_ids = {}
-    for kind, directory in groups.items():
-        schema_path = base / 'schema' / (kind + '.schema.json')
-        schema = read_json(schema_path)
-        check_schema(schema)
-        digest = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
-        supported_hashes={SCHEMA_HASHES[kind]}
-        if kind=='evidence':supported_hashes.update((CONFLUENCE_EVIDENCE_SCHEMA,CONFLUENCE_STAGE2_SCHEMA))
-        if digest not in supported_hashes:
-            errors.append(str(schema_path.relative_to(base)) + ': schema differs from supported v1 schema')
-            continue
-        if not (base / directory).is_dir():
-            errors.append(directory + ': missing record directory')
-            continue
-        for path in sorted((base / directory).rglob('*')):
-            if path.is_dir() or path.name == '.gitkeep':
-                continue
-            name = path.relative_to(base).as_posix()
-            if path.suffix != '.json':
-                errors.append(name + ': records must use .json')
-                continue
-            try:
-                value = read_json(path)
-                issues = schema_errors(value, schema)
-            except (ValueError, OSError) as error:
-                errors.append(name + ': ' + str(error))
-                continue
-            if issues:
-                errors.extend(name + ': ' + issue for issue in issues)
-                continue
-            identifier = value['id']
-            if identifier in all_ids:
-                errors.append(f'{name}: duplicate identifier {identifier}; also in {all_ids[identifier]}')
-            else:
-                all_ids[identifier] = name
-                records[kind][identifier] = value
+def validate_graph(records, all_ids, errors):
     claims, evidence, relationships = (records[kind] for kind in groups)
 
     def issue(identifier, message):

@@ -1,6 +1,5 @@
 from datetime import timedelta
 import asyncio
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -10,11 +9,13 @@ from knowledge.core.store import Store
 from knowledge.core.util import loads
 
 from fixtures import addition,legacy_fixture,fixture,upgraded,approve
+from confluence_fixtures import document, proposal
+from cr_fixtures import project, decisions
 from knowledge.core import migration, discovery as disc, lifecycle as life
 
 
 class McpTests(unittest.IsolatedAsyncioTestCase):
-    async def test_stdio_cli_agreement_two_roots(self):
+    async def test_stdio_matches_backend_and_isolates_roots(self):
         with tempfile.TemporaryDirectory() as tmp:
             roots=[Path(tmp)/'project один',Path(tmp)/'project один2']
             for i,root in enumerate(roots):
@@ -33,8 +34,6 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         r=await session.call_tool('knowledge_context',{'task':f'synthetic.root{i}'})
                         expected=Store(root).context(f'synthetic.root{i}')
                         self.assertEqual(loads(r.content[0].text),expected)
-                        proc=await asyncio.create_subprocess_exec(sys.executable,'-m','knowledge.core.cli','context','--root',str(root),'--task',f'synthetic.root{i}',stdout=asyncio.subprocess.PIPE)
-                        out,_=await proc.communicate();self.assertEqual(proc.returncode,0);self.assertEqual(loads(out),expected)
                         r=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{1-i}'})
                         self.assertEqual(loads(r.content[0].text)['result'],'no-match')
 
@@ -80,13 +79,56 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         scan = await call('knowledge_scan')
                     self.assertIn(scan['worker_state'], ('COMPLETED', 'COMPLETED_WITH_GAPS'), scan)
                     self.assertTrue(Store(root).path.exists())
+                    read = await call('knowledge_source_read', path='Sample.cs')
+                    self.assertTrue(read['ok'], read)
+                    self.assertEqual(read['lines'], ['public class Sample {}'])
+                    diagnostics = await call('knowledge_scan_diagnostics', section='coverage')
+                    self.assertTrue(diagnostics['ok'], diagnostics)
+                    self.assertIn('Sample.cs', [row['path'] for row in diagnostics['rows']])
+                    registered = await call('knowledge_confluence', action='register_snapshot', request=document())
+                    self.assertTrue(registered['ok'], registered)
+                    submitted = await call('knowledge_submit_candidates', proposals=[proposal(Store(root), registered['source'])])
+                    self.assertEqual(submitted['added'], 1, submitted)
+                    self.assertTrue(submitted['canonical_unchanged'])
+                    repeated = await call('knowledge_submit_candidates', proposals=[proposal(Store(root), registered['source'])])
+                    self.assertEqual(repeated['added'], 0, repeated)
                     plan = await call('knowledge_plan', wait_seconds=30)
                     self.assertEqual(plan['state'], 'AWAITING_EXACT_APPROVAL', plan)
                     self.assertFalse(Store(root).export()['records']['claims'])
                     applied = await call('knowledge_plan', action='apply', approve=plan['fingerprint'])
                     self.assertEqual(applied['state'], 'ACKNOWLEDGED', applied)
+                    self.assertIn('cf.claim', [c['id'] for c in Store(root).export()['records']['claims']])
                     self.assertFalse((state / 'knowledge-machine-install.json').exists())
                     self.assertFalse((root / '.harness').exists())
+
+    async def test_change_review_through_mcp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, snapshot = project(tmp)
+            state_dir = Path(tmp) / 'runtime'
+            state_dir.mkdir()
+            args = ['-B', '-m', 'knowledge.adapters.dsh.mcp', '--root', str(root),
+                    '--mode', 'maintainer', '--state-dir', str(state_dir)]
+            async with stdio_client(StdioServerParameters(command=sys.executable, args=args)) as (reader, writer):
+                async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=120)) as session:
+                    await session.initialize()
+                    async def call(action, **request):
+                        response = await session.call_tool('knowledge_change_review', {'action': action, 'request': request})
+                        value = loads(response.content[0].text)
+                        self.assertFalse(response.isError, value)
+                        return value
+                    review = await call('start', cr=snapshot['cr']['url'], pr=snapshot['pr']['url'])
+                    sid = review['session']
+                    review = await call('sources', session=sid, snapshot=snapshot, expected_revision=review['revision'])
+                    review = await call('analyze', session=sid, items=decisions(snapshot), expected_revision=review['revision'])
+                    while review['questions']:
+                        question = review['questions'][0]
+                        review = await call('answer', session=sid, question=question['id'],
+                                            text='Preserve the independently owned contract.',
+                                            delivery_id=question['id'], expected_revision=review['revision'])
+                    review = await call('prepare', session=sid, expected_revision=review['revision'])
+                    review = await call('apply', session=sid, approve=review['proposal']['plan'], expected_revision=review['revision'])
+                    self.assertIn(review['state'], ('saved', 'partial_saved'))
+                    self.assertTrue(review['receipt']['records'])
 
     async def test_readonly_refuses_mutating_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,17 +145,12 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
 
 class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_active_history_unicode_budgets_and_isolation(self):
-        from mcp import ClientSession,StdioServerParameters,stdio_client
-
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root);s=upgraded(root);scan=disc.scan(s,max_files=10000);approve(s)
             c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
             update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
             s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
             params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.adapters.dsh.mcp','--root',str(root)])
-            if os.name=='nt':
-                probe='import threading,traceback,sys; f=lambda:[traceback.print_stack(frame,file=sys.stderr) for frame in sys._current_frames().values()]; t=threading.Timer(20,f);t.daemon=True;t.start();from knowledge.adapters.dsh.mcp import main;main()'
-                params.args=['-c',probe,'--root',str(root)]
 
             async with stdio_client(params) as (reader,writer):
                 async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
