@@ -15,7 +15,7 @@ from knowledge.core.project import Project
 from knowledge.core.util import KnowledgeError, canonical_json, loads
 from knowledge.core import migration
 
-from fixtures import addition,legacy_fixture
+from fixtures import addition,legacy_fixture,fixture,git
 
 
 def competing(root,barrier,results,automatic):
@@ -278,3 +278,18 @@ class MigrationTests(unittest.TestCase):
         Store(self.root).init();shutil.move(backup,self.root/'.ai')
         with self.assertRaisesRegex(KnowledgeError,'ambiguous-dual'):Store(self.root).validate()
         with self.assertRaises(KnowledgeError):migration.apply(self.root,migration.preview(self.root)['fingerprint'])
+
+
+class CommandAdapterTests(unittest.TestCase):
+    def test_three_actual_command_adapters_and_canonical_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root)
+            def cli(command,*args):
+                p=subprocess.run([sys.executable,'-m','knowledge.core.cli',command,'--root',str(root),*args],capture_output=True,text=True)
+                self.assertEqual(p.returncode,0,p.stdout);return loads(p.stdout)
+            start=cli('knowledge-init','--max-files','100');self.assertTrue(start['complete']);self.assertIn('reconciliation',start)
+            s=Store(root);self.assertFalse(s.export()['records']['claims'])
+            base=git(root,'rev-parse','HEAD');update=cli('knowledge-candidates-update','--base',base,'--head','HEAD','--max-files','100')
+            self.assertTrue(update['complete']);preview=cli('knowledge-candidates-push');self.assertFalse(s.export()['records']['claims'])
+            cli('knowledge-candidates-push','--plan',preview['fingerprint'],'--approve',preview['fingerprint']);cli('acknowledge','--plan',preview['fingerprint'])
+            self.assertTrue(s.export()['records']['claims']);self.assertTrue(cli('context','--task','Independent')['claims'])

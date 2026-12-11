@@ -12,7 +12,7 @@ def execute(root,action,value):
     from . import cr_sources as sources
     require(isinstance(value,dict),'ucr-input-object-required');workflow=Workflow(root)
     if action=='start':
-        require(set(value)<={'arguments','cr','pr','session','host_session','language'},'ucr-unexpected-start-field')
+        require(set(value)<={'arguments','cr','pr','session','language'},'ucr-unexpected-start-field')
         return workflow.start(**value)
     if action=='fetch-github':return dict(ok=True,snapshot=sources.resolve_comparison(root,sources.github_snapshot(value['cr'],value['pr'],value['target_commit'])))
     sid=value['session']
@@ -20,8 +20,9 @@ def execute(root,action,value):
     if action=='inspect':return workflow.inspect(sid,value.get('paths',[]))
     if action=='sources':return workflow.sources(sid,value['snapshot'],value['expected_revision'])
     if action=='analyze':return workflow.analyze(sid,value['items'],value['expected_revision'])
-    if action=='answer':return workflow.answer(sid,value['question'],value['text'],value['delivery_id'],value['expected_revision'],value.get('kind','historical_reason'),value.get('turn'))
-    if action=='user-turn':return workflow.user_turn(sid,value['host_session'],value['message_id'],value['text'])
+    if action=='answer':
+        require('turn' not in value and 'host_session' not in value,'ucr-unexpected-answer-field')
+        return workflow.answer(sid,value['question'],value['text'],value['delivery_id'],value['expected_revision'],value.get('kind','historical_reason'))
     if action=='finish':return workflow.finish(sid,value['expected_revision'])
     if action=='prepare':return workflow.prepare(sid,value['expected_revision'])
     if action=='apply':return workflow.apply(sid,value['approve'],value['expected_revision'])
@@ -31,7 +32,7 @@ def execute(root,action,value):
 
 def main():
     p=argparse.ArgumentParser(description='Durable architectural /update-by-CR workflow')
-    p.add_argument('action',choices=['start','fetch-github','sources','inspect','analyze','answer','user-turn','finish','prepare','apply','recover','resume'])
+    p.add_argument('action',choices=['start','fetch-github','sources','inspect','analyze','answer','finish','prepare','apply','recover','resume'])
     p.add_argument('--root',required=True);p.add_argument('--input',type=Path);a=p.parse_args()
     try:
         raw=read_text(a.input) if a.input else sys.stdin.buffer.read(1024001).decode('utf-8')

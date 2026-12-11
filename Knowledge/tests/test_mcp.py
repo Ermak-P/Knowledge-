@@ -1,5 +1,6 @@
 from datetime import timedelta
 import asyncio
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -8,8 +9,8 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 from knowledge.core.store import Store
 from knowledge.core.util import loads
 
-from fixtures import addition,legacy_fixture
-from knowledge.core import migration
+from fixtures import addition,legacy_fixture,fixture,upgraded,approve
+from knowledge.core import migration, discovery as disc, lifecycle as life
 
 
 class McpTests(unittest.IsolatedAsyncioTestCase):
@@ -98,3 +99,37 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(response.isError)
                     self.assertEqual(loads(response.content[0].text)['error'], 'knowledge-readonly')
                     self.assertFalse((root / '.knowledge').exists())
+
+
+class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_active_history_unicode_budgets_and_isolation(self):
+        from mcp import ClientSession,StdioServerParameters,stdio_client
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);s=upgraded(root);scan=disc.scan(s,max_files=10000);approve(s)
+            c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
+            update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
+            s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
+            params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.adapters.dsh.mcp','--root',str(root)])
+            if os.name=='nt':
+                probe='import threading,traceback,sys; f=lambda:[traceback.print_stack(frame,file=sys.stderr) for frame in sys._current_frames().values()]; t=threading.Timer(20,f);t.daemon=True;t.start();from knowledge.adapters.dsh.mcp import main;main()'
+                params.args=['-c',probe,'--root',str(root)]
+
+            async with stdio_client(params) as (reader,writer):
+                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
+                    await session.initialize()
+                    for budget in (256,600,16000):
+                        response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':budget})
+                        self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
+                        self.assertEqual(loads(response.content[0].text),s.context('Independent',budget))
+                        response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True,'max_bytes':budget})
+                        self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
+                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
+                    self.assertEqual(loads(response.content[0].text),life.history(s,c['id']))
+                    response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':-1})
+                    self.assertFalse(loads(response.content[0].text)['ok'])
+                    s.submit(life.batch([life.op('retire','claims',c['id'],2)],'synthetic retire'));approve(s)
+                    response=await session.call_tool('knowledge_context',{'task':'Independent'})
+                    self.assertNotIn(c['id'],[r['id'] for r in loads(response.content[0].text)['claims']])
+                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
+                    self.assertEqual(loads(response.content[0].text)['revisions'][-1]['lifecycle'],'retired')

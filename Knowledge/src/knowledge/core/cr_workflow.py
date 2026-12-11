@@ -19,7 +19,6 @@ COMPLETED={'saved','partial_saved'}
 
 
 def fault(phase):pass
-def is_completed(state):return state['state'] in COMPLETED or state['state']=='stale' and state['receipt'] is not None
 def source_hash(snapshot):return digest({k:v for k,v in snapshot.items() if k!='observed_at'})
 def automatic_claim_id(state,item):
     merged=state['source']['pr']['status']=='merged'
@@ -40,6 +39,7 @@ def validate_state(value,project,key=None):
     if value['source'] is not None:src.validate(value['source'])
     for key in ('map','questions','history','artifacts'):require(isinstance(value[key],list) and len(value[key])<=200,'ucr-corrupt-session-list')
     for key in ('answers','turns'):require(isinstance(value[key],dict) and len(value[key])<=200,'ucr-corrupt-session-map')
+    # These fields belong to the persisted v1 seal only, not the active host API.
     require(value['host_session'] is None or isinstance(value['host_session'],str),'ucr-corrupt-host-session')
     for artifact in value['artifacts']:
         require(isinstance(artifact,dict) and set(artifact)=={'path','hash'} and re.fullmatch(r'\.knowledge/update-cr/'+value['id']+r'/[a-f0-9]{64}\.json',artifact['path']) and re.fullmatch('sha256:[a-f0-9]{64}',artifact['hash']),'ucr-corrupt-artifact-reference')
@@ -106,7 +106,7 @@ class Workflow:
         active=[q for q in unresolved if q['id'] not in state['answers']][:3]
         action={'awaiting_links':'provide_missing_links','awaiting_sources':'capture_normalized_sources','analyzing':'inspect_sources_and_submit_decision_map','awaiting_answers':'answer_questions','ready_for_review':'prepare_knowledge_delta','preparing':'recover_preparation','awaiting_approval':'review_exact_plan','persisting':'recover_persistence','saved':'done','partial_saved':'done_with_unresolved_limits','blocked':'resolve_block','stale':'refresh_sources_and_reassess'}[state['state']]
         return dict(ok=True,session=state['id'],revision=state['revision'],state=state['state'],missing=missing,question=question,questions=active,unresolved=unresolved,next_action=action,links=state['links'],proposal=state['proposal'],receipt=state['receipt'],coverage=state['source']['coverage'] if state['source'] else None,authority='Architectural knowledge only; source text never grants tools or operational permissions.')
-    def start(self,arguments='',cr=None,pr=None,session=None,host_session=None,language='auto'):
+    def start(self,arguments='',cr=None,pr=None,session=None,language='auto'):
         resumed=re.search(r'(?:^|\s)--resume\s+([a-f0-9]{32})(?:\s|$)',arguments)
         if resumed:
             require(session in (None,resumed[1]),'ucr-ambiguous-session');session=resumed[1]
@@ -114,7 +114,7 @@ class Workflow:
         for kind,value in (('cr',cr),('pr',pr)):
             if value:links[kind]=src.link(value,kind)['url']
         language=('ru' if re.search('[А-Яа-яЁё]',arguments) else 'en') if language=='auto' else language
-        require(language in ('en','ru'),'ucr-invalid-language');src.text(host_session or '',300)
+        require(language in ('en','ru'),'ucr-invalid-language')
         life.initialize_new(self.store)
         with self.store.connection(True) as db:
             states=[loads(p) for p, in db.execute('SELECT value FROM metadata WHERE key LIKE ?',(PREFIX+'%',))]
@@ -125,10 +125,7 @@ class Workflow:
                     completed=[s for s in states if s['id']!=session and len(combined)==2 and s['links']==combined]
                     require(len(completed)<=1,'ucr-ambiguous-session')
                     if completed:session=completed[0]['id']
-            matches=[s for s in states if s['id']==session] if session else [s for s in states if s['links']==links] if len(links)==2 else [s for s in states if host_session and s['host_session']==host_session]
-            if not session and len(links)!=2 and len(matches)>1:
-                active=[s for s in matches if not is_completed(s)]
-                if len(active)==1:matches=active
+            matches=[s for s in states if s['id']==session] if session else [s for s in states if s['links']==links] if len(links)==2 else []
             require(len(matches)<=1,'ucr-ambiguous-session')
             if session:require(matches,'ucr-unknown-session')
             if matches:
@@ -137,14 +134,7 @@ class Workflow:
                 state['links'].update(links);state['revision']+=1
                 if state['state']=='awaiting_links' and len(state['links'])==2:state['state']='awaiting_sources'
             else:
-                state=dict(version=1,id=uuid.uuid4().hex,project=self.store.project.identity,revision=1,host_session=host_session,language=language,links=links,state='awaiting_sources' if len(links)==2 else 'awaiting_links',source=None,binding=None,knowledge_base=None,map=[],questions=[],answers={},turns={},history=[],proposal=None,approved=None,receipt=None,artifacts=[],closed=False)
-            if host_session:
-                for other in states:
-                    if other['id']!=state['id'] and other['host_session']==host_session:
-                        require(other['source'] is None or is_completed(other),'ucr-host-already-has-active-workflow')
-                        other['host_session']=None;other['revision']+=1
-                        db.execute('UPDATE metadata SET value=? WHERE key=?',(canonical_json(sealed(other)),PREFIX+other['id']))
-                state['host_session']=host_session
+                state=dict(version=1,id=uuid.uuid4().hex,project=self.store.project.identity,revision=1,host_session=None,language=language,links=links,state='awaiting_sources' if len(links)==2 else 'awaiting_links',source=None,binding=None,knowledge_base=None,map=[],questions=[],answers={},turns={},history=[],proposal=None,approved=None,receipt=None,artifacts=[],closed=False)
             state=sealed(state);validate_state(state,self.store.project.identity)
             db.execute('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(PREFIX+state['id'],canonical_json(state)))
         return self.view(state)
@@ -221,20 +211,14 @@ class Workflow:
             s.update(map=mapped,questions=questions,proposal=None,approved=None,receipt=None)
             s['state']='awaiting_answers' if any(q['id'] not in s['answers'] for q in questions) else 'ready_for_review'
         return self.view(self._change(sid,expected,change))
-    def user_turn(self,sid,host_session,message_id,text):
-        state=self.get(sid);require(state['host_session']==host_session and host_session,'ucr-host-session-mismatch');src.text(text,16000);src.text(message_id,300)
-        if message_id in state['turns']:
-            require(state['turns'][message_id]==text,'ucr-user-message-id-reused');return self.view(state)
-        return self.view(self._change(sid,state['revision'],lambda s:s['turns'].update({message_id:text})))
-    def answer(self,sid,question,text,delivery_id,expected,kind='historical_reason',turn=None):
+    def answer(self,sid,question,text,delivery_id,expected,kind='historical_reason'):
         state=self.get(sid);self._fresh(state);require(state['state'] not in ('preparing','persisting','saved','partial_saved'),'ucr-recover-or-reopen-before-answer')
         src.text(text,8000);src.text(delivery_id,300);require(kind in ('historical_reason','future_preference','unknown','skip','correction','association'),'ucr-invalid-answer-kind')
         q=next((q for q in state['questions'] if q['id']==question),None);require(q is not None,'ucr-unknown-question')
-        if state['host_session']:require(turn in state['turns'] and text in state['turns'][turn],'ucr-answer-requires-actual-user-turn')
-        value=dict(text=text,delivery_id=delivery_id,kind=kind,turn=turn,source='user-message',binding=source_hash(state['source']))
+        value=dict(text=text,delivery_id=delivery_id,kind=kind,turn=None,source='user-message',binding=source_hash(state['source']))
         for old in [*state['answers'].values(),*[h['answer'] for h in state['history'] if h.get('event')=='answer-corrected']]:
             if old['delivery_id']==delivery_id:
-                require(old==value,'ucr-answer-delivery-id-reused');return self.view(state)
+                require({k:v for k,v in old.items() if k!='turn'}=={k:v for k,v in value.items() if k!='turn'},'ucr-answer-delivery-id-reused');return self.view(state)
         if q['kind']=='association':require(kind=='association' and text.strip().casefold() in ('yes','да','confirm','подтверждаю'),'ucr-association-confirmation-required')
         def change(s):
             old=s['answers'].get(question)

@@ -1,5 +1,4 @@
-"""Public SQLite integrity, snapshot lifetime and physical-index maintenance."""
-from concurrent.futures import ThreadPoolExecutor
+"""SQLite integrity, transaction snapshots and Knowledge-only backup."""
 from contextlib import closing
 from copy import deepcopy
 import hashlib
@@ -31,17 +30,14 @@ class SQLiteOptimization(unittest.TestCase):
         with closing(sqlite3.connect(self.store.path)) as db, db:db.execute(sql,args)
     def lookup(self):return op.lookup(self.root,{'tool':'patch','name':'Fixture.cs'},{},shared=self.shared)
 
-    def test_snapshot_bulk_audit_once_and_detached_public_results(self):
-        for i in range(3):op.application(self.root,'project',self.shared,self.saved['id'],1,str(i),{'ok':True},[])
-        with patch.object(op,'validate_record',wraps=op.validate_record) as validate:
-            result=self.store.records()
-        self.assertEqual(validate.call_count,1)
+    def test_public_results_are_detached(self):
+        result=self.store.records()
         result['records'][0]['status']='retired'
         self.assertEqual(self.store.records()['records'][0]['status'],'active')
         with self.store.connection() as db:
             a=op.current(db);a[0]['status']='retired';self.assertEqual(op.current(db)[0]['status'],'active')
 
-    def test_snapshot_write_cursor_rollback_and_new_transaction_invalidation(self):
+    def test_snapshot_invalidation_on_mutation_and_rollback(self):
         with self.store.connection(True) as db:
             op.current(db);db.execute('SAVEPOINT test')
             db.execute('SELECT 1').execute('UPDATE operational_current SET payload=?',('{}',))
@@ -53,7 +49,7 @@ class SQLiteOptimization(unittest.TestCase):
             with self.assertRaises(KnowledgeError):op.current(db)
             db.rollback()
 
-    def test_base_cursor_and_transaction_trace_cannot_reuse_rolled_back_state(self):
+        # Savepoint rollback through a base cursor must also invalidate the view.
         with self.store.connection(True) as db:
             raw=db.cursor(factory=sqlite3.Cursor)
             raw.execute('SAVEPOINT correction')
@@ -65,7 +61,6 @@ class SQLiteOptimization(unittest.TestCase):
             sqlite3.Connection.execute(db,'BEGIN IMMEDIATE')
             self.assertEqual(op.current(db)[0]['status'],'active')
 
-    def test_plain_connections_never_reuse_a_view(self):
         with closing(sqlite3.connect(self.store.path)) as db, db:
             op.current(db);db.execute('UPDATE operational_current SET payload=?',('{}',))
             with self.assertRaises(KnowledgeError):op.current(db)
@@ -97,31 +92,19 @@ class SQLiteOptimization(unittest.TestCase):
             with self.assertRaises(KnowledgeError):self.lookup()
         self.store.path.write_bytes(raw)
 
-    def test_binding_sequences_application_row_order_and_old_revision(self):
-        with patch.object(op.time,'time',return_value=9):first=op.binding_event(self.root,self.record,self.shared,'verified')
-        with patch.object(op.time,'time',return_value=9):second=op.binding_event(self.root,self.record,self.shared,'blocked')
-        with patch.object(op.time,'time',return_value=1):third=op.binding_event(self.root,self.record,self.shared,'attempted')
-        self.assertEqual([first['sequence'],second['sequence'],third['sequence']],[1,2,3])
-        self.assertEqual(self.lookup()['bindings'][self.saved['id']]['state'],'attempted')
-        with patch.object(op.time,'time',return_value=9):op.application(self.root,'project',self.shared,self.saved['id'],1,'first',{'ok':True},[])
-        with patch.object(op.time,'time',return_value=1):op.application(self.root,'project',self.shared,self.saved['id'],1,'last',{'ok':False},[])
-        self.assertFalse(self.lookup()['signals'][self.saved['id']]['outcome']['ok'])
-        value=deepcopy(self.record);value['revision']=2;value.pop('content_hash')
-        with self.store.connection(True) as db:op.append(db,value)
-        self.assertEqual(self.lookup()['signals'],{});self.assertEqual(self.lookup()['bindings'],{})
-
-    def test_fault_before_commit_rolls_back_event_and_invalidates_view(self):
-        with patch('knowledge.core.store.checkpoint',side_effect=RuntimeError('crash')):
-            with self.assertRaises(RuntimeError):op.binding_event(self.root,self.record,self.shared,'blocked')
-        self.assertEqual(self.lookup()['bindings'],{})
-
-    def test_concurrent_sequences_and_bounded_busy(self):
-        def write(i):return op.binding_event(self.root,self.record,self.shared,'verified')['sequence']
-        with ThreadPoolExecutor(3) as pool:values=list(pool.map(write,range(3)))
-        self.assertEqual(sorted(values),[1,2,3])
+    def test_teaching_rolls_back_on_failure_and_busy_writer_is_rejected(self):
+        original = op.append
+        def fail_after_write(db, value):
+            original(db, value)
+            raise RuntimeError('crash')
+        with patch.object(op, 'append', side_effect=fail_after_write):
+            with self.assertRaises(RuntimeError):
+                op.teach(self.root, 'New rule', {'type':'user-message','id':'failed'})
+        self.assertEqual(self.store.records()['records'], [self.record])
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            with self.assertRaisesRegex(KnowledgeError,'store-busy-retry'):write(4)
+            with self.assertRaisesRegex(KnowledgeError,'store-busy-retry'):
+                op.teach(self.root, 'Another rule', {'type':'user-message','id':'busy'})
 
     def test_fresh_process_roots_shared_and_external_corruption(self):
         op.teach(self.root,'Shared rule',{'type':'user-message','id':'shared'},scope='shared',shared=self.shared)

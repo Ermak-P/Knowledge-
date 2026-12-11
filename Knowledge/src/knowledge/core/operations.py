@@ -330,36 +330,6 @@ def retire(root, identifier, *, scope='project', shared=None, expected_revision=
     return {'ok':True,'retired':identifier}
 
 
-def application(root, scope, shared, identifier, revision, event_id, outcome, evidence):
-    """Verification/failure signal without rewriting user intent or claiming cause."""
-    store=OperationalStore(root,scope,shared)
-    value={'id':identifier,'revision':revision,'application':{'at':time.time(),'outcome':outcome,'evidence':evidence,
-        'technical':'preconditions-satisfied' if outcome.get('ok') else 'blocked-or-failed','root_cause':'not-established'}}
-    # Evidence here is receipt IDs/hashes, not transcripts, stdout or project text.
-    event={'request':digest({'id':identifier,'revision':revision,'event':event_id}), 'result':value}
-    with store.connection(True) as db:
-        require(any(r['id']==identifier and r['revision']>=revision for r in current(db)),'unknown-instruction')
-        db.execute('INSERT OR IGNORE INTO operational_events VALUES (?,?)',(digest({'application':event_id,'id':identifier}),canonical_json(event)))
-    return {'ok':True}
-
-
-def binding_event(root,record,shared,state,reason=None,**observed):
-    """Durable installation signal, separate from immutable teaching revisions."""
-    require(state in ('observed','attempted','verified','blocked'),'invalid-binding-state')
-    store=OperationalStore(root,record['scope'],shared)
-    with store.connection(True) as db:
-        data=validated_view(db);stored=data['by_id'].get(record['id'])
-        require(stored and stored['revision']==record['revision'],'instruction-revision-conflict')
-        previous=deepcopy(data['bindings'].get(record['id']) or {})
-        # Windows wall-clock ticks may coincide; time may also move backwards.
-        # Order state by a revision-scoped counter allocated inside this write.
-        value={**previous,**observed,'sequence':previous.get('sequence',0)+1,'at':time.time(),'state':state,'reason':reason}
-        reject_secrets(canonical_json(value))
-        event={'request':digest(value),'result':{'id':record['id'],'revision':record['revision'],'binding_state':value}}
-        db.execute('INSERT INTO operational_events VALUES (?,?)',(digest(event),canonical_json(event)))
-    return value
-
-
 def rebind(root,identifier,text,source,*,scope='project',shared=None,expected_revision=None,recovery_authorized=False):
     old=next((r for r in OperationalStore(root,scope,shared).records()['records'] if r['id']==identifier),None)
     require(old and old['kind']=='instruction' and old['status']=='active','executable-instruction-required')

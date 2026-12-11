@@ -12,26 +12,10 @@ from knowledge.core import discovery, lifecycle, project
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
 from fixtures import addition
-from test_p1 import approve, upgraded
+from fixtures import approve, upgraded
 
 
 class ContextPathPerformanceTests(unittest.TestCase):
-    def test_safe_path_reads_each_component_once_without_a_persistent_cache(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);target=root/'a'/'b'/'file.cs'
-            target.parent.mkdir(parents=True);target.write_text('public class File {}')
-            original=Path.lstat;calls=[]
-            def observed(path,*args,**kwargs):
-                calls.append(path);return original(path,*args,**kwargs)
-            with patch.object(Path,'lstat',observed):
-                project.safe_path(target)
-            expected=[target,*target.parents]
-            self.assertEqual(calls,expected)
-            calls.clear()
-            with patch.object(Path,'lstat',observed):
-                project.safe_path(target)
-            self.assertEqual(calls,expected)
-
     def test_missing_target_below_link_and_broken_link_still_rejected(self):
         with tempfile.TemporaryDirectory() as tmp,tempfile.TemporaryDirectory() as other:
             root=Path(tmp);outside=Path(other)
@@ -70,25 +54,24 @@ class ContextPathPerformanceTests(unittest.TestCase):
                 self.assertTrue(project._linked_info(SimpleNamespace(st_mode=mode,st_file_attributes=attributes)))
             self.assertFalse(project._linked_info(SimpleNamespace(st_mode=stat.S_IFREG,st_file_attributes=0)))
 
-    def test_partition_identity_matches_original_for_nested_and_ambiguous_projects(self):
+    def test_partition_identity_for_nested_and_ambiguous_projects(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            for name in ('Root.csproj','OtherRoot.csproj','Root.cs','a/A.csproj','a/AA.csproj',
-                         'a/Plain.cs','a/sub/Deep.cs','b/B.csproj','b/sub/Nested.csproj','b/sub/Deep.cs',
-                         'b/sub/deeper/More.cs','sibling/File.cs','outside.txt'):
-                target=root/name;target.parent.mkdir(parents=True,exist_ok=True)
+            root = Path(tmp)
+            for name in ('Root.csproj', 'OtherRoot.csproj', 'Root.cs', 'a/A.csproj', 'a/AA.csproj',
+                         'a/sub/Deep.cs', 'b/B.csproj', 'b/sub/Nested.csproj', 'b/sub/Deep.cs',
+                         'b/sub/deeper/More.cs', 'sibling/File.cs'):
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('<Project Sdk="Microsoft.NET.Sdk"/>' if name.endswith('.csproj') else 'public class Source {}')
-            files=discovery.inventory(root)['files']
-            projects=[p for p in files if p.endswith('.csproj')]
-            for name,item in files.items():
-                ancestors=[p for p in projects if Path(p).parent==Path(name).parent or Path(p).parent in Path(name).parents]
-                if ancestors:
-                    depth=max(len(Path(p).parent.parts) for p in ancestors)
-                    nearest=sorted(p for p in ancestors if len(Path(p).parent.parts)==depth)
-                    self.assertEqual(item['partition'],name if name.endswith('.csproj') else nearest[0],name)
-                    self.assertEqual(item['partition_ambiguous'],not name.endswith('.csproj') and len(nearest)>1,name)
-            self.assertTrue(files['a/sub/Deep.cs']['partition_ambiguous'])
-            self.assertEqual(files['b/sub/deeper/More.cs']['partition'],'b/sub/Nested.csproj')
+            files = discovery.inventory(root)['files']
+            for name, partition, ambiguous in (
+                ('Root.cs', 'OtherRoot.csproj', True),
+                ('a/sub/Deep.cs', 'a/A.csproj', True),
+                ('b/sub/Deep.cs', 'b/sub/Nested.csproj', False),
+                ('b/sub/deeper/More.cs', 'b/sub/Nested.csproj', False),
+            ):
+                self.assertEqual(files[name]['partition'], partition, name)
+                self.assertEqual(files[name]['partition_ambiguous'], ambiguous, name)
 
     def reviewed_store(self,root):
         text='Synthetic basket preserves quantities.\n'

@@ -1,13 +1,16 @@
-"""Independent review R1–R5 reproductions. All projects/statements are synthetic."""
+"""Discovery identity, coverage, source drift and bounded extraction."""
+from collections import Counter
+import json
 from pathlib import Path
 import tempfile
 import unittest
-from knowledge.core import discovery as disc,lifecycle as life
-from knowledge.core.util import KnowledgeError,digest
-from test_p1 import fixture,upgraded,approve,git
+from unittest.mock import patch
+from knowledge.core import lifecycle as life, discovery as disc
+from knowledge.core.util import KnowledgeError, canonical_json, digest
+from fixtures import addition, fixture, upgraded, approve, git
 
 
-class ReviewCorrectionTests(unittest.TestCase):
+class DiscoveryIdentityTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)
         (self.root/'Tests/Independent.cs').write_text('public class UniqueDeclared {}\n')
@@ -25,20 +28,20 @@ class ReviewCorrectionTests(unittest.TestCase):
         rec=disc.reconcile(self.s,scan['id']);self.assertTrue(rec['proposal']);self.s.submit(rec['proposal']);pid=approve(self.s)
         return identifier,pid
 
-    def test_r1_excluded_live_build_source_cannot_prove_removal(self):
+    def test_excluded_live_build_source_cannot_prove_removal(self):
         identifier,base=self.initial();directory=self.root/'Tests/build';directory.mkdir();(self.root/'Tests/Independent.cs').rename(directory/'Independent.cs')
         scan=self.after(base);rec=disc.reconcile(self.s,scan['id'])
         self.assertTrue(scan['complete']);self.assertIsNone(rec['proposal'])
         row=next(r for r in rec['claims'] if r['id']==identifier)
         self.assertEqual(row['classification'],'not-verifiable');self.assertTrue(row['coverage_gaps'])
 
-    def test_r1_unsupported_source_and_links_are_not_negative_evidence(self):
+    def test_unsupported_source_and_links_are_not_negative_evidence(self):
         identifier,base=self.initial();(self.root/'Tests/Independent.cs').unlink()
         (self.root/'Tests/Existing.vb').write_text('Public Class UniqueDeclared\nEnd Class\n')
         rec=disc.reconcile(self.s,self.after(base)['id']);self.assertIsNone(rec['proposal'])
         self.assertTrue(rec['negative_evidence_gaps'])
 
-    def test_r2_same_id_historical_revision_is_not_retired(self):
+    def test_same_id_historical_revision_is_not_retired(self):
         identifier,base=self.initial();claim=self.s.lookup('claims',identifier)['record']
         historical=dict(claim,statement='UniqueDeclared was declared in Tests in the recorded earlier source snapshot.',provenance={'actor':'human-reviewer','method':'reviewed-historical-statement'})
         self.s.submit(life.batch([life.op('update','claims',identifier,1,historical)],'reviewed history'));approve(self.s)
@@ -47,12 +50,12 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertEqual(self.s.lookup('claims',identifier)['record'],historical)
         self.assertEqual(len(life.history(self.s,identifier)['revisions']),2)
 
-    def test_r2_changed_statement_with_retained_extractor_method_also_abstains(self):
+    def test_changed_statement_with_retained_extractor_method_also_abstains(self):
         identifier,base=self.initial();claim=self.s.lookup('claims',identifier)['record']
         self.s.submit(life.batch([life.op('update','claims',identifier,1,dict(claim,statement='Reviewed assertion with a different meaning.'))],'reviewed meaning'));approve(self.s)
         (self.root/'Tests/Independent.cs').unlink();rec=disc.reconcile(self.s,self.after(base)['id']);self.assertIsNone(rec['proposal'])
 
-    def test_r3_namespaces_do_not_collapse_and_removal_does_not_transfer_history(self):
+    def test_namespaces_do_not_collapse_and_removal_does_not_transfer_history(self):
         (self.root/'Tests/Independent.cs').write_text('namespace A { public class Independent : System.Exception {} }\n')
         (self.root/'Tests/Other.cs').write_text('namespace B { public class Independent : System.Object {} }\n')
         first=disc.scan(self.s,max_files=1)
@@ -66,7 +69,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertEqual(len(life.history(self.s,a['id'])['revisions']),1)
         self.assertIn('B.Independent',self.s.lookup('claims',b['id'])['record']['statement'])
 
-    def test_r3_same_named_projects_have_distinct_ids_and_statements(self):
+    def test_same_named_projects_have_distinct_ids_and_statements(self):
         for directory in ('One','Two'):
             project=self.root/directory;project.mkdir();(project/'Shared.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
             (project/'Type.cs').write_text('namespace N; public class Same {}\n')
@@ -75,7 +78,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertEqual(len({o['id'] for o in types}),2)
         self.assertTrue(all(self.s.lookup('claims',o['id'])['freshness']['trusted'] for o in types))
 
-    def test_r3_partial_and_same_scope_collision_abstain_after_import(self):
+    def test_partial_and_same_scope_collision_abstain_after_import(self):
         identifier,_=self.initial()
         (self.root/'Tests/Other.cs').write_text('public class UniqueDeclared : System.Object {}\n')
         scan=disc.scan(self.s,max_files=100)
@@ -86,7 +89,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         (self.root/'Tests/Partial.cs').write_text('public partial class PartialThing {}\n')
         scan=disc.scan(self.s,max_files=100);self.assertFalse(any(o['subject']=='PartialThing' for o in scan['observations']))
 
-    def test_r3_nested_identity_and_legacy_store_compatibility(self):
+    def test_nested_identity_and_legacy_store_compatibility(self):
         (self.root/'Tests/Types.cs').write_text('namespace A; public class Outer { public class Inner {} }\npublic class Other { public class Inner {} }\n')
         scan=disc.scan(self.s,max_files=100)
         nested=[o for o in scan['observations'] if o['subject']=='Inner'];self.assertEqual(len(nested),2);self.assertEqual(len({o['id'] for o in nested}),2)
@@ -104,7 +107,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertEqual(life.history(self.s,identifier),before);self.assertFalse(self.s.lookup('claims',identifier)['freshness']['trusted'])
         self.assertTrue(any(identifier in item['legacy_ids'] for item in scan['compatibility']))
 
-    def test_r4_returned_entity_requires_new_approval_and_preserves_history(self):
+    def test_returned_entity_requires_new_approval_and_preserves_history(self):
         identifier,oldpid=self.retire();(self.root/'Tests/Independent.cs').write_text('public class UniqueDeclared {}\n')
         disc.scan(self.s,max_files=100);p=self.s.prepare();self.assertTrue(p['ok'])
         operations=[o for v in p['candidates'].values() for o in v['operations']]
@@ -115,7 +118,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertEqual([v['lifecycle'] for v in life.history(self.s,identifier)['revisions']],['active','retired','active'])
         self.assertTrue(self.s.lookup('claims',identifier)['freshness']['trusted'])
 
-    def test_r4_rejected_return_and_source_drift_are_not_silently_replayed(self):
+    def test_rejected_return_and_source_drift_are_not_silently_replayed(self):
         identifier,_=self.retire();(self.root/'Tests/Independent.cs').write_text('public class UniqueDeclared {}\n');disc.scan(self.s,max_files=100)
         cid=next(q['id'] for q in self.s.status()['queue'] if q['status']=='pending');life.dispose(self.s,cid,'deferred','review return')
         (self.root/'README.md').write_text('unrelated docs');disc.scan(self.s,max_files=100)
@@ -125,7 +128,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         with self.assertRaises(KnowledgeError):self.s.apply(p,p)
         self.assertEqual(life.history(self.s,identifier)['revisions'][-1]['lifecycle'],'retired')
 
-    def test_r5_ignored_source_is_not_labeled_committed(self):
+    def test_ignored_source_is_not_labeled_committed(self):
         (self.root/'.gitignore').write_text('Tests/Ignored.cs\n');git(self.root,'add','.gitignore');git(self.root,'commit','-m','synthetic ignore rule')
         (self.root/'Tests/Ignored.cs').write_text('public class IgnoredYetCompiled {}\n')
         scan=disc.scan(self.s,max_files=100);self.assertEqual(scan['snapshot']['snapshot_kind'],'working-tree-with-hashes')
@@ -134,7 +137,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertTrue(any(o['subject']=='IgnoredYetCompiled' for o in scan['observations']))
         self.assertTrue(all(v['source']['kind']=='working-tree-with-hashes' for v in self.s.prepare()['candidates'].values()))
 
-    def test_r4_reactivation_approval_is_bound_to_current_source(self):
+    def test_reactivation_approval_is_bound_to_current_source(self):
         identifier,_=self.retire();(self.root/'Tests/Independent.cs').write_text('public class UniqueDeclared {}\n');disc.scan(self.s,max_files=100)
         plan=self.s.prepare();self.assertTrue(plan['ok']);pid=plan['fingerprint']
         with self.assertRaises(KnowledgeError):self.s.apply(pid,'sha256:'+'0'*64)
@@ -142,7 +145,7 @@ class ReviewCorrectionTests(unittest.TestCase):
         with self.assertRaises(KnowledgeError):self.s.apply(pid,pid)
         self.assertEqual(life.history(self.s,identifier)['revisions'][-1]['lifecycle'],'retired')
 
-    def test_r4_return_reports_retired_edges_without_silently_restoring_them(self):
+    def test_return_reports_retired_edges_without_silently_restoring_them(self):
         identifier,base=self.initial();claim=self.s.lookup('claims',identifier)['record']
         target=next(c for c in self.s.export()['records']['claims'] if c['id']!=identifier)
         relation=dict(id='synthetic.return.edge',type='depends_on',**{'from':identifier,'to':target['id']},provenance={'actor':'synthetic','method':'fixture'})
@@ -152,36 +155,129 @@ class ReviewCorrectionTests(unittest.TestCase):
         self.assertTrue(any(relation['id'] in item['relationships'] for item in scan['reintroductions']))
         approve(self.s);self.assertEqual(life.history(self.s,relation['id'])['revisions'][-1]['lifecycle'],'retired')
 
-    def test_r3_same_directory_project_ownership_is_explicitly_unsupported(self):
+    def test_same_directory_project_ownership_is_explicitly_unsupported(self):
         (self.root/'Tests/Second.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
         scan=disc.scan(self.s,max_files=100)
         self.assertFalse(any(o['subject']=='UniqueDeclared' for o in scan['observations']))
         self.assertTrue(scan['gaps'])
 
-    def test_r3_identical_non_entity_occurrences_merge_only_the_same_assertion(self):
+    def test_identical_non_entity_occurrences_merge_only_the_same_assertion(self):
         (self.root/'Api/Program.cs').write_text('services.AddDbContext<Context>();\nservices.AddDbContext<Context>();\n')
         scan=disc.scan(self.s,max_files=100);facts=[o for o in scan['observations'] if o['category']=='persistence']
         self.assertEqual(len(facts),1);self.assertEqual(len(facts[0]['occurrences']),2);approve(self.s)
         self.assertTrue(self.s.lookup('claims',facts[0]['id'])['freshness']['trusted'])
 
-    def test_r3_unicode_namespaces_do_not_fall_back_to_short_identity(self):
+    def test_unicode_namespaces_do_not_fall_back_to_short_identity(self):
         (self.root/'Tests/Independent.cs').write_text('namespace Первый; public class Same {}\n')
         (self.root/'Tests/Other.cs').write_text('namespace Второй; public class Same {}\n')
         scan=disc.scan(self.s,max_files=100);facts=[o for o in scan['observations'] if o['subject']=='Same']
         self.assertEqual(len(facts),2);self.assertEqual(len({o['id'] for o in facts}),2);approve(self.s)
         self.assertTrue(all(self.s.lookup('claims',o['id'])['freshness']['trusted'] for o in facts))
 
-    def test_r3_unsupported_namespace_and_record_forms_abstain(self):
+    def test_unsupported_namespace_and_record_forms_abstain(self):
         (self.root/'Tests/Other.cs').write_text('namespace @class; public class Unresolved {}\n')
         (self.root/'Tests/Record.cs').write_text('public record struct RecordValue(int Value);\n')
         scan=disc.scan(self.s,max_files=100)
         self.assertFalse(any(o['path'] in ('Tests/Other.cs','Tests/Record.cs') for o in scan['observations']))
         self.assertTrue(scan['gaps'])
 
-    def test_r1_custom_compile_include_cannot_hide_live_source_in_another_project(self):
+    def test_custom_compile_include_cannot_hide_live_source_in_another_project(self):
         identifier,base=self.initial()
         destination=self.root/'Api/build';destination.mkdir();(self.root/'Tests/Independent.cs').rename(destination/'Shared.cs')
         (self.root/'Tests/Tests.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk">\n<ItemGroup><Compile Include="../Api/build/Shared.cs" /></ItemGroup>\n</Project>\n')
         scan=self.after(base);rec=disc.reconcile(self.s,scan['id'])
         self.assertFalse(any(op['id']==identifier for op in (rec['proposal'] or {}).get('operations',[])))
         self.assertTrue(any(g['project']=='Tests/Tests.csproj' and 'custom source' in g['reason'] for g in rec['negative_evidence_gaps']))
+
+
+class SourceReverificationTests(unittest.TestCase):
+    def test_automatic_same_id_revision_rename_and_config_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);s=upgraded(root);r=disc.scan(s,max_files=100);approve(s)
+            c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
+            (root/'Tests/Independent.cs').write_text('public class Independent : System.Object {}\n')
+            disc.scan(s,max_files=100);approve(s)
+            versions=life.history(s,c['id'])['revisions'];self.assertEqual(len(versions),2);self.assertIn('System.Object',versions[-1]['record']['statement'])
+            (root/'Tests/Independent.cs').rename(root/'Tests/Renamed.cs');disc.scan(s,max_files=100);approve(s)
+            versions=life.history(s,c['id'])['revisions'];self.assertEqual(len(versions),3)
+            self.assertEqual(s.lookup('claims',c['id'])['record']['status'],'CONFIRMED');self.assertTrue(s.lookup('claims',c['id'])['freshness']['trusted'])
+            r=disc.scan(s,max_files=1);old=disc.LIMIT
+            try:
+                disc.LIMIT=old+1
+                with self.assertRaisesRegex(KnowledgeError,'stale-scan'):disc.scan(s,r['id'])
+            finally:disc.LIMIT=old
+
+    def test_still_valid_independent_em_mention_survives_removal(self):
+        from knowledge.core.util import fingerprint
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root)
+            independent=root/'Tests/Independent.cs';independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
+            git(root,'add','-A');git(root,'commit','-m','synthetic independent EM label')
+            s=upgraded(root);before=disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
+            # A separately reviewed statement mentioning EM is grounded in a stable independent source.
+            a=addition('synthetic.em.history','Independent formatter labels historical EM logs.')
+            e=a['records']['evidence'][0];e.update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+__import__('hashlib').sha256(independent.read_bytes()).hexdigest())
+            s.submit(a);approve(s)
+            (root/'Core/ExternalManagement.cs').unlink();(root/'Api/appsettings.json').write_text('{}\n');(root/'Api/Program.cs').write_text('services.AddDbContext<AppContext>();\n')
+            git(root,'add','-A');git(root,'commit','-m','synthetic component removal')
+            after=disc.scan(s,max_files=100,base=base,head='HEAD');rec=disc.reconcile(s,after['id']);self.assertTrue(rec['proposal'])
+            self.assertNotIn('synthetic.em.history',[o['id'] for o in rec['proposal']['operations']]);s.submit(rec['proposal']);approve(s)
+            self.assertIn('synthetic.em.history',[c['id'] for c in s.context('historical EM logs')['claims']])
+
+
+class BoundedExtractionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)
+        for i in range(20):(self.root/'Tests'/f'Extra{i:02}.cs').write_text(f'public class Extra{i:02} {{}}\n')
+        self.s=upgraded(self.root)
+    def tearDown(self):self.tmp.cleanup()
+
+    def test_initial_resume_and_completion_reuse_real_bounded_extraction(self):
+        paths=[];real=disc.extract
+        def observe(*args):paths.append(args[1]);return real(*args)
+        with patch.object(disc,'extract',side_effect=observe):
+            result=disc.scan(self.s,max_files=1);self.assertEqual(len(paths),1)
+            while not result['complete']:
+                before=len(paths);result=disc.scan(self.s,result['id'],1);self.assertEqual(len(paths)-before,1)
+                self.assertEqual(result['work']['extracted_this_call'],1)
+            before=len(paths);again=disc.scan(self.s,result['id'],1);self.assertEqual(len(paths),before)
+        self.assertTrue(all(n==1 for n in Counter(paths).values()));self.assertEqual(set(paths),set(result['coverage']))
+        self.assertEqual(again['work']['extracted_this_call'],0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root)
+            for i in range(20):(root/'Tests'/f'Extra{i:02}.cs').write_text(f'public class Extra{i:02} {{}}\n')
+            other=upgraded(root);full=disc.scan(other,max_files=100)
+            self.assertEqual(result['observations'],full['observations'])
+            def records(s):return sorted([v['payload']['operations'] for v in s.export()['queue']],key=canonical_json)
+            def semantic(operations):
+                for ops in operations:
+                    for op in ops:
+                        if op['payload']:
+                            op['payload'].pop('captured_at',None);op['payload'].pop('last_verified',None)
+                return operations
+            self.assertEqual(semantic(records(self.s)),semantic(records(other)))
+
+    def test_imported_evidence_does_not_trigger_hidden_full_extraction(self):
+        disc.scan(self.s,max_files=100);approve(self.s)
+        (self.root/'Tests/New.cs').write_text('public class NewlyAdded {}\n')
+        real=disc.extract
+        with patch.object(disc,'extract',wraps=real) as observer:
+            result=disc.scan(self.s,max_files=1);self.assertEqual(observer.call_count,1)
+            self.assertFalse(result['complete']);self.assertTrue(result['impact']['direct_claims'])
+            observer.reset_mock();disc.scan(self.s,result['id'],1);self.assertEqual(observer.call_count,1)
+
+    def test_late_collision_withholds_first_and_drift_invalidates_resume(self):
+        (self.root/'Tests/Independent.cs').write_text('public class Collision {}\n')
+        (self.root/'Tests/ZCollision.cs').write_text('public class Collision : System.Object {}\n')
+        real=disc.extract
+        with patch.object(disc,'extract',wraps=real) as observer:
+            result=disc.scan(self.s,max_files=1)
+            while not result['complete']:
+                self.assertFalse(self.s.export()['records']['claims'])
+                self.assertFalse(self.s.status()['queue'])
+                result=disc.scan(self.s,result['id'],1)
+            self.assertEqual(observer.call_count,len(result['coverage']))
+        self.assertFalse(any(o['subject']=='Collision' for o in result['observations']));self.assertTrue(result['ambiguous'])
+        approve(self.s);self.assertFalse(self.s.context('Collision')['claims'])
+        (self.root/'Tests/Another.cs').write_text('public class Another {}\n')
+        with self.assertRaisesRegex(KnowledgeError,'stale-scan'):disc.scan(self.s,result['id'],1)

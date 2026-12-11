@@ -1,6 +1,6 @@
-from datetime import timedelta
-"""Portable P1 tests; all generated repositories and statements are synthetic."""
-import asyncio
+"""Lifecycle approvals, graph integrity, recovery and reactivation."""
+from contextlib import closing
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -9,39 +9,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from knowledge.core.store import Store, checkpoint
 from knowledge.core import lifecycle as life, discovery as disc
 from knowledge.core.util import KnowledgeError, canonical_json, loads
-from fixtures import addition
+from fixtures import addition, fixture, upgraded, approve, git
 
 
-def git(root,*args):
-    return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL,text=True).strip()
-
-
-def fixture(root):
-    for name in ('Core','Api','Tests'):
-        d=root/name;d.mkdir()
-        (d/(name+'.csproj')).write_text('<Project Sdk="Microsoft.NET.Sdk">\n<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>\n</Project>\n')
-    (root/'Core/ExternalManagement.cs').write_text('public interface IExternalManagement {}\npublic class ExternalManagement : IExternalManagement {}\n')
-    (root/'Api/Program.cs').write_text('services.AddScoped<IExternalManagement, ExternalManagement>();\napp.MapGet("/em", () => "EM");\nservices.AddDbContext<AppContext>();\n')
-    (root/'Tests/Independent.cs').write_text('public class Independent {}\n')
-    (root/'README.md').write_text('Synthetic fixture; not production or external deployment evidence.\n')
-    (root/'Api/appsettings.json').write_text(json.dumps({'ExternalManagement':{'Endpoint':'https://synthetic.invalid/em'},'Independent':{'Label':'EM historical logs'}}))
-    git(root,'init');git(root,'config','core.autocrlf','false');git(root,'config','core.fsmonitor','false');git(root,'config','user.email','synthetic@example.invalid');git(root,'config','user.name','Synthetic')
-    git(root,'add','.');git(root,'commit','-m','synthetic before')
-
-
-def upgraded(root):
-    s=Store(root);s.init();life.upgrade(s,life.upgrade_preview(s)['fingerprint']);return s
-
-
-def approve(s):
-    p=s.prepare();assert p['ok'],p
-    s.apply(p['fingerprint'],p['fingerprint']);s.acknowledge(p['fingerprint']);return p['fingerprint']
-
-
-class P1Tests(unittest.TestCase):
+class LifecyclePipelineTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=upgraded(self.root)
     def tearDown(self):self.tmp.cleanup()
@@ -213,38 +188,6 @@ class P1Tests(unittest.TestCase):
         self.assertEqual(next(q for q in queue if q['id']==cid)['status'],'rejected')
         self.assertFalse(any(q['id']!=cid and q['payload']['version']==2 and disc.proposal_identity(q['payload'])==disc.proposal_identity(original['payload']) for q in queue))
 
-class P1StdioTests(unittest.IsolatedAsyncioTestCase):
-    async def test_active_history_unicode_budgets_and_isolation(self):
-        from mcp import ClientSession,StdioServerParameters,stdio_client
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);scan=disc.scan(s,max_files=10000);approve(s)
-            c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
-            update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
-            s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
-            params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.adapters.dsh.mcp','--root',str(root)])
-            if os.name=='nt':
-                probe='import threading,traceback,sys; f=lambda:[traceback.print_stack(frame,file=sys.stderr) for frame in sys._current_frames().values()]; t=threading.Timer(20,f);t.daemon=True;t.start();from knowledge.adapters.dsh.mcp import main;main()'
-                params.args=['-c',probe,'--root',str(root)]
-
-            async with stdio_client(params) as (reader,writer):
-                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
-                    await session.initialize()
-                    for budget in (256,600,16000):
-                        response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':budget})
-                        self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
-                        self.assertEqual(loads(response.content[0].text),s.context('Independent',budget))
-                        response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True,'max_bytes':budget})
-                        self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
-                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
-                    self.assertEqual(loads(response.content[0].text),life.history(s,c['id']))
-                    response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':-1})
-                    self.assertFalse(loads(response.content[0].text)['ok'])
-                    s.submit(life.batch([life.op('retire','claims',c['id'],2)],'synthetic retire'));approve(s)
-                    response=await session.call_tool('knowledge_context',{'task':'Independent'})
-                    self.assertNotIn(c['id'],[r['id'] for r in loads(response.content[0].text)['claims']])
-                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
-                    self.assertEqual(loads(response.content[0].text)['revisions'][-1]['lifecycle'],'retired')
 
 class HistoricalGraphTests(unittest.TestCase):
     def test_retired_edge_does_not_constrain_new_current_payload(self):
@@ -257,6 +200,7 @@ class HistoricalGraphTests(unittest.TestCase):
             self.assertEqual(life.history(s,b['id'])['revisions'][1]['record']['depends_on'],[a['id']])
             self.assertEqual(life.history(s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
 
+
 class UpgradeLegacyTests(unittest.TestCase):
     def test_upgraded_migrated_p0_keeps_original_queue_and_migration_history(self):
         from fixtures import legacy_fixture
@@ -268,53 +212,6 @@ class UpgradeLegacyTests(unittest.TestCase):
             self.assertTrue(any(q['id']=='legacy-pending' for q in after['queue']))
             self.assertEqual(len(after['revisions']),sum(len(rs) for rs in before['records'].values()))
 
-class CommandAdapterTests(unittest.TestCase):
-    def test_three_actual_command_adapters_and_canonical_preview(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root)
-            def cli(command,*args):
-                p=subprocess.run([sys.executable,'-m','knowledge.core.cli',command,'--root',str(root),*args],capture_output=True,text=True)
-                self.assertEqual(p.returncode,0,p.stdout);return loads(p.stdout)
-            start=cli('knowledge-init','--max-files','100');self.assertTrue(start['complete']);self.assertIn('reconciliation',start)
-            s=Store(root);self.assertFalse(s.export()['records']['claims'])
-            base=git(root,'rev-parse','HEAD');update=cli('knowledge-candidates-update','--base',base,'--head','HEAD','--max-files','100')
-            self.assertTrue(update['complete']);preview=cli('knowledge-candidates-push');self.assertFalse(s.export()['records']['claims'])
-            cli('knowledge-candidates-push','--plan',preview['fingerprint'],'--approve',preview['fingerprint']);cli('acknowledge','--plan',preview['fingerprint'])
-            self.assertTrue(s.export()['records']['claims']);self.assertTrue(cli('context','--task','Independent')['claims'])
-
-class SourceReverificationTests(unittest.TestCase):
-    def test_automatic_same_id_revision_rename_and_config_drift(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);r=disc.scan(s,max_files=100);approve(s)
-            c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
-            (root/'Tests/Independent.cs').write_text('public class Independent : System.Object {}\n')
-            disc.scan(s,max_files=100);approve(s)
-            versions=life.history(s,c['id'])['revisions'];self.assertEqual(len(versions),2);self.assertIn('System.Object',versions[-1]['record']['statement'])
-            (root/'Tests/Independent.cs').rename(root/'Tests/Renamed.cs');disc.scan(s,max_files=100);approve(s)
-            versions=life.history(s,c['id'])['revisions'];self.assertEqual(len(versions),3)
-            self.assertEqual(s.lookup('claims',c['id'])['record']['status'],'CONFIRMED');self.assertTrue(s.lookup('claims',c['id'])['freshness']['trusted'])
-            r=disc.scan(s,max_files=1);old=disc.LIMIT
-            try:
-                disc.LIMIT=old+1
-                with self.assertRaisesRegex(KnowledgeError,'stale-scan'):disc.scan(s,r['id'])
-            finally:disc.LIMIT=old
-
-    def test_still_valid_independent_em_mention_survives_removal(self):
-        from knowledge.core.util import fingerprint
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root)
-            independent=root/'Tests/Independent.cs';independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
-            git(root,'add','-A');git(root,'commit','-m','synthetic independent EM label')
-            s=upgraded(root);before=disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
-            # A separately reviewed statement mentioning EM is grounded in a stable independent source.
-            a=addition('synthetic.em.history','Independent formatter labels historical EM logs.')
-            e=a['records']['evidence'][0];e.update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+__import__('hashlib').sha256(independent.read_bytes()).hexdigest())
-            s.submit(a);approve(s)
-            (root/'Core/ExternalManagement.cs').unlink();(root/'Api/appsettings.json').write_text('{}\n');(root/'Api/Program.cs').write_text('services.AddDbContext<AppContext>();\n')
-            git(root,'add','-A');git(root,'commit','-m','synthetic component removal')
-            after=disc.scan(s,max_files=100,base=base,head='HEAD');rec=disc.reconcile(s,after['id']);self.assertTrue(rec['proposal'])
-            self.assertNotIn('synthetic.em.history',[o['id'] for o in rec['proposal']['operations']]);s.submit(rec['proposal']);approve(s)
-            self.assertIn('synthetic.em.history',[c['id'] for c in s.context('historical EM logs')['claims']])
 
 class ConcurrentSourceTests(unittest.TestCase):
     def test_source_drift_during_apply_rolls_back_knowledge_only(self):
@@ -330,6 +227,7 @@ class ConcurrentSourceTests(unittest.TestCase):
             self.assertEqual(source.read_text(),'public class ConcurrentEdit {}\n')
             self.assertTrue(all(q['status']=='pending' for q in s.status()['queue']))
 
+
 class SuccessorIntegrityTests(unittest.TestCase):
     def test_successor_requires_claim_and_historical_chains_remain_valid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -343,3 +241,115 @@ class SuccessorIntegrityTests(unittest.TestCase):
             self.assertEqual(life.history(s,b['id'])['revisions'][-1]['successor'],c['id']);self.assertTrue(s.validate()['ok'])
             s.submit(life.batch([life.op('supersede','claims',c['id'],1,successor=a['id'])],'invalid successor cycle'))
             self.assertFalse(s.prepare()['ok'])
+
+
+class ReactivationModelTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=upgraded(self.root)
+        disc.scan(self.s,max_files=100);approve(self.s)
+        records=self.s.export()['records']
+        self.a=next(c for c in records['claims'] if 'Independent' in c['statement'])
+        self.b=next(c for c in records['claims'] if c['id']!=self.a['id'])
+        self.s.submit(life.batch([life.op('retire','claims',self.a['id'],1)],'synthetic manual retirement'))
+        self.retired_plan=approve(self.s)
+    def tearDown(self):self.tmp.cleanup()
+    def submit(self,ops):return self.s.submit(life.batch(ops,'explicit reviewed round-2 batch'))
+    def relationship(self):
+        return dict(id='synthetic.r2.edge',type='depends_on',**{'from':self.b['id'],'to':self.a['id']},provenance={'actor':'synthetic','method':'fixture'})
+    def mixed(self,reactivate_relationship=False):
+        updated=dict(self.a,statement=self.a['statement']+' Reviewed reintroduction.')
+        relation=self.relationship()
+        ops=[life.op('reactivate','claims',self.a['id'],2,updated),life.op('update','claims',self.b['id'],1,dict(self.b,depends_on=[self.a['id']])),
+             life.op('reactivate' if reactivate_relationship else 'add','relationships',relation['id'],2 if reactivate_relationship else 0,relation)]
+        return updated,ops
+
+    def test_duplicate_reactivation_is_rejected_before_writes(self):
+        replacement=dict(self.a,id='synthetic.replacement')
+        evidence=deepcopy(next(e for e in self.s.export()['records']['evidence'] if e['id']==self.a['evidence'][0]))
+        evidence.update(id='synthetic.replacement.evidence',substantiates=[replacement['id']],provenance={'actor':'synthetic-reviewer','method':'reviewed-fixture-source'});replacement['evidence']=[evidence['id']]
+        self.submit([life.op('add','claims',replacement['id'],0,replacement),life.op('add','evidence',evidence['id'],0,evidence)]);approve(self.s)
+        self.assertTrue(self.s.validate()['ok']) # inactive historical duplicate is allowed
+        before=life.history(self.s,self.a['id'])
+        disc.scan(self.s,max_files=100);preview=self.s.prepare()
+        self.assertFalse(preview['ok']);self.assertIn('duplicate-statement',[b['code'] for b in preview['blocked']])
+        self.assertEqual(life.history(self.s,self.a['id']),before)
+        with self.assertRaises(KnowledgeError):self.s.apply(preview['fingerprint'],preview['fingerprint'])
+
+    def test_valid_mixed_reactivation_uses_new_payload_and_final_graph(self):
+        expected,ops=self.mixed();self.submit(ops);preview=self.s.prepare();self.assertTrue(preview['ok'],preview)
+        with self.s.connection() as db:simulated=life.simulate(self.s,db,preview['candidates'])
+        pid=preview['fingerprint'];self.s.apply(pid,pid);self.s.acknowledge(pid)
+        self.assertEqual(simulated,self.s.export()['records'])
+        self.assertEqual(self.s.lookup('claims',self.a['id'])['record'],expected)
+        self.assertEqual(self.s.lookup('claims',self.b['id'])['record']['depends_on'],[self.a['id']])
+        self.assertEqual([r['lifecycle'] for r in life.history(self.s,self.a['id'])['revisions']],['active','retired','active'])
+        self.assertTrue(self.s.validate()['ok'])
+
+    def test_reactivation_payload_orphans_cycles_and_inactive_dependencies_fail_preview(self):
+        cases=[ [life.op('reactivate','claims',self.a['id'],2,dict(self.a,depends_on=['missing.claim']))],
+                [life.op('reactivate','claims',self.a['id'],2,dict(self.a,depends_on=[self.b['id']])),life.op('update','claims',self.b['id'],1,dict(self.b,depends_on=[self.a['id']]))] ]
+        for ops in cases:
+            with self.subTest(ops=ops):
+                before=life.history(self.s,self.a['id']);submitted=self.submit(ops);preview=self.s.prepare();self.assertFalse(preview['ok'])
+                self.assertEqual(life.history(self.s,self.a['id']),before);life.dispose(self.s,submitted['candidate'],'rejected','invalid resulting model')
+        self.submit([life.op('retire','claims',self.b['id'],1)]);approve(self.s)
+        self.submit([life.op('reactivate','claims',self.a['id'],2,dict(self.a,depends_on=[self.b['id']]))]);self.assertFalse(self.s.prepare()['ok'])
+        with self.assertRaises(KnowledgeError):life.batch([life.op('reactivate','claims',self.a['id'],2,dict(self.a,unsupported=True))],'bad payload')
+
+    def test_retired_relationship_reactivation_checks_final_endpoints(self):
+        # Add a valid edge while A is active, then retire edge and A together.
+        self.submit([life.op('reactivate','claims',self.a['id'],2,self.a),life.op('update','claims',self.b['id'],1,dict(self.b,depends_on=[self.a['id']])),life.op('add','relationships','synthetic.r2.edge',0,self.relationship())]);approve(self.s)
+        self.submit([life.op('retire','relationships','synthetic.r2.edge',1),life.op('retire','claims',self.a['id'],3),life.op('update','claims',self.b['id'],2,self.b)]);approve(self.s)
+        bad=self.submit([life.op('reactivate','relationships','synthetic.r2.edge',2,self.relationship())]);self.assertFalse(self.s.prepare()['ok'])
+        life.dispose(self.s,bad['candidate'],'rejected','inactive endpoints')
+        self.submit([life.op('reactivate','claims',self.a['id'],4,self.a),life.op('update','claims',self.b['id'],3,dict(self.b,depends_on=[self.a['id']])),life.op('reactivate','relationships','synthetic.r2.edge',2,self.relationship())])
+        approve(self.s);self.assertEqual(life.history(self.s,'synthetic.r2.edge')['revisions'][-1]['lifecycle'],'active')
+
+    def test_validate_rejects_corrupt_active_duplicate_without_deleting_history(self):
+        # Test-only corruption retains an immutable earlier receipt and matching latest payload.
+        with self.s.connection(True) as db:
+            bad=dict(self.b,statement=next(c for c in self.s.export()['records']['claims'] if c['id'] not in (self.a['id'],self.b['id']))['statement'])
+            db.execute('UPDATE records SET payload=? WHERE id=?',(canonical_json(bad),self.b['id']))
+            life.append(db,self.b['id'],'claims',bad,'active','test-only-corruption','synthetic corrupt fixture',None)
+        with self.assertRaisesRegex(KnowledgeError,'duplicate-statement'):Store(self.root).validate()
+        with closing(sqlite3.connect(self.s.path)) as db, db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM revisions WHERE id=?',(self.b['id'],)).fetchone()[0],2)
+            self.assertEqual(db.execute('SELECT payload FROM records WHERE id=?',(self.b['id'],)).fetchone()[0],canonical_json(bad))
+
+    def test_real_reactivation_crashes_approval_recovery_and_old_retries(self):
+        expected,ops=self.mixed();self.submit(ops);preview=self.s.prepare();self.assertTrue(preview['ok']);pid=preview['fingerprint']
+        with self.assertRaises(KnowledgeError):self.s.apply(pid,'wrong approval')
+        from fixtures import addition
+        extra=self.s.submit(addition('synthetic.extra','Synthetic unrelated pending proposal.'))
+        with self.assertRaises(KnowledgeError):self.s.apply(pid,pid)
+        life.dispose(self.s,extra['candidate'],'deferred','preserve unrelated proposal')
+        for phase,length in [('canonical-record-written',2),('after-canonical-commit',3)]:
+            code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=='+repr(phase)+' else None;s.apply('+repr(pid)+','+repr(pid)+')'
+            self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
+            self.assertEqual(len(life.history(self.s,self.a['id'])['revisions']),length)
+        code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=="acknowledgment-written" else None;s.acknowledge('+repr(pid)+')'
+        self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
+        self.s.recover();self.s.acknowledge(pid);self.s.apply(pid,pid)
+        self.s.apply(self.retired_plan,self.retired_plan);self.s.acknowledge(self.retired_plan)
+        self.assertEqual(self.s.lookup('claims',self.a['id'])['record'],expected)
+        self.assertEqual(len(life.history(self.s,self.a['id'])['revisions']),3)
+
+    def test_inactive_successor_is_rejected_by_resulting_model(self):
+        third=next(c for c in self.s.export()['records']['claims'] if c['id'] not in (self.a['id'],self.b['id']))
+        self.submit([life.op('retire','claims',third['id'],1)]);approve(self.s)
+        self.submit([life.op('reactivate','claims',self.a['id'],2,self.a),life.op('supersede','claims',self.b['id'],1,successor=third['id'])])
+        preview=self.s.prepare();self.assertFalse(preview['ok'])
+        self.assertIn('inactive-successor-terminal',[b['code'] for b in preview['blocked']])
+        self.assertEqual(life.history(self.s,self.a['id'])['revisions'][-1]['lifecycle'],'retired')
+
+    def test_mixed_v1_v2_same_target_is_not_order_dependent(self):
+        from fixtures import addition
+        value=addition('synthetic.shared','Synthetic shared target.')
+        self.s.submit(value)
+        candidate=self.s.submit(life.batch([life.op('update','claims','synthetic.shared',0,dict(value['records']['claims'][0],statement='Changed shared target.'))],'ambiguous same target'))
+        self.assertFalse(self.s.prepare()['ok'])
+        with self.s.connection() as db:
+            for items in ({'v1':value,'v2':life.batch([life.op('update','claims','synthetic.shared',0,value['records']['claims'][0])],'test')},
+                          {'v2':life.batch([life.op('update','claims','synthetic.shared',0,value['records']['claims'][0])],'test'),'v1':value}):
+                with self.assertRaises(KnowledgeError):life.simulate(self.s,db,items)
+        self.assertEqual(self.s.lookup('claims','synthetic.shared')['result'],'no-match')

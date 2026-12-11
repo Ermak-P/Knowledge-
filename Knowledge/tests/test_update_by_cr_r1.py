@@ -14,8 +14,8 @@ class UpdateByCRReviewR1(unittest.TestCase):
     def tearDown(self):self.tmp.cleanup()
     def commit(self,state):
         plan=self.w.prepare(state['session'],state['revision']);return self.w.apply(plan['session'],plan['proposal']['plan'],plan['revision'])
-    def sourced(self,snapshot,items=None,host=None):
-        state=self.w.start(cr=snapshot['cr']['url'],pr=snapshot['pr']['url'],host_session=host)
+    def sourced(self,snapshot,items=None):
+        state=self.w.start(cr=snapshot['cr']['url'],pr=snapshot['pr']['url'])
         state=self.w.sources(state['session'],snapshot,state['revision']);items=deepcopy(items or decisions(snapshot))
         for value in items:value['reason']={'text':'Preserve the reviewed budget and public contract.','refs':['pr:description']}
         return self.w.analyze(state['session'],items,state['revision'])
@@ -131,18 +131,5 @@ class UpdateByCRReviewR1(unittest.TestCase):
         state=self.sourced(snap,[value]);mapped=self.w.get(state['session'])['map'][0]['anchors'][0];self.assertEqual(mapped['comparison']['base']['excerpt'],mapped['excerpt']);saved=self.commit(state);self.assertTrue(saved['receipt']['records'])
         bad=deepcopy(value);bad['anchors'][0]['comparison']['base']['revision']=snap['pr']['head']
         with self.assertRaisesRegex(KnowledgeError,'ucr-invalid-nonchange-comparison'):self.sourced(snap,[bad])
-
-    def test_same_chat_binding_is_unique_with_history_resume_and_active_conflict(self):
-        first=self.commit(self.sourced(self.snapshot,host='same-chat'));sid=first['session'];snap=deepcopy(self.snapshot);snap['cr'].update(url='https://github.com/synthetic/project/issues/10',id='10',title='Followup dispatch budget');snap['pr'].update(url='https://github.com/synthetic/project/pull/11',id='11',cr_links=[snap['cr']['url']])
-        p=self.root/'Checks.cs';p.write_text(p.read_text()+'// Later local work\n');self.assertEqual(self.w.resume(sid)['state'],'stale')
-        second=self.w.start(cr=snap['cr']['url'],pr=snap['pr']['url'],host_session='same-chat');self.assertIsNone(self.w.get(sid)['host_session']);self.assertEqual(self.w.get(sid)['receipt'],first['receipt'])
-        self.assertEqual(Workflow(self.root).start(host_session='same-chat')['session'],second['session']);self.assertEqual(self.w.start(session=second['session'],host_session='same-chat')['session'],second['session'])
-        # Repair the completed+active binding combination written by pre-R1 builds.
-        previous=self.w.get(sid);self.w._change(sid,previous['revision'],lambda s:s.update(host_session='same-chat'))
-        self.assertEqual(self.w.start(host_session='same-chat')['session'],second['session']);self.assertIsNone(self.w.get(sid)['host_session'])
-        state=self.sourced(snap,host='same-chat')
-        with self.assertRaisesRegex(KnowledgeError,'ucr-host-already-has-active-workflow'):self.w.start(cr='https://github.com/synthetic/project/issues/12',pr='https://github.com/synthetic/project/pull/13',host_session='same-chat')
-        self.assertEqual(self.w.get(sid)['receipt'],first['receipt']);saved=self.commit(state);self.assertTrue(saved['receipt']['records'])
-        self.assertEqual(self.w.start(session=sid,host_session='history-chat')['receipt'],first['receipt'])
 
 if __name__=='__main__':unittest.main()

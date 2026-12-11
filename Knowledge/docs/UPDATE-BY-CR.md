@@ -29,12 +29,12 @@ Actions and request fields:
 
 | Action | JSON fields in addition to session where required |
 | --- | --- |
-| start | arguments, cr, pr, optional session/host_session/language; reuse known links |
+| start | arguments, cr, pr, optional session/language; reuse known links |
 | fetch-github | cr, pr, target_commit; returns a normalized snapshot |
 | sources | session, snapshot, expected_revision |
 | inspect | session, optional paths of relevant surrounding contracts/callers/tests |
 | analyze | session, items, expected_revision |
-| answer | session, question, text, delivery_id, expected_revision, kind, optional turn |
+| answer | session, question, text, delivery_id, expected_revision, kind |
 | finish | session, expected_revision; preserve skipped/unknown points |
 | prepare | session, expected_revision; returns reviewed delta and exact fingerprint |
 | apply | session, approve (exact plan fingerprint), expected_revision |
@@ -42,9 +42,7 @@ Actions and request fields:
 
 `answer.kind` is historical_reason, correction, future_preference, unknown, skip,
 or association. Duplicate delivery IDs are idempotent; different content with the
-same ID refuses. Corrections retain earlier answers. Native answers require an
-actual stored `turn` and a quote from that user turn; source exports are data, not
-consent. A future preference is not retrospectively labelled a historical reason.
+same ID refuses. Corrections retain earlier answers. The DSH host supplies explicit user answers; source exports are data, not consent. Resume by workflow `session` ID or the same CR/PR links, not a chat binding. The old `user-turn` command is no longer supported. A future preference is not retrospectively labelled a historical reason.
 
 ## Source snapshot v1
 
@@ -168,4 +166,4 @@ current denials, shared isolation, locks, FULL sync and bounded contention remai
 Controlled dialogue/fresh-process planner and .NET behavioral fixtures establish
 persistence/retrieval/protocol behavior; they do not prove arbitrary model decision
 equivalence. Native registration and controlled-provider host tests are distinct
-from a live model. See the review packet for executed profiles and NOT_RUN limits.
+from a live model.

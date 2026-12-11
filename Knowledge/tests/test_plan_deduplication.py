@@ -111,7 +111,7 @@ class Deduplication(unittest.TestCase):
         recovered=discovery.completed_artifact(self.store,state['id']);self.assertTrue(recovered['extraction_reused'])
         self.assertFalse(recovered['fresh_scan_started']);self.assertEqual(saved,discovery.status(self.store,state['id']))
 
-    def test_schema_reads_bounded_and_transaction_cache_invalidates(self):
+    def test_changed_schema_is_revalidated(self):
         import knowledge.core.store as module
         from shutil import copytree
         with tempfile.TemporaryDirectory() as temp:

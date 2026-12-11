@@ -12,7 +12,7 @@ from unittest.mock import patch
 from knowledge.core import auto_init, discovery, lifecycle
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
-from test_p1 import git
+from fixtures import git
 
 
 class DiscoveryOptimization(unittest.TestCase):

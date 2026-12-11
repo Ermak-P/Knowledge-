@@ -90,11 +90,21 @@ class UpdateByCR(unittest.TestCase):
         from knowledge.core import maintenance as m
         backup=Path(self.tmp.name)/'backup.zip';p=m.preview(self.root,'backup',backup);r=m.apply(self.root,p['preview'],p['fingerprint'])
         manifest,files=m.read_backup(backup,self.w.store.project);self.assertTrue(any('/update-cr/' in key for key in files))
-    def test_native_host_turn_binding_and_new_chat_resume(self):
-        s=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'],host_session='chat-one');s=self.w.sources(s['session'],self.snapshot,s['revision']);s=self.w.analyze(s['session'],decisions(self.snapshot),s['revision']);q=s['questions'][0]
-        with self.assertRaisesRegex(KnowledgeError,'ucr-answer-requires-actual-user-turn'):self.w.answer(s['session'],q['id'],'real answer','d',s['revision'])
-        s=self.w.start(arguments='--resume '+s['session'],host_session='chat-two');s=self.w.user_turn(s['session'],'chat-two','user-one','real answer')
-        s=self.w.answer(s['session'],q['id'],'real answer','d',s['revision'],turn='user-one');self.assertEqual(self.w.get(s['session'])['host_session'],'chat-two')
+    def test_resume_by_workflow_id_preserves_questions(self):
+        s = self.w.start(cr=self.snapshot['cr']['url'], pr=self.snapshot['pr']['url'])
+        s = self.w.sources(s['session'], self.snapshot, s['revision'])
+        s = self.w.analyze(s['session'], decisions(self.snapshot), s['revision'])
+        q = s['questions'][0]
+        from knowledge.core.cr_cli import execute
+        with self.assertRaisesRegex(KnowledgeError, 'ucr-unexpected-start-field'):
+            execute(self.root, 'start', {'host_session': 'old-chat'})
+        with self.assertRaisesRegex(KnowledgeError, 'ucr-unsupported-action'):
+            execute(self.root, 'user-turn', {'session': s['session']})
+        resumed = Workflow(self.root).start(session=s['session'])
+        self.assertEqual(resumed['questions'], s['questions'])
+        answered = self.w.answer(resumed['session'], q['id'], 'real answer', 'd', resumed['revision'])
+        self.assertEqual(answered['session'], s['session'])
+
     def test_azure_and_tfs_provider_exports_resolve_without_sdk(self):
         snap=deepcopy(self.snapshot);repo='https://dev.azure.com/example/project/_git/Code'
         snap['cr']['url']='https://dev.azure.com/example/project/_workitems/edit/7';snap['pr'].update(url=repo+'/pullrequest/8',repository=repo,cr_links=[snap['cr']['url']])
@@ -109,8 +119,8 @@ class UpdateByCR(unittest.TestCase):
     def test_repeated_completed_command_is_deduplicated(self):
         saved=self.save();before=self.w.store.export()['revisions'];again=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])
         self.assertEqual(again['session'],saved['session']);self.assertEqual(again['receipt'],saved['receipt']);self.assertEqual(before,self.w.store.export()['revisions'])
-        draft=self.w.start(host_session='new-chat',language='ru')
-        continued=self.w.start(session=draft['session'],arguments=self.snapshot['cr']['url']+' '+self.snapshot['pr']['url'],host_session='new-chat')
+        draft=self.w.start(language='ru')
+        continued=self.w.start(session=draft['session'],arguments=self.snapshot['cr']['url']+' '+self.snapshot['pr']['url'])
         self.assertEqual(continued['session'],saved['session']);self.assertEqual(continued['receipt'],saved['receipt'])
         self.assertEqual(self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])['session'],saved['session'])
     def test_changed_head_invalidates_analysis_keeps_bound_answers(self):
