@@ -5,7 +5,7 @@ from .util import loads,read_text,emit_json,KnowledgeError,require
 
 
 def execute(root,action,value):
-    if action not in ('inspect', 'installation-status'):
+    if action != 'inspect':
         from .access import require_maintainer
         require_maintainer()
     from .cr_workflow import Workflow
@@ -15,9 +15,6 @@ def execute(root,action,value):
         require(set(value)<={'arguments','cr','pr','session','host_session','language'},'ucr-unexpected-start-field')
         return workflow.start(**value)
     if action=='fetch-github':return dict(ok=True,snapshot=sources.resolve_comparison(root,sources.github_snapshot(value['cr'],value['pr'],value['target_commit'])))
-    if action in ('install','uninstall','installation-status'):
-        from .cr_install import install,uninstall,status
-        return {'install':install,'uninstall':uninstall,'installation-status':status}[action](root,**value)
     sid=value['session']
     if action=='resume':return workflow.resume(sid)
     if action=='inspect':return workflow.inspect(sid,value.get('paths',[]))
@@ -34,7 +31,7 @@ def execute(root,action,value):
 
 def main():
     p=argparse.ArgumentParser(description='Durable architectural /update-by-CR workflow')
-    p.add_argument('action',choices=['start','fetch-github','sources','inspect','analyze','answer','user-turn','finish','prepare','apply','recover','resume','install','uninstall','installation-status'])
+    p.add_argument('action',choices=['start','fetch-github','sources','inspect','analyze','answer','user-turn','finish','prepare','apply','recover','resume'])
     p.add_argument('--root',required=True);p.add_argument('--input',type=Path);a=p.parse_args()
     try:
         raw=read_text(a.input) if a.input else sys.stdin.buffer.read(1024001).decode('utf-8')

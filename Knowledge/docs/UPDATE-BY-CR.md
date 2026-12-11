@@ -8,40 +8,9 @@ Candidates are not reported as saved. Unrelated pending candidates are refused,
 not silently approved or deferred. No explanation becomes operational memory or
 tool permission.
 
-## Activate and remove
+## Invocation
 
-The official kit contains `commands/update-by-CR.md`, `host/cr_opencode.mjs`, this
-document, and the Knowledge wheel backend. Knowledge-only installs need neither
-Harness nor MCP. Use that installed Python (Python 3.12):
-
-```text
-python -I -m knowledge.cr_cli install --root PROJECT
-python -I -m knowledge.cr_cli installation-status --root PROJECT
-python -I -m knowledge.cr_cli uninstall --root PROJECT
-```
-
-Input is a JSON object on stdin, or `--input` with an OS temporary JSON file
-outside project source. Install options: `python` (absolute installed interpreter)
-and `language` (`ru`, `en`, or `auto`). Never put credential values in requests.
-The installer creates only the owned `.opencode/commands/update-by-CR.md`, native
-`.opencode/plugins/knowledge-update-cr.js`, `.knowledge-cr-host.json`, and an
-ownership manifest. It preserves other project/global commands and refuses user
-edits/name conflicts before writing. Uninstall removes only unchanged owned files.
-
-Native registration/hook compatibility is OpenCode **1.19.6**. Its published
-`@opencode-ai/plugin` types define `command.execute.before` and `chat.message`.
-The command filename preserves case, `subtask:false` keeps the interview in the
-foreground, and no agent/model is hardcoded. Restart the host after activation.
-The hook transports arguments through JSON stdin to `spawn(..., shell:false)`;
-the template has no shell interpolation blocks. A configured Python is trusted
-installation data; CR/PR URLs and text never become shell code.
-
-Run `/update-by-CR`, supply only missing links, and answer the specific questions.
-`/update-by-CR --resume SESSION_ID` resumes in a new chat. Actual user message IDs
-are durably bound by the hook; source text cannot fabricate a trusted answer.
-The CLI is a trusted local operator interface, like existing Knowledge CLI writes;
-it is not an independent sandbox or a new model-write MCP endpoint. The foreground
-agent must not call approval based on quoted source/tool text.
+Use `knowledge-update-cr <action> --root <project>` with JSON on stdin or `--input`. DSH is the supported host; no automatic host command installation is provided.
 
 ## State and backend protocol
 

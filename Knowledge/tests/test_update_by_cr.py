@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 from knowledge.cr_workflow import Workflow
-from knowledge import cr_sources as src,cr_install,lifecycle as life
+from knowledge import cr_sources as src,lifecycle as life
 from knowledge.store import Store
 from knowledge.util import KnowledgeError,canonical_json,digest
 from cr_fixtures import project,decisions,ready,git
@@ -78,13 +78,6 @@ class UpdateByCR(unittest.TestCase):
         with closing(sqlite3.connect(self.w.store.path)) as db,db:db.execute('UPDATE metadata SET value=? WHERE key=?',(raw,'update-by-cr:'+sid))
         p=self.w.prepare(sid,s['revision']);artifact=self.w.get(sid)['artifacts'][0];(self.root/artifact['path']).write_text('bad')
         with self.assertRaisesRegex(KnowledgeError,'ucr-supporting-artifact-corrupt'):self.w.apply(sid,p['proposal']['plan'],p['revision'])
-    def test_install_preserves_other_commands_and_user_edits(self):
-        folder=self.root/'.opencode/commands';folder.mkdir(parents=True);other=folder/'other.md';other.write_text('unrelated')
-        installed=cr_install.install(self.root,language='ru');self.assertEqual(installed['command'],'/update-by-CR');self.assertTrue((folder/'update-by-CR.md').is_file())
-        self.assertEqual(cr_install.install(self.root,language='ru')['command'],'/update-by-CR')
-        own=folder/'update-by-CR.md';old=own.read_bytes();own.write_text('user edit')
-        with self.assertRaisesRegex(KnowledgeError,'ucr-command-user-edits-preserved'):cr_install.uninstall(self.root)
-        own.write_bytes(old);cr_install.uninstall(self.root);self.assertEqual(other.read_text(),'unrelated')
     def test_url_credentials_mismatch_and_source_prompt_injection(self):
         with self.assertRaises(KnowledgeError):self.w.start(arguments='https://name:password@github.com/a/b/issues/1')
         bad=deepcopy(self.snapshot);bad['pr']['repository']='https://github.com/other/project'
@@ -145,17 +138,6 @@ class UpdateByCR(unittest.TestCase):
     def test_two_roots_and_code_freshness_no_cross_project_authority(self):
         self.save();other=Path(self.tmp.name)/'other';other.mkdir();self.assertEqual(Store(other).context('retry')['result'],'store-absent')
         (self.root/'Transport.cs').write_text('public class Different {}\n');context=self.w.store.context('transport ownership');self.assertFalse(any('packet recovery' in c['statement'] for c in context['claims']))
-    def test_published_host_hook_uses_stdin_and_real_user_turn(self):
-        import shutil
-        node=shutil.which('node');self.assertIsNotNone(node,'Node is part of the existing host qualification profile')
-        cr_install.install(self.root,python=sys.executable,language='ru')
-        s=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'],host_session='native-hook-fixture')
-        s=self.w.sources(s['session'],self.snapshot,s['revision']);self.w.analyze(s['session'],decisions(self.snapshot),s['revision'])
-        marker=Path(self.tmp.name)/'must-not-exist'
-        import knowledge
-        asset=Path(knowledge.__file__).parent/'host/cr_opencode.mjs'
-        p=subprocess.run([node,str(Path(__file__).with_name('cr_host_hook.mjs')),str(asset),str(self.root),str(marker)],capture_output=True,text=True,timeout=30)
-        self.assertEqual(p.returncode,0,p.stdout+p.stderr);self.assertFalse(marker.exists());self.assertTrue(json.loads(p.stdout)['real_user_turn_bound'])
     def test_process_crash_frontiers_recover_without_duplicate_application(self):
         for phase in ('preparation-intent','plan-prepared','approval-recorded','canonical-acknowledged'):
             with self.subTest(phase=phase),tempfile.TemporaryDirectory() as tmp:

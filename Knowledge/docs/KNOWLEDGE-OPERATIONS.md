@@ -1,31 +1,8 @@
 # Knowledge consumer access and maintenance
 
-## Install or upgrade
+## Runtime and access
 
-Use Python 3.12. The machine installer defaults to `readonly` on a fresh installation.
-Updating an existing installation preserves its recorded mode. Installations
-created before modes were introduced retain maintainer access. OpenCode
-registration uses the Promise Plugin API and reports missing capabilities with
-the observed host version. Local MCP clients can launch the same server directly.
-
-```sh
-./install.sh --mcp-dir /path/to/local/knowledge
-./install.sh --mcp-dir /path/to/local/knowledge --mode maintainer
-/path/to/local/knowledge/bootstrap/bin/python -I -B /path/to/local/knowledge/launch.py mcp --workspace /path/to/project
-```
-
-```powershell
-.\install.ps1 -McpDir 'C:\LLM\mcp\knowledge' -Mode readonly
-.\install.ps1 -McpDir 'C:\LLM\mcp\knowledge' -Mode maintainer
-```
-
-The installer stores the mode in the local installation pointer. Reuse the
-installation command with an explicit mode to switch it. Restart OpenCode and
-other MCP clients after upgrading. A consumer installation requires neither
-Harness nor an LLM provider. Its catalog includes context, claims, evidence,
-instructions, and capabilities. The backend denies scan, candidate submission,
-planning, and source synchronization even when a client sends the tool call
-directly.
+Use Python 3.12 and the standard package installation described in the project README. DSH is the supported agent host. The advanced machine MCP still requires its existing runtime state contract; the standalone DSH configuration and migration of that contract remain pending. The consumer catalog includes context, claims, evidence, instructions and capabilities. The backend denies write operations in consumer mode.
 
 For a shared database, give consumers read permission on the project database
 and control lock plus traversal permission on their parent directories. Allow

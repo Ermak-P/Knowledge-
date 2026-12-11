@@ -2,7 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 import json,shutil,subprocess,sys,tempfile,unittest
 from knowledge.cr_workflow import Workflow
-from knowledge import cr_install,lifecycle as life
+from knowledge import lifecycle as life
 from knowledge.util import KnowledgeError
 from cr_fixtures import project,decisions,ready,git,item
 from fixtures import addition
@@ -144,14 +144,5 @@ class UpdateByCRReviewR1(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'ucr-host-already-has-active-workflow'):self.w.start(cr='https://github.com/synthetic/project/issues/12',pr='https://github.com/synthetic/project/pull/13',host_session='same-chat')
         self.assertEqual(self.w.get(sid)['receipt'],first['receipt']);saved=self.commit(state);self.assertTrue(saved['receipt']['records'])
         self.assertEqual(self.w.start(session=sid,host_session='history-chat')['receipt'],first['receipt'])
-
-    def test_native_hook_sequential_reviews_survive_plugin_restart(self):
-        cr_install.install(self.root,python=sys.executable,language='ru');first=self.commit(self.sourced(self.snapshot,host='same-native-chat'))
-        import knowledge
-        asset=Path(knowledge.__file__).parent/'host/cr_opencode.mjs'
-        result=subprocess.run([shutil.which('node'),str(Path(__file__).with_name('cr_host_sequence.mjs')),str(asset),str(self.root),first['session']],capture_output=True,text=True,encoding='utf-8',timeout=30)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr);self.assertEqual(self.w.get(first['session'])['receipt'],first['receipt'])
-        self.assertTrue(json.loads(result.stdout)['restart_resume'])
-
 
 if __name__=='__main__':unittest.main()
