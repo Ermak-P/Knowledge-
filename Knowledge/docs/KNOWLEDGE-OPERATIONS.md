@@ -48,21 +48,6 @@ Initialization and migration use the repository-local Git exclude file to keep
 excludes runtime data even when the discovery policy includes hidden paths.
 Content-addressed CR receipts retain their existing evidence verification path.
 
-## Disable Harness capture
-
-Use `"capture": "off"` in the project's `.harness/runner.json`. Omit the field
-when setting up a new runner to use the disabled default. `optional` and
-`required` remain explicit opt-ins, and upgrades preserve them.
-
-With capture disabled, Harness skips capture extraction and delivery. Its
-normal build, test, review, and final source checks still run. Read-only
-Knowledge suppresses automatic capture even when the configured Harness policy
-is enabled. Disabling capture leaves pending outbox items intact. A delivery
-retry reports `capture-disabled`. To resume pending delivery, restore the
-run's original validated capture configuration on a maintainer installation,
-then invoke its usual capture retry. Other configuration or source drift still
-requires revalidation.
-
 ## Review plan retention and reclaim SQLite space
 
 Run the CLI with the same Python runtime that writes the database. `storage`
@@ -102,3 +87,5 @@ Restoring a pre-upgrade backup restores its earlier canonical state, so
 retain the current database if it contains subsequent changes.
 
 Knowledge maintenance does not back up, restore or migrate `.harness/`. Finish any unfinished combined legacy transactions using the archived runtime before upgrading. The old Harness index commands are removed.
+
+Automatic capture from the old Harness is not supported. Use explicit full or incremental scans. Convert any old external candidate queue using the archived runtime before migrating `.ai`; the current migration reads only `.ai`.

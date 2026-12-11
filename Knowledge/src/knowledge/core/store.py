@@ -19,7 +19,6 @@ from . import legacy_validator as legacy
 from . import lifecycle as life
 from . import plan_receipts
 from .project import Project, safe_path, safe_tree
-from .retrieval import ContextEngine
 from .util import canonical_json, digest, fingerprint, loads, require, KnowledgeError
 from .sqlite_snapshot import Connection, view
 
@@ -887,13 +886,3 @@ class Store:
     def context(self, task, max_bytes=16000, max_items=10, include_unconfirmed=False):
         from .context_delivery import context
         return context(self,task,max_bytes,max_items,include_unconfirmed)
-
-
-
-# Public manual/automatic-compatible facades have exactly one mutation implementation.
-def submit_manual(root, payload):
-    return Store(root).submit(payload)
-
-
-def submit_automatic(root, payload):
-    return Store(root).submit(payload)

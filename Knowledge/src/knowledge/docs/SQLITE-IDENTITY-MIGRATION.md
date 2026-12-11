@@ -29,8 +29,8 @@ this rule explicitly; it does **not** keep old approvals or pending work live:
 | scans, CR sessions, capture/provider/refresh/transfer receipts | Accessible original history, never resumed as current jobs or grants |
 | operational current/history/events | Original intent, IDs, history and events accessible in history; no active operational extension is copied into the new environment |
 | .knowledge supporting files | Entire original directory archived externally; CR artifact hashes validated; explicit discovery.json copied to staged metadata |
-| .harness, when present | Validated recognized state and consistent DB snapshot, all files archived externally; processes/enrollments never resumed automatically |
-| machine.json / provider enrollment | Original archived, no global provider rewrite; later explicit knowledge-init binds the current installation normally |
+| `.harness/` | Outside Knowledge ownership; never copied, moved or restored |
+| Provider configuration | External runtime configuration; not migrated as project data |
 
 The active queue/plan tables deliberately start with no historical execution
 authority. **This does not discard the observed 697 candidates or the one plan**:
@@ -69,7 +69,7 @@ operation does not combine two different source contracts automatically.
 
 ## Quiescence, backup, staging and recovery
 
-Stop old MCP clients, detached workers and Harness runs through their normal
+Stop old MCP clients and detached Knowledge workers through their normal
 interfaces. Do not kill unrelated processes. The implementation takes the
 participating execution lease, exclusive maintenance gate and SQLite reservations;
 pending process specifications are handled by existing maintenance coordination.
@@ -82,11 +82,10 @@ The workspace must be new/absent, private, outside the project, with an existing
 parent on the **same volume**. It contains:
 
 * source.sqlite3: SQLite backup-API snapshot, validated under the old identity;
-* harness-source.sqlite3 if applicable: consistent supported Harness snapshot;
-* physical-knowledge / physical-harness and physical-manifest.json: pre-release
+* physical-knowledge and physical-manifest.json: pre-release
   physical files, including WAL/journal bytes, excluding coordination lock files;
 * staged: new database before publication;
-* knowledge-original / harness-original: original directories after cutover;
+* knowledge-original: original Knowledge data after cutover;
 * rolled-back-new if a published destination is rolled back.
 
 The API snapshot is the consistent SQLite backup; raw main/WAL copies alone are
@@ -122,88 +121,6 @@ its exact approval; it refuses new metadata/database writes after migration.
 After fresh scans/new decisions, keep those writes and use a separately reviewed
 recovery plan rather than forcing this immediate rollback. No database merging,
 marker deletion, file-hash patch or SQLite repair is part of the runbook.
-
-## Local IPM agent: English / Русский порядок действий
-
-Codex implements the product; the local agent inventories real data, shows the
-concrete preview to the owner, then applies **only its explicitly approved exact
-fingerprint**. Do not manufacture approval from the preview's fingerprint field.
-Do not upload the owner's DB, source, private previews or logs to GitHub.
-
-1. Back up the installed machine/host configuration privately and quiesce old
-   clients/writers. Update from branch `codex/sqlite-identity-migration` or its
-   verified kit using the existing one-parameter installer. No site-packages edit.
-
-```powershell
-.\install.ps1 -McpDir 'C:\LLM\mcp\knowledge'
-$McpDir = 'C:\LLM\mcp\knowledge'
-$Current = Get-Content -Raw -Encoding UTF8 (Join-Path $McpDir 'current.json') | ConvertFrom-Json
-$Runtime = Join-Path (Join-Path $McpDir $Current.runtime) 'Scripts\python.exe'
-$Project = 'C:\Git\IPM'
-$Old = '9288d2dc6272e55eb712c34023bbbc9f29da28487a92d95ea5d52a21a71bf0ad'
-$Parent = 'C:\LLM\knowledge-migrations'
-New-Item -ItemType Directory -Force -Path $Parent | Out-Null
-$Work = Join-Path $Parent 'IPM-new-absent-migration'
-```
-
-The actual root should compute expected identity
-`3d53c8adb5c1bbae152228bca9fc52694a0e341b7c8b4b3a5358144bdac4e81b`.
-If the local inventory reports another root/identity or changed counts, stop and
-establish that explicit new snapshot; do not force old incident numbers.
-
-2. Инвентаризация только для чтения. `records=1394` — сумма разных типов,
-   не 1394 claims. Исходно наблюдались queue=697 и plans=1; их состояния ещё
-   неизвестны. Проверить каждый table/extension, actual counts by kind/state,
-   revisions, artifacts and incomplete recovery state.
-
-```powershell
-& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-inventory --root $Project --old-identity $Old
-$Raw = & $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-preview --root $Project --old-identity $Old --workspace $Work
-$Preview = $Raw | ConvertFrom-Json
-if ($LASTEXITCODE -or -not $Preview.ok) { throw 'Preview blocked; preserve diagnostics and resolve the stated cause' }
-$PreviewFile = Join-Path $Parent 'IPM-identity-preview.json'
-[IO.File]::WriteAllText($PreviewFile, ($Preview.preview | ConvertTo-Json -Depth 100), (New-Object Text.UTF8Encoding($false)))
-$Preview.fingerprint
-```
-
-3. Представить владельцу preview, точный fingerprint и последствия правила:
-   canonical/revisions останутся рабочими; старая queue, планы, operational memory
-   и сессии станут доступной историей без действующих полномочий. Показать
-   реальные количества, сохранённые ID/hash mappings, unresolved absolute evidence,
-   backup/staging/archive paths и blockers. **Остановиться до отдельного approval.**
-
-```powershell
-$Approved = 'PASTE_ONLY_THE_FINGERPRINT_EXPLICITLY_APPROVED_BY_THE_OWNER'
-& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-apply --root $Project --input $PreviewFile --approve $Approved
-if ($LASTEXITCODE) { throw 'No success claimed; inspect maintenance status/recovery journal' }
-```
-
-4. Сохранить transaction ID из ответа. Проверки consistency, backup/staged/source
-   equality и full product validation обязательны и выполняются внутри apply до
-   cutover. Локально подтвердить итог обычными интерфейсами:
-
-```powershell
-& $Runtime -I -X utf8 -m knowledge.core.cli validate --root $Project
-& $Runtime -I -X utf8 -m knowledge.core.cli status --root $Project
-& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-history --root $Project
-& $Runtime -I -X utf8 -m knowledge.core.maintain_cli identity-history --root $Project --table queue --cursor 0 --limit 20
-```
-
-`--contents` explicitly returns original row values for private local review;
-default history pages expose hashes/ordinals only. `columns` supplies the mapping
-to original ID/payload/status/binding. Follow next_cursor. Read plans, receipts,
-operational_current/history/events, scans, reviews, metadata and history the same
-way. This is not an unrestricted SQL executor and cannot run an archived plan.
-For full canonical/lifecycle values use ordinary lookup/history/export. Reconcile
-all original tables and row digests with the private preview, not just counts.
-
-5. Повторно открыть IPM в OpenCode, проверить intended workspace/provider и
-   выполнить обычный `/knowledge-init` для reconciliation сохранённых фактов.
-   Нет автоматического переноса approval, перепривязки grant, применения queue
-   или сброса уверенности/retirement. Не создавать все старые знания как новые
-   факты. Ownership/absolute-evidence gaps требуют review. После review новые
-   source-bound предложения и `/knowledge-candidates-push` — отдельный workflow
-   с новым конкретным approval, не approval миграции.
 
 ## Interruption and rollback commands
 

@@ -21,17 +21,12 @@ def snapshot(root):
     source = project.root/'.ai'
     require(source.is_dir(), 'legacy-source-absent')
     safe_tree(source)
-    external=project.root/'.harness/knowledge/candidates/queue.jsonl'
-    interchange=source/'state/candidates.json'
-    discovery=[]
-    for path,role in ((interchange,'interchange'),(external,'external-jsonl')):
-        safe_tree(path)
-        discovery.append({'path':path.relative_to(project.root).as_posix(),'role':role,
-                          'state':('unsupported' if role=='external-jsonl' else 'selected') if path.exists() else 'absent',
-                          'bytes':path.stat().st_size if path.is_file() else None,
-                          'sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None})
-    require(not external.exists(), 'ambiguous-legacy-queues' if interchange.exists() else 'unsupported-external-legacy-queue',
-            {'discovery':discovery,'action':'Stop legacy writers. Convert the external queue losslessly to state/candidates.json (id/payload/status/history), preserve a backup outside discovery locations, then remove the external queue from this offline migration input. Empty external files must also be explicitly resolved.'})
+    interchange = source/'state/candidates.json'
+    safe_tree(interchange)
+    discovery = [{'path': interchange.relative_to(project.root).as_posix(),
+                  'role': 'interchange', 'state': 'selected' if interchange.exists() else 'absent',
+                  'bytes': interchange.stat().st_size if interchange.is_file() else None,
+                  'sha256': hashlib.sha256(interchange.read_bytes()).hexdigest() if interchange.is_file() else None}]
     require((source/'manifest.yaml').is_file() and
             read_document(source/'manifest.yaml',dict,'invalid-legacy-manifest')==legacy.MANIFEST, 'unsupported-legacy-manifest')
     for schema in SCHEMAS.glob('*.json'):

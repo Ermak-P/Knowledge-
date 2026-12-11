@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from knowledge.core.store import Store, submit_manual, submit_automatic, validate_records
+from knowledge.core.store import Store, validate_records
 from knowledge.core.project import Project
 from knowledge.core.util import KnowledgeError, canonical_json, loads
 from knowledge.core import migration
@@ -21,7 +21,7 @@ from fixtures import addition,legacy_fixture
 def competing(root,barrier,results,automatic):
     barrier.wait()
     try:
-        result=(submit_automatic if automatic else submit_manual)(root,addition('synthetic.other','Synthetic basket preserves quantities.') if automatic else addition())
+        result=Store(root).submit(addition('synthetic.other','Synthetic basket preserves quantities.') if automatic else addition())
         results.put(result['result'])
     except KnowledgeError as e:
         results.put(e.code)
@@ -74,7 +74,7 @@ class CoreTests(unittest.TestCase):
     def test_busy_all_mutations(self):
         self.s.submit(addition()); p=self.s.prepare()['fingerprint']
         with self.s.connection(True):
-            for fn in [lambda:submit_manual(self.root,addition()),lambda:submit_automatic(self.root,addition()),self.s.prepare,
+            for fn in [lambda:self.s.submit(addition()),self.s.prepare,
                        lambda:self.s.apply(p,p),lambda:self.s.acknowledge(p)]:
                 with self.assertRaisesRegex(KnowledgeError,'store-busy-retry'): fn()
         self.s.apply(p,p); self.s.acknowledge(p)

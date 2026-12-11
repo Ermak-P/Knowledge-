@@ -6,7 +6,7 @@ user details. Merely defining a template does not permit its execution.
 """
 from pathlib import Path
 import re
-from .util import require,digest
+from .util import require
 
 
 FIELDS={'id','kind','procedure_id','python','docker','defaults','deadline','interval','attempts','check_timeout','probe_timeout'}
@@ -52,14 +52,3 @@ def describe(template):
         'parameter_schema':{'container':'exact existing Docker container name','host':'loopback hostname','port':'integer 1..65535'},
         'configured_parameters':template['defaults'],'missing_parameters':sorted({'container','host','port'}-set(template['defaults'])),
         'behavior':'check Kafka protocol from test environment; start only this stopped existing resource once if explicitly authorized; bounded readiness wait'}
-
-
-def permitted(policy,behavior):
-    procedure=behavior['procedure']
-    if any(digest(p)==digest(procedure) for p in policy.get('allowed_procedures',[])):return True
-    cap=behavior.get('capability')
-    if not isinstance(cap,dict) or cap.get('template') not in policy.get('allowed_templates',[]):return False
-    template=next((t for t in policy.get('procedure_templates',[]) if t['id']==cap['template']),None)
-    if template is None:return False
-    expected=materialize(template,cap['parameters'])
-    return digest(expected)==digest(behavior)

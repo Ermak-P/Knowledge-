@@ -96,42 +96,8 @@ class DiscoveryOptimization(unittest.TestCase):
             self.assertTrue(no_op['identity_verification']['complete'])
         self.write('C.cs', 'class B {}\nUseSqlite();')
         trusted = discovery.analysis_scope(self.root)
-        with patch.object(discovery, 'extract', wraps=discovery.extract) as extracts:
-            preview = discovery.candidate_observe(self.store, ['C.cs'])
-        self.assertEqual([c.args[1] for c in extracts.call_args_list], ['C.cs'])
-        self.assertEqual(preview['gaps'], list(trusted['ambiguous']))
-        decisions = {d['decision']: d for d in preview['decisions']}
-        self.assertIn('manual-review', decisions)
-        additions = [o for o in decisions['submit']['payload']['operations'] if o['kind'] == 'evidence']
-        self.assertEqual({o['payload']['source'] for o in additions}, {'A.cs', 'B.cs', 'C.cs'})
         incremental = discovery.scan(self.store, base=base, head='HEAD', incremental=True)
         self.assertEqual(incremental['identity_verification']['ambiguous_ids'], sorted(trusted['ambiguous']))
-
-    def test_uncovered_cache_is_explicit_and_never_analyzes_unrelated_code(self):
-        self.write('A.cs', 'class A {}')
-        self.write('B.cs', 'class B {}')
-        self.commit_fixture()
-        self.write('A.cs', 'class Changed {}')
-        with patch.object(discovery, 'extract', wraps=discovery.extract) as extracts:
-            with self.assertRaisesRegex(KnowledgeError, 'capture-observation-cache-incomplete') as error:
-                discovery.candidate_observe(self.store, ['A.cs'])
-        self.assertEqual([c.args[1] for c in extracts.call_args_list], ['A.cs'])
-        self.assertEqual(error.exception.details['path_sample'], ['B.cs'])
-        self.assertEqual(discovery.capture_observation_receipts(self.store)['receipts'], [])
-
-    def test_cached_unchanged_bytes_do_not_override_an_unmerged_index(self):
-        self.write('A.cs', 'class A {}')
-        self.write('B.cs', 'class B {}')
-        self.commit_fixture()
-        discovery.scan(self.store)
-        blob = git(self.root, 'rev-parse', 'HEAD:B.cs')
-        changes = f"0 {'0' * len(blob)}\tB.cs\n100644 {blob} 1\tB.cs\n"
-        subprocess.run(['git', '-C', str(self.root), 'update-index', '--index-info'], input=changes,
-                       text=True, check=True)
-        self.write('A.cs', 'class Changed {}')
-        with self.assertRaisesRegex(KnowledgeError, 'capture-observation-cache-incomplete') as error:
-            discovery.candidate_observe(self.store, ['A.cs'])
-        self.assertEqual(error.exception.details['path_sample'], ['B.cs'])
 
     def test_busy_checkpoint_retries_a_valid_delta_without_reextracting(self):
         for name in ('A', 'B', 'C'):

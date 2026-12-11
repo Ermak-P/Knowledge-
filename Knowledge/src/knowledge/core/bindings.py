@@ -88,13 +88,3 @@ def snapshot(behavior,root):
         return value
     except (KnowledgeError,OSError,ValueError) as error:
         return {'version':1,'state':'unavailable','reason':getattr(error,'code','binding-input-unavailable')}
-
-
-def validate_saved(saved,behavior,root):
-    require(isinstance(saved,dict),'instruction-binding-revalidation-required')
-    current=snapshot(behavior,root)
-    require(saved.get('state') in ('bound','portable'),'instruction-binding-unavailable',saved.get('reason'))
-    require(current.get('state')==saved.get('state'),'instruction-binding-stale',current.get('reason'))
-    require(current.get('host')==saved.get('host'),'instruction-binding-environment-changed')
-    require(current==saved,'instruction-binding-stale')
-    return current
