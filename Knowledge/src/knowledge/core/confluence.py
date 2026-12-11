@@ -86,6 +86,19 @@ def binding_shape(source):
     return source
 
 
+def validate_extension(db, marker_key, version, tables, error_prefix, *, table_details=False):
+    marker = db.execute('SELECT value FROM metadata WHERE key=?', (marker_key,)).fetchone()
+    found = {n for n, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if marker is None:
+        require(not set(tables) & found, 'incomplete-' + error_prefix + '-extension')
+        return False
+    require(marker == (version,) and set(tables) <= found, 'unsupported-' + error_prefix + '-extension')
+    for table, columns in tables.items():
+        require(tuple(r[1] for r in db.execute('PRAGMA table_info(' + table + ')')) == columns,
+                'corrupt-' + error_prefix + '-schema', {'table': table} if table_details else None)
+    return True
+
+
 def _validate_control(db):
     marker=db.execute("SELECT value FROM metadata WHERE key='confluence-schema'").fetchone()
     found={n for n, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'confluence_%'")}

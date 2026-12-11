@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from .util import write_json
 
 
 class ScanError(Exception):
@@ -58,23 +59,6 @@ def short_message(value, limit=240):
     text = ' '.join(str(value).split())
     return text if len(text) <= limit else text[:limit] + '...'
 
-
-def write_json(path, value):
-    fd, temporary = tempfile.mkstemp(prefix='.scan-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2)
-            stream.write('\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        for attempt in range(20):
-            try: os.replace(temporary, path); break
-            except PermissionError as error:
-                if os.name != 'nt' or getattr(error,'winerror',None) not in (5,32,33) or attempt == 19: raise
-                time.sleep(.01)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def inside(path, root):
@@ -136,8 +120,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
 
         store = Store(root)
         if not store.path.exists():
-            store.init()
-            lifecycle.upgrade(store, lifecycle.upgrade_preview(store)['fingerprint'])
+            lifecycle.initialize_new(store)
         session = ScanSession(store)
     for number in range(1, max_calls + 1):
         if cancel_path and Path(cancel_path).exists() and read_json(cancel_path).get('job') == cancel_job:

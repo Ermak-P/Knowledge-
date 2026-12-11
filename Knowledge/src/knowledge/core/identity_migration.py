@@ -17,7 +17,7 @@ import tempfile
 from .project import Project, safe_path, safe_tree
 from .store import Store, create_tables
 from . import maintenance as m
-from .util import require, loads, canonical_json, digest, fingerprint, KnowledgeError
+from .util import require, loads, canonical_json, digest, fingerprint, KnowledgeError, write_json
 from .sqlite_snapshot import view
 from . import confluence as cf
 from . import confluence_sync as cs
@@ -385,7 +385,7 @@ def apply(root,value,approval):
         require(current==value,'identity-stale-preview')
         work=Path(value['workspace'])
         journal={'version':1,'kind':KEY,'id':tid,'preview':value,'approval':approval,'state':'BUILDING'}
-        m.write(jp,journal);work.mkdir(mode=0o700);fault('identity-building')
+        write_json(jp,journal, compact=True);work.mkdir(mode=0o700);fault('identity-building')
         with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True)) as db:
             db.execute('BEGIN');source,rows=inventory_connection(db,project,value['old_identity'])
             with closing(sqlite3.connect(work/'source.sqlite3')) as saved:db.backup(saved)
@@ -394,22 +394,22 @@ def apply(root,value,approval):
             backed,_=inventory_connection(db,project,value['old_identity']);require(backed==source,'identity-backup-mismatch')
         staged=stage(project,value,source,rows,work,tid)
         physical={'knowledge':physical_copy(project.base,work/'physical-knowledge')}
-        m.write(work/'physical-manifest.json',physical)
+        write_json(work/'physical-manifest.json',physical, compact=True)
         expected={'store.sqlite3':m.sha((staged/'store.sqlite3').read_bytes()),**files(staged)}
         require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-source-changed-before-publication')
         journal.update(state='PREPARED',published_files=expected)
-        m.write(jp,journal)
-        fence=project.runtime.fence;m.write(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid})
+        write_json(jp,journal, compact=True)
+        fence=project.runtime.fence;write_json(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid}, compact=True)
         fault('identity-fenced')
         m.release_reservations(project)
         move_entries(project.base, work/'knowledge-original')
         journal['knowledge_archived'] = True
-        m.write(jp, journal)
+        write_json(jp, journal, compact=True)
         fault('identity-old-knowledge-archived')
         move_entries(staged, project.base)
         fault('identity-published')
         _validate_staged(project,project.base)
-        journal['state']='COMPLETED';m.write(jp,journal);fault('identity-committed');fence.unlink()
+        journal['state']='COMPLETED';write_json(jp,journal, compact=True);fault('identity-committed');fence.unlink()
         return {'ok':True,'state':'COMPLETED','transaction':tid,'backup':str(work/'source.sqlite3'),
                 'original_state':str(work),'validation':'integrity, full product and row-preservation checks passed',
                 'next_action':'Inspect identity-history; re-enroll operational instructions explicitly. knowledge-init reconciles retained canonical data; no candidate approval was transferred.'}
@@ -448,7 +448,7 @@ def recover(root,tid,rollback=False,approval=None):
             with Store(root).connection() as db:require(validate_archive(db)['transaction']==tid,'identity-completed-destination-conflict')
             _validate_staged(project,project.base);fence.unlink(missing_ok=True);return {'ok':True,'state':'COMPLETED','transaction':tid}
         require(journal['state'] in ('BUILDING','PREPARED','ROLLED_BACK') or rollback,'identity-unsupported-recovery-state')
-        m.write(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid})
+        write_json(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid}, compact=True)
         m.release_reservations(project)
         original=work/'knowledge-original'
         if original.exists():
@@ -470,14 +470,14 @@ def recover(root,tid,rollback=False,approval=None):
                                 'identity-rollback-new-state-changed')
                         move_entries(project.base, work/'rolled-back-new')
                 journal['rollback_restoring'] = True
-                m.write(jp, journal)
+                write_json(jp, journal, compact=True)
             prior, live = files(original), files(project.base)
             require(not (prior.keys() & live.keys()) and {**prior, **live} == value['artifacts']['knowledge'],
                     'identity-original-changed')
             move_entries(original, project.base)
         else:require(inventory(root,value['old_identity'])==value['source'],'identity-original-unavailable')
         require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-rollback-validation-failed')
-        journal['state']='ROLLED_BACK';m.write(jp,journal);fence.unlink()
+        journal['state']='ROLLED_BACK';write_json(jp,journal, compact=True);fence.unlink()
         return {'ok':True,'state':'ROLLED_BACK','transaction':tid,'warning':'Original identity mismatch is restored intentionally; no data was initialized or rescanned.'}
 
 

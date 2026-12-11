@@ -1,6 +1,10 @@
 import hashlib
 import json
 import sys
+import os
+import tempfile
+import time
+from pathlib import Path
 
 
 def canonical_json(value):
@@ -71,3 +75,27 @@ def read_document(path, expected, code):
     value=loads(read_text(path))
     require(isinstance(value,expected),code)
     return value
+
+
+def write_json(path, value, *, compact=False):
+    from .project import safe_path
+    path = safe_path(Path(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix='.scan-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
+            if compact:
+                stream.write(canonical_json(value))
+            else:
+                json.dump(value, stream, ensure_ascii=False, indent=2)
+                stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(20):
+            try: os.replace(temporary, path); break
+            except PermissionError as error:
+                if os.name != 'nt' or getattr(error,'winerror',None) not in (5,32,33) or attempt == 19: raise
+                time.sleep(.01)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)

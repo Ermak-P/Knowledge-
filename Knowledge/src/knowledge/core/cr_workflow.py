@@ -5,7 +5,6 @@ artifacts and ordinary claims/evidence hold explanations. No second database,
 model, write-MCP tool, executable memory or automatic plan approval is created.
 """
 from copy import deepcopy
-from datetime import datetime,timezone
 import hashlib,os,re,uuid
 from pathlib import Path
 from . import cr_sources as src,lifecycle as life
@@ -19,7 +18,6 @@ CATEGORIES={'implementation','requirement','decision','alternative','nonchange',
 COMPLETED={'saved','partial_saved'}
 
 
-def now():return datetime.now(timezone.utc).isoformat()
 def fault(phase):pass
 def is_completed(state):return state['state'] in COMPLETED or state['state']=='stale' and state['receipt'] is not None
 def source_hash(snapshot):return digest({k:v for k,v in snapshot.items() if k!='observed_at'})
@@ -117,8 +115,7 @@ class Workflow:
             if value:links[kind]=src.link(value,kind)['url']
         language=('ru' if re.search('[А-Яа-яЁё]',arguments) else 'en') if language=='auto' else language
         require(language in ('en','ru'),'ucr-invalid-language');src.text(host_session or '',300)
-        new=not self.store.path.exists();self.store.init()
-        if new:life.upgrade(self.store,life.upgrade_preview(self.store)['fingerprint'])
+        life.initialize_new(self.store)
         with self.store.connection(True) as db:
             states=[loads(p) for p, in db.execute('SELECT value FROM metadata WHERE key LIKE ?',(PREFIX+'%',))]
             if session:

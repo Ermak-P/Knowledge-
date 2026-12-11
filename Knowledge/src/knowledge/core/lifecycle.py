@@ -126,6 +126,13 @@ def upgrade_snapshot(db):
     return {table:list(db.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in ('metadata','records','queue','plans','history')}
 
 
+def initialize_new(store):
+    new = not store.path.exists()
+    store.init()
+    if new:
+        upgrade(store, upgrade_preview(store)['fingerprint'])
+
+
 def upgrade_preview(store):
     with store.connection() as db:
         version=db.execute("SELECT value FROM metadata WHERE key='p1'").fetchone()

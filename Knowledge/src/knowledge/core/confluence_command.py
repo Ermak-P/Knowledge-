@@ -26,13 +26,7 @@ RETRY_LIMIT=3
 
 
 def validate_control(db):
-    marker=db.execute('SELECT value FROM metadata WHERE key=?',(META,)).fetchone()
-    found={n for n, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if marker is None:
-        require(not set(TABLES)&found,'incomplete-confluence-command-extension');return False
-    require(marker==(SCHEMA,) and set(TABLES)<=found,'unsupported-confluence-command-extension')
-    for table,columns in TABLES.items():require(tuple(r[1] for r in db.execute('PRAGMA table_info('+table+')'))==columns,'corrupt-confluence-command-schema')
-    return True
+    return cf.validate_extension(db, META, SCHEMA, TABLES, 'confluence-command')
 
 
 def enable(db):

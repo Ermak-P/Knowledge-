@@ -10,7 +10,8 @@ import subprocess
 import sys
 import time
 import uuid
-from .auto_init import run, write_json, read_json, read_checkpoint, ScanError, ScanCancelled
+from .util import write_json
+from .auto_init import run, read_json, read_checkpoint, ScanError, ScanCancelled
 from .execution_lock import ExecutionLock, ProjectExecutionLock
 from .project import safe_path
 from .util import KnowledgeError, digest, require

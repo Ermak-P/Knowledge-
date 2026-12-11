@@ -6,7 +6,8 @@ import time
 import uuid
 
 from . import scan_jobs
-from .auto_init import read_json, write_json
+from .auto_init import read_json
+from .util import write_json
 from .coordination import gate
 from .diagnostic_pages import compact
 from .execution_lock import ExecutionLock, ProjectExecutionLock

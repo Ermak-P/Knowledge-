@@ -14,7 +14,7 @@ from .coordination import gate
 from .execution_lock import ProjectExecutionLock
 from .runtime_paths import INFRASTRUCTURE, data_entries, move_entries, storage_files
 from .store import Store
-from .util import loads,read_text,canonical_json,digest,fingerprint,require,KnowledgeError
+from .util import loads,read_text,canonical_json,digest,fingerprint,require,KnowledgeError,write_json
 MAX_BYTES=128*1024*1024
 SUPPORTED_PRODUCTS=('0.3.0rc1','0.4.0rc1','0.4.0rc2','0.4.0rc3','0.4.0rc4',__version__)
 
@@ -26,12 +26,6 @@ def valid_marker(value):
 
 
 def fault(phase):pass
-
-def write(path,value):
-    safe_path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    tmp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
-    with tmp.open('wb') as out:out.write(canonical_json(value).encode());out.flush();os.fsync(out.fileno())
-    os.replace(tmp,path)
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 def profile():return 'windows' if os.name=='nt' else platform.system().lower()
@@ -83,18 +77,22 @@ def source_identity(root):
         raise KnowledgeError('maintenance-source-incomplete',{'path':path,'errno':error.errno,'coverage':'incomplete'}) from error
     return digest(files)
 
+def database_counts(db, project, corrupt_error):
+    require(db.execute('PRAGMA quick_check').fetchone()==('ok',),corrupt_error)
+    metadata=dict(db.execute('SELECT key,value FROM metadata'))
+    require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
+    store=Store(project.root);store._check_control(db);store._records(db)
+    tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    require(all(t.replace('_','').isalnum() for t in tables),'unsafe-database-table')
+    return {t:db.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
+
+
 def database(path,project):
     db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15)
     try:
-        require(db.execute('PRAGMA quick_check').fetchone()==('ok',),'maintenance-database-corrupt')
-        metadata=dict(db.execute('SELECT key,value FROM metadata'))
-        require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
+        counts = database_counts(db, project, 'maintenance-database-corrupt')
         legacy=project.root/'.ai'
-        require(not (legacy.exists() and any(legacy.iterdir())) or 'migration' in metadata,'ambiguous-dual-stores')
-        store=Store(project.root);store._check_control(db);store._records(db)
-        tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-        require(all(t.replace('_','').isalnum() for t in tables),'unsafe-database-table')
-        counts={t:db.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
+        require(not (legacy.exists() and any(legacy.iterdir())) or db.execute("SELECT 1 FROM metadata WHERE key='migration'").fetchone() is not None,'ambiguous-dual-stores')
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'snapshot.sqlite3';target=sqlite3.connect(p)
             try:db.backup(target);target.commit()
@@ -201,13 +199,7 @@ def validate_database_bytes(data,name,project):
         path=Path(tmp)/'state.sqlite3';path.write_bytes(data)
         db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
         try:
-            require(db.execute('PRAGMA quick_check').fetchone()==('ok',),'backup-database-corrupt')
-            metadata=dict(db.execute('SELECT key,value FROM metadata'))
-            require(metadata.get('project')==project.identity and metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1'),'backup-database-incompatible')
-            store=Store(project.root);store._check_control(db);store._records(db)
-            tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-            require(all(t.replace('_','').isalnum() for t in tables),'unsafe-database-table')
-            return {t:db.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
+            return database_counts(db, project, 'backup-database-corrupt')
         except sqlite3.DatabaseError as e:raise KnowledgeError('backup-database-corrupt') from e
         finally:db.close()
 
@@ -238,7 +230,7 @@ def apply(root,value,approval):
             for rel,data in restored.items():
                 path=base/'staged'/rel;safe_path(path);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
             journal['desired_files']=manifest['files']
-        write(base/'journal.json',journal);write(project.runtime.fence,{'version':1,'transaction':txn,'project':project.identity})
+        write_json(base/'journal.json',journal, compact=True);write_json(project.runtime.fence,{'version':1,'transaction':txn,'project':project.identity}, compact=True)
         fault('maintenance-prepared')
         return _finish(project,journal,base)
 
@@ -270,7 +262,7 @@ def _finish(project,journal,base):
                 move_entries(target, saved)
                 fault('restore-old-moved')
             journal['knowledge_archived'] = True
-            write(base/'journal.json', journal)
+            write_json(base/'journal.json', journal, compact=True)
         require(_folder_files(saved, project) == old, 'restore-preserved-state-conflict')
         live, pending = _folder_files(target, project), _folder_files(staged, project)
         require(not (live.keys() & pending.keys()) and {**live, **pending} == expected,
@@ -287,16 +279,16 @@ def _finish(project,journal,base):
     marker_path=project.runtime.maintenance/'product-state.json'
     if journal['operation']=='restore':
         saved_marker=Path(journal['saved'])/'product-state-before-restore.json'
-        if not saved_marker.exists():write(saved_marker,value['state']['product_state'])
+        if not saved_marker.exists():write_json(saved_marker,value['state']['product_state'], compact=True)
         marker=value['manifest']['product_state']
         if marker is None:
             if marker_path.exists():marker_path.unlink()
-        else:write(marker_path,marker)
+        else:write_json(marker_path,marker, compact=True)
     else:
         marker={'version':1,'product':value['product'],'formats':value['state']['formats'],'transaction':journal['id'],'database_rewrite':False}
-        write(marker_path,marker)
+        write_json(marker_path,marker, compact=True)
     fault('maintenance-committed')
-    journal['status']='COMPLETED';write(base/'journal.json',journal)
+    journal['status']='COMPLETED';write_json(base/'journal.json',journal, compact=True)
     (project.runtime.fence).unlink()
     return dict(ok=True,operation=journal['operation'],transaction=journal['id'],status='COMPLETED',backup=journal.get('backup'),replaced_state=journal.get('saved'),canonical_approval='unchanged; no auto-acknowledgment',source_files='preserved')
 

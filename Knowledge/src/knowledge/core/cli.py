@@ -66,9 +66,7 @@ def execute(a):
     if a.command=='scan-status':return discovery.status(store,a.scan_id)
     if a.command=='reconcile':return discovery.reconcile(store,a.scan_id)
     if a.command=='knowledge-init':
-        new=not store.path.exists()
-        store.init()
-        if new:life.upgrade(store,life.upgrade_preview(store)['fingerprint'])
+        life.initialize_new(store)
         preview=life.upgrade_preview(store)
         if not preview['already_upgraded']:
             return {'ok':False,'error':'upgrade-required','preview':preview}

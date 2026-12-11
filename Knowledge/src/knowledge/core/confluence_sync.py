@@ -22,13 +22,7 @@ REFRESH='confluence-refresh-v1:'
 
 
 def validate_control(db):
-    marker=db.execute("SELECT value FROM metadata WHERE key='confluence-sync-schema'").fetchone()
-    found={n for n, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if marker is None:
-        require(not set(TABLES)&found,'incomplete-confluence-sync-extension');return False
-    require(marker==(SCHEMA,) and set(TABLES)<=found,'unsupported-confluence-sync-extension')
-    for table,columns in TABLES.items():require(tuple(r[1] for r in db.execute('PRAGMA table_info('+table+')'))==columns,'corrupt-confluence-sync-schema',{'table':table})
-    return True
+    return cf.validate_extension(db, 'confluence-sync-schema', SCHEMA, TABLES, 'confluence-sync', table_details=True)
 
 
 def integrity(db):

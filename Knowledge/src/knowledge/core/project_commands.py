@@ -12,7 +12,8 @@ import subprocess
 import sys
 from .. import __version__
 from . import lifecycle, discovery, scan_jobs
-from .auto_init import write_json, read_json
+from .auto_init import read_json
+from .util import write_json
 from .coordination import gate
 from .execution_lock import ProjectExecutionLock
 from .project import Project, safe_path
@@ -73,10 +74,20 @@ def scan_binding(runtime, project):
     return binding, provider
 
 
-def _write(path, value):
-    safe_path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, value)
+def initialize(store, value):
+    root = store.project.root
+    if not store.path.exists() and (root / '.ai').exists():
+        from . import migration
+        preview = migration.preview(root)
+        require(value.get('migration_approval') == preview['fingerprint'], 'legacy-migration-approval-required', preview)
+        migration.apply(root, value['migration_approval'])
+    if not store.path.exists():
+        lifecycle.initialize_new(store)
+    else:
+        preview = lifecycle.upgrade_preview(store)
+        if not preview['already_upgraded']:
+            require(value.get('upgrade_approval') == preview['fingerprint'], 'upgrade-approval-required', preview)
+            lifecycle.upgrade(store, value['upgrade_approval'])
 
 
 def ready(store):
@@ -192,19 +203,7 @@ def lexical_scan(runtime, project, store, state_dir, kind, action, value):
     if recovery_of:
         ready(store)
     elif not resume and kind == 'full':
-        if not store.path.exists() and (root / '.ai').exists():
-            from . import migration
-            preview = migration.preview(root)
-            require(value.get('migration_approval') == preview['fingerprint'], 'legacy-migration-approval-required', preview)
-            migration.apply(root, value['migration_approval'])
-        if not store.path.exists():
-            store.init()
-            lifecycle.upgrade(store, lifecycle.upgrade_preview(store)['fingerprint'])
-        else:
-            preview = lifecycle.upgrade_preview(store)
-            if not preview['already_upgraded']:
-                require(value.get('upgrade_approval') == preview['fingerprint'], 'upgrade-approval-required', preview)
-                lifecycle.upgrade(store, value['upgrade_approval'])
+        initialize(store, value)
     elif kind == 'incremental' and not resume:
         ready(store)
 
@@ -260,16 +259,7 @@ def execute(command, runtime, directory, value):
                 'provider_reference':binding.get('provider_reference'),'host_permission':'Not granted by backend discovery; actual MCP calls remain host-authorized.'}
     if command=='knowledge-confluence':
         from .confluence import dispatch
-        if not store.path.exists() and (root/'.ai').exists():
-            from . import migration
-            preview=migration.preview(root);require(value.get('migration_approval')==preview['fingerprint'],'legacy-migration-approval-required',preview)
-            migration.apply(root,value['migration_approval'])
-        if not store.path.exists():
-            store.init();lifecycle.upgrade(store,lifecycle.upgrade_preview(store)['fingerprint'])
-        else:
-            preview=lifecycle.upgrade_preview(store)
-            if not preview['already_upgraded']:
-                require(value.get('upgrade_approval')==preview['fingerprint'],'upgrade-approval-required',preview);lifecycle.upgrade(store,value['upgrade_approval'])
+        initialize(store, value)
         if 'scope' in value:dispatch(store,'scope',{'scope':value['scope']})
         state=dispatch(store,'status',{})
         if state['state']=='SCOPE_REQUIRED':return state
@@ -458,7 +448,7 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
             from .plan_storage import pin_approval
             pin_approval(store, pid)
             saved['approved'] = True
-            _write(path, saved)
+            write_json(path, saved)
             store.apply(pid, pid, source_snapshot=snapshot, reconcile_git=incremental_validation)
         store.acknowledge(pid)
         validation = store.validate()
@@ -473,7 +463,7 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
             observe_progress(stage, **counts)
         else:
             progress_state.update(stage=stage,elapsed_seconds=round(time.monotonic()-started,3),**counts)
-            _write(state_dir/'plan-progress.json',progress_state)
+            write_json(state_dir/'plan-progress.json',progress_state)
     source_identity = None
 
     def observe_source(snapshot):
@@ -500,7 +490,7 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
     approval = fingerprint(seal)
     if prepared['ok']:
         path = plans / (approval[7:] + '.json')
-        if not path.exists(): _write(path, {'version': 1, 'binding': seal, 'approved': False})
+        if not path.exists(): write_json(path, {'version': 1, 'binding': seal, 'approved': False})
     from .diagnostic_pages import compact
     from .git_reconciliation import local
     resolved = prepared.get('resolved', prepared['candidates'])
@@ -524,7 +514,7 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
                'recovered_scan': recovered, 'skipped': len(deferred), 'blocked': [compact(row) for row in prepared['blocked'][:8]],
                'canonical_unchanged': True, 'skipped_details': [compact(row) for row in deferred[:8]],
                'diagnostics': str(path), 'next_action': next_action}
-    _write(path, {'version': 2, 'diagnostic_projection': True, **summary})
+    write_json(path, {'version': 2, 'diagnostic_projection': True, **summary})
     return summary
 
 
