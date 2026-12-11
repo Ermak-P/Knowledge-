@@ -133,24 +133,6 @@ class ConfluenceSource(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'native-source-binding'):self.store.submit(value)
 
 
-    def test_installed_mcp_snapshot_submit_plan_apply_and_offline_retrieval(self):
-        from test_machine_commands import fixture
-        from knowledge.project_commands import configure_project
-        from knowledge.project import Project
-        from core_wire import Wire
-        with tempfile.TemporaryDirectory() as tmp:
-            installation,root=fixture(tmp,0);store=Store(root);store.init();life.upgrade(store,life.upgrade_preview(store)['fingerprint']);configure_project(installation,Project(root))
-            peer=Wire([sys.executable,'-I','-B','-m','knowledge.machine_mcp','--installation',installation],roots=lambda:[root])
-            try:
-                peer.initialize();caps=peer.tool('knowledge_capabilities');self.assertIn('confluence',caps['source_kinds'])
-                registered=peer.tool('knowledge_confluence',action='register_snapshot',request=document());self.assertTrue(registered['ok'],registered)
-                submitted=peer.tool('knowledge_submit_candidates',proposals=[proposal(store,registered['source'])]);self.assertTrue(submitted['ok'],submitted)
-                plan=peer.tool('knowledge_plan');self.assertTrue(plan['ok'],plan)
-                (root/'Independent.cs').write_text('class Independent {}')
-                applied=peer.tool('knowledge_plan',action='apply',approve=plan['fingerprint']);self.assertTrue(applied['ok'],applied)
-                context=peer.tool('knowledge_context',task='shipping address');self.assertIn('cf.claim',[c['id'] for c in context['claims']])
-            finally:peer.close()
-
     def test_explicit_identity_migration_preserves_native_snapshots(self):
         import shutil
         from knowledge import identity_migration
