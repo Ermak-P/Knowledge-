@@ -319,6 +319,13 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   if(scenario==='native conclusion preserves a blocked result'){
     // Force the real 0.3 compactor on the completed native Host turn.
     // The only scripted part is the short LLM summary.
+    // Manual compaction keeps a recent tail and must preserve tool pairing.
+    // Add a short closed read-only turn so the entire prior Host exchange is
+    // compactable, rather than attempting to summarize just its user prompt.
+    script.steps.push([])
+    parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'What was the result?'}]}))
+    await parent.whenIdle()
+    assert.equal(result.length,1)
     const events=parent.session.snapshotEvents()
     const original=recoverOriginalRequest(events,Number.MAX_SAFE_INTEGER,parent.session.id)
     assert.equal(original.request,request)
