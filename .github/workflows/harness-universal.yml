@@ -13,7 +13,90 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  promote:
+    # One-time migration of the already qualified offline artifact, not a second test workflow.
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Promote qualified DSH 0.3 vendor' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      commit: ${{ steps.publish.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Download the exact successful DSH 0.3 qualification artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16622452364/zip" > "$RUNNER_TEMP/dsh-qualified.zip"
+          echo "551da5b96ac27cb090a8e242afe72277f06f0c316351a13d53a0b8b9471ddd41  $RUNNER_TEMP/dsh-qualified.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/dsh-qualified.zip" dsh-upgrade.patch > "$RUNNER_TEMP/dsh-qualified.patch"
+          echo "e0a12c087680fef19211c1e878191f001cf69cfa947d46c7b3b31ac2fb1f0650  $RUNNER_TEMP/dsh-qualified.patch" | sha256sum -c -
+      - name: Promote locked vendor and use only the 0.3 tool registry
+        run: |
+          git apply --check --exclude=harness-dsh/package.json "$RUNNER_TEMP/dsh-qualified.patch"
+          git apply --exclude=harness-dsh/package.json "$RUNNER_TEMP/dsh-qualified.patch"
+          cd harness-dsh
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          def edit(path, old, new):
+              p = Path(path)
+              s = p.read_text(encoding='utf-8')
+              if old not in s:
+                  raise RuntimeError('Migration anchor missing: ' + path + ': ' + old)
+              p.write_text(s.replace(old, new), encoding='utf-8')
+
+          manifest = Path('package.json')
+          pkg = json.loads(manifest.read_text())
+          lock = json.loads(Path('package-lock.json').read_text())
+          for group in ('dependencies', 'devDependencies'):
+              pkg[group] = lock['packages'][''][group]
+          assert pkg['devDependencies']['@deepseek-ai/dsh-tools'] == '0.3.0-alpha.1'
+          assert all(entry['version'] == '0.3.0-alpha.1' for path, entry in lock['packages'].items()
+                     if path.split('node_modules/')[-1].startswith('@deepseek-ai/dsh-'))
+          manifest.write_text(json.dumps(pkg, indent=2, ensure_ascii=False) + '\n')
+          adapter = 'src/adapters/dsh/engineering-runtime.ts'
+          edit(adapter, "// The 0.3 registry returns the model-visible definitions for the exact scope.\nconst toolDefinitions=(ctx,agent)=>(ctx.tools.getAll??ctx.tools.definitions).call(ctx.tools,agent)\n", '')
+          edit(adapter, 'toolDefinitions(ctx,agent)', 'ctx.tools.getAll(agent)')
+          edit(adapter, '(?:global|inherited)', 'inherited')
+          edit(adapter, 'this compatibility path', 'this fallback')
+          edit(adapter, "typeof ctx.tools.getAll==='function'?{allow:[name]}:{deny:[name]}", '{allow:[name]}')
+          native = 'tests/native/native-engineering.test.ts'
+          edit(native, 'const definitions=(ctx,agent?)=>(ctx.tools.getAll??ctx.tools.definitions).call(ctx.tools,agent)\n', '')
+          edit(native, 'definitions(ctx,', 'ctx.tools.getAll(')
+          edit(native, 'definitions(ctx)', 'ctx.tools.getAll()')
+          host = 'tests/integration/host.test.ts'
+          edit(host, 'tools:{definitions:', 'tools:{getAll:')
+          edit(host, 'leaked.ctx.tools.definitions=', 'leaked.ctx.tools.getAll=')
+          doc = 'docs/DSH_LOCAL_VALIDATION.md'
+          edit(doc, 'The vendored DSH integration tests use `0.2.3-alpha.2`.', 'The vendored DSH integration tests use `0.3.0-alpha.1`.')
+          edit(doc, 'The current offline dependency set remains pinned to DSH 0.2.3-alpha.2; the installed distribution may be different.', 'The offline dependency set is pinned to DSH 0.3.0-alpha.1; qualify the matching deployed distribution separately.')
+          edit(doc, '### DSH 0.3.0-alpha.1 candidate', '### DSH 0.3.0-alpha.1 baseline')
+          edit(doc, 'The **DSH upstream candidate** workflow prepares an isolated upgrade,', 'The manually dispatched **DSH upstream candidate** workflow prepares an isolated upgrade,')
+          edit(doc, 'It does not promote the candidate or alter the checked-in baseline.', 'The checked-in baseline was promoted from the successful qualification run 48988228066. Future candidate runs do not promote automatically.')
+          PY
+          npm run test:vendor
+          npm ci --offline --no-audit --no-fund
+          npm run probe:upstream
+          npm test
+      - name: Publish verified offline baseline
+        id: publish
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A -- harness-dsh
+          git commit -m 'Use DSH 0.3.0-alpha.1 as the sole offline baseline'
+          git push origin HEAD:refs/heads/main
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   contracts:
+    needs: promote
+    if: ${{ !cancelled() && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -22,6 +105,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.promote.outputs.commit || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
@@ -30,6 +115,10 @@ jobs:
       - name: Install offline
         id: install
         run: npm ci --offline --no-audit --no-fund
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:vendor
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run probe:upstream
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:universal
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -43,6 +132,8 @@ jobs:
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:library
   sdk-acceptance:
+    needs: promote
+    if: ${{ !cancelled() && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
     name: sdk-acceptance (${{ matrix.suite }})
     strategy:
       fail-fast: false
@@ -60,6 +151,8 @@ jobs:
       DOTNET_NOLOGO: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.promote.outputs.commit || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'
@@ -80,6 +173,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
         run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
   distributions:
+    needs: promote
+    if: ${{ !cancelled() && (needs.promote.result == 'success' || needs.promote.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 10
     defaults:
@@ -88,6 +183,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.promote.outputs.commit || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.3'

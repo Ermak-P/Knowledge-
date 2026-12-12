@@ -1,17 +1,6 @@
 name: DSH upstream candidate
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/dsh-upstream-qualification.yml'
-      - 'harness-dsh/tools/release/vendor-test-dependencies.mjs'
-      - 'harness-dsh/src/**'
-      - 'harness-dsh/tests/native/**'
-      - 'harness-dsh/tests/fixtures/**'
-      - 'harness-dsh/tests/runner/**'
-      - 'harness-dsh/package.json'
-      - 'harness-dsh/package-lock.json'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
