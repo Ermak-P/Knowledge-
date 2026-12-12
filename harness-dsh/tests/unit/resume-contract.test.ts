@@ -20,6 +20,23 @@ test('resume rejects completed or unmatched history, and does not trust model te
  assert.ok(recoverOriginalRequest(turn(1,1,original,blocked).filter(e=>e.type!=='tool/call'),10,'s').reason)
  assert.ok(recoverOriginalRequest(turn(1,1,'RESUME',blocked),10,'s').reason)
 })
+test('resume does not cross interrupted, malformed or compacted-away run evidence',()=>{
+ const older=turn(1,1,original,blocked)
+ const newer=turn(2,10,'A different task',{...blocked,runId:'r2'})
+ const incomplete=newer.slice(0,-1)
+ const malformed=newer.map(e=>e.type==='tool/result'?{...e,data:{...e.data,message:{...e.data.message,content:[{type:'text',text:'not a Host result'}]}}}:e)
+ const withoutUser=newer.filter(e=>e.type!=='user/message')
+ const forged=newer.map(e=>e.type==='tool/result'?{...e,data:{...e.data,message:{...e.data.message,source:{kind:'assistant'}}}}:e)
+ for(const history of [incomplete,malformed,withoutUser,forged]){
+   assert.ok(recoverOriginalRequest([...older,...history],30,'s').reason)
+   assert.ok(recoverOriginalRequest([...older,...history,...turn(3,20,'RESUME',blocked)],30,'s').reason)
+ }
+ const current=turn(3,20,'A new explicit task',{...blocked,runId:'r3'})
+ assert.equal(recoverOriginalRequest([...older,...incomplete,...current],30,'s').request,'A new explicit task')
+ // The in-flight invocation for the current direct user turn is beyond the
+ // recovery boundary; it must not invalidate its own predecessor.
+ assert.equal(recoverOriginalRequest([...older,...turn(2,10,'RESUME',blocked)],11,'s').request,original)
+})
 test('scope rejection detects same diagnosed field across changing attempts',()=>{
  const g=createScopeRejectionTracker(),d=[{code:'TEST_SCOPE',path:'testFiles',reason:'missing sources'}]
  assert.equal(g.reject(d).exhausted,false);assert.equal(g.reject([{code:'OTHER',path:'x',reason:'bad'}]).exhausted,false);assert.equal(g.reject(d).exhausted,false);assert.equal(g.reject(d).exhausted,true)

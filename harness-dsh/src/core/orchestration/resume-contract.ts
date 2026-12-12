@@ -4,28 +4,35 @@
 export const isResumeRequest=request=>typeof request==='string'&&(/^\s*(?:RESUME|continue|продолжи|продолжить)[.!]?\s*$/iu.test(request)||/^\s*Continue the previously interrupted\b[\s\S]*\bPreserve the original requirements\b/i.test(request))
 const userText=e=>e?.type==='user/message'&&e.data?.source?.kind==='user'?e.data.content?.filter(b=>b.type==='text').map(b=>b.text).join('\n'):undefined
 export function recoverOriginalRequest(events,currentSeq,sessionId){
-  const calls=new Map(),turnUsers=new Map(),runs=[]
+  const calls=new Map(),runs=[]
   let user,turn
   for(const e of events){
     if(!Number.isSafeInteger(e.seq)||e.seq>=currentSeq)continue
     if(e.type==='turn/start'){turn=e.data?.turn;user=undefined}
     const request=userText(e)
-    if(request?.trim()){user={request,seq:e.seq};turnUsers.set(turn,user)}
-    if(e.type==='tool/call'&&e.data?.name==='harness_run'&&user&&e.data.turn===turn&&typeof e.data.callId==='string')calls.set(e.data.callId,{user,turn,seq:e.seq})
+    if(request?.trim())user={request,seq:e.seq}
+    if(e.type==='tool/call'&&e.data?.name==='harness_run'){
+      // Retain incomplete and untrusted attempts as barriers. A restored or
+      // compacted session must not fall back to an unrelated older blocked run.
+      const call={user:e.data.turn===turn?user:undefined,turn:e.data.turn,seq:e.seq,result:undefined}
+      runs.push(call)
+      if(typeof e.data.callId==='string')calls.set(e.data.callId,call)
+    }
     if(e.type!=='tool/result')continue
     const m=e.data?.message,call=calls.get(m?.toolCallId)
-    if(!call||call.turn!==e.data.turn||call.seq>=e.seq||m?.source?.kind!=='tool'||m.source.callId!==m.toolCallId)continue
+    if(!call||!call.user||call.turn!==e.data.turn||call.seq>=e.seq||m?.source?.kind!=='tool'||m.source.callId!==m.toolCallId)continue
     calls.delete(m.toolCallId)
     try{
       const result=JSON.parse(m.content.filter(b=>b.type==='text').map(b=>b.text).join('\n'))
-      if(typeof result?.status==='string')runs.push({user:call.user,result})
+      if(typeof result?.status==='string')call.result=result
     }catch{}
   }
   const latest=runs.at(-1)
+  if(latest&&(!latest.user||!latest.result))return {reason:'Latest Harness run has no verified terminal result or direct user request. Submit the full original task instead.'}
   if(!latest||latest.result.status!=='blocked')return {reason:'No previous blocked Harness run in this session. Submit the full original task instead.'}
   let i=runs.length-1
   while(i>0&&isResumeRequest(runs[i].user.request)){
-    if(runs[i-1].result.status!=='blocked')return {reason:'Resume history crosses a non-blocked run; submit the full original task instead.'}
+    if(runs[i-1].result?.status!=='blocked')return {reason:'Resume history crosses a non-blocked run; submit the full original task instead.'}
     i--
   }
   const original=runs[i]

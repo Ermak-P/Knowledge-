@@ -233,13 +233,13 @@ export function projectConventionFacts(path,source){
 // Limit repeated model-facing discovery payload without modifying host evidence.
 export function compactDiscoveryContext(entries,budget=12000){
   const rows=(entries??[]).filter(e=>['read','glob','grep'].includes(e?.name)&&typeof e.value==='string')
-  const chosen=[],omitted=[]
-  let used=2
-  for(const row of [...rows].reverse().sort((a,b)=>Number(b.name==='read')-Number(a.name==='read'))){
+  const chosen=[]
+  let used=2,omittedCount=0
+  for(const row of rows.reverse().sort((a,b)=>Number(b.name==='read')-Number(a.name==='read'))){
     const item={name:row.name,args:row.args,value:row.value}
     const size=JSON.stringify(item).length+1
     if(used+size<=budget){chosen.push(item);used+=size}
-    else omitted.push({name:row.name,args:row.args})
+    else omittedCount++
   }
-  return {observations:chosen,omittedCount:omitted.length}
+  return {observations:chosen,omittedCount}
 }

@@ -19,7 +19,17 @@ function packageVersion(name){
   return null
 }
 const packages=['@deepseek-ai/dsh-tools','@deepseek-ai/dsh-subprocess-local','@deepseek-ai/dsh-win32-process','@deepseek-ai/dsh-sandbox-policy','@deepseek-ai/dsh-agent-loop-testkit','@bpc-oss/dsh-evidence','@bpc-oss/dsh-verification','stalegreen']
-const report={node:process.version,platform:process.platform,arch:process.arch,versions:Object.fromEntries(packages.map(name=>[name,packageVersion(name)])),schema:{status:'unverified'},win32:{status:'unverified'}}
+const features={
+  agents:['dsh-agent','dsh-subagent','dsh-session','dsh-session-data','dsh-session-data-persisted'],
+  replay:['dsh-agent-loop-testkit','dsh-llm-replay','dsh-llm-mock-server'],
+  guard:['dsh-repeat-tool-reminder','dsh-tool-call-timeout-policy'],
+  compaction:['dsh-compaction','dsh-compaction-basic','dsh-compaction-tool-result-pruner'],
+  resume:['dsh-session-auto-resume','dsh-session-checkpoint-policy','dsh-session-persistence-jsonl']
+}
+const featureVersions=Object.fromEntries(Object.entries(features).map(([key,names])=>[key,{
+  status:'unverified',versions:Object.fromEntries(names.map(name=>[name,packageVersion('@deepseek-ai/'+name)]))
+}]))
+const report={node:process.version,platform:process.platform,arch:process.arch,versions:Object.fromEntries(packages.map(name=>[name,packageVersion(name)])),features:featureVersions,schema:{status:'unverified'},win32:{status:'unverified'}}
 try{
   // Exercise the real installed package, not an imitation of the public API.
   const tools=await import('@deepseek-ai/dsh-tools')

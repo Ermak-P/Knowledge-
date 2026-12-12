@@ -29,6 +29,7 @@ import {dependentOrderRequest,orderSolution,orderTasks,prepareDependentOrder} fr
 import {nunitVersions,nunitOfflineSettings,initializeNunitFixture} from '../fixtures/nunit-offline.ts'
 import {fixtureSolutionMembers} from '../fixtures/solution-members.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
+import {recoverOriginalRequest} from '../../src/core/orchestration/resume-contract.ts'
 
 const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected,kind:'structural'}]})
 const pass={verdict:'pass',detail:'checked'}
@@ -395,7 +396,10 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
       resumeSessionId:'acceptance-root',agentOptions:{provider:'script',model:'script'}
     })
     assert.equal(resumedScript.requests,0,'restart must not resume the abandoned lifecycle')
-    assert.ok(agent.session.snapshotEvents().some(e=>e.type==='tool/result'))
+    const restoredEvents=agent.session.snapshotEvents()
+    assert.ok(restoredEvents.some(e=>e.type==='tool/result'))
+    assert.equal(resumedContext.agents.get(agent.id),agent)
+    assert.ok(recoverOriginalRequest(restoredEvents,Number.MAX_SAFE_INTEGER,agent.session.id).reason,'cancelled native run must not become a verified blocked resume')
     agent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'Verify the value again'}]}))
     await agent.whenIdle()
     assert.equal(JSON.parse(resumedResult[0].value).status,'blocked')

@@ -146,4 +146,8 @@ test('compact discovery retains whole observations under budget without mutating
   const output=compactDiscoveryContext(rows,300)
   assert.equal(output.omittedCount,1);assert.equal(output.observations[0].value,'<Project/>')
   assert.equal(rows[0].value.length,9000);assert.ok(JSON.stringify(output.observations).length<=300)
+  const ordered=[...rows,{name:'read',args:{file_path:'New.csproj'},value:'<Project/>'}]
+  const before=JSON.stringify(ordered)
+  assert.deepEqual(compactDiscoveryContext(ordered,20000).observations.map(row=>row.args),[ordered[2].args,ordered[1].args,ordered[0].args])
+  assert.equal(JSON.stringify(ordered),before)
 })

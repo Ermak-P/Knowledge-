@@ -72,3 +72,16 @@ Use the current overlay and supported [settings](SETTINGS.md). Compare the same 
 ## Optional diagnostics
 
 Measure fingerprint time and path count on a disposable copy of the deployment repository. Inspect ignored or external inputs before using that checkout for qualification. If a Windows test fails, collect the DSH shell outcome and the failing test name or compiler code alongside the operating system, SDK, Node, and DSH versions.
+
+## Focused DSH P0.1–P0.6 qualification
+
+This qualification does not change the sandbox or Windows ACL configuration. The current offline dependency set remains pinned to DSH 0.2.3-alpha.2; the installed distribution may be different. Do not mix packages from incompatible releases or mark an optional upstream capability qualified just because its package resolves.
+
+1. Record the exact upstream distribution tag, package versions and commit. Run `npm run probe:upstream`, `npm run test:types`, `npm run test:native`, `npm run test:recovery`, `npm run test:coverage:critical` and `npm run test:mutation:safety`. The feature inventory reports resolution only; null means not resolved in the current Node environment, not necessarily absent from Desktop.
+2. Agent API: retain the native subagent activation API while it provides ownership, cancellation and validated structured output. On the target distribution exercise real creation, child disposal and persisted session restoration; do not replace the native API with a second orchestration layer.
+3. Replay: use the existing native TestKit for scripted scenarios. Qualify the upstream Replay package separately when available in the same release and offline dependency set. Do not add a synthetic replay implementation or retain duplicate mock tests with no unique assertion.
+4. Guard: compare native repeat reminders with the hard-stop watchdog, and native dispatched-tool deadlines with the existing streamed-argument inactivity timeout and Knowledge circuit breaker. Retain the latter until equivalent observable behavior is proven. Test cancellation, stable failures with changing arguments, useful long reasoning and repeated tool cycles.
+5. Compaction: enable the actual compactor in a disposable deployed profile. Force compaction during Planning, Testing after RED, Coding and Verification. Verify original direct requirements, contract identity, frozen file hashes, check receipts and diagnostic IDs; do not accept compacted summaries as evidence. Compare with a control run. The compact-discovery unit test only validates bounded prompt payloads, not upstream compaction.
+6. Auto-Resume: use a disposable workspace; interrupt the Host after Planning, during a tool, after RED, during Coding and before final acceptance. On restart verify workspace ownership and all evidence before permitting a fresh run. The existing manual resume path rejects interrupted or unverifiable newer runs rather than resuming an older blocked task. Do not enable autonomous continuation of a partially completed engineering transaction until these checks pass. Preserve independent Knowledge recovery and checkpoints.
+
+Record each result as passed, failed or unverified, with the exact version and evidence. No optional feature becomes a mandatory dependency without the corresponding native qualification.
