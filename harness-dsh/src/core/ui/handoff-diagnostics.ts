@@ -31,7 +31,7 @@ export function terminalDiagnostic(result,reason,status){
     ...(v.rollback?{rollback:fields(v.rollback,['status','reason'])}:{})}
 }
 export function diagnosticEvent(v){
-  const event={...fields(v,['kind','phase','taskId','agentId','tool','code','criterion','detail','type','status','role'])}
+  const event={...fields(v,['kind','phase','taskId','agentId','sessionId','callId','tool','code','criterion','detail','type','status','role'])}
   if(v?.check)event.check=diagnosticCheck(v.check)
   if(Array.isArray(v?.diagnostics))event.diagnostics=list(v.diagnostics,10,['code','path','reason','detail'])
   // Bound the entire record, not just individual fields. Preserve the check

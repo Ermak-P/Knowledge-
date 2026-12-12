@@ -26,6 +26,7 @@ export const testingScopeReady=a=>!a?.state?.registrationRequired||!!a.state.reg
 export const readOnlyRole=(role,mode)=>['planning','verification','reviewing'].includes(role)||role==='testing'&&mode==='RED-contract'||role==='coding'&&!validCodingMode(mode)
 export function readOnlyToolNames(definitions,trustedReads,allowCheck=false,allowWrite=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowRedDiagnostic=false){return definitions.map(d=>d.name).filter(n=>readTools.has(n)||!localOnly&&(discoveryTools.has(n)||trustedReads.has(n))||(allowCheck&&n===commandTool)||(allowPlan&&n===planTool)||(allowTestingScope&&n===testingScopeTool)||(allowWrite&&['write','edit'].includes(n))||(allowRedDiagnostic&&n===redDiagnosticTool))}
 
+export const canNavigateLsp=(a,trustedReads)=>trustedReads.has('lsp')&&!!a&&['planning','coding','reviewing','verification'].includes(a.role)&&a.mode!=='scaffold'&&!a.correcting&&!a.focusedRepair&&a.mode!=='plan-coverage'
 export const planAuditToolAllowed=name=>['read','grep','glob','structured_output'].includes(name)
 
 // Testing author checks are mandatory; only independent Host verification settles RED/GREEN and freezes inputs.

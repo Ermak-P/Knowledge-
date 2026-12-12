@@ -73,3 +73,13 @@ $diagnostics = 'C:\qualification\diagnostics-to-share'
 ```
 
 The analyzer handles DSH `session[.vN].jsonl` and `session[.vN].jsonl.zstd` generations plus Harness `.log` files. Session usage includes the root and archived descendants and excludes inherited seed history. Harness activation logs give role-level prompt and schema character counts, elapsed times, stop reasons and tool counts. DSH input, cache-read and cache-write counters are disjoint, so their sum is logical input. Durable and Harness log totals can overlap and are reported individually. Missing counters, mismatched run counts, or missing terminal outcomes leave the reduction unqualified. Inspect redacted local evidence before sharing. DSH archives can contain prompts, source excerpts, and workspace paths.
+
+## DSH 0.3 P1 SDK qualification (opt-in)
+
+Use the locally available `@deepseek-ai/dsh-sdk-client` 0.3.0-alpha.1 and the matching DSH CLI module. This optional client is not in the offline test vendor set; do not install it from the network on a restricted workstation. Use a fresh SDK home and the disposable Calculator/Orders workspace prepared above. Configure only a local provider in the SDK home, keep workspace-write permission, and disable any external telemetry. Use the `sdk-preset` profile, preserve the standard preset and omit the web-only handoff panel from the SDK patch. DSH reserves stdout for JSON-RPC; if plugin logging corrupts the protocol, treat it as a qualification failure, not a successful task. Run:
+
+```powershell
+node tests/qualification/qualify-sdk.mjs $calculator.workspace $sdkHome $sdkPatch $calculator.assignment $localProvider $model $dshCliModule
+```
+
+The runner checks the root Host's matching tool result rather than the model's final text. Then run the existing `Validate` action for independent project checks. The SDK smoke does not qualify Desktop, Windows ACL, or cancellation. No automatic CI job or network package installation is added.

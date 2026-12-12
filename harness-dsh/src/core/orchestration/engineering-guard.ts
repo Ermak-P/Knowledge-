@@ -1,6 +1,6 @@
 import {realpathSync,statSync} from 'node:fs'
 import {resolve} from 'node:path'
-import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,authorCheckCriteria,refactorInspectionIssue} from './role-policy.ts'
+import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,canNavigateLsp,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,authorCheckCriteria,refactorInspectionIssue} from './role-policy.ts'
 import {knowledgeTool,knowledgeUnavailable} from './host-protocol.ts'
 import {workspaceDiscoveryIssue} from '../workspace/discovery-scope.ts'
 import {safePath} from '../../dotnet/discovery/workspace-paths.ts'
@@ -21,7 +21,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing','refactoring'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
     if(a.mode==='plan-coverage'){
       runtime.restrictPlanAudit(agent)
-    }else runtime.restrictReadOnly(agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a)||canExpandTesting(a),null,canReadRedDiagnostic(a))
+    }else runtime.restrictReadOnly(agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a)||canExpandTesting(a),name=>name!=='lsp'||canNavigateLsp(a,trustedReads),canReadRedDiagnostic(a))
     a.visibilityRestricted=true
   })
   runtime.guardTool(exec=>{
@@ -41,11 +41,12 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     if(a?.correcting&&(knowledgeTool(exec.name)||trustedReads.has(exec.name)||discoveryTools.has(exec.name)))return deny('planning correction uses the previous plan and verified discovery; external MCP discovery is disabled')
     if(a&&knowledgeTool(exec.name)&&a.run.knowledgeUnavailable)return deny(knowledgeUnavailable)
     if(exec.name==='lsp'){
-      if(!trustedReads.has('lsp')||!a||!['planning','coding','reviewing','verification'].includes(a.role)||a.mode==='scaffold'||a.correcting||a.focusedRepair||a.mode==='plan-coverage')return deny('LSP is restricted to explicitly enabled repository navigation in eligible roles')
-      const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>safePath(root,p,'hash'))
+      if(!canNavigateLsp(a,trustedReads))return deny('LSP is restricted to explicitly enabled repository navigation in eligible roles')
+      let path
+      const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>{path=safePath(root,p,'hash')})
       if(issue)return deny(issue)
-      if(a.role==='planning'&&(a.discoveryResults>=24||/(?:^|[\\/])(?:bin|obj)(?:[\\/]|$)/i.test(exec.arguments.file_path)))return deny('Planning: use authored repository sources and the existing discovery budget')
-      if(a.discovery.has(planningReadKey('lsp',{...exec.arguments,file_path:safePath(root,resolve(cwdOf(exec.agent),exec.arguments.file_path),'hash')})))return deny('identical discovery already succeeded; reuse its result')
+      if(a.role==='planning'&&a.discoveryResults>=24)return deny('Planning: use authored repository sources and the existing discovery budget')
+      if(a.discovery.has(planningReadKey('lsp',{...exec.arguments,file_path:path})))return deny('identical discovery already succeeded; reuse its result')
     }
     if(a&&readTools.has(exec.name)){
       const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>safePath(root,p,'hash'))

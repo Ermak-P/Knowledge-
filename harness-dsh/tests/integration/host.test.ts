@@ -51,6 +51,15 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(deny(child,'mcp__knowledge__knowledge_capabilities'),planAudit,role+' capability discovery')
       let structured
       if(role==='planning'){
+        if(config.readOnlyTools?.includes('lsp')&&roles.filter(r=>r==='planning').length===1){
+          const args={operation:'hover',file_path:'Src/Example.cs',line:1,character:1}
+          assert.equal(deny(child,'lsp',args),false)
+          assert.equal(deny(child,'lsp',{...args,file_path:'../Example.cs'}),true)
+          assert.equal(deny(child,'lsp',{...args,file_path:'.git/config'}),true)
+          emit(exec(child,'lsp',args),{kind:'hover',hover:null})
+          assert.equal(deny(child,'lsp',args),true)
+          assert.equal(deny(child,'lsp',{...args,file_path:join(root,'Src','Example.cs')}),true)
+        }else if(!config.readOnlyTools?.includes('lsp'))assert.equal(deny(child,'lsp',{file_path:'Src/Example.cs'}),true)
         assert.equal(deny(child,'write',{file_path:'Src/value.txt'}),true)
         structured={tasks:[{objective:'write value',requirements:[{quote:'Implement value',expected:'Implement value',kind:'behavior'}],codingFiles:['Src/value.txt'],testRoots:['Tests'],sharedFiles:[],context:'value implements request'}]}
       }else if(role==='coding'){
@@ -188,7 +197,7 @@ test('native service doubles: guard, reserved identity, evidence capture, dispos
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root});mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
   assert.equal(projectRoot(root),realpathSync.native(root))
-  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureHardlink:true})
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureHardlink:true,readOnlyTools:['mcp__knowledge__knowledge_context','lsp']})
 })
 
 test('repository root accepts equivalent Windows spelling and rejects nested directories', t=>{

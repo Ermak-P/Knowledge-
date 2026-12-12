@@ -39,6 +39,7 @@ export interface EngineeringRuntime<A extends AgentHandle=AgentHandle>{
   sessionId(agent:A):string
   sessionEvents(agent:A):SessionEvent[]
   agentEvents(agent:A|undefined):SessionEvent[]
+  agentStats?(agent:A|undefined):Record<string,number>|undefined
   owns(agent:A):boolean
   cwd(agent:A):string|undefined
   isRoot(agent:A):boolean
@@ -74,7 +75,7 @@ export const engineeringRuntimeMethods=[
   'canConcludeTurn','concludeRoot','setWriteAuthorizer'
 ] as const satisfies readonly (keyof EngineeringRuntime)[]
 type AssertNever<T extends never>=T
-export type RuntimeCapabilityCoverage=AssertNever<Exclude<keyof EngineeringRuntime,typeof engineeringRuntimeMethods[number]>>
+export type RuntimeCapabilityCoverage=AssertNever<Exclude<keyof EngineeringRuntime,typeof engineeringRuntimeMethods[number]|'agentStats'>>
 export function assertEngineeringRuntime(runtime:unknown):asserts runtime is EngineeringRuntime{
   for(const name of engineeringRuntimeMethods)if(typeof (runtime as Record<string,unknown>|null|undefined)?.[name]!=='function')throw Error('Missing engineering runtime capability: '+name)
 }

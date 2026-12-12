@@ -88,6 +88,12 @@ export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
     sessionId,
     sessionEvents:agent=>agent.session.snapshotEvents(),
     agentEvents:agent=>agent?.session?.ownEvents?.()??agent?.session?.snapshotEvents?.()??[],
+    agentStats:agent=>{
+      if(!agent?.session)return undefined
+      const stats=ctx.get?.('sessionProjections')?.getProjections(agent.session,['sessionStats'])?.values?.sessionStats
+      if(!stats)return undefined
+      return Object.fromEntries(['turns','steps','llmMs','toolMs','ttftMs','ttftSteps','decodeMs','decodeTokens'].filter(k=>Number.isFinite(stats[k])&&stats[k]>=0).map(k=>[k,stats[k]]))
+    },
     owns:agent=>!!agent&&ctx.agents.get(agent.id)===agent,
     cwd:agent=>agent?.session&&(ctx.get?.('workingDirectory')?.get(agent.session)??agent.session.header?.cwd),
     isRoot:agent=>ctx.subagents.rootOf(agent)===agent,

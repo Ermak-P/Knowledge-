@@ -33,7 +33,7 @@ const features={
   stats:['dsh-session-stats','dsh-session-telemetry-otel'],
   spill:['dsh-spill','dsh-spill-local','dsh-spill-policy','dsh-output-retention'],
   presets:['dsh-agent-preset-registry','dsh-system-prompt'],
-  sdk:['dsh-sdk-app','dsh-sdk-preset']
+  sdk:['dsh-sdk-app','dsh-sdk-preset','dsh-sdk-client']
 }
 const featureVersions=Object.fromEntries(Object.entries(features).map(([key,names])=>[key,{
   status:'unverified',versions:Object.fromEntries(names.map(name=>[name,packageVersion('@deepseek-ai/'+name)]))
