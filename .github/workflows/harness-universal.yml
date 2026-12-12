@@ -7,6 +7,9 @@ on:
   push:
     branches: [main]
     paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 permissions:
   contents: read
 jobs:
@@ -40,6 +43,11 @@ jobs:
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:library
   sdk-acceptance:
+    name: ${{ matrix.suite == 'main' && 'sdk-acceptance' || 'sdk-acceptance (dependent orders)' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [main, orders]
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -62,13 +70,14 @@ jobs:
         id: install
         run: npm ci --offline --no-audit --no-fund
       - name: Real SDK and DSH shell acceptance
+        if: ${{ matrix.suite == 'main' }}
         run: npm run test:acceptance
-      # Run the complete native suite once, with SDK scenarios enabled.
+      # Both disjoint native shards run once on isolated runners.
       - name: Native DSH and SDK end-to-end scripted-agent scenarios
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run test:native
+        run: npm run test:native:${{ matrix.suite }}
       - name: Fingerprint benchmark (synthetic clean and dirty 38000 tracked inputs)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
         run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
   distributions:
     runs-on: windows-latest

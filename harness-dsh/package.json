@@ -48,7 +48,9 @@
     "test:inventory": "node tests/runner/run-tests.mjs --inventory",
     "test:vendor": "node tools/release/audit-vendor.mjs",
     "test:types": "tsc --project tsconfig.contracts.json",
-    "vendor:upgrade": "node tools/release/vendor-test-dependencies.mjs --upgrade-0.3.0-alpha.1"
+    "vendor:upgrade": "node tools/release/vendor-test-dependencies.mjs --upgrade-0.3.0-alpha.1",
+    "test:native:main": "node tests/runner/run-tests.mjs test:native:main",
+    "test:native:orders": "node tests/runner/run-tests.mjs test:native:orders"
   },
   "devDependencies": {
     "@deepseek-ai/cordis-plugin-loader": "^1.2.0-alpha.1",
