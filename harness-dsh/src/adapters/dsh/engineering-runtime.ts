@@ -9,6 +9,9 @@ export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
 export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
   const before=ctx.tools.getAll(agent)
+  // The root PTC registry replaces all direct tools, including the Host's
+  // structured_output. A role cannot safely run with that composition.
+  if(before.some(t=>t.name==='run_code')&&!before.some(t=>t.name==='structured_output'))throw Error('Managed Harness roles require the native tool registry, not the PTC root')
   const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic).filter(n=>(!focused||['read','write','edit',commandTool,redDiagnosticTool].includes(n))&&(!allowedNames||allowedNames(n)))
   const scope=agent.ctx.tools
   try{scope.restrict({allow})}catch(error){
@@ -27,7 +30,7 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
   for(const name of [...allow,...before.filter(t=>t.name==='structured_output').map(t=>t.name)]){
     if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
   }
-  for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),...(allowPlan?[]:[planTool]),...(allowTestingScope?[]:[testingScopeTool]),...(allowRedDiagnostic?[]:[redDiagnosticTool]),'apply_patch','bash','pwsh','shell'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
+  for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),...(allowPlan?[]:[planTool]),...(allowTestingScope?[]:[testingScopeTool]),...(allowRedDiagnostic?[]:[redDiagnosticTool]),'apply_patch','bash','pwsh','shell','run_code','workflow'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
   if(localOnly&&[...after].some(name=>name.startsWith('mcp__')||trustedReads.has(name)||discoveryTools.has(name)))throw Error('planning correction exposes a scope-local external discovery tool')
 }
 // Plan audit is read-only. Use the

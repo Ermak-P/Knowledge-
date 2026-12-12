@@ -83,3 +83,21 @@ node tests/qualification/qualify-sdk.mjs $calculator.workspace $sdkHome $sdkPatc
 ```
 
 The runner checks the root Host's matching tool result rather than the model's final text. Then run the existing `Validate` action for independent project checks. The SDK smoke does not qualify Desktop, Windows ACL, or cancellation. No automatic CI job or network package installation is added.
+
+## Native P1 checks (manual, no CI expansion)
+
+Install or expose the optional matching 0.3.0-alpha.1 packages locally, without changing the offline lockfile. Run the real C# LSP and named PTC registry checks in a disposable workspace:
+
+```powershell
+$env:DSH_CSHARP_LS = 'C:\LLM\Tools\csharp-ls.exe'
+node --experimental-strip-types --test tests/qualification/p1-native.test.ts
+$env:DSH_P1_SPILL = '1'
+node --experimental-strip-types --test --test-name-pattern 'native conclusion preserves a blocked result' tests/native/native-engineering.test.ts
+Remove-Item Env:DSH_P1_SPILL
+```
+
+LSP exercises all four operations against a real locally installed C# server. PTC exercises a named registry with a real Node backend, serial bindings, and an actual guard denial under a read-only policy. This does **not** authorize arbitrary model-written PTC programs in the engineering workspace: `disableNodeApi` is not an OS isolation boundary, the native read-only policy is not equivalent to the Harness path/frozen-input scope, and external process effects require independent qualification. The global PTC root remains incompatible with direct Host and structured-output tools. Spill is tested with the native policy and local store during the existing blocked-result/Compaction scenario. Missing packages or unavailable confinement are failures of the optional qualification, not passes.
+
+### Jobs, Timeline, UI Slots: replacement decision
+
+Native Shell already uses the DSH subprocess backend. `ctx.jobs` provides background ownership, output rings and settlement notifications, not the exact proof of an empty Windows .NET Job Object before releasing the Harness workspace lock. Keep the Windows supervisor and synchronous Host check ownership. Reuse the current process cancellation acceptance checks; do not create a second asynchronous .NET execution route. Timeline is model-owned and has its own task/control state and timed model reports; keep the Host-derived handoff journal. UI Slots require a compiled client plugin and a supported client data transport, neither of which is part of the existing offline server plugin. Do not replace the current UI with a parallel graph until the same Host facts and click-only detail behavior can be delivered through native slots. Session Query now supplies exact event coordinates through the existing panel, and sessionStats remains diagnostic only. Knowledge stays portable MCP; no DSH-specific persistence or orchestration is added to it.

@@ -45,6 +45,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
       let path
       const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>{path=safePath(root,p,'hash')})
       if(issue)return deny(issue)
+      if(!/\.cs$/i.test(path))return deny('Native C# navigation requires a C# source file')
       if(a.role==='planning'&&a.discoveryResults>=24)return deny('Planning: use authored repository sources and the existing discovery budget')
       if(a.discovery.has(planningReadKey('lsp',{...exec.arguments,file_path:path})))return deny('identical discovery already succeeded; reuse its result')
     }

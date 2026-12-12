@@ -72,6 +72,12 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
   const harness=await mountRuntime(ctx,tmp)
+  const spillQualification=process.env.DSH_P1_SPILL==='1'&&scenario==='native conclusion preserves a blocked result'
+  if(spillQualification){
+    const [{default:LocalSpillStore},spillPolicy]=await Promise.all([import('@deepseek-ai/dsh-spill-local'),import('@deepseek-ai/dsh-spill-policy')])
+    await ctx.plugin(LocalSpillStore,{root:join(tmp,'spill'),cleanupPeriodDays:0})
+    await ctx.plugin(spillPolicy,{maxInlineTokens:256})
+  }
   const knowledgeTool='mcp__knowledge__knowledge_context'
   let databaseStatus
   const knowledgeRoot=join(tmp,'knowledge')
@@ -329,6 +335,11 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     const events=parent.session.snapshotEvents()
     const original=recoverOriginalRequest(events,Number.MAX_SAFE_INTEGER,parent.session.id)
     assert.equal(original.request,request)
+    if(spillQualification){
+      const hostEvent=events.find(e=>e.type==='tool/result'&&e.data.message?.content?.some(b=>b.type==='text'&&b.text.includes(outcome.runId)))
+      assert.ok(hostEvent,'canonical Host event must remain in the durable log')
+      assert.deepEqual(JSON.parse(hostEvent.data.message.content.filter(b=>b.type==='text').map(b=>b.text).join('\n')),outcome)
+    }
     const sealed=readFileSync(join(root,'value.txt'))
     await ctx.plugin(TokenMeter)
     await ctx.plugin(BasicCompactionEngine,{auto:false})
@@ -405,5 +416,8 @@ test('read-only mask retains inherited preset reads and scoped structured output
   correctionScope.ctx.tools.register(tool('structured_output'))
   restrictReadOnlyTools(ctx,correction,new Set(['mcp__knowledge__knowledge_context']),false,false,false,true)
   assert.deepEqual(ctx.tools.getAll(correction).map(t=>t.name).sort(),['glob','grep','read','structured_output'])
-  await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
+  const ptc={},ptcScope=createScope(scopedCtx,ptc,{parent:preset});ptc.ctx=ptcScope.ctx
+  ptcScope.ctx.tools.register(tool('structured_output'));ptcScope.ctx.tools.register(tool('run_code'))
+  assert.throws(()=>restrictReadOnlyTools(ctx,ptc,new Set()),/scope-local tool.*run_code/)
+  await ptcScope.dispose();await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
 })
