@@ -55,6 +55,10 @@ irrelevant claim records, and latency. Synthetic regression cases are not
 production IPM ground truth. The local project database and human-reviewed
 answers are required for an actual IPM baseline. FTS5/embeddings are not a
 second production retrieval path; evaluate any replacement before adopting it.
+Add `--compare-fts5` to compare lexical ranking against a temporary in-memory
+BM25 index over the same active records (requires SQLite built with FTS5).
+This measures ranking separately from graph closure and context delivery;
+index build time is reported separately. It never writes a persistent index.
 
 For real DSH 0.3 acceptance, register the documented readonly stdio MCP on
 a test project, then use an actual agent session to retrieve a known current
