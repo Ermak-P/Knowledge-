@@ -24,8 +24,8 @@ test('early quality blocks invalid tests without spending runner budget',()=>{
 test('NUnit guidance and compilation observations',()=>{
   for(const expected of ['TestCaseSource','CS0182','global::','Throw<Exception>','Trace correct/wrong behavior','Assembly.Location'])assert.ok(nunitAuthorGuidance.includes(expected))
   assert.match(rolePrompt('verification','test-coverage'),/violating implementation/)
-  assert.match(rolePrompt('planning'),/do not invent test cases, test data or calculate expected test values/)
-  assert.match(rolePrompt('planning'),/Preserve explicit user-supplied input\/output examples and values/)
+  assert.match(rolePrompt('planning'),/Testing owns test projects, files, framework, scenarios, test data, expected test values and execution/)
+  assert.match(rolePrompt('planning'),/preserve explicit user examples and values/)
   assert.match(rolePrompt('verification','plan-coverage'),/Reject invented test cases or oracles presented as requirements/)
   for(const mode of [undefined,'RED','RED-repair']){
     const prompt=rolePrompt('testing',mode)

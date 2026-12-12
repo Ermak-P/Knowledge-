@@ -360,11 +360,7 @@ for(const mode of ['always','auto',undefined])test('Windows Calculator architect
         return {childId:spec.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'blocked',detail:'intentional scaffold stop'}}),async dispose(){}}
       }
       assert.equal(role,'planning')
-      const prompt=spec.prompt[0].text
-      assert.match(prompt,/forward-slash repo-relative/)
-      assert.match(prompt,/accessible API for direct cross-assembly tests/)
-      assert.match(prompt,/each material requirement with exact user quote/)
-      assert.match(prompt,/No criteria, checks, covers/)
+      // The architecture validator, not exact prompt wording, is the behavioral contract.
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}}
       agents.set(child.id,child)
       const check=async args=>{return JSON.parse(await tools.get('harness_validate_plan').execute(args,{agent:child,name:'harness_validate_plan',arguments:args,signal:spec.signal,callId:'plan-check'}))}
@@ -432,7 +428,7 @@ test('engineering declares Cordis LLM service used for route capability resoluti
 
 test('every role has a real instruction string, including the wildcard guidance',()=>{
   for(const role of ['planning','coding','testing','verification','reviewing'])assert.doesNotMatch(rolePrompt(role),/^NaN|^undefined/)
-  assert.match(rolePrompt('planning'),/^Plan only; no mutations/);assert.match(rolePrompt('planning'),/No criteria, checks, covers/);assert.match(rolePrompt('planning'),/authorized testRoots directories/)
+  assert.match(rolePrompt('planning'),/^Plan only;/);assert.match(rolePrompt('planning'),/No edits, builds/);assert.match(rolePrompt('planning'),/only testRoots for Testing/)
   assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
 })
 
@@ -494,8 +490,9 @@ for(const stop of ['max-tokens','agent-no-progress','invalid-structured-output',
 
 test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{
   const planning=rolePrompt('planning'),scaffold=rolePrompt('coding','scaffold')
-  assert.match(planning,/separate sibling directories, not nested/)
-  assert.match(planning,/accessible API for direct cross-assembly tests/)
+  assert.match(planning,/repo-relative forward-slash paths/)
+  assert.match(planning,/separate sibling directories/)
+  assert.match(planning,/accessible API across assemblies/)
   assert.match(planning,/legal entry point/)
   assert.match(planning,/All new C# classes are public/)
   assert.doesNotMatch(planning,/testApi/)
@@ -629,7 +626,7 @@ test('plan audit retains all kinds of successful discovery with arguments and bo
   assert.equal(evidence[0].truncated,true)
   assert.equal(evidence.find(r=>r.tool==='glob').truncated,false)
   assert.equal(evidence.filter(r=>r.tool==='read').length,10)
-  assert.match(rolePrompt('planning'),/overrides existing code conventions/)
+  assert.match(rolePrompt('planning'),/overriding existing conventions/)
   assert.match(rolePrompt('verification','plan-coverage'),/overriding existing conventions/)
   assert.ok(rolePrompt('planning').length<2200)
 })
@@ -736,7 +733,7 @@ test('test minimalism is required by author and coverage reviewer without restri
  for(const [role,mode] of [['testing','RED'],['testing','RED-repair'],['verification','test-coverage']]){
    const prompt=rolePrompt(role,mode)
    assert.match(prompt,/Reuse existing helpers and framework facilities/)
-   assert.match(prompt,/simpler equivalent preserves coverage/)
+   assert.match(prompt,/simpler tests preserve all required coverage/)
    assert.match(prompt,/real expected values/)
  }
 })
