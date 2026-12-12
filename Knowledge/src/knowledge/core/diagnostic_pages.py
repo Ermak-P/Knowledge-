@@ -1,5 +1,5 @@
 """Bounded diagnostic projections, never a truncated approval payload."""
-from .util import canonical_json, digest, require
+from .util import canonical_json, require
 
 
 def compact(value,depth=0):

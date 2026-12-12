@@ -38,16 +38,21 @@ class ConfluenceSync(unittest.TestCase):
         self.assertIsNotNone(cf.dispatch(self.s,'next',{})['work'])
         self.assertEqual(self.records(),before)
 
-    def test_inventory_separates_observation_analysis_and_application(self):
-        source=self.register();self.assertIsNone(self.page(source).get('last_analyzed_version'))
-        result=analyze_page(self.s,source,[finding()]);self.assertEqual(len(result['candidates']),1)
-        self.assertEqual(self.page(source)['last_analyzed_version'],1);self.assertIsNone(self.page(source).get('last_applied_version'))
-        self.apply();self.assertEqual(self.page(source)['last_applied_version'],1)
-        metadata={k:v for k,v in document().items() if k in ('instance','page_id','title','url','version')}
-        with patch.object(sync,'analyze',side_effect=AssertionError('unchanged must skip analysis')):
-            self.assertEqual(sync.observe(self.s,metadata)['action'],'SKIP')
-        other=self.register(page='empty');analyze_page(self.s,other,[])
-        self.assertEqual(self.page(other)['last_analyzed_version'],1);self.assertIsNone(self.page(other).get('last_applied_version'))
+    def test_observe_analyze_apply_and_retrieve_without_git(self):
+        with patch.object(discovery,'inventory',side_effect=AssertionError('Confluence must not scan Git')):
+            source=self.register();self.assertIsNone(self.page(source).get('last_analyzed_version'))
+            result=analyze_page(self.s,source,[finding()]);self.assertEqual(len(result['candidates']),1)
+            self.assertEqual(self.page(source)['last_analyzed_version'],1);self.assertIsNone(self.page(source).get('last_applied_version'))
+            self.apply();self.assertEqual(self.page(source)['last_applied_version'],1)
+            metadata={k:v for k,v in document().items() if k in ('instance','page_id','title','url','version')}
+            with patch.object(sync,'analyze',side_effect=AssertionError('unchanged must skip analysis')):
+                self.assertEqual(sync.observe(self.s,metadata)['action'],'SKIP')
+            other=self.register(page='empty');analyze_page(self.s,other,[])
+            self.assertEqual(self.page(other)['last_analyzed_version'],1);self.assertIsNone(self.page(other).get('last_applied_version'))
+            self.assertTrue(self.s.context('shipping')['claims'])
+            self.register(version=2)
+            self.s.context('shipping')
+
     def test_identical_new_version_reuses_analysis_and_refreshes_unapplied_proofs(self):
         a=self.register();analyze_page(self.s,a,[finding()]);old=self.s.prepare()
         b=self.register(version=2);self.assertEqual(self.page(b)['last_analyzed_version'],2)
@@ -174,10 +179,6 @@ class ConfluenceSync(unittest.TestCase):
         with self.s.connection(True) as db:cf.enable(db);cf.enable(db)
         self.s.validate()
         with self.s.connection() as db:self.assertEqual(db.execute('SELECT count(*) FROM confluence_blobs').fetchone()[0],1)
-    def test_confluence_sync_never_scans_git(self):
-        with patch.object(discovery,'inventory',side_effect=AssertionError('no Git scan')):
-            a=self.register();analyze_page(self.s,a,[finding()]);self.apply();self.register(version=2);self.s.context('shipping')
-
     def test_metadata_inventory_is_paged_without_git_or_bodies(self):
         with patch.object(discovery,'inventory',side_effect=AssertionError('no Git scan')):
             for index in range(3):

@@ -1,14 +1,10 @@
-"""Standalone command backend. JSON stdin; explicit root only for CLI use.
+"""Shared backend for MCP scan, candidate and plan operations.
 
-The host supplies its active directory. Full scans run in durable workers; push
-uses a separate provider/root/source-bound approval around the existing plan API.
+Full scans run in durable workers; plan application binds exact approval to source and provider.
 """
 from collections import Counter
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 from .. import __version__
 from . import lifecycle, discovery, scan_jobs
 from .auto_init import read_json
@@ -18,7 +14,7 @@ from .execution_lock import ProjectExecutionLock
 from .project import Project, safe_path
 from .providers import shared
 from .store import Store
-from .util import KnowledgeError, require, digest, fingerprint, loads, emit_json
+from .util import KnowledgeError, require, digest, fingerprint, loads
 
 def resolve_root(directory, roots=None):
     if roots is not None:
@@ -99,7 +95,8 @@ def initialize(store, value):
 
 
 def ready(store):
-    require(store.path.exists(), 'project-not-initialized-run-knowledge-init')
+    require(store.path.exists(), 'project-not-initialized-run-knowledge-init',
+            {'next_action':'Call knowledge_scan(action=start, scope=full).'})
     if not store.upgraded():
         raise KnowledgeError('upgrade-required', lifecycle.upgrade_preview(store))
 
@@ -127,8 +124,8 @@ def job_summary(folder, binding, provider):
               'limitations': ['Deterministic .NET lexical extraction and content inventory; no runtime/business understanding.',
                               'Unverifiable/dependent/conflicting assertions need semantic review. Absence does not establish retirement.',
                               'add/update are discovered; retire/supersede require reviewed positive evidence and supported v2 proposals.'],
-              'next_action': 'Poll status until terminal; then /knowledge-candidates-push for separate plan review.'}
-    if state['state'] == 'COMPLETED': result.update(state='PARTIAL', next_action='/knowledge-candidates-push; review semantic gaps before approval.')
+              'next_action': 'Poll knowledge_scan until terminal; then call knowledge_plan(action=prepare) for separate review.'}
+    if state['state'] == 'COMPLETED': result.update(state='PARTIAL', next_action='Call knowledge_plan(action=prepare); review semantic gaps before approval.')
     if result['semantic_status'] == 'BLOCKED_CAPABILITY':
         result['next_action'] = 'Inspect identity diagnostics, then explicitly run a full knowledge_scan or submit reviewed candidates.'
     if 'error' in state: result.update(error=state['error'], next_action=state['next_action'])
@@ -488,8 +485,8 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
               'skipped': len(deferred), 'blocked_by_plan': len(prepared['candidates']) - len(included),
               'coalesced_within_included': sum(resolved[cid] is None for cid in included)}
     dispositions = Counter(row['reason'] for row in deferred)
-    next_action = ('Separate explicit approval: /knowledge-candidates-push {"approve":"' + approval
-                   + '"}. On drift prepare and review a new fingerprint.' if prepared['ok'] else
+    next_action = ('Separate explicit approval: knowledge_plan(action=apply, approve=' + approval
+                   + '). On drift prepare and review a new fingerprint.' if prepared['ok'] else
                    'Inspect plan-dispositions and resolve the reported blockers before preparing again.')
     path = state_dir / 'last-plan.json'
     summary = {'ok': prepared['ok'], 'state': 'AWAITING_EXACT_APPROVAL' if prepared['ok'] else 'BLOCKED',

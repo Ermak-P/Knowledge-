@@ -1,6 +1,8 @@
+"""CR evidence and constraints must be retrievable through the actual CLI."""
 from pathlib import Path
-import json,subprocess,sys,tempfile,unittest
+import json,re,subprocess,sys,tempfile,unittest
 from knowledge.core.cr_workflow import Workflow
+from knowledge.core.store import Store
 from cr_fixtures import project,decisions,ready
 
 HERE=Path(__file__).parent
@@ -8,7 +10,7 @@ HERE=Path(__file__).parent
 
 class UpdateCRReplay(unittest.TestCase):
     def test_two_domains_retrieve_reasons_and_critical_nonchanges_in_fresh_process(self):
-        oracle=json.loads((HERE/'data/update-cr-oracle.json').read_text())
+        oracle=json.loads((HERE/'data/update-cr-oracle.json').read_text(encoding='utf-8'))
         for scenario,query in [('retry','Bound transient operation failures with independent transport retries and caller deadline'),('cache','Кэш справочника: ёмкость память интерфейс ILookup Find совместимость')]:
             with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as tmp:
                 root,snapshot=project(tmp,scenario=scenario);workflow=Workflow(root)
@@ -19,16 +21,17 @@ class UpdateCRReplay(unittest.TestCase):
                          'contract':'Сохранена совместимость потребителей ILookup; не менять сигнатуру Find.'}
                 s=ready(workflow,snapshot,decisions(snapshot,scenario),language='ru' if scenario=='cache' else 'en',answers=answers)
                 p=workflow.prepare(s['session'],s['revision']);workflow.apply(s['session'],p['proposal']['plan'],p['revision'])
-                child=subprocess.run([sys.executable,'-I',str(HERE/'cr_replay_worker.py'),str(root),query],capture_output=True,text=True)
-                self.assertEqual(child.returncode,0,child.stdout+child.stderr);result=json.loads(child.stdout);plan=result['plan'];expected=oracle[scenario]
-                legacy_pipe="import sys,runpy;sys.stdout.reconfigure(encoding='cp1252');path=sys.argv.pop(1);sys.argv[0]=path;runpy.run_path(path,run_name='__main__')"
-                encoded=subprocess.run([sys.executable,'-I','-c',legacy_pipe,str(HERE/'cr_replay_worker.py'),str(root),query],capture_output=True,text=True,encoding='utf-8')
-                self.assertEqual(encoded.returncode,0,encoded.stdout+encoded.stderr)
-                self.assertEqual(json.loads(encoded.stdout),result,'Legacy pipe encoding changed Unicode task or Knowledge')
-                self.assertEqual(plan['parameters'],expected['parameters'])
-                for condition in expected['preserve']:self.assertIn(condition,' '.join(plan['preserve']))
-                for reason in expected['reasons']:self.assertIn(reason,' '.join(plan['reasons']))
-                # The independent oracle rejects loss of a critical nonchange,
-                # even if all numeric implementation facts were recovered.
-                censored={**plan,'preserve':[]}
-                self.assertFalse(all(x in ' '.join(censored['preserve']) for x in expected['preserve']))
+                # Run the real CLI through a redirected ANSI stream. Its UTF-8 protocol
+                # must preserve the Russian query and context without a fake planner.
+                entry="import sys;sys.stdout.reconfigure(encoding='cp1252');from knowledge.core.cli import main;raise SystemExit(main())"
+                child=subprocess.run([sys.executable,'-I','-c',entry,'context','--root',str(root),'--task',query],
+                                     capture_output=True,text=True,encoding='utf-8')
+                self.assertEqual(child.returncode,0,child.stdout+child.stderr)
+                result=json.loads(child.stdout);self.assertEqual(result,Store(root).context(query))
+                statements='\n'.join(c['statement'] for c in result['claims']);expected=oracle[scenario]
+                self.assertEqual(set(re.findall(r'\b([a-z_]{2,50})\s*=\s*([0-9]+)\b',statements)),
+                                 {(key,str(value)) for key,value in expected['parameters'].items()})
+                for field,pattern in (('preserve',r'Preserve / Сохранить: ([^.]+)'),('reasons',r'Reason / Причина: ([^.]+)')):
+                    spans=re.findall(pattern,statements)
+                    for term in expected[field]:
+                        self.assertTrue(any(term in span for span in spans),term)

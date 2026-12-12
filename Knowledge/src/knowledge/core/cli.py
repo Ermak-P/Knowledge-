@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 from .. import __version__
 from .store import Store
-from .util import loads, emit_json, canonical_json, KnowledgeError, read_text
+from .util import loads, emit_json, KnowledgeError, read_text
 
 
 def parser():
@@ -54,7 +54,7 @@ def execute(a):
             if not isinstance(value,dict) or set(value)-{'text','source','binding','applicability'}:
                 raise KnowledgeError('unsupported-memory-teaching-field')
             return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision)
-        return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes,include_candidates=a.include_unconfirmed)
+        return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
     store=Store(a.root)
     from . import lifecycle as life, discovery
     if a.command=='upgrade-preview':return life.upgrade_preview(store)

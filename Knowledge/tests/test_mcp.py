@@ -50,7 +50,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({c['status'] for c in value['claims']},{'CONFIRMED','INFERRED'})
                     self.assertTrue(value['conflicts']);self.assertTrue(all(c['provenance'] for c in value['claims']))
 
-    async def test_maintainer_without_installer_or_provider(self):
+    async def test_maintainer_scan_rebuild_and_apply_without_provider(self):
         from knowledge.core.tool_help import TOOL_NAMES
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'project'
@@ -87,13 +87,15 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('Sample.cs', [row['path'] for row in diagnostics['rows']])
                     registered = await call('knowledge_confluence', action='register_snapshot', request=document())
                     self.assertTrue(registered['ok'], registered)
-                    submitted = await call('knowledge_submit_candidates', proposals=[proposal(Store(root), registered['source'])])
+                    proposals = [proposal(Store(root), registered['source'])]
+                    submitted = await call('knowledge_submit_candidates', proposals=proposals)
                     self.assertEqual(submitted['added'], 1, submitted)
-                    self.assertTrue(submitted['canonical_unchanged'])
-                    repeated = await call('knowledge_submit_candidates', proposals=[proposal(Store(root), registered['source'])])
-                    self.assertEqual(repeated['added'], 0, repeated)
-                    plan = await call('knowledge_plan', wait_seconds=30)
+                    retry = await call('knowledge_submit_candidates', proposals=proposals)
+                    self.assertEqual(retry['added'], 0, retry)
+                    self.assertEqual(retry['results'][0]['candidate'],submitted['results'][0]['candidate'])
+                    plan = await call('knowledge_plan', action='rebuild', scan_id=scan['scan_id'], wait_seconds=30)
                     self.assertEqual(plan['state'], 'AWAITING_EXACT_APPROVAL', plan)
+                    self.assertTrue(plan['recovered_scan']['extraction_reused'])
                     self.assertFalse(Store(root).export()['records']['claims'])
                     applied = await call('knowledge_plan', action='apply', approve=plan['fingerprint'])
                     self.assertEqual(applied['state'], 'ACKNOWLEDGED', applied)

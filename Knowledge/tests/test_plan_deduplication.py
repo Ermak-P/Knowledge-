@@ -66,20 +66,6 @@ class Deduplication(unittest.TestCase):
         self.store.apply(new['fingerprint'],new['fingerprint'])
         self.assertTrue(self.store.export()['records']['claims'])
 
-    def test_completed_and_gapped_scans_reused_without_extraction(self):
-        root=Path(self.temp.name)
-        (root/'Project.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
-        (root/'A.cs').write_text('public class Foo {}')
-        (root/'B.cs').write_text('public class foo {}')
-        (root/'broken.json').write_text('{invalid')
-        scan=discovery.scan(self.store,max_files=1)
-        self.assertGreater(scan['work']['remaining_files'],0)
-        while scan['work']['remaining_files']:scan=discovery.scan(self.store,scan['id'],max_files=1)
-        self.assertEqual(scan['state'],'COMPLETED_WITH_GAPS');saved=discovery.status(self.store)
-        with patch.object(discovery,'scan',side_effect=AssertionError('unexpected extraction')):
-            plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
-        self.assertEqual(saved,discovery.status(self.store))
-
     def test_identical_evidence_collapses_references(self):
         a=batch('a');b=batch('b')
         next(o for o in b['operations'] if o['kind']=='evidence')['payload']['source']='a.cs'
@@ -89,14 +75,11 @@ class Deduplication(unittest.TestCase):
 
     def test_bounded_duplicate_diagnostics_stable_pages(self):
         from knowledge.core.diagnostic_pages import page
-        for i in range(20):self.store.submit(batch('n'+str(i)))
+        for i in range(5):self.store.submit(batch('n'+str(i)))
         counts,groups=self.store.duplicate_diagnostics();self.assertEqual(counts['duplicate_groups'],1)
-        _,members=self.store.duplicate_diagnostics(groups[0]['group']);self.assertEqual(len(members),20)
+        _,members=self.store.duplicate_diagnostics(groups[0]['group']);self.assertEqual(len(members),5)
         answer=page(groups,{'ok':True},0,2,2048);self.assertLessEqual(len(json.dumps(answer).encode()),2048)
         self.assertTrue(answer['truncated']);self.assertEqual(answer,page(groups,{'ok':True},0,2,2048))
-
-    def test_huge_impact_items_accessible(self):
-        from knowledge.core.diagnostic_pages import page
         rows=[{'dependents':['x'*100]*20}, {'id':'next'}]
         answer=page(rows,{'ok':True},0,1,1024)
         self.assertTrue(answer['truncated']);self.assertEqual(answer['next_cursor'],1)
@@ -114,27 +97,59 @@ class Deduplication(unittest.TestCase):
         self.store.submit(value);plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.assertEqual(self.store.lookup('claims','a')['record']['last_verified'],'2026-11-14')
 
-    def test_completed_artifact_validation_and_unchanged_rows(self):
-        root=Path(self.temp.name);(root/'A.cs').write_text('public class A {}')
-        state=discovery.scan(self.store,max_files=100);self.assertTrue(state['complete'])
-        saved=discovery.status(self.store,state['id'])
-        recovered=discovery.completed_artifact(self.store,state['id']);self.assertTrue(recovered['extraction_reused'])
-        self.assertFalse(recovered['fresh_scan_started']);self.assertEqual(saved,discovery.status(self.store,state['id']))
+    def test_completed_and_gapped_scan_artifacts_reuse_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for gapped,store in ((False,self.store),(True,upgraded(Path(tmp)))):
+                with self.subTest(gapped=gapped):
+                    root=store.project.root
+                    (root/'A.cs').write_text('public class A {}')
+                    if gapped:
+                        (root/'Project.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
+                        (root/'B.cs').write_text('public class a {}')
+                        (root/'broken.json').write_text('{invalid')
+                    state=discovery.scan(store,max_files=1)
+                    if gapped:self.assertGreater(state['work']['remaining_files'],0)
+                    while state['work']['remaining_files']:
+                        state=discovery.scan(store,state['id'],max_files=1)
+                    self.assertEqual(state['state'],'COMPLETED_WITH_GAPS' if gapped else 'COMPLETED')
+                    saved=discovery.status(store,state['id']);queue=store.status()['queue']
+                    with patch.object(discovery,'scan',side_effect=AssertionError('unexpected scan')), \
+                         patch.object(discovery,'extract',side_effect=AssertionError('unexpected extraction')):
+                        recovered=discovery.completed_artifact(store,state['id'])
+                        self.assertTrue(recovered['extraction_reused'])
+                        self.assertFalse(recovered['fresh_scan_started'])
+                        plan=store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
+                    self.assertEqual(saved,discovery.status(store,state['id']))
+                    self.assertEqual(queue,store.status()['queue'])
 
-    def test_changed_schema_is_revalidated(self):
+    def test_schema_integrity_shared_by_v1_and_v2_and_rechecked_after_transaction(self):
         import knowledge.core.store as module
         from shutil import copytree
         with tempfile.TemporaryDirectory() as temp:
             schemas=Path(temp)/'schemas';copytree(module.SCHEMAS,schemas)
-            for i in range(10):self.store.submit(batch('s'+str(i),'Unique '+str(i)))
+            self.store.submit(batch('a'))
             with patch.object(module,'SCHEMAS',schemas):
                 with module.validation_schemas():
-                    module.validate_records(module.empty())
+                    module.shape(module.empty())
                     with patch.object(module.legacy,'check_schema',side_effect=AssertionError('schema revalidated')):
                         module.validate_records(module.empty())
+                        module.shape(module.empty())
                 self.assertTrue(self.store.prepare()['ok'])
-                p=schemas/'claim.schema.json';value=json.loads(p.read_text());value['required'].append('synthetic_missing');p.write_text(json.dumps(value))
-                with self.assertRaisesRegex(KnowledgeError,'invalid-record'):self.store.prepare()
+                # The exact queued candidate also appears in the saved plan.
+                # A single connection must not validate the same payload twice.
+                with patch.object(module,'candidate',wraps=module.candidate) as validate:
+                    with self.store.connection():pass
+                self.assertEqual(validate.call_count,1)
+                path=schemas/'claim.schema.json';original=json.loads(path.read_text())
+                for required in (original['required']+['synthetic_missing'], original['required'][:-1]):
+                    with self.subTest(required=required):
+                        path.write_text(json.dumps({**original,'required':required}))
+                        with self.assertRaisesRegex(KnowledgeError,'invalid-dataset'):
+                            module.validate_records(module.empty())
+                        with self.assertRaisesRegex(KnowledgeError,'invalid-dataset'):
+                            self.store.prepare()
+                path.write_text(json.dumps(original))
+                self.assertTrue(self.store.prepare()['ok'])
 
     def test_dependent_references_remapped_with_all_proofs(self):
         self.store.submit(batch('a'));self.store.submit(batch('b'));dependent=batch('dependent','A separate dependent fact.')

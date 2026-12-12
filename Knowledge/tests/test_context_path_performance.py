@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from knowledge.core import discovery, lifecycle, project
+from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
 from fixtures import addition, approve, upgraded
 
@@ -17,14 +18,20 @@ class ContextPathPerformanceTests(unittest.TestCase):
     def test_missing_target_below_link_and_broken_link_still_rejected(self):
         with tempfile.TemporaryDirectory() as tmp,tempfile.TemporaryDirectory() as other:
             root=Path(tmp);outside=Path(other)
+            store=Store(outside);store.init()
             try:
                 (root/'link').symlink_to(outside,target_is_directory=True)
                 (root/'broken').symlink_to(outside/'missing',target_is_directory=True)
+                (outside/'.knowledge/evil').symlink_to(store.path)
             except OSError as e:
                 self.skipTest('Platform does not permit creating test symlinks: '+str(e))
             for target in (root/'link'/'missing.cs',root/'broken',root/'broken'/'missing.cs'):
                 with self.subTest(path=target),self.assertRaisesRegex(KnowledgeError,'linked-path'):
                     project.safe_path(target)
+            with self.assertRaisesRegex(KnowledgeError,'linked'):
+                Store(root/'link')
+            with self.assertRaisesRegex(KnowledgeError,'linked'):
+                Store(outside)
 
     def test_hardlinks_and_special_objects_still_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

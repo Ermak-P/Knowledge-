@@ -59,41 +59,35 @@ def statement_key(statement):
 def shape(records):
     require(isinstance(records, dict) and set(records) == set(GROUPS), 'invalid-record-groups')
     ids = set()
-    for group, items in records.items():
-        require(isinstance(items, list), 'invalid-record-list')
-        if not items:continue
-        path=SCHEMAS / (KINDS[group] + '.schema.json');cache=_schema_snapshot.get()
-        if cache is None:schema=loads(path.read_text(encoding='utf-8'))
-        else:
-            if path not in cache:cache[path]=loads(path.read_text(encoding='utf-8'))
-            schema=cache[path]
-        for item in items:
-            issues = legacy.schema_errors(item, schema)
-            require(not issues, 'invalid-record', issues)
-            require(item['id'] not in ids, 'duplicate-record-id')
-            ids.add(item['id'])
+    with validation_schemas() if _schema_snapshot.get() is None else nullcontext():
+        cache = _schema_snapshot.get()
+        for group, items in records.items():
+            require(isinstance(items, list), 'invalid-record-list')
+            kind = KINDS[group]
+            path = SCHEMAS / (kind + '.schema.json')
+            if path not in cache:
+                schema = loads(path.read_text(encoding='utf-8'))
+                hashed = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+                supported = {legacy.SCHEMA_HASHES[kind]}
+                if kind == 'evidence':
+                    supported.update((legacy.CONFLUENCE_EVIDENCE_SCHEMA, legacy.CONFLUENCE_STAGE2_SCHEMA))
+                require(hashed in supported, 'invalid-dataset', [str(path) + ': unsupported schema'])
+                legacy.check_schema(schema)
+                cache[path] = schema
+            for item in items:
+                issues = legacy.schema_errors(item, cache[path])
+                require(not issues, 'invalid-record', issues)
+                require(item['id'] not in ids, 'duplicate-record-id')
+                ids.add(item['id'])
 
 
 def validate_records(records):
-    with validation_schemas() if _schema_snapshot.get() is None else nullcontext():
-        shape(records)
-        cache = _schema_snapshot.get()
-        for kind in KINDS.values():
-            path = SCHEMAS / (kind + '.schema.json')
-            if ('validated',path) in cache:continue
-            if path not in cache:cache[path]=loads(path.read_text(encoding='utf-8'))
-            schema=cache[path]
-            legacy.check_schema(schema)
-            hashed=hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest()
-            supported={legacy.SCHEMA_HASHES[kind]}
-            if kind=='evidence':supported.update((legacy.CONFLUENCE_EVIDENCE_SCHEMA,legacy.CONFLUENCE_STAGE2_SCHEMA))
-            require(hashed in supported,'invalid-dataset',[str(path)+': unsupported schema'])
-            cache['validated',path]=True
+    shape(records)
     indexed = {KINDS[group]: {item['id']:item for item in items} for group,items in records.items()}
     names = {item['id']:GROUPS[group]+'/'+str(index)+'.json' for group,items in records.items() for index,item in enumerate(items)}
     # Reject values that cannot be persisted as canonical UTF-8 JSON.
     canonical_json(records)
-    errors, warnings = legacy.validate_graph(indexed, names, [])
+    errors, warnings = legacy.validate_graph(indexed, names)
     require(not errors, 'invalid-dataset', errors)
     return warnings
 
@@ -328,6 +322,21 @@ class Store:
         from .transfers import PREFIX,validate as validate_transfer
         for key,payload in db.execute('SELECT key,value FROM metadata WHERE key LIKE ?', (PREFIX+'%',)):
             validate_transfer(loads(payload),key)
+        checked = {}
+        native_checked = set()
+
+        def validated(item):
+            key = canonical_json(item)
+            if key not in checked:
+                checked[key] = candidate(item)
+            return checked[key]
+
+        def validate_native(item):
+            key = canonical_json(item)
+            if key not in native_checked:
+                validate_candidate(db, item, fresh=False)
+                native_checked.add(key)
+
         legacy_ids = {}
         row = db.execute("SELECT value FROM metadata WHERE key='migration'").fetchone()
         if row:
@@ -335,11 +344,11 @@ class Store:
             require(isinstance(manifest,dict) and isinstance(manifest.get('legacy_queue'),list), 'corrupt-migration-manifest')
             for item in manifest['legacy_queue']:
                 require(isinstance(item,dict) and isinstance(item.get('id'),str) and 'payload' in item, 'corrupt-migration-manifest')
-                legacy_ids[item['id']]=digest(candidate(item['payload']))
+                legacy_ids[item['id']]=digest(validated(item['payload']))
 
-        def valid_identity(cid, item, validated=False):
-            hashed=digest(item if validated else candidate(item))
-            return cid==hashed or legacy_ids.get(cid)==hashed
+        def valid_identity(cid, item):
+            hashed = digest(item)
+            return cid == hashed or legacy_ids.get(cid) == hashed
 
         plans = {}
         for pid, payload, state in db.execute('SELECT id,payload,status FROM plans'):
@@ -351,19 +360,19 @@ class Store:
                     isinstance(plan['base'],str) and isinstance(plan['candidates'],dict) and
                     all(isinstance(plan[k],list) for k in ('included','skipped','blocked')), 'corrupt-plan')
             for cid,item in plan['candidates'].items():
-                require(valid_identity(cid,item),'corrupt-plan-candidate')
-                validate_candidate(db,item,fresh=False)
+                require(valid_identity(cid, validated(item)), 'corrupt-plan-candidate')
+                validate_native(item)
             if plan['version']==2:
                 require(set(plan['resolved'])==set(plan['candidates']),'corrupt-resolved-candidates')
                 for value in plan['resolved'].values():
-                    if value is not None:candidate(value)
+                    if value is not None:validated(value)
             require(plan['included']==(list(plan['candidates']) if not plan['blocked'] else []), 'corrupt-plan-inclusion')
             plans[pid]=(plan,state)
         queue=[]
         for cid, payload, status, binding in db.execute('SELECT id,payload,status,binding FROM queue'):
-            item = candidate(loads(payload))
-            validate_candidate(db,item,fresh=False)
-            require(valid_identity(cid,item,validated=True) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
+            item = deepcopy(validated(loads(payload)))
+            validate_native(item)
+            require(valid_identity(cid,item) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
             require((status in ('pending','rejected','deferred') and binding is None) or
                     (status == 'imported' and binding is not None), 'corrupt-queue-binding')
             if binding:

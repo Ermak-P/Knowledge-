@@ -2,9 +2,9 @@
 from datetime import date, datetime
 import json
 import re
+from .util import require
 
 
-VERSION = '1.0.0'
 MANIFEST = {
     'format': 'universal-architecture-kb', 'format_version': '1.0.0',
     'schema_versions': {'claim': '1.0.0', 'evidence': '1.0.0', 'relationship': '1.0.0'},
@@ -87,58 +87,87 @@ def check_schema(schema):
         check_schema(schema['items'])
 
 
-def validate_graph(records, all_ids, errors):
-    claims, evidence, relationships = (records[kind] for kind in groups)
+def validate_graph(records, all_ids=None, *, active=None):
+    """Common graph checks. V1 aggregates errors; V2 checks the active graph."""
+    claims, evidence, relationships = (records[kind] for kind in ('claim', 'evidence', 'relationship'))
+    errors = []
+    legacy = active is None
+    if legacy:
+        active = set(claims) | set(relationships)
 
-    def issue(identifier, message):
+    def issue(identifier, message, code, details=None):
+        if not legacy:
+            require(False, code, details)
         errors.append(f'{all_ids[identifier]}: {identifier}: {message}')
 
     for identifier, item in evidence.items():
         for target in item['substantiates']:
             if target not in claims:
-                issue(identifier, 'substantiates missing claim ' + target)
+                issue(identifier, 'substantiates missing claim ' + target, 'orphan-evidence')
     for identifier, claim in claims.items():
         for field, targets in [('evidence', evidence), ('depends_on', claims), ('conflicts_with', claims)]:
             for target in claim[field]:
                 if target not in targets:
-                    issue(identifier, field + ' references missing identifier ' + target)
+                    issue(identifier, field + ' references missing identifier ' + target,
+                          'orphan-claim-evidence' if field == 'evidence' else 'orphan-or-self-claim-reference')
                 elif field != 'evidence' and target == identifier:
-                    issue(identifier, field + ' prohibits self-reference ' + target)
-                elif field == 'conflicts_with' and identifier not in claims[target]['conflicts_with']:
-                    issue(identifier, 'asymmetric conflict with ' + target)
-        if claim['status'] == 'CONFIRMED':
-            allowed = ['direct-authoritative'] if claim['type'] == 'business_rule' else ['direct-authoritative', 'direct-technical']
-            sufficient = [item for key in claim['evidence'] if (item := evidence.get(key))
-                          and item['status'] == 'active' and item['type'] in allowed
-                          and identifier in item['substantiates'] and item.get('location')]
+                    issue(identifier, field + ' prohibits self-reference ' + target, 'orphan-or-self-claim-reference')
+                elif identifier in active and field == 'depends_on' and target not in active:
+                    issue(identifier, 'inactive dependency ' + target, 'active-dependent-needs-reviewed-change', identifier)
+                elif identifier in active and target in active and field == 'conflicts_with' and identifier not in claims[target]['conflicts_with']:
+                    issue(identifier, 'asymmetric conflict with ' + target, 'asymmetric-current-conflict')
+        if identifier in active and claim['status'] == 'CONFIRMED':
+            allowed = ('direct-authoritative',) if claim['type'] == 'business_rule' else ('direct-authoritative', 'direct-technical')
+            # V2 retains historical evidence and evaluates current freshness separately.
+            sufficient = any(item['type'] in allowed and item.get('location') and identifier in item['substantiates']
+                             and (not legacy or item['status'] == 'active')
+                             for key in claim['evidence'] if (item := evidence.get(key)))
             if not sufficient:
-                issue(identifier, 'CONFIRMED requires active, appropriate direct evidence with location and explicit substantiates link')
+                issue(identifier, 'CONFIRMED requires active, appropriate direct evidence with location and explicit substantiates link',
+                      'confirmed-requires-support')
             if claim['last_verified'] is None:
-                issue(identifier, 'CONFIRMED requires last_verified date')
+                issue(identifier, 'CONFIRMED requires last_verified date', 'confirmed-requires-support')
     edges = set()
     for identifier, relation in relationships.items():
         start, end, kind = relation['from'], relation['to'], relation['type']
         if start not in claims or end not in claims:
-            issue(identifier, f'relationship has missing claim: {start} -> {end}')
+            issue(identifier, f'relationship has missing claim: {start} -> {end}', 'orphan-or-self-relationship')
         elif start == end:
-            issue(identifier, 'relationship prohibits self-reference ' + start)
-        elif end not in claims[start][kind]:
-            issue(identifier, f'relationship must match claim {start}.{kind}: {end}')
-        edge = (kind, *sorted([start, end])) if kind == 'conflicts_with' else (kind, start, end)
+            issue(identifier, 'relationship prohibits self-reference ' + start, 'orphan-or-self-relationship')
+        elif identifier in active:
+            if start not in active or end not in active:
+                issue(identifier, 'inactive relationship endpoint', 'active-relationship-needs-reviewed-change', identifier)
+            elif end not in claims[start][kind]:
+                issue(identifier, f'relationship must match claim {start}.{kind}: {end}', 'current-relationship-mismatch')
+        if identifier not in active:
+            continue
+        edge = (kind, *sorted((start, end))) if kind == 'conflicts_with' else (kind, start, end)
         if edge in edges:
-            issue(identifier, f'duplicate relationship {start} -> {end}')
+            issue(identifier, f'duplicate relationship {start} -> {end}', 'duplicate-current-relationship')
         edges.add(edge)
-    pending = {key: set(value['depends_on']) & claims.keys() for key, value in claims.items()}
-    while pending:
-        ready = {key for key, dependencies in pending.items() if not dependencies}
-        if not ready:
-            errors.append('knowledge/claims: dependency cycle involving ' + ', '.join(sorted(pending)))
-            break
-        pending = {key: dependencies - ready for key, dependencies in pending.items() if key not in ready}
-    warnings = ['Structural validation does not prove claim truth, source authority, or evidence freshness; human review is required.']
-    for identifier, claim in claims.items():
-        for target in claim['conflicts_with']:
-            if target in claims and identifier < target:
-                warnings.append(f'{all_ids[identifier]}: unresolved conflict {identifier} <-> {target} ({all_ids[target]})')
+    pending = {key: set(value['depends_on']) & claims.keys() & active for key, value in claims.items() if key in active}
+    # Kahn traversal: no recursion, and no repeated scan of all remaining nodes.
+    dependents = {}
+    ready = [key for key, dependencies in pending.items() if not dependencies]
+    for key, dependencies in pending.items():
+        for dependency in dependencies:
+            dependents.setdefault(dependency, []).append(key)
+    while ready:
+        key = ready.pop()
+        del pending[key]
+        for dependent in dependents.get(key, ()):
+            pending[dependent].remove(key)
+            if not pending[dependent]:
+                ready.append(dependent)
+    if pending:
+        if not legacy:
+            require(False, 'dependency-cycle')
+        errors.append('knowledge/claims: dependency cycle involving ' + ', '.join(sorted(pending)))
+    warnings = []
+    if legacy:
+        warnings.append('Structural validation does not prove claim truth, source authority, or evidence freshness; human review is required.')
+        for identifier, claim in claims.items():
+            for target in claim['conflicts_with']:
+                if target in claims and identifier < target:
+                    warnings.append(f'{all_ids[identifier]}: unresolved conflict {identifier} <-> {target} ({all_ids[target]})')
     return errors, warnings
-

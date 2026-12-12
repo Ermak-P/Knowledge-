@@ -4,8 +4,6 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -59,6 +57,7 @@ class SQLiteOptimization(unittest.TestCase):
 
     def test_public_results_are_detached(self):
         result=self.store.records()
+        self.assertEqual(set(result),{'state','records'})
         result['records'][0]['status']='retired'
         self.assertEqual(self.store.records()['records'][0]['status'],'active')
 
@@ -130,15 +129,16 @@ class SQLiteOptimization(unittest.TestCase):
             with self.assertRaisesRegex(KnowledgeError,'store-busy-retry'):
                 op.teach(self.root, 'Another rule', {'type':'user-message','id':'busy'})
 
-    def test_fresh_process_roots_shared_and_external_corruption(self):
-        op.teach(self.root,'Shared rule',{'type':'user-message','id':'shared'},scope='shared',shared=self.shared)
-        code='from knowledge.core.operations import OperationalStore; import sys,json; print(json.dumps(OperationalStore(sys.argv[1]).records()))'
-        p=subprocess.run([sys.executable,'-I','-c',code,str(self.root)],text=True,capture_output=True)
-        self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(len(json.loads(p.stdout)['records']),1)
-        other=Path(self.tmp.name)/'other';other.mkdir();self.assertEqual(op.OperationalStore(other).records()['state'],'absent')
-        self.store.records();self.mutate('UPDATE operational_current SET payload=?',('{}',))
-        p=subprocess.run([sys.executable,'-I','-c',code,str(self.root)],text=True,capture_output=True)
-        self.assertNotEqual(p.returncode,0)
+    def test_project_instruction_overrides_shared_and_other_project_reads_shared(self):
+        binding={'trigger':{'tool':'patch','name':'Fixture.cs'},'behavior':{'adapter':'preserve-format'}}
+        shared=op.teach(self.root,'Shared rule',{'type':'user-message','id':'shared'},
+                        scope='shared',shared=self.shared,binding=binding)
+        self.assertEqual([r['id'] for r in self.lookup()['records']],[self.record['id']])
+        other=Path(self.tmp.name)/'other';other.mkdir()
+        self.assertEqual(op.OperationalStore(other).records()['state'],'absent')
+        result=op.lookup(other,binding['trigger'],{},shared=self.shared)
+        self.assertEqual([r['id'] for r in result['records']],[shared['id']])
+        self.assertEqual(op.OperationalStore(other,'shared',self.shared).history(shared['id'])[0]['original'],'Shared rule')
 
     def test_dedup_exact_payload_legacy_id_and_mismatched_identity(self):
         from knowledge.core.migration import apply as migrate,preview

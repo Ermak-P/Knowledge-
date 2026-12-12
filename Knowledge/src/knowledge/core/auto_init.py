@@ -8,8 +8,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sys
-import tempfile
 import time
 from .util import write_json
 
@@ -211,11 +209,4 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         if extracted == 0 or (previous is not None and processed <= previous[0] and remaining >= previous[1]):
             raise ScanError('No extraction progress; stopped to avoid an endless loop. Inspect last-result.json.')
         previous = current
-    raise ScanError('Reached --max-calls. Scan id is saved; rerun this command to continue.')
-
-
-def positive(value):
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError('must be greater than zero')
-    return number
+    raise ScanError('Scan call limit reached. Resume the saved scan with knowledge_scan.')

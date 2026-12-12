@@ -207,12 +207,11 @@ class SourceReverificationTests(unittest.TestCase):
             finally:disc.LIMIT=old
 
     def test_still_valid_independent_em_mention_survives_removal(self):
-        from knowledge.core.util import fingerprint
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
             independent=root/'Tests/Independent.cs';independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
             git(root,'add','-A');git(root,'commit','-m','synthetic independent EM label')
-            s=upgraded(root);before=disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
+            s=upgraded(root);disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
             # A separately reviewed statement mentioning EM is grounded in a stable independent source.
             a=addition('synthetic.em.history','Independent formatter labels historical EM logs.')
             e=a['records']['evidence'][0];e.update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+__import__('hashlib').sha256(independent.read_bytes()).hexdigest())
@@ -227,22 +226,21 @@ class SourceReverificationTests(unittest.TestCase):
 class BoundedExtractionTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)
-        for i in range(20):(self.root/'Tests'/f'Extra{i:02}.cs').write_text(f'public class Extra{i:02} {{}}\n')
         self.s=upgraded(self.root)
     def tearDown(self):self.tmp.cleanup()
 
     def test_initial_resume_and_completion_reuse_real_bounded_extraction(self):
         result=disc.scan(self.s,max_files=1)
         self.assertEqual(result['work']['extracted_this_call'],1)
-        while not result['complete']:
+        while result['work']['remaining_files']:
             result=disc.scan(self.s,result['id'],1)
             self.assertLessEqual(result['work']['extracted_this_call'],1)
+        self.assertTrue(result['complete'],result['state'])
         again=disc.scan(self.s,result['id'],1)
         self.assertEqual(again['work']['extracted_this_call'],0)
         self.assertEqual(again['observations'],result['observations'])
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
-            for i in range(20):(root/'Tests'/f'Extra{i:02}.cs').write_text(f'public class Extra{i:02} {{}}\n')
             other=upgraded(root);full=disc.scan(other,max_files=100)
             self.assertEqual(result['observations'],full['observations'])
             def records(s):return sorted([v['payload']['operations'] for v in s.export()['queue']],key=canonical_json)
@@ -270,7 +268,7 @@ class BoundedExtractionTests(unittest.TestCase):
         real=disc.extract
         with patch.object(disc,'extract',wraps=real) as observer:
             result=disc.scan(self.s,max_files=1)
-            while not result['complete']:
+            while result['work']['remaining_files']:
                 self.assertFalse(self.s.export()['records']['claims'])
                 self.assertFalse(self.s.status()['queue'])
                 result=disc.scan(self.s,result['id'],1)

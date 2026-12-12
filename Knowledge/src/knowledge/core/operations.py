@@ -81,8 +81,7 @@ class OperationalStore(Store):
         if not self.path.exists():
             return {'state': 'absent', 'records': []}
         with self.connection() as db:
-            data=validated_view(db)
-            return deepcopy({'state':'available','records':data['records'],'signals':data['signals'],'bindings':data['bindings']})
+            return {'state':'available','records':current(db)}
 
     def history(self, identifier):
         with self.connection() as db:
@@ -113,7 +112,7 @@ def validate_record(record):
 
 
 def current(db):
-    return deepcopy(validated_view(db)['records'])
+    return deepcopy(validated_view(db))
 
 
 def validated_view(db):
@@ -121,8 +120,7 @@ def validated_view(db):
 
 
 def _validated_view(db):
-    result={'records':[],'by_id':{},'signals':{},'bindings':{}}
-    if not enabled(db):return result
+    if not enabled(db):return []
     histories={}
     for identifier,revision,payload in db.execute('SELECT id,revision,payload FROM operational_history ORDER BY id,revision'):
         histories.setdefault(identifier,[]).append((revision,payload))
@@ -138,19 +136,18 @@ def _validated_view(db):
         rows.append(value)
     require(not histories, 'orphan-operational-history')
     by_id={r['id']:r for r in rows}
-    for event_id,payload in db.execute('SELECT id,payload FROM operational_events ORDER BY rowid'):
+    for payload, in db.execute('SELECT payload FROM operational_events'):
         event=loads(payload)
         require(isinstance(event,dict) and isinstance(event.get('request'),str) and len(event['request'])==64 and isinstance(event.get('result'),dict),'corrupt-operational-event')
         event_result=event['result'];identifier=event_result.get('id')
         record=by_id.get(identifier) if isinstance(identifier,str) else None
-        require(record is not None and record['revision']>=event_result.get('revision',0),'orphan-operational-event')
-        if record['revision']!=event_result.get('revision'):continue
+        revision=event_result.get('revision',0)
+        require(type(revision) is int,'corrupt-operational-event')
+        require(record is not None and record['revision']>=revision,'orphan-operational-event')
+        # Preserve historical events without projecting them into active state.
         if 'binding_state' in event_result:
-            old=result['bindings'].get(record['id']);binding=event_result['binding_state']
-            if old is None or binding.get('sequence',0)>=old.get('sequence',0):result['bindings'][record['id']]=binding
-        if 'application' in event_result:result['signals'][record['id']]=event_result['application']
-    result.update(records=rows,by_id=by_id)
-    return result
+            require(isinstance(event_result['binding_state'],dict),'corrupt-operational-event')
+    return rows
 
 
 def validate_binding(trigger, behavior):
@@ -338,7 +335,7 @@ def context_view(record):
     return value
 
 
-def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=12000, include_candidates=False):
+def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=12000):
     require(isinstance(action,dict) and set(action)=={'tool','name'} and all(isinstance(v,str) for v in action.values()),'invalid-memory-action')
     require(type(max_items) is int and 1<=max_items<=32 and type(max_bytes) is int and 512<=max_bytes<=64000,'invalid-memory-budget')
     validate_applicability(environment)
@@ -350,6 +347,7 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
         store=OperationalStore(root,scope,shared)
         result=store.records();states[scope]=result['state']
         for r in result['records']:
+            if r['kind']!='instruction':continue
             if r['status']=='unbound':
                 # Surface missing binding without pretending an absent trigger
                 # can authorize execution. Kept bounded like other selections.
@@ -357,18 +355,20 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
                 if applicable(r,environment) and triggered:
                     selected.append(r)
                 continue
-            if r['status']!='active' and not (include_candidates and r['status']=='candidate'):continue
+            if r['status']!='active':continue
             if not r['trigger'] or not matches(r['trigger'],action):continue
             fits=applicable(r,environment)
             decisions.append({'id':r['id'],'revision':r['revision'],'applicable':fits,'reason':'match' if fits else 'environment-mismatch'})
             if fits:selected.append(r)
-    # Project and stricter applicability specialize broad instructions only for
-    # the same trigger/adapter. Incomparable equally narrow contradictions fail.
-    groups={}
+    # Project and stricter applicability specialize broad passive instructions.
+    groups={};resolved=[]
     for r in selected:
-        key=canonical_json({'adapter':(r['behavior'] or {}).get('adapter'),'procedure':(r['behavior'] or {}).get('procedure',{}).get('id')})
-        groups.setdefault(key,[]).append(r)
-    resolved=[];conflicts=[]
+        adapter=(r['behavior'] or {}).get('adapter')
+        if adapter in ('check','dependency'):
+            # Preserve historical text without resolving obsolete executable procedures.
+            resolved.append(r)
+        else:
+            groups.setdefault(adapter,[]).append(r)
     for group in groups.values():
         def specializes(a,b):
             if a['scope']=='shared' and b['scope']=='project':return False
@@ -377,11 +377,9 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
             trigger_narrow=all(at.get(k)==value or ('*' not in at.get(k,'') and '?' not in at.get(k,'') and fnmatch.fnmatchcase(at.get(k,''),value)) for k,value in bt.items())
             return trigger_narrow and all((all(aa.get(k,{}).get(t)==v for t,v in value.items()) if k=='tools' else aa.get(k)==value) for k,value in bb.items()) and (a['scope']!=b['scope'] or aa!=bb or at!=bt)
         narrow=[r for r in group if not any(specializes(other,r) for other in group if other is not r)]
-        if len({canonical_json({'behavior':r['behavior'],'recovery':r.get('recovery_authorized')}) for r in narrow})>1:
-            conflicts.append([{'id':r['id'],'revision':r['revision']} for r in narrow])
         resolved.extend(narrow)
-    result={'ok':True,'state':'conflict' if conflicts else 'matched' if resolved else 'no-match',
-        'stores':states,'records':[context_view(r) for r in resolved],'decisions':decisions,'conflicts':conflicts,'partial':False}
+    result={'ok':True,'state':'matched' if resolved else 'no-match',
+        'stores':states,'records':[context_view(r) for r in resolved],'decisions':decisions,'conflicts':[],'partial':False}
     require(len(resolved)<=max_items, 'memory-context-item-limit')
     result['payload_bytes']=0
     for _ in range(3):result['payload_bytes']=len(canonical_json(result).encode())

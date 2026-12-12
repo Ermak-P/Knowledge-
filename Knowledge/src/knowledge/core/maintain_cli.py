@@ -2,7 +2,7 @@ import argparse
 import sqlite3
 from pathlib import Path
 from . import maintenance as m
-from .util import KnowledgeError,loads,read_text,canonical_json,emit_json
+from .util import KnowledgeError,loads,read_text,emit_json
 
 def main():
     p=argparse.ArgumentParser(description='Approved Knowledge maintenance')

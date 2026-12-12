@@ -3,7 +3,6 @@ from copy import deepcopy
 import re
 from . import confluence as cf,lifecycle as life
 from .util import require,KnowledgeError,canonical_json,loads,digest
-from .sqlite_snapshot import view
 
 SCHEMA='1'
 TABLES={

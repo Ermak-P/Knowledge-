@@ -14,6 +14,8 @@ def execute(root,action,value):
     if action=='start':
         require(set(value)<={'arguments','cr','pr','session','language'},'ucr-unexpected-start-field')
         return workflow.start(**value)
+    require('host_session' not in value and 'turn' not in value,
+            'ucr-unexpected-answer-field' if action=='answer' else 'ucr-unexpected-field')
     if action=='fetch-github':return dict(ok=True,snapshot=sources.resolve_comparison(root,sources.github_snapshot(value['cr'],value['pr'],value['target_commit'])))
     sid=value['session']
     if action=='resume':return workflow.resume(sid)
@@ -21,7 +23,6 @@ def execute(root,action,value):
     if action=='sources':return workflow.sources(sid,value['snapshot'],value['expected_revision'])
     if action=='analyze':return workflow.analyze(sid,value['items'],value['expected_revision'])
     if action=='answer':
-        require('turn' not in value and 'host_session' not in value,'ucr-unexpected-answer-field')
         return workflow.answer(sid,value['question'],value['text'],value['delivery_id'],value['expected_revision'],value.get('kind','historical_reason'))
     if action=='finish':return workflow.finish(sid,value['expected_revision'])
     if action=='prepare':return workflow.prepare(sid,value['expected_revision'])

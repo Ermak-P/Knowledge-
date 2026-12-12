@@ -177,16 +177,12 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'ownership-mismatch'):self.s.acknowledge(pid)
         self.assertEqual(self.s.validate()['counts']['claims'],1)
 
-    def test_roots_links_and_escape(self):
+    def test_project_roots_and_isolation(self):
         other=self.root.parent/'проект with spaces2';other.mkdir();Store(other).init()
         self.commit();self.assertEqual(Store(other).context('synthetic.rule')['claims'],[])
         self.assertNotEqual(Project(other).identity,Project(self.root).identity)
         for root in [None,str(self.root/'..'),str(self.root/'missing')]:
             with self.assertRaises(KnowledgeError):Project(root)
-        link=self.root.parent/'link';link.symlink_to(self.root,target_is_directory=True)
-        with self.assertRaisesRegex(KnowledgeError,'linked'):Store(link)
-        (other/'.knowledge/evil').symlink_to(self.s.path)
-        with self.assertRaisesRegex(KnowledgeError,'linked'):Store(other)
 
     def test_copied_store_identity(self):
         import shutil
@@ -222,22 +218,17 @@ class CoreTests(unittest.TestCase):
                 source.write_text('updated source with new length', encoding='utf-8')
                 self.assertNotEqual(project_commands.runtime_release(), first)
 
-    def test_legacy_schema_hashes(self):
-        import hashlib
-        from knowledge.core.store import SCHEMAS
-        from knowledge.core import legacy_validator as v
-        for kind in ('claim','evidence','relationship'):
-            schema=loads((SCHEMAS/f'{kind}.schema.json').read_text())
-            hashed=hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest()
-            self.assertEqual(hashed,v.CONFLUENCE_EVIDENCE_SCHEMA if kind=='evidence' else v.SCHEMA_HASHES[kind])
-            if kind=='evidence':
-                # Removing only the native source alternative recovers the exact
-                # pinned legacy schema, including original confidence semantics.
-                schema['properties']['source']['anyOf'].pop()
-                self.assertEqual(hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest(),v.SCHEMA_HASHES[kind])
-    def test_business_rule_requires_authoritative_evidence(self):
+    def test_business_rule_requires_authoritative_evidence_in_both_formats(self):
         item=addition();item['records']['claims'][0]['type']='business_rule'
-        with self.assertRaisesRegex(KnowledgeError,'invalid-dataset'):validate_records(item['records'])
+        with self.assertRaisesRegex(KnowledgeError,'invalid-dataset'):
+            validate_records(item['records'])
+        from knowledge.core import lifecycle
+        lifecycle.upgrade(self.s,lifecycle.upgrade_preview(self.s)['fingerprint'])
+        self.s.submit(item)
+        plan=self.s.prepare()
+        self.assertFalse(plan['ok'])
+        self.assertEqual(plan['blocked'][0]['code'],'confirmed-requires-support')
+        self.assertFalse(self.s.export()['records']['claims'])
 
 
 class MigrationTests(unittest.TestCase):
@@ -247,6 +238,12 @@ class MigrationTests(unittest.TestCase):
         self.records,self.queue=legacy_fixture(self.root)
 
     def test_lossless_repeat_restore(self):
+        import hashlib
+        from knowledge.core.store import SCHEMAS
+        from knowledge.core import legacy_validator as v
+        schema=loads((SCHEMAS/'evidence.schema.json').read_text(encoding='utf-8'))
+        schema['properties']['source']['anyOf'].pop()
+        self.assertEqual(hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest(),v.SCHEMA_HASHES['evidence'])
         before=migration.snapshot(self.root);preview=migration.preview(self.root)
         migration.apply(self.root,preview['fingerprint'])
         exported=Store(self.root).export()

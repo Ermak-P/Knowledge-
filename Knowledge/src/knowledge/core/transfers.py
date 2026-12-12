@@ -5,9 +5,22 @@ from .util import digest,loads,require
 PREFIX='operational-transfer:'
 PHASES={'prepared','target-saved','source-retired','completed','conflict'}
 def validate(value,key=None):
-    require(isinstance(value,dict) and value.get('version')==1 and value.get('phase') in PHASES,'corrupt-instruction-transfer')
+    require(isinstance(value,dict) and value.get('version')==1 and isinstance(value.get('phase'),str)
+            and value['phase'] in PHASES,'corrupt-instruction-transfer')
     require(value.get('seal')==digest({k:v for k,v in value.items() if k!='seal'}),'corrupt-instruction-transfer')
-    require(value['from']['scope'] in op.SCOPES and value['to']['scope'] in op.SCOPES and value['from']['scope']!=value['to']['scope'],'corrupt-instruction-transfer')
+    require(isinstance(value.get('id'),str) and bool(value['id']),'corrupt-instruction-transfer')
+    for side in ('from','to'):
+        entry=value.get(side)
+        require(isinstance(entry,dict) and entry.get('scope') in op.SCOPES
+                and isinstance(entry.get('id'),str) and bool(entry['id']),'corrupt-instruction-transfer')
+    require(value['from']['scope']!=value['to']['scope'],'corrupt-instruction-transfer')
+    payload=value.get('payload')
+    require(isinstance(payload,dict),'corrupt-instruction-transfer')
+    binding=payload.get('binding')
+    require(binding is None or isinstance(binding,dict),'corrupt-instruction-transfer')
+    for trigger in ((binding or {}).get('trigger'),payload.get('intent_trigger')):
+        require(trigger is None or (isinstance(trigger,dict) and set(trigger)=={'tool','name'}
+                and all(isinstance(v,str) for v in trigger.values())),'corrupt-instruction-transfer')
     require(not key or key==PREFIX+value['id'],'corrupt-instruction-transfer')
     return value
 

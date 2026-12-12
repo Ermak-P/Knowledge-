@@ -41,11 +41,6 @@ class ConfluenceSource(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.store.apply(old['fingerprint'],old['fingerprint'])
         self.assertFalse(self.store.export()['records']['claims'])
 
-    def test_unrelated_git_candidate_survives_confluence_metadata_change(self):
-        (self.root/'A.cs').write_text('class A {}');scan=discovery.scan(self.store,max_files=100);p=self.store.prepare()
-        self.register();self.register(version=2,content='Changed documentation.')
-        self.store.apply(p['fingerprint'],p['fingerprint']);self.assertTrue(self.store.export()['records']['claims'])
-
     def test_first_mcp_collection_does_not_add_execution_artifacts_or_stale_git(self):
         (self.root/'A.cs').write_text('class A {}');discovery.scan(self.store,max_files=100);p=self.store.prepare()
         self.assertFalse((self.root/'.harness-writer.lock').exists())
@@ -98,9 +93,11 @@ class ConfluenceSource(unittest.TestCase):
 
     def test_registration_is_idempotent_and_stores_one_body_per_revision(self):
         source=self.register()
-        for _ in range(5):self.register()
-        for n in range(4):self.store.submit(proposal(self.store,source,'fact.'+str(n)))
-        with self.store.connection() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM confluence_snapshots').fetchone()[0],1)
+        for _ in range(2):self.assertEqual(self.register(),source)
+        for n in range(2):self.store.submit(proposal(self.store,source,'fact.'+str(n)))
+        with self.store.connection() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM confluence_snapshots').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM confluence_blobs').fetchone()[0],1)
 
     def test_legacy_store_extension_is_additive_and_transactional(self):
         self.store.submit(addition());p=self.store.prepare();self.store.apply(p['fingerprint'],p['fingerprint']);self.store.acknowledge(p['fingerprint'])

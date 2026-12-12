@@ -3,7 +3,6 @@
 MCP results are submitted source data. Hash verification attests local snapshot
 integrity, never independent live access to Confluence or implementation truth.
 """
-from copy import deepcopy
 from collections import OrderedDict
 from datetime import datetime
 import hashlib

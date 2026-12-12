@@ -29,6 +29,7 @@ def envelope(value):
     require(isinstance(value['operations'],list) and 0<len(value['operations'])<=10000,'invalid-operations')
     value=deepcopy(value)
     seen=set()
+    records=empty()
     for op in value['operations']:
         require(isinstance(op,dict) and set(op)=={'action','kind','id','expected','payload','successor'},'invalid-operation-fields')
         require(op['action'] in ('add','update','retire','supersede','reactivate') and op['kind'] in ('claims','evidence','relationships'),'unsupported-operation')
@@ -40,16 +41,17 @@ def envelope(value):
             field='evidence' if op['kind']=='claims' else 'substantiates' if op['kind']=='evidence' else None
             if field and isinstance(op['payload'].get(field),list) and all(isinstance(i,str) for i in op['payload'][field]):
                 op['payload'][field]=list(dict.fromkeys(op['payload'][field]))
-            records=empty();records[op['kind']]=[op['payload']];shape(records)
-            if op['kind']=='claims':require(bool(op['payload']['evidence']),'candidate-requires-evidence')
-            if op['kind']=='evidence':
-                from .confluence import is_binding
-                if is_binding(op['payload'].get('source')):require(is_binding(value['source']),'confluence-requires-native-source-binding')
+            records[op['kind']].append(op['payload'])
         else:
             require(op['payload'] is None,'unexpected-operation-payload')
             require(op['kind'] in ('claims','relationships'),'unsupported-retirement-kind')
             require((op['action']=='supersede' and op['kind']=='claims' and isinstance(op['successor'],str) and op['successor']!=op['id']) or
                     (op['action']=='retire' and op['successor'] is None),'invalid-successor')
+    shape(records)
+    require(all(c['evidence'] for c in records['claims']),'candidate-requires-evidence')
+    from .confluence import is_binding
+    require(is_binding(value['source']) or not any(is_binding(e.get('source')) for e in records['evidence']),
+            'confluence-requires-native-source-binding')
     return value
 
 
@@ -225,34 +227,9 @@ def validate_model(records,states):
     statements=[normalized(c['statement']) for i,c in claims.items() if i in active]
     require(len(statements)==len(set(statements)),'duplicate-statement')
     validate_successors(states,set(claims))
-    for e in evidence.values():require(all(i in claims for i in e['substantiates']),'orphan-evidence')
-    for i,c in claims.items():
-        require(all(e in evidence for e in c['evidence']),'orphan-claim-evidence')
-        for field in ('depends_on','conflicts_with'):
-            require(all(d in claims and d!=i for d in c[field]),'orphan-or-self-claim-reference')
-        if i not in active:continue
-        require(all(d in active for d in c['depends_on']),'active-dependent-needs-reviewed-change',i)
-        require(all(i in claims[d]['conflicts_with'] for d in c['conflicts_with'] if d in active),'asymmetric-current-conflict')
-        if c['status']=='CONFIRMED':
-            allowed=('direct-authoritative',) if c['type']=='business_rule' else ('direct-authoritative','direct-technical')
-            require(c['last_verified'] is not None and any(evidence[e]['type'] in allowed and evidence[e].get('location') and i in evidence[e]['substantiates'] for e in c['evidence']),'confirmed-requires-support')
-    edges=set()
-    for r in records['relationships']:
-        require(r['from'] in claims and r['to'] in claims and r['from']!=r['to'],'orphan-or-self-relationship')
-        if r['id'] not in active:continue
-        require(r['from'] in active and r['to'] in active,'active-relationship-needs-reviewed-change',r['id'])
-        require(r['to'] in claims[r['from']][r['type']],'current-relationship-mismatch')
-        edge=(r['type'],*(sorted((r['from'],r['to'])) if r['type']=='conflicts_with' else (r['from'],r['to'])))
-        require(edge not in edges,'duplicate-current-relationship');edges.add(edge)
-    visiting=set();done=set()
-    def visit(i):
-        require(i not in visiting,'dependency-cycle')
-        if i in done:return
-        visiting.add(i)
-        for d in claims[i]['depends_on']:visit(d)
-        visiting.remove(i);done.add(i)
-    for i in claims:
-        if i in active:visit(i)
+    from .legacy_validator import validate_graph
+    validate_graph({'claim': claims, 'evidence': evidence,
+                    'relationship': {r['id']: r for r in records['relationships']}}, active=active)
     return []
 
 

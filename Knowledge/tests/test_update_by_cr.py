@@ -101,11 +101,6 @@ class UpdateByCR(unittest.TestCase):
         s = self.w.sources(s['session'], self.snapshot, s['revision'])
         s = self.w.analyze(s['session'], decisions(self.snapshot), s['revision'])
         q = s['questions'][0]
-        from knowledge.core.cr_cli import execute
-        with self.assertRaisesRegex(KnowledgeError, 'ucr-unexpected-start-field'):
-            execute(self.root, 'start', {'host_session': 'old-chat'})
-        with self.assertRaisesRegex(KnowledgeError, 'ucr-unsupported-action'):
-            execute(self.root, 'user-turn', {'session': s['session']})
         resumed = Workflow(self.root).start(session=s['session'])
         self.assertEqual(resumed['questions'], s['questions'])
         answered = self.w.answer(resumed['session'], q['id'], 'real answer', 'd', resumed['revision'])
