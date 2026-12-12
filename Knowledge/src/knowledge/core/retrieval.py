@@ -154,7 +154,7 @@ def entry(claim):
 
 def evidence_ref(item):
     return {'id':item['id'],'provenance':item['provenance'],'status':item['status'],'source':canonical_source(item),
-        'location':item.get('location',{}).get('reference') if isinstance(item.get('location'),dict) else item.get('location')}
+        'location':_reference(item.get('location'))}
 
 
 class ContextEngine:

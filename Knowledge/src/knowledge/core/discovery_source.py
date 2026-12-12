@@ -116,19 +116,17 @@ def inventory(root,base=None,head=None):
                         if custom or (suffix=='.csproj' and not sdk.startswith('Microsoft.NET.Sdk')):
                             files[rel]['negative_scope_reason']='custom source inclusion/import/SDK requires manual coverage validation'
                     except (ET.ParseError,KnowledgeError,UnicodeError):files[rel]['negative_scope_reason']='unverifiable project/source-inclusion XML'
-            except KnowledgeError as error:
-                # Refuse this object before opening it, while retaining an
-                # explicit coverage gap. Integrity/source-change errors still
-                # abort; they are not recoverable extraction failures.
-                if error.code not in ('unsafe-filesystem-object','linked-path','unsupported-windows-path'):
-                    raise
-                files[rel]={'hash':None,'status':'blocked','partition':'.','reason':error.code,
-                            'reason_code':'UNSAFE_PATH','stage':'inventory','retry_eligible':False,
-                            'exception':type(error).__name__}
-            except OSError as error:
-                code='ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE'
-                files[rel]={'hash':None,'status':'blocked','partition':'.','reason':code,'reason_code':code,
-                            'stage':'inventory','retry_eligible':False,'exception':type(error).__name__,'errno':error.errno}
+            except (KnowledgeError,OSError) as error:
+                # Source-change/integrity failures still abort; unsafe paths and
+                # unreadable files remain explicit coverage gaps.
+                if isinstance(error,KnowledgeError):
+                    if error.code not in ('unsafe-filesystem-object','linked-path','unsupported-windows-path'):raise
+                    details={'reason':error.code,'reason_code':'UNSAFE_PATH'}
+                else:
+                    code='ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE'
+                    details={'reason':code,'reason_code':code,'errno':error.errno}
+                files[rel]={'hash':None,'status':'blocked','partition':'.',**details,'stage':'inventory',
+                            'retry_eligible':False,'exception':type(error).__name__}
     # Resolve nearest projects by lexical directory ancestry. The old nested
     # scan compared every source with every project, repeatedly constructing
     # Paths, which becomes quadratic in large multi-project repositories.

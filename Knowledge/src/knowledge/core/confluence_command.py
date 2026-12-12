@@ -245,6 +245,7 @@ def complete_work(store,identifier,result):
         enable(db);run=state(db,'run');work=work_at(db,identifier)
         run.pop('integrity',None)
         item=seen(db,run,sid) if page_work else None
+        partial=None
         if reason:
             work.update(status='SKIPPED' if reason in ('IRRELEVANT','OUTSIDE_SCOPE') else 'FAILED',failure=reason)
             if item:
@@ -289,16 +290,17 @@ def complete_work(store,identifier,result):
                 complete=outcome.get('analysis_complete',True)
                 item.update(state='ANALYZED' if complete else 'PARTIAL_ANALYSIS',counts={k:outcome.get(k,0) for k in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected')},questions=outcome.get('clarification_questions',[]));save_seen(db,item)
                 if not complete:
-                    run['completed_operations']+=1;work.update(status='PENDING',last_partial_hash=result_hash,attempts=work['attempts']+1);save_work(db,work);save_state(db,'run',run)
-                    return {'ok':True,'state':'PARTIAL_ANALYSIS','checkpoint':outcome['checkpoint'],'work':identifier,'canonical_unchanged':True}
-            if result.get('terms'):terms(db,run,result['terms'])
-            references=result.get('references',[]);require(isinstance(references,list) and len(references)<=100,'invalid-confluence-references')
-            if run['scope']['autonomous']:
-                for page in references:discovered(db,run,page,'referenced')
-            elif references:run['skipped_references_without_search_permission']=run.get('skipped_references_without_search_permission',0)+len(references)
-            work.update(status='DONE',result_hash=result_hash)
+                    work.update(status='PENDING',last_partial_hash=result_hash,attempts=work['attempts']+1)
+                    partial={'ok':True,'state':'PARTIAL_ANALYSIS','checkpoint':outcome['checkpoint'],'work':identifier,'canonical_unchanged':True}
+            if partial is None:
+                if result.get('terms'):terms(db,run,result['terms'])
+                references=result.get('references',[]);require(isinstance(references,list) and len(references)<=100,'invalid-confluence-references')
+                if run['scope']['autonomous']:
+                    for page in references:discovered(db,run,page,'referenced')
+                elif references:run['skipped_references_without_search_permission']=run.get('skipped_references_without_search_permission',0)+len(references)
+                work.update(status='DONE',result_hash=result_hash)
         run['completed_operations']+=1;save_work(db,work);save_state(db,'run',run)
-    return progress(store)
+    return partial if partial is not None else progress(store)
 
 
 def progress(store):

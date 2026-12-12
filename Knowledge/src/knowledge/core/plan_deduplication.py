@@ -169,9 +169,8 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                       for items in ops.values() for op in items if op['action']=='add' and op['kind']==kind]
             if len(set(proposed))!=len(proposed) or not signatures.isdisjoint(proposed):
                 proof_repeat=True;break
-    if not (aliases or remove or updates or proof_repeat):
-        resolved={cid:item if item['version']==2 else {'version':2,'operation':'batch','operations':ops[cid],'source':None,'reason':'Historical candidate migration'} for cid,item in pending.items()}
-    else:
+    rewrite=bool(aliases or remove or updates or proof_repeat)
+    if rewrite:
         mutable()
         # Rewrite only typed graph/evidence references, never arbitrary text.
         for cid,items in ops.items():
@@ -198,15 +197,16 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                         if kind=='evidence':ealiases[p['id']]=by_signature[signature];duplicate_refs+=1
                         remove.add((cid,index))
                     else:by_signature[signature]=p['id'];seen_ids[p['id']]=p
-        resolved={}
-        for cid,item in pending.items():
-            selected=[op for index,op in enumerate(ops[cid]) if (cid,index) not in remove]
-            selected.extend(updates.get(cid,[]))
+    resolved={}
+    for cid,item in pending.items():
+        selected=ops[cid]
+        if rewrite:
+            selected=[op for index,op in enumerate(selected) if (cid,index) not in remove]+updates.get(cid,[])
             for op in selected:
                 if op['payload'] and op['kind']=='claims':op['payload']['evidence']=list(dict.fromkeys(ealiases.get(i,i) for i in op['payload']['evidence']))
             if not selected:resolved[cid]=None;continue
-            if item['version']==2:resolved[cid]=item if selected==operations(item,False) else {**deepcopy(item),'operations':selected}
-            else:resolved[cid]={'version':2,'operation':'batch','operations':selected,'source':None,'reason':'Historical candidate migration'}
+        if item['version']==2:resolved[cid]=item if selected is item['operations'] or selected==item['operations'] else {**deepcopy(item),'operations':selected}
+        else:resolved[cid]={'version':2,'operation':'batch','operations':selected,'source':None,'reason':'Historical candidate migration'}
     blocked=[{'code':'duplicate-statement' if g['actions']!=['add'] else 'duplicate-conflict','details':{'group':g['group'],'reason':g['reason']}} for g in report if g['resolution']=='blocked']
     result_ops=[op for v in resolved.values() if v for op in operations(v,False)]
     counts={'proposed_operations':total,'unique_statements':len(statement_keys),'duplicate_groups':duplicate_groups,

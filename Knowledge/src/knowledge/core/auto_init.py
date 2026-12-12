@@ -108,7 +108,9 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             raise ScanError('Invalid checkpoint scan_id; inspect checkpoint.json.')
     if retry_blocked and (not scan_id or fresh):
         raise ScanError('Retrying blocked files requires an observed scan ID and cannot start a fresh scan.')
-    print('Knowledge scan worker\nProject: ' + root_text + '\nDiagnostics: ' + str(output), flush=True)
+    print('Knowledge scan worker', flush=True)
+    print('Project: ' + root_text, flush=True)
+    print('Diagnostics: ' + str(output), flush=True)
     if scan_id:
         print('Scan ID: ' + short_message(scan_id), flush=True)
     previous = None
@@ -121,7 +123,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         if not store.path.exists():
             store.init()
         session = ScanSession(store)
-    saved = {'version': 2, 'root': root_text, 'scope': scope}
+    saved = {'version': 2, 'root': root_text, 'scan_id': None, 'scope': scope}
     if cancel_job is not None:
         saved['job'] = cancel_job
     for number in range(1, max_calls + 1):
@@ -155,7 +157,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             raise ScanError('Scan ID changed unexpectedly; stopped.')
         first_id = scan_id is None
         scan_id = returned_id
-        checkpoint_data = {**saved, 'scan_id': scan_id}
+        checkpoint_data = dict(saved, scan_id=scan_id)
         checkpoint_data['checksum'] = hashlib.sha256(json.dumps(checkpoint_data,sort_keys=True).encode()).hexdigest()
         write_json(checkpoint, checkpoint_data)
         if first_id:

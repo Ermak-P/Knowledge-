@@ -21,7 +21,7 @@ def proposal(store,db,obs,snapshot,captured,records,states,scope=None):
         locations={}
         for other in scope['_observations_by_id'].get(obs['id'], ()):
             if discovery_source.equivalent_occurrence(obs,other):
-                for location in other.get('occurrences',[discovery_source.occurrence(other)]):locations[(location['path'],location['line'],location['anchor'],location['content_hash'])]=location
+                for location in (other['occurrences'] if 'occurrences' in other else [discovery_source.occurrence(other)]):locations[(location['path'],location['line'],location['anchor'],location['content_hash'])]=location
         if locations:obs={**obs,'occurrences':[v for _,v in sorted(locations.items())]}
     current=scope['_claims_by_id'] if scope is not None else {r['id']:r for r in records['claims']}
     existing=scope['_evidence_by_id'] if scope is not None else {e['id']:e for e in records['evidence']}
@@ -47,7 +47,7 @@ def proposal(store,db,obs,snapshot,captured,records,states,scope=None):
     signatures={(e['source'],e['location'],e['content_hash'],e['description']):e for i in (known['evidence'] if known else ())
                 if (e:=existing.get(i)) is not None and e['status']=='active' and e['substantiates']==[identifier]
                 and e['provenance']==dict(actor='deterministic-discovery',method=VERSION)}
-    for index,location in enumerate(obs.get('occurrences',[discovery_source.occurrence(obs)])):
+    for index,location in enumerate(obs['occurrences'] if 'occurrences' in obs else [discovery_source.occurrence(obs)]):
         source=location['path'];anchor=location['anchor'];line=source+'#L'+str(location['line']);raw=location['content_hash']
         evidence=signatures.get((source,line,raw,anchor))
         if evidence is None:
