@@ -193,7 +193,14 @@ class CoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.s.path)) as db:
             receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()[0]
             raw=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=1',(claim['id'],)).fetchone()[0]
+            cid=db.execute('SELECT id FROM queue WHERE binding=?',(pid,)).fetchone()[0]
             cases=[
+                ("UPDATE queue SET binding=NULL WHERE id=?",(cid,),
+                 "UPDATE queue SET binding=? WHERE id=?",(pid,cid),'corrupt-queue-binding'),
+                ("UPDATE queue SET status='pending' WHERE id=?",(cid,),
+                 "UPDATE queue SET status='imported' WHERE id=?",(cid,),'corrupt-queue-binding'),
+                ("UPDATE queue SET binding='unknown-plan' WHERE id=?",(cid,),
+                 "UPDATE queue SET binding=? WHERE id=?",(pid,cid),'corrupt-queue-binding'),
                 ('DELETE FROM receipts WHERE plan=?',(pid,),
                  'INSERT INTO receipts VALUES (?,?)',(pid,receipt),'receipt-plan-mismatch'),
                 ("UPDATE queue SET status='pending',binding=NULL WHERE binding=?",(pid,),

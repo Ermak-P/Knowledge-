@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -49,6 +50,9 @@ class DiscoveryRecoveryTests(unittest.TestCase):
                 auto_init.run(self.root,output,scan_id=first['id'],max_files=1,cancel_path=cancel,cancel_job='synthetic-job')
             self.assertEqual(discovery.status(self.store,first['id']),before)
             self.assertEqual(self.store.status()['queue'],queue)
+            cancel.unlink()
+            self.assertEqual(auto_init.run(self.root,output,scan_id=first['id'],max_files=1),0)
+        self.assertEqual(auto_init.read_checkpoint(output/'checkpoint.json')['scan_id'],first['id'])
 
     def test_worker_resumes_bounded_scan_from_verified_locator(self):
         for i in range(3):
@@ -72,6 +76,19 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         self.assertEqual(result['id'],saved['scan_id'])
         self.assertTrue(result['source_verified'])
         self.assertEqual(len(result['observations']),3)
+
+    def test_unmerged_index_blocks_source_inventory(self):
+        self.write('A.cs','class A {}')
+        self.commit_fixture()
+        blob=git(self.root,'rev-parse','HEAD:A.cs')
+        entries='0 '+('0'*len(blob))+'\tA.cs\n'
+        entries+=''.join(f'100644 {blob} {stage}\tA.cs\n' for stage in (1,2,3))
+        subprocess.run(['git','-C',str(self.root),'update-index','--index-info'],
+                       input=entries.encode(),check=True,capture_output=True,timeout=30)
+        snapshot=discovery_source.inventory(self.root)
+        self.assertEqual(snapshot['files']['A.cs']['status'],'blocked')
+        self.assertEqual(snapshot['snapshot_kind'],'working-tree-with-hashes')
+        self.assertEqual({entry.rsplit(' ',1)[1] for entry in snapshot['index_blobs']['A.cs']},{'1','2','3'})
 
     def test_same_size_changed_file_after_proposals_invalidates_completion(self):
         path = self.write('A.cs', 'class Old {}')

@@ -36,7 +36,14 @@ class ConfluenceSync(unittest.TestCase):
         self.assertEqual(cf.dispatch(self.s,'next',{})['state'],'BUDGET_PAUSED')
         resumed=cf.dispatch(self.s,'start',{'resume':True,'extra_operations':2})
         self.assertEqual(resumed['run'],started['run'])
-        self.assertIsNotNone(cf.dispatch(self.s,'next',{})['work'])
+        for kind,result in [('children',{'pages':[],'has_more':False}),
+                            ('metadata',{'page':page,'snapshot':value})]:
+            work=cf.dispatch(self.s,'next',{})['work']
+            self.assertEqual(work['kind'],kind)
+            cf.dispatch(self.s,'complete_work',{'work':work['id'],'result':result})
+        self.assertEqual(cf.dispatch(self.s,'next',{})['state'],'BUDGET_PAUSED')
+        cf.dispatch(self.s,'start',{'resume':True,'extra_operations':1})
+        self.assertEqual(cf.dispatch(self.s,'next',{})['work']['kind'],'analysis')
         self.assertEqual(self.records(),before)
 
     def test_command_partial_analysis_retry_and_completion(self):
