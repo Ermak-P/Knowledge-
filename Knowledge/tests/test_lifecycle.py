@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 from knowledge.core.store import Store, checkpoint
 from knowledge.core import lifecycle as life, discovery as disc
+from knowledge.core import discovery_freshness, discovery_reconciliation, discovery_source
 from knowledge.core.util import KnowledgeError, canonical_json, loads, digest
 from fixtures import addition, fixture, initialized, approve, git
 
@@ -74,7 +75,7 @@ class LifecyclePipelineTests(unittest.TestCase):
     def test_freshness_no_false_retirement_and_no_promotion(self):
         r=self.scan();approve(self.s);c=next(c for c in self.s.export()['records']['claims'] if 'Independent' in c['statement'])
         path=self.root/'Tests/Independent.cs';path.write_text('// unrelated\n'+path.read_text())
-        self.assertTrue(disc.freshness(self.root,c,self.s.export()['records'])['trusted'])
+        self.assertTrue(discovery_freshness.freshness(self.root,c,self.s.export()['records'])['trusted'])
         path.unlink();r=self.scan();rec=disc.reconcile(self.s,r['id'])
         self.assertIsNone(rec['proposal']);self.assertNotIn(c['id'],[c['id'] for c in self.s.context('Independent')['claims']])
         self.assertEqual(self.s.lookup('claims',c['id'])['record']['status'],'CONFIRMED')
@@ -104,7 +105,7 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
         (self.root/'Core/ExternalManagement.cs').unlink();(self.root/'Api/Program.cs').write_text('')
         git(self.root,'add','-A');git(self.root,'commit','-m','synthetic removal')
-        (self.root/'Tests/Huge.cs').write_text('x'*(disc.LIMIT+1))
+        (self.root/'Tests/Huge.cs').write_text('x'*(discovery_source.LIMIT+1))
         r=self.scan(base=base,head='HEAD');self.assertFalse(r['complete']);self.assertIsNone(disc.reconcile(self.s,r['id'])['proposal'])
 
     def test_rejected_proposal_remains_rejected_on_new_snapshot(self):
@@ -112,7 +113,7 @@ class LifecyclePipelineTests(unittest.TestCase):
         original=next(q for q in self.s.export()['queue'] if q['id']==cid);(self.root/'README.md').write_text('Unrelated new docs.')
         self.scan();queue=self.s.export()['queue']
         self.assertEqual(next(q for q in queue if q['id']==cid)['status'],'rejected')
-        self.assertFalse(any(q['id']!=cid and q['payload']['version']==2 and disc.proposal_identity(q['payload'])==disc.proposal_identity(original['payload']) for q in queue))
+        self.assertFalse(any(q['id']!=cid and q['payload']['version']==2 and discovery_reconciliation.proposal_identity(q['payload'])==discovery_reconciliation.proposal_identity(original['payload']) for q in queue))
 
 
 class HistoricalGraphTests(unittest.TestCase):

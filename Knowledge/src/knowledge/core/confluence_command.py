@@ -344,7 +344,7 @@ def status(store):
         # Independent failures on the same page survive successful sibling work.
         counts['failed']=db.execute(FAILED_PAGES_SQL,(run['id'],)).fetchone()[0]
         work_counts={s:n for s,n in db.execute('SELECT status,count(*) FROM confluence_work WHERE run=? GROUP BY status',(run['id'],))}
-        from .discovery import candidate_refreshes
+        from .discovery_reconciliation import candidate_refreshes
         refreshes=candidate_refreshes(db)
         queued={cid:loads(raw) for cid,raw in db.execute("SELECT id,payload FROM queue WHERE status='pending'") if cid not in refreshes}
         active,skipped,blocked=cf.pending_partition(db,queued);pending=len(active)

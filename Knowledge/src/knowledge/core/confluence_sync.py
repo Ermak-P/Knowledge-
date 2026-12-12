@@ -197,7 +197,7 @@ def source_now(page):return dict(kind='confluence',identity=page['identity'],rev
 
 
 def _pending_records(db):
-    from .discovery import candidate_refreshes
+    from .discovery_reconciliation import candidate_refreshes
     refreshed=candidate_refreshes(db);uncertified=legacy_unverified_candidates(db);rows=[]
     for cid,payload,status in db.execute('SELECT id,payload,status FROM queue'):
         if status!='pending' or cid in refreshed or cid in uncertified:continue

@@ -57,7 +57,7 @@ def storage_files(base):
 
 def ignore_runtime(runtime):
     """Add a local Git ignore rule while preserving the repository's tracked files."""
-    from .discovery import git, git_process, has_git
+    from .discovery_source import git, git_process, has_git
     from .project import safe_path
 
     root = runtime.root

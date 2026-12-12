@@ -191,11 +191,11 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
     async def knowledge_source_read(path:str,ctx:Context,start_line:int=1,max_lines:int=60,start_column:int=0,max_bytes:int=16000)->CallToolResult:
         """Read a bounded included source with original hash/scope; no arbitrary filesystem API."""
         def read(r):
-            from ...core import discovery,source_reader
+            from ...core import discovery_source,source_reader
             require(not Path(path).is_absolute() and '..' not in Path(path).parts and '\\' not in path,'invalid-source-relative-path')
             require(type(start_line) is int and start_line>=1 and type(max_lines) is int and 1<=max_lines<=200,'invalid-source-line-budget')
             require(type(start_column) is int and start_column>=0,'invalid-source-column')
-            snapshot=discovery.inventory(r);require(path in snapshot['files'],'source-excluded-or-unavailable')
+            snapshot=discovery_source.inventory(r);require(path in snapshot['files'],'source-excluded-or-unavailable')
             entry=snapshot['files'][path];require(entry['status']!='blocked','source-unavailable',entry)
             text,metadata=source_reader.read(r,path,entry,snapshot['policy'])
             lines=text.splitlines();selected=[];budget=min(8000,max(1,max_bytes//2));next_line=None;next_column=0

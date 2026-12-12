@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from knowledge.core import auto_init, discovery
+from knowledge.core import discovery_freshness, discovery_reconciliation, discovery_source
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import git, initialized
 
@@ -60,7 +61,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         session = discovery.ScanSession(self.store)
         first = session.scan(max_files=1)
         self.assertFalse(first['source_verified'])
-        original = discovery.proposal
+        original = discovery_reconciliation.proposal
 
         def drift(*args, **kwargs):
             stat = path.stat()
@@ -68,7 +69,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
             os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             return original(*args, **kwargs)
 
-        with patch.object(discovery, 'proposal', drift):
+        with patch.object(discovery_reconciliation, 'proposal', drift):
             with self.assertRaisesRegex(KnowledgeError, 'source-changed-during-scan'):
                 session.scan(first['id'], max_files=1)
         self.assertEqual(self.store.status()['queue'], [])
@@ -94,7 +95,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         no_op=discovery.scan(self.store,base=base,head='HEAD',incremental=True)
         self.assertTrue(no_op['identity_verification']['complete'])
         self.write('C.cs', 'class B {}\nUseSqlite();')
-        trusted = discovery.analysis_scope(self.root)
+        trusted = discovery_freshness.analysis_scope(self.root)
         incremental = discovery.scan(self.store, base=base, head='HEAD', incremental=True)
         self.assertEqual(incremental['identity_verification']['ambiguous_ids'], sorted(trusted['ambiguous']))
 
@@ -121,7 +122,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
                 raise
 
         with (patch.object(self.store, 'discovery_checkpoint_connection', observed),
-              patch.object(discovery, 'extract', wraps=discovery.extract) as extracts):
+              patch.object(discovery_source, 'extract', wraps=discovery_source.extract) as extracts):
             second = session.scan(first['id'], max_files=1)
         self.assertEqual(retries, ['store-busy-retry'])
         self.assertEqual(extracts.call_count, 1)
@@ -154,17 +155,17 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         cid=next(cid for cid,item in plan['candidates'].items()
                  if any(o['kind']=='claims' and o['id']==claim['id'] for o in item['operations']))
         with self.store.connection(True) as db:
-            receipt=next(r for r in discovery.validate_capture_receipts(db) if r['candidate']==cid and r['observation']['id']==observation['id'])
-            key=discovery.CAPTURE_RECEIPT+digest(receipt)
+            receipt=next(r for r in discovery_reconciliation.validate_capture_receipts(db) if r['candidate']==cid and r['observation']['id']==observation['id'])
+            key=discovery_reconciliation.CAPTURE_RECEIPT+digest(receipt)
             self.assertEqual(receipt['source'],scan['snapshot']['identity'])
-            self.assertTrue(discovery.capture_owned(db,claim,records))
+            self.assertTrue(discovery_reconciliation.capture_owned(db,claim,records))
             db.execute('DELETE FROM metadata WHERE key=?',(key,))
-            self.assertFalse(discovery.capture_owned(db,claim,records))
+            self.assertFalse(discovery_reconciliation.capture_owned(db,claim,records))
             db.execute('INSERT INTO metadata VALUES (?,?)',(key,canonical_json(receipt)))
-            self.assertTrue(discovery.capture_owned(db,claim,records))
-            self.assertFalse(discovery.capture_owned(db,dict(claim,statement='Different reviewed statement.'),records))
+            self.assertTrue(discovery_reconciliation.capture_owned(db,claim,records))
+            self.assertFalse(discovery_reconciliation.capture_owned(db,dict(claim,statement='Different reviewed statement.'),records))
             db.execute('UPDATE metadata SET value=? WHERE key=?',('{}',key))
-            with self.assertRaises(KnowledgeError) as error:discovery.capture_owned(db,claim,records)
+            with self.assertRaises(KnowledgeError) as error:discovery_reconciliation.capture_owned(db,claim,records)
             self.assertEqual(error.exception.code,'corrupt-capture-observation-receipt')
             db.execute('UPDATE metadata SET value=? WHERE key=?',(canonical_json(receipt),key))
         self.assertTrue(self.store.validate()['ok'])
@@ -175,7 +176,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         first = discovery.ScanSession(self.store).scan(max_files=1)
         with self.store.connection(True) as db:
             db.execute("UPDATE discovery_chunks SET payload=x'00'")
-        with patch.object(discovery, 'extract', side_effect=AssertionError('corrupt checkpoint replayed')):
+        with patch.object(discovery_source, 'extract', side_effect=AssertionError('corrupt checkpoint replayed')):
             with self.assertRaisesRegex(KnowledgeError, 'corrupt-scan-checkpoint'):
                 discovery.ScanSession(self.store).scan(first['id'], max_files=1)
 

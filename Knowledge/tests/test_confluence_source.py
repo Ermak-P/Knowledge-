@@ -3,6 +3,7 @@ import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from knowledge.core import confluence as cf,discovery
+from knowledge.core import discovery_source
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import addition,initialized
@@ -19,7 +20,7 @@ class ConfluenceSource(unittest.TestCase):
     def register(self,**changes):return cf.register(self.store,document(**changes))['source']
 
     def test_native_end_to_end_has_no_git_inventory_or_network(self):
-        with patch.object(discovery,'inventory',side_effect=AssertionError('Confluence must not scan Git')):
+        with patch.object(discovery_source, 'inventory',side_effect=AssertionError('Confluence must not scan Git')):
             source=self.register();self.store.submit(proposal(self.store,source));p=self.store.prepare();self.assertTrue(p['ok'],p['blocked'])
             self.assertFalse(self.store.export()['records']['claims'])
             self.store.apply(p['fingerprint'],p['fingerprint']);self.store.acknowledge(p['fingerprint'])

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from knowledge.core import discovery, lifecycle, project
+from knowledge.core import discovery_source
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
 from fixtures import addition, approve, initialized
@@ -68,7 +69,7 @@ class ContextAndPathTests(unittest.TestCase):
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('<Project Sdk="Microsoft.NET.Sdk"/>' if name.endswith('.csproj') else 'public class Source {}')
-            files = discovery.inventory(root)['files']
+            files = discovery_source.inventory(root)['files']
             for name, partition, ambiguous in (
                 ('Root.cs', 'OtherRoot.csproj', True),
                 ('a/sub/Deep.cs', 'a/A.csproj', True),

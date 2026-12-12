@@ -6,7 +6,7 @@ from collections import Counter
 import json
 from pathlib import Path
 from .. import __version__
-from . import lifecycle, discovery, scan_jobs
+from . import lifecycle, discovery, discovery_source, discovery_reconciliation, scan_jobs
 from .auto_init import read_json
 from .util import write_json
 from .coordination import gate
@@ -18,7 +18,7 @@ from .util import KnowledgeError, require, digest, fingerprint, loads
 
 def resolve_root(directory):
     candidate = Project(directory).root
-    process = discovery.git_process(candidate,'rev-parse','--show-toplevel') if discovery.has_git(candidate) else None
+    process = discovery_source.git_process(candidate,'rev-parse','--show-toplevel') if discovery_source.has_git(candidate) else None
     if process is not None:
         require(process.returncode == 0, 'invalid-git-workspace')
         top = Path(process.stdout.decode('utf-8').strip())
@@ -174,8 +174,8 @@ def lexical_scan(runtime, project, store, state_dir, kind, action, value):
     elif base or head or kind == 'incremental':
         if kind == 'full':
             require(isinstance(base, str) and isinstance(head, str), 'base-and-head-required')
-        scope.update(base=discovery.git(root, 'rev-parse', '--verify', (base or 'HEAD') + '^{commit}', required=True),
-                     head=discovery.git(root, 'rev-parse', '--verify', (head or 'HEAD') + '^{commit}', required=True))
+        scope.update(base=discovery_source.git(root, 'rev-parse', '--verify', (base or 'HEAD') + '^{commit}', required=True),
+                     head=discovery_source.git(root, 'rev-parse', '--verify', (head or 'HEAD') + '^{commit}', required=True))
         if kind == 'incremental':
             folder = state_dir / ('incremental-' + digest(scope))
     if folder is None:
@@ -378,7 +378,7 @@ def submit_reviewed(store, root, proposals, semantic_binding=None):
                 for proposal in proposals:
                     lifecycle.envelope(proposal)
                     require(proposal['source'] is not None, 'source-bound-proposal-required')
-                    equivalent = discovery.equivalent_candidate(db, proposal)
+                    equivalent = discovery_reconciliation.equivalent_candidate(db, proposal)
                     if equivalent:
                         if equivalent[1]=='pending' and semantic_binding is not None:
                             from .providers import semantic_bindings
@@ -418,7 +418,7 @@ def process_plan(store, root, state_dir, binding, value, observe_progress=None):
             states = {row['fingerprint']: row['state'] for row in store.status()['plans']}
             require(saved.get('approved') is True and states.get(pid) in ('COMMITTED', 'ACKNOWLEDGED'), 'no-approved-commit-to-recover')
         else:
-            snapshot = discovery.inventory(root) if saved['binding']['source_identity'] is not None else None
+            snapshot = discovery_source.inventory(root) if saved['binding']['source_identity'] is not None else None
             expected = {**binding, 'source_identity': snapshot['identity'] if snapshot else None, 'canonical_plan': pid}
             incremental_validation = saved['binding'].get('source_validation') == 'incremental-git-v1'
             if incremental_validation:
@@ -451,7 +451,7 @@ def process_plan(store, root, state_dir, binding, value, observe_progress=None):
         snapshot = None
         if recovered:
             progress('verifying-current-source-inventory')
-            snapshot = discovery.inventory(root)
+            snapshot = discovery_source.inventory(root)
             require(recovered['source_identity']==snapshot['identity'],'scan-artifact-source-or-policy-drift',
                     {'next_action':'Preserve the scan. Inspect source/policy changes before selecting explicit recovery.'})
         prepared = store.prepare(progress=progress, source_snapshot=snapshot, reconcile_git=True, observe_source=observe_source)

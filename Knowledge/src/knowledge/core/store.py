@@ -387,7 +387,7 @@ class Store:
             require(isinstance(loads(payload),dict),'corrupt-history')
 
         if life.enabled(db):
-            from .discovery import validate_capture_receipts,candidate_refreshes
+            from .discovery_reconciliation import validate_capture_receipts,candidate_refreshes
             view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db)
             from .providers import semantic_bindings
             semantic_bindings(db)
@@ -427,6 +427,8 @@ class Store:
                         and row.get('successor') is None and row['source'] is None
                         and row['reason']=='preserved historical payload; verification time unknown',
                         'unowned-historical-revision')
+            view(db,'historical-revisions',lambda:revisions)
+            view(db,'receipt-plans',lambda:[(pid,plans[pid][0]) for pid in sorted(receipts)])
         view(db,'validated-queue',lambda:queue)
         from .confluence_sync import validate_relations
         validate_relations(db,queue)
@@ -517,7 +519,8 @@ class Store:
                 db.execute('INSERT INTO metadata VALUES (?,?)',(SEMANTIC_PREFIX+cid,canonical_json(semantic_binding)))
                 checkpoint('semantic-candidate-written')
             if item['source'] is not None and not is_binding(item['source']):
-                from .discovery import inventory,proposal_identity,refresh_pending
+                from .discovery_source import inventory
+                from .discovery_reconciliation import proposal_identity,refresh_pending
                 signature=proposal_identity(item)
                 if any(status=='pending' and prior.get('source') is not None
                        and prior['source']['identity']!=item['source']['identity'] and proposal_identity(prior)==signature
@@ -535,7 +538,8 @@ class Store:
         replay the original payloads if delivery acknowledgments were lost.
         """
         from .confluence import is_binding
-        from .discovery import CandidateIndex, inventory, refresh_pending, _write_refreshes
+        from .discovery_source import inventory
+        from .discovery_reconciliation import CandidateIndex, refresh_pending, _write_refreshes
 
         require(isinstance(values, list) and 1 <= len(values) <= GIT_BATCH_LIMIT, 'invalid-git-candidate-batch-size')
         items = []
@@ -599,7 +603,7 @@ class Store:
         queued=view(db,'validated-queue',lambda:self._check_control(db))
         pending = {cid:item for cid,status,raw,item in sorted(queued) if status=='pending'}
         tick('candidate-loading-complete', processed_candidates=len(pending), total_candidates=len(pending))
-        from .discovery import candidate_refreshes
+        from .discovery_reconciliation import candidate_refreshes
         refreshed=candidate_refreshes(db)
         skipped=[dict(candidate=cid,reason='source-refreshed',replacement=refreshed[cid]['replacement']) for cid in pending if cid in refreshed]
         pending={cid:item for cid,item in pending.items() if cid not in refreshed}
@@ -607,10 +611,10 @@ class Store:
         pending,source_skipped,blocked=pending_partition(db,pending)
         skipped.extend(source_skipped)
         if reconcile_git:
-            from . import discovery, git_reconciliation
+            from . import discovery_source, git_reconciliation
             if source_snapshot is None and any(git_reconciliation.local(item) for item in pending.values()):
                 tick('verifying-current-source-inventory')
-                source_snapshot = discovery.inventory(self.project.root)
+                source_snapshot = discovery_source.inventory(self.project.root)
             if source_snapshot is not None:
                 if observe_source:
                     observe_source(source_snapshot)
@@ -685,7 +689,7 @@ class Store:
     def duplicate_diagnostics(self,group=None):
         from .plan_deduplication import reconcile,operations
         from .providers import semantic_bindings
-        from .discovery import candidate_refreshes
+        from .discovery_reconciliation import candidate_refreshes
         with self.connection() as db:
             pending={cid:item for cid,status,raw,item in sorted(view(db,'validated-queue',lambda:self._check_control(db))) if status=='pending'}
             require(life.enabled(db),'upgrade-required')
@@ -762,12 +766,12 @@ class Store:
             verify_semantic_bindings(db,plan['candidates'])
             sources = plan['candidates'].values()
             if reconcile_git:
-                from . import discovery, git_reconciliation
+                from . import discovery_source, git_reconciliation
                 sources = [item for item in sources if not git_reconciliation.local(item)]
                 require(source_snapshot is not None or len(sources) == len(plan['candidates']),
                         'source-snapshot-required')
                 if source_snapshot is not None:
-                    require(discovery.inventory(self.project.root)['identity'] == source_snapshot['identity'],
+                    require(discovery_source.inventory(self.project.root)['identity'] == source_snapshot['identity'],
                             'source-drift-before-commit-rescan-required',
                             {'next_action': 'Prepare against the current source and review a new fingerprint.'})
             life.verify_source_bindings(self,sources,db)
@@ -832,7 +836,7 @@ class Store:
                 'note':'Uncommitted SQLite mutations roll back on reopen; prepared plans remain unapplied.'}
 
     def status(self):
-        from .discovery import candidate_refreshes
+        from .discovery_reconciliation import candidate_refreshes
         from .identity_migration import summary
         with self.connection() as db:
             self._records(db)
@@ -868,7 +872,7 @@ class Store:
             records = self._records(db)
             item = next((r for r in records[kind] if r['id']==identifier),None)
             if life.enabled(db):
-                from .discovery import freshness
+                from .discovery_freshness import freshness
                 state=life.latest(db).get(identifier)
                 return {'ok':True,'result':'found' if item else 'no-match','record':item,'revision':state,
                         'freshness':freshness(self.project.root,item,records,db=db) if item and kind=='claims' else None}

@@ -3,6 +3,7 @@ import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from knowledge.core import confluence as cf,confluence_sync as sync,discovery
+from knowledge.core import discovery_source
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from confluence_fixtures import document, analyze_page
@@ -39,7 +40,7 @@ class ConfluenceSync(unittest.TestCase):
         self.assertEqual(self.records(),before)
 
     def test_observe_analyze_apply_and_retrieve_without_git(self):
-        with patch.object(discovery,'inventory',side_effect=AssertionError('Confluence must not scan Git')):
+        with patch.object(discovery_source, 'inventory',side_effect=AssertionError('Confluence must not scan Git')):
             source=self.register();self.assertIsNone(self.page(source).get('last_analyzed_version'))
             result=analyze_page(self.s,source,[finding()]);self.assertEqual(len(result['candidates']),1)
             self.assertEqual(self.page(source)['last_analyzed_version'],1);self.assertIsNone(self.page(source).get('last_applied_version'))
@@ -109,7 +110,7 @@ class ConfluenceSync(unittest.TestCase):
         rows=self.records();self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),2)
         self.assertEqual(rows['claims'][0]['status'],'CONFIRMED');self.assertEqual({e['type'] for e in rows['evidence']},{'supporting','direct-technical'})
     def test_documentation_then_git_preserves_existing_claim_id_and_scope(self):
-        (self.root/'A.cs').write_text('class A {}');snapshot=discovery.inventory(self.s.project.root)
+        (self.root/'A.cs').write_text('class A {}');snapshot=discovery_source.inventory(self.s.project.root)
         # Use the actual deterministic observation wording rather than assuming it.
         discovery.scan(self.s,max_files=100)
         with self.s.connection() as db:batch=json.loads(db.execute('SELECT payload FROM queue').fetchone()[0])
@@ -178,7 +179,7 @@ class ConfluenceSync(unittest.TestCase):
         self.s.validate()
         with self.s.connection() as db:self.assertEqual(db.execute('SELECT count(*) FROM confluence_blobs').fetchone()[0],1)
     def test_metadata_inventory_is_paged_without_git_or_bodies(self):
-        with patch.object(discovery,'inventory',side_effect=AssertionError('no Git scan')):
+        with patch.object(discovery_source, 'inventory',side_effect=AssertionError('no Git scan')):
             for index in range(3):
                 value=document(page=str(index));metadata={k:value[k] for k in ('instance','page_id','version','title','url')}
                 self.assertEqual(sync.observe(self.s,metadata)['action'],'FETCH_CONTENT')

@@ -190,11 +190,11 @@ def history(store,identifier):
 def active(store,db,records,diagnostics=False):
     require(enabled(db),'upgrade-required')
     states=latest(db)
-    from .discovery import freshness,analysis_scope,DISCOVERY_METHODS
+    from .discovery_freshness import freshness,analysis_scope,identity_scope,DISCOVERY_METHODS
     evidence={e['id']:e for e in records['evidence']}
     needs_scope=any(evidence[i].get('provenance',{}).get('method') in DISCOVERY_METHODS
         for c in records['claims'] if states[c['id']]['lifecycle']=='active' for i in c['evidence'] if i in evidence)
-    scope=analysis_scope(store.project.root) if needs_scope else None
+    scope=identity_scope(analysis_scope(store.project.root),records) if needs_scope else None
     checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
     allowed={i for i,check in checks.items() if check['trusted']}
     dependents={}
@@ -246,7 +246,7 @@ def verify_source_bindings(store,values,db=None,git_identity=None):
         if db is not None:validate_candidate(db,value)
     identities={v['source']['identity'] for v in values if v.get('source') is not None and not is_binding(v['source'])}
     if identities:
-        from .discovery import inventory
+        from .discovery_source import inventory
         current=git_identity if git_identity is not None else inventory(store.project.root)['identity']
         require(identities=={current},'source-drift-before-commit-rescan-required')
 

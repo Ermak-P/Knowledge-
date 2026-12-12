@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from knowledge.core import confluence as cf, confluence_sync as sync, discovery
+from knowledge.core import discovery_freshness, discovery_source
 from fixtures import addition,initialized
 from confluence_fixtures import document
 
@@ -16,7 +17,7 @@ class KnowledgeLoadTests(unittest.TestCase):
     def register(self,**kw):return cf.register(self.s,document(**kw))['source']
 
     def test_thousand_page_metadata_inventory_is_paged_without_git_or_bodies(self):
-        with patch.object(discovery,'inventory',side_effect=AssertionError('no Git scan')):
+        with patch.object(discovery_source, 'inventory',side_effect=AssertionError('no Git scan')):
             for index in range(1000):
                 value=document(page=str(index));metadata={k:value[k] for k in ('instance','page_id','version','title','url')}
                 self.assertEqual(sync.observe(self.s,metadata)['action'],'FETCH_CONTENT')
@@ -91,7 +92,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         from fixtures import approve
         from knowledge.core import lifecycle
         root=self.s.project.root
-        with patch.object(discovery,'analysis_scope',side_effect=AssertionError('unexpected full source walk')):
+        with patch.object(discovery_freshness, 'analysis_scope',side_effect=AssertionError('unexpected full source walk')):
             self.assertFalse(self.s.context('empty')['claims'])
             source=root/'Fixture.cs';source.write_bytes(b'Synthetic basket preserves quantities.\n')
             value=addition();value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
@@ -99,11 +100,17 @@ class KnowledgeLoadTests(unittest.TestCase):
             self.assertEqual([c['id'] for c in self.s.context('synthetic.rule')['claims']],['synthetic.rule'])
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'A.cs').write_text('public class Target {}\n')
+            (root/'B.cs').write_text('public class Additional {}\n')
             s=initialized(root);discovery.scan(s,max_files=100);approve(s)
-            current=s.export()['records']['claims'];self.assertTrue(current)
+            current=s.export()['records']['claims'];self.assertEqual(len(current),2)
+            from knowledge.core import persistence_identity
+            with patch.object(persistence_identity,'CanonicalIndex',wraps=persistence_identity.CanonicalIndex) as index:
+                result=s.context('Target')
+            self.assertTrue(any('Target' in c['statement'] for c in result['claims']))
+            self.assertEqual(index.call_count,1)
             s.submit(lifecycle.batch([lifecycle.op('retire','claims',c['id'],1) for c in current],'retire discovery scope'))
             approve(s)
-            with patch.object(discovery,'analysis_scope',side_effect=AssertionError('retired-only scope')):
+            with patch.object(discovery_freshness, 'analysis_scope',side_effect=AssertionError('retired-only scope')):
                 self.assertFalse(s.context('Target')['claims'])
 
     def test_discovery_cache_reuses_extraction_after_legacy_cache_rebuild(self):
@@ -114,7 +121,7 @@ class KnowledgeLoadTests(unittest.TestCase):
         git(root,'init');git(root,'config','user.name','Synthetic');git(root,'config','user.email','fixture@example.invalid')
         git(root,'add','.');git(root,'commit','-m','cache fixture');base=git(root,'rev-parse','HEAD')
         original=discovery.scan(self.s);self.assertTrue(original['complete'])
-        with patch.object(discovery,'extract',wraps=discovery.extract) as extracts:
+        with patch.object(discovery_source, 'extract',wraps=discovery_source.extract) as extracts:
             cached=discovery.scan(self.s,base=base,head='HEAD',incremental=True)
             self.assertTrue(cached['identity_verification']['complete'])
             self.assertEqual(extracts.call_count,0)

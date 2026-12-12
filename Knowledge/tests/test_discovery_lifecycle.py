@@ -1,10 +1,12 @@
 """Discovery identity, coverage, source drift and bounded extraction."""
 import json
+from shutil import copytree
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 from knowledge.core import lifecycle as life, discovery as disc
+from knowledge.core import discovery_source
 from knowledge.core.util import KnowledgeError, canonical_json, digest
 from fixtures import addition, fixture, initialized, approve, git
 
@@ -60,8 +62,13 @@ class DiscoveryIdentityTests(unittest.TestCase):
     def test_namespaces_do_not_collapse_and_removal_does_not_transfer_history(self):
         (self.root/'Tests/Independent.cs').write_text('namespace A { public class Independent : System.Exception {} }\n')
         (self.root/'Tests/Other.cs').write_text('namespace B { public class Independent : System.Object {} }\n')
+        (self.root/'Tests/UnicodeOne.cs').write_text('namespace Первый; public class Same {}\n',encoding='utf-8')
+        (self.root/'Tests/UnicodeTwo.cs').write_text('namespace Второй; public class Same {}\n',encoding='utf-8')
         first=disc.scan(self.s,max_files=1)
         done=disc.scan(self.s,first['id'],100);approve(self.s)
+        unicode=[o for o in done['observations'] if o['subject']=='Same']
+        self.assertEqual(len(unicode),2);self.assertEqual(len({o['id'] for o in unicode}),2)
+        self.assertTrue(all(self.s.lookup('claims',o['id'])['freshness']['trusted'] for o in unicode))
         types=[o for o in done['observations'] if o['subject']=='Independent']
         self.assertEqual(len(types),2);self.assertEqual(len({o['id'] for o in types}),2)
         a=next(o for o in types if 'A.Independent' in o['statement']);b=next(o for o in types if 'B.Independent' in o['statement'])
@@ -70,15 +77,6 @@ class DiscoveryIdentityTests(unittest.TestCase):
         self.assertFalse(self.s.lookup('claims',a['id'])['freshness']['trusted'])
         self.assertEqual(len(life.history(self.s,a['id'])['revisions']),1)
         self.assertIn('B.Independent',self.s.lookup('claims',b['id'])['record']['statement'])
-
-    def test_same_named_projects_have_distinct_ids_and_statements(self):
-        for directory in ('One','Two'):
-            project=self.root/directory;project.mkdir();(project/'Shared.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
-            (project/'Type.cs').write_text('namespace N; public class Same {}\n')
-        scan=disc.scan(self.s,max_files=100);approve(self.s)
-        types=[o for o in scan['observations'] if o['subject']=='Same'];self.assertEqual(len(types),2)
-        self.assertEqual(len({o['id'] for o in types}),2)
-        self.assertTrue(all(self.s.lookup('claims',o['id'])['freshness']['trusted'] for o in types))
 
     def test_partial_and_same_scope_collision_abstain_after_import(self):
         identifier,_=self.initial()
@@ -158,31 +156,11 @@ class DiscoveryIdentityTests(unittest.TestCase):
         self.assertTrue(any(relation['id'] in item['relationships'] for item in scan['reintroductions']))
         approve(self.s);self.assertEqual(life.history(self.s,relation['id'])['revisions'][-1]['lifecycle'],'retired')
 
-    def test_same_directory_project_ownership_is_explicitly_unsupported(self):
-        (self.root/'Tests/Second.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
-        scan=disc.scan(self.s,max_files=100)
-        self.assertFalse(any(o['subject']=='UniqueDeclared' for o in scan['observations']))
-        self.assertTrue(scan['gaps'])
-
     def test_identical_non_entity_occurrences_merge_only_the_same_assertion(self):
         (self.root/'Api/Program.cs').write_text('services.AddDbContext<Context>();\nservices.AddDbContext<Context>();\n')
         scan=disc.scan(self.s,max_files=100);facts=[o for o in scan['observations'] if o['category']=='persistence']
         self.assertEqual(len(facts),1);self.assertEqual(len(facts[0]['occurrences']),2);approve(self.s)
         self.assertTrue(self.s.lookup('claims',facts[0]['id'])['freshness']['trusted'])
-
-    def test_unicode_namespaces_do_not_fall_back_to_short_identity(self):
-        (self.root/'Tests/Independent.cs').write_text('namespace Первый; public class Same {}\n')
-        (self.root/'Tests/Other.cs').write_text('namespace Второй; public class Same {}\n')
-        scan=disc.scan(self.s,max_files=100);facts=[o for o in scan['observations'] if o['subject']=='Same']
-        self.assertEqual(len(facts),2);self.assertEqual(len({o['id'] for o in facts}),2);approve(self.s)
-        self.assertTrue(all(self.s.lookup('claims',o['id'])['freshness']['trusted'] for o in facts))
-
-    def test_unsupported_namespace_and_record_forms_abstain(self):
-        (self.root/'Tests/Other.cs').write_text('namespace @class; public class Unresolved {}\n')
-        (self.root/'Tests/Record.cs').write_text('public record struct RecordValue(int Value);\n')
-        scan=disc.scan(self.s,max_files=100)
-        self.assertFalse(any(o['path'] in ('Tests/Other.cs','Tests/Record.cs') for o in scan['observations']))
-        self.assertTrue(scan['gaps'])
 
     def test_custom_compile_include_cannot_hide_live_source_in_another_project(self):
         identifier,base=self.initial()
@@ -194,6 +172,47 @@ class DiscoveryIdentityTests(unittest.TestCase):
 
 
 class SourceReverificationTests(unittest.TestCase):
+    def test_unsupported_lexical_forms_and_ambiguous_project_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);ambiguous=root/'Ambiguous';ambiguous.mkdir()
+            for name in ('First','Second'):
+                (ambiguous/(name+'.csproj')).write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
+            (ambiguous/'Type.cs').write_text('public class UniqueDeclared {}\n')
+            (root/'Other.cs').write_text('namespace @class; public class Unresolved {}\n')
+            (root/'Record.cs').write_text('public record struct RecordValue(int Value);\n')
+            s=initialized(root);scan=disc.scan(s,max_files=100)
+            paths={'Ambiguous/Type.cs','Other.cs','Record.cs'}
+            self.assertFalse(any(o['path'] in paths for o in scan['observations']))
+            self.assertTrue(paths.issubset({g['path'] for g in scan['gaps']}))
+            self.assertFalse(any(o['payload'] and o['payload'].get('id') in scan['ambiguous']
+                                 for q in s.export()['queue'] for o in q['payload']['operations']))
+
+    def test_same_named_projects_have_distinct_ids_and_statements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);s=initialized(root)
+            for directory in ('One','Two'):
+                project=root/directory;project.mkdir();(project/'Shared.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
+                (project/'Type.cs').write_text('namespace N; public class Same {}\n')
+            scan=disc.scan(s,max_files=100);approve(s)
+            types=[o for o in scan['observations'] if o['subject']=='Same'];self.assertEqual(len(types),2)
+            self.assertEqual(len({o['id'] for o in types}),2)
+            self.assertTrue(all(s.lookup('claims',o['id'])['freshness']['trusted'] for o in types))
+
+    def test_gapped_scan_artifact_reuses_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);store=initialized(root)
+            (root/'A.cs').write_text('public class A {}')
+            (root/'Project.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
+            (root/'B.cs').write_text('public class a {}')
+            (root/'broken.json').write_text('{invalid')
+            state=disc.scan(store,max_files=100)
+            self.assertEqual(state['state'],'COMPLETED_WITH_GAPS')
+            saved=disc.status(store,state['id']);queue=store.status()['queue']
+            recovered=disc.completed_artifact(store,state['id'])
+            self.assertTrue(recovered['extraction_reused']);self.assertFalse(recovered['fresh_scan_started'])
+            plan=store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
+            self.assertEqual(saved,disc.status(store,state['id']));self.assertEqual(queue,store.status()['queue'])
+
     def test_automatic_same_id_revision_rename_and_config_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root);s=initialized(root);r=disc.scan(s,max_files=100);approve(s)
@@ -204,15 +223,19 @@ class SourceReverificationTests(unittest.TestCase):
             (root/'Tests/Independent.cs').rename(root/'Tests/Renamed.cs');disc.scan(s,max_files=100);approve(s)
             versions=life.history(s,c['id'])['revisions'];self.assertEqual(len(versions),3)
             self.assertEqual(s.lookup('claims',c['id'])['record']['status'],'CONFIRMED');self.assertTrue(s.lookup('claims',c['id'])['freshness']['trusted'])
-            r=disc.scan(s,max_files=1);old=disc.LIMIT
+            r=disc.scan(s,max_files=1);old=discovery_source.LIMIT
             try:
-                disc.LIMIT=old+1
+                discovery_source.LIMIT=old+1
                 with self.assertRaisesRegex(KnowledgeError,'stale-scan'):disc.scan(s,r['id'])
-            finally:disc.LIMIT=old
+            finally:discovery_source.LIMIT=old
 
 class BoundedExtractionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
+        tests=self.root/'Tests';tests.mkdir()
+        (tests/'Tests.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk" />\n')
+        (tests/'Independent.cs').write_text('public class Independent {}\n')
+        (tests/'Other.cs').write_text('public class Other {}\n')
         self.s=initialized(self.root)
     def tearDown(self):self.tmp.cleanup()
 
@@ -227,7 +250,7 @@ class BoundedExtractionTests(unittest.TestCase):
         self.assertEqual(again['work']['extracted_this_call'],0)
         self.assertEqual(again['observations'],result['observations'])
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root)
+            root=Path(tmp);copytree(self.root/'Tests',root/'Tests')
             other=initialized(root);full=disc.scan(other,max_files=100)
             self.assertEqual(result['observations'],full['observations'])
             def records(s):return sorted([v['payload']['operations'] for v in s.export()['queue']],key=canonical_json)
@@ -252,26 +275,11 @@ class BoundedExtractionTests(unittest.TestCase):
         self.assertLessEqual(resumed['work']['extracted_this_call'],1)
 
 
-    def test_gapped_scan_artifact_reuses_extraction(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);store=initialized(root)
-            (root/'A.cs').write_text('public class A {}')
-            (root/'Project.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
-            (root/'B.cs').write_text('public class a {}')
-            (root/'broken.json').write_text('{invalid')
-            state=disc.scan(store,max_files=100)
-            self.assertEqual(state['state'],'COMPLETED_WITH_GAPS')
-            saved=disc.status(store,state['id']);queue=store.status()['queue']
-            recovered=disc.completed_artifact(store,state['id'])
-            self.assertTrue(recovered['extraction_reused']);self.assertFalse(recovered['fresh_scan_started'])
-            plan=store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
-            self.assertEqual(saved,disc.status(store,state['id']));self.assertEqual(queue,store.status()['queue'])
-
     def test_late_collision_withholds_first_and_drift_invalidates_resume(self):
         (self.root/'Tests/Independent.cs').write_text('public class Collision {}\n')
         (self.root/'Tests/ZCollision.cs').write_text('public class Collision : System.Object {}\n')
-        real=disc.extract
-        with patch.object(disc,'extract',wraps=real) as observer:
+        real=discovery_source.extract
+        with patch.object(discovery_source, 'extract',wraps=real) as observer:
             result=disc.scan(self.s,max_files=1)
             while result['work']['remaining_files']:
                 self.assertFalse(self.s.export()['records']['claims'])

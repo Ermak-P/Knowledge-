@@ -164,7 +164,7 @@ class Workflow:
         with self.store.connection() as db:
             if life.enabled(db):
                 records=self.store._records(db);states=life.latest(db)
-                from .discovery import freshness
+                from .discovery_freshness import freshness
                 for c in records['claims']:
                     if states[c['id']]['lifecycle']=='active' and freshness(self.root,c,records)['trusted']:
                         known['knowledge:'+c['id']+'@'+str(states[c['id']]['revision'])]=dict(text=c['statement'],reference='knowledge:'+c['id'])

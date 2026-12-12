@@ -12,7 +12,7 @@ import re,shutil,subprocess,tempfile
 from urllib.parse import urlsplit,unquote
 from .util import canonical_json,loads,require,KnowledgeError
 from .operations import reject_secrets
-from .discovery import git_process,inventory
+from .discovery_source import git_process,inventory
 
 LIMIT=512000
 SHA=re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')

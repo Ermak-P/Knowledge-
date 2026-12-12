@@ -1,7 +1,7 @@
 """Revalidate pending lexical candidates without rewriting their source bindings."""
 from collections import defaultdict
 
-from . import discovery, discovery_cache, discovery_history
+from . import discovery_source, discovery_cache, discovery_history
 from .confluence import is_binding
 from .persistence_identity import POLICY
 
@@ -16,7 +16,7 @@ def lexical_paths(item):
     # the same input bytes and a check for new lexical ambiguity. Reviewed
     # assertions, updates and operations on the dependency graph use their
     # exact snapshot until independently refreshed.
-    provenance = {'actor': 'deterministic-discovery', 'method': discovery.VERSION}
+    provenance = {'actor': 'deterministic-discovery', 'method': discovery_source.VERSION}
     evidence = {}
     claims = []
     for operation in item['operations']:
@@ -82,7 +82,7 @@ def partition(db, root, pending, snapshot, progress):
         if path not in checked:
             entry = dict(files[path])
             probe = {'snapshot': snapshot, 'identity_policy': POLICY, 'coverage': {path: entry}}
-            observations = discovery._extract_path(root, probe, path)
+            observations = discovery_source._extract_path(root, probe, path)
             checked[path] = [item['id'] for item in observations] if discovery_cache.verified(entry) else None
         return checked[path]
 
@@ -105,7 +105,7 @@ def partition(db, root, pending, snapshot, progress):
             deferred[cid] for cid in pending if cid in deferred]
 
     for _, scan in discovery_history.scan_rows(db, sources=set(groups), complete=True,
-                                              extractor=discovery.VERSION, newest=True):
+                                              extractor=discovery_source.VERSION, newest=True):
         if scan.get('identity_policy') != POLICY or (scan.get('incremental') and
                 not (scan.get('identity_verification') or {}).get('complete')):
             continue
@@ -114,7 +114,7 @@ def partition(db, root, pending, snapshot, progress):
         eligible = set(scan['candidates']) & candidates.keys()
         if not eligible:
             continue
-        discovery._validate_snapshot(old)
+        discovery_source._validate_snapshot(old)
         old_files = old['files']
         changes = changed_code(old_files, files)
         configuration_changed = discovery_cache.configuration(old) != context
