@@ -24,7 +24,7 @@ import * as xml from 'fast-xml-parser'
 import { createWorkspaceFingerprint, createTrxParser, summarizeTrx } from '../../src/dotnet/index.ts'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { restrictReadOnlyTools } from '../../src/engineering.ts'
+import { restrictReadOnlyTools, rolePrompt } from '../../src/engineering.ts'
 import {dependentOrderRequest,orderSolution,orderTasks,prepareDependentOrder} from '../fixtures/dependent-order.ts'
 import {nunitVersions,nunitOfflineSettings,initializeNunitFixture} from '../fixtures/nunit-offline.ts'
 import {fixtureSolutionMembers} from '../fixtures/solution-members.ts'
@@ -320,7 +320,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
       assert.match(messages,/broad-exception/)
       checkedWrongOracleReview=true
     }
-    if(recovery&&messages.includes('Plan only; no mutations.')){
+    if(recovery&&messages.includes(JSON.stringify(rolePrompt('planning')).slice(1,-1))){
       assert.equal(messages.includes('msbuild-evaluation'),discoveredFacts)
       checkedDiscovery=true
     }
