@@ -223,12 +223,13 @@ def active(store,db,records,diagnostics=False):
 
 def validate_model(records,states):
     """Validate full references and the current graph separately from historical edges."""
-    from .store import shape,statement_key as normalized
+    from .store import shape
     shape(records)
     claims={r['id']:r for r in records['claims']};evidence={r['id']:r for r in records['evidence']}
     require(set(states)=={r['id'] for rs in records.values() for r in rs},'revision-identity-mismatch')
     active={i for i,s in states.items() if s['lifecycle']=='active'}
-    statements=[normalized(c['statement']) for i,c in claims.items() if i in active]
+    # Exact statements: case, whitespace and quoted values carry meaning.
+    statements=[c['statement'] for i,c in claims.items() if i in active]
     require(len(statements)==len(set(statements)),'duplicate-statement')
     validate_successors(states,set(claims))
     from .validation import validate_graph

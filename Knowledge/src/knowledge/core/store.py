@@ -50,11 +50,6 @@ def normalized(statement):
     return ' '.join(unicodedata.normalize('NFKC', statement).casefold().split())
 
 
-def statement_key(statement):
-    # exact-utf8-v1: quoted values, code identifiers and whitespace carry meaning.
-    return statement
-
-
 def shape(records):
     require(isinstance(records, dict) and set(records) == set(GROUPS), 'invalid-record-groups')
     ids = set()
