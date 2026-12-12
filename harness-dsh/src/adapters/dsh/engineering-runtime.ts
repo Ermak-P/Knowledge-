@@ -42,8 +42,8 @@ export function restrictPlanAuditTools(ctx,agent){
 // failures must not interfere with the other tool or with the execution guard.
 export function registerRootRoutingSection(agent){
   // Native DSH system-prompt section, scoped to the root's own session.
-  // Older deployments need not expose the service; the execution guard is
-  // still authoritative. Never add root instructions to delegated prompts.
+  // The execution guard remains authoritative even in a minimal composition.
+  // Never add root instructions to delegated prompts.
   const sid=sessionId(agent)
   if(!sid||typeof agent.ctx?.systemPrompt?.section!=='function')return undefined
   const undo=agent.ctx.systemPrompt.section({name:'harness-dsh:root-routing',order:10210,interpolate:false,
@@ -123,14 +123,7 @@ export function mountEngineering(ctx,config,libs,xml){
   return mountEngineeringCore(createDshEngineeringRuntime(ctx),config,libs,xml)
 }
 export async function apply(ctx,config){
-  const [v,e,s,xml]=await Promise.all([import('@bpc-oss/dsh-verification'),import('@bpc-oss/dsh-evidence'),import('stalegreen'),import('fast-xml-parser')])
-  // Prefer the runtime's actual wire-schema validator when exported. Do
-  // not import an additional package or weaken the local fallback on older hosts.
-  let schemaValidator
-  try{
-    const tools=await import('@deepseek-ai/dsh-tools')
-    if(typeof tools.assertSupportedJsonSchema==='function')schemaValidator=tools.assertSupportedJsonSchema
-  }catch(error){console.warn('[harness-dsh] native schema validator unavailable: '+String(error).slice(0,300))}
-  console.log('[harness-dsh] schema preflight: '+(schemaValidator?'native DSH':'local compatibility fallback'))
+  const [v,e,s,xml,{assertSupportedJsonSchema:schemaValidator}]=await Promise.all([import('@bpc-oss/dsh-verification'),import('@bpc-oss/dsh-evidence'),import('stalegreen'),import('fast-xml-parser'),import('@deepseek-ai/dsh-tools')])
+  if(typeof schemaValidator!=='function')throw Error('DSH 0.3 native schema validator unavailable')
   mountEngineering(ctx,config,{v,e,s,schemaValidator},createTrxParser(xml))
 }

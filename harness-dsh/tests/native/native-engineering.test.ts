@@ -16,6 +16,8 @@ import * as stalegreen from 'stalegreen'
 import { createWorkspaceFingerprint } from '../../src/dotnet/index.ts'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import { restrictReadOnlyTools, rolePrompt } from '../../src/engineering.ts'
 import {nunitOfflineSettings,initializeNunitFixture} from '../fixtures/nunit-offline.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
@@ -250,9 +252,21 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.ok(restoredEvents.some(e=>e.type==='tool/result'))
     assert.equal(resumedContext.agents.get(agent.id),agent)
     assert.ok(recoverOriginalRequest(restoredEvents,Number.MAX_SAFE_INTEGER,agent.session.id).reason,'cancelled native run must not become a verified blocked resume')
+    // DSH Auto-Resume supplies this non-user source. Even a model that calls
+    // harness_run on it must not acquire the old engineering transaction.
+    const autoChildren=[]
+    resumedContext.on('subagent/start',info=>autoChildren.push(info.id))
+    resumedScript.steps.unshift(['harness_run',{}],[])
+    agent.followup(createUserMessage({source:{kind:'session-auto-resume'} as never,content:[{type:'text',text:'Continue the previously interrupted task. Preserve the original requirements.'}]}))
+    await agent.whenIdle()
+    assert.equal(resumedResult.length,1)
+    assert.equal(resumedResult[0].isError,true)
+    assert.match(JSON.stringify(resumedResult[0]),/actual direct user message/)
+    assert.equal(autoChildren.length,0)
+    assert.equal(existsSync(join(root,'value.txt')),false)
     agent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:'Verify the value again'}]}))
     await agent.whenIdle()
-    assert.equal(JSON.parse(resumedResult[0].value).status,'blocked')
+    assert.equal(JSON.parse(resumedResult[1].value).status,'blocked')
     assert.equal(resumedScript.steps.length,0)
     await resumedContext.fiber.dispose()
     return
@@ -302,6 +316,25 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.equal(events.findLast(e=>e.type==='turn/end').data.reason.kind,'completed')
   }
   if(!unavailable)assert.equal(script.steps.length,0)
+  if(scenario==='native conclusion preserves a blocked result'){
+    // Force the real 0.3 compactor on the completed native Host turn.
+    // The only scripted part is the short LLM summary.
+    const events=parent.session.snapshotEvents()
+    const original=recoverOriginalRequest(events,Number.MAX_SAFE_INTEGER,parent.session.id)
+    assert.equal(original.request,request)
+    const sealed=readFileSync(join(root,'value.txt'))
+    await ctx.plugin(TokenMeter)
+    await ctx.plugin(BasicCompactionEngine,{auto:false})
+    script.steps.push([])
+    const result=await ctx.compaction.compactNow(parent,new AbortController().signal)
+    assert.ok(result?.shadowedSeqs.length,'native compaction must actually replace a region')
+    assert.equal(script.steps.length,0)
+    const compacted=parent.session.snapshotEvents()
+    assert.ok(compacted.some(e=>e.type==='compaction/summary'))
+    assert.deepEqual(compacted.filter(e=>events.some(old=>old.seq===e.seq)),events,'compaction must retain the immutable original events')
+    assert.deepEqual(recoverOriginalRequest(compacted,Number.MAX_SAFE_INTEGER,parent.session.id),original)
+    assert.deepEqual(readFileSync(join(root,'value.txt')),sealed)
+  }
   for(const names of childTools)for(const name of ['bash','pwsh','shell','apply_patch'])assert.ok(!names.includes(name),'managed role must not advertise '+name)
   for(const names of [childTools[0],...(!limit&&!unavailable&&!replaced&&!wrongOracle?[childTools.at(-1)]:[])]){
     assert.ok(names.includes('structured_output'),'read-only child retains structured output')

@@ -33,23 +33,19 @@ const report={node:process.version,platform:process.platform,arch:process.arch,v
 try{
   // Exercise the real installed package, not an imitation of the public API.
   const tools=await import('@deepseek-ai/dsh-tools')
-  if(typeof tools.assertSupportedJsonSchema==='function'){
-    assertEngineeringSchemas(tools.assertSupportedJsonSchema)
-    const fixtures=[
-      [{type:'object',properties:{x:{type:'string'}},required:['x'],additionalProperties:false},true],
-      [{type:'object',properties:{x:{type:'integer',minimum:1}},required:['x']},false],
-      [{type:'object',patternProperties:{'.*':{type:'string'}}},false]
-    ]
-    const outcomes=fixtures.map(([schema,expected])=>{
-      const accepts=fn=>{try{fn(schema);return true}catch{return false}}
-      return {expected,native:accepts(tools.assertSupportedJsonSchema),fallback:accepts(assertDshSchema)}
-    })
-    if(outcomes.some(x=>x.native!==x.expected||x.fallback!==x.expected))throw Error('native/local schema preflight parity failed')
-    report.schema={status:'passed-public-export',fixtures:outcomes}
-  }else{
-    assertEngineeringSchemas()
-    report.schema={status:'unverified',reason:'Installed DSH package does not export assertSupportedJsonSchema; local preflight remains active'}
-  }
+  if(typeof tools.assertSupportedJsonSchema!=='function')throw Error('DSH 0.3 native schema validator unavailable')
+  assertEngineeringSchemas(tools.assertSupportedJsonSchema)
+  const fixtures=[
+    [{type:'object',properties:{x:{type:'string'}},required:['x'],additionalProperties:false},true],
+    [{type:'object',properties:{x:{type:'integer',minimum:1}},required:['x']},false],
+    [{type:'object',patternProperties:{'.*':{type:'string'}}},false]
+  ]
+  const outcomes=fixtures.map(([schema,expected])=>{
+    const accepts=fn=>{try{fn(schema);return true}catch{return false}}
+    return {expected,native:accepts(tools.assertSupportedJsonSchema),fallback:accepts(assertDshSchema)}
+  })
+  if(outcomes.some(x=>x.native!==x.expected||x.fallback!==x.expected))throw Error('native/local schema preflight parity failed')
+  report.schema={status:'passed-public-export',fixtures:outcomes}
 }catch(error){
   report.schema={status:'failed',reason:String(error)}
   process.exitCode=1
