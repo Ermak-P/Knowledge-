@@ -77,6 +77,9 @@ export function createExecutionContractQualification({run,fresh,assertUnchanged,
     // even when broad advisory discovery is disabled.
     {
       const targets=existingTestFactTargets(draft.plan,run.projectPaths)
+      // With no existing test targets, deferred validation admits exactly
+      // the same projects as strict validation. No facts or scope changed.
+      if(!targets.length)return draft
       if(targets.length>16)throw Error('too many existing test projects for bounded plan qualification')
       const diagnostics=[]
       const snapshot=()=>{
