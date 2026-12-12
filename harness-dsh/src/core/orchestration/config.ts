@@ -47,8 +47,9 @@ export function resolveEngineeringConfig(config){
   const agentTextLimit=config.agentTextLimit??defaultAgentTextLimit
   if(!Number.isInteger(agentTextLimit)||agentTextLimit<2048||agentTextLimit>131072)throw Error('invalid agentTextLimit')
   const trustedReads=new Set(config.readOnlyTools??[])
-  if([...trustedReads].some(n=>typeof n!=='string'||!n.startsWith('mcp__')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names')
+  if([...trustedReads].some(n=>typeof n!=='string'||!(n.startsWith('mcp__')||n==='lsp')))throw Error('readOnlyTools must contain exact, manually audited MCP tool names or the native lsp tool')
   const presets=config.presets??{}
+  if(typeof presets!=='object'||Array.isArray(presets)||Object.entries(presets).some(([role,value])=>!roles.includes(role)||value!==null&&(typeof value!=='string'||!value.trim())))throw Error('invalid presets')
   // Override inherited effort only on routes that advertise off.
   const subagentReasoningEffort=config.subagentReasoningEffort??'off'
   if(!['off','inherit'].includes(subagentReasoningEffort))throw Error('invalid subagentReasoningEffort')

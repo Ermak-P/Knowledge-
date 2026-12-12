@@ -12,6 +12,8 @@ test('managed discovery stays in workspace and glob cannot traverse parents',()=
  assert.ok(workspaceDiscoveryIssue(root,root,'grep',{path:'../outside'},validate))
  assert.ok(workspaceDiscoveryIssue(root,root,'glob',{pattern:'../**/*.cs'},validate))
  assert.ok(workspaceDiscoveryIssue(root,root,'read',{file_path:'.git/config'},validate))
+ assert.equal(workspaceDiscoveryIssue(root,root,'lsp',{file_path:'App.cs'},validate),null)
+ for(const args of [{},{file_path:'.'},{file_path:'../outside.cs'},{file_path:'.git/config'}])assert.ok(workspaceDiscoveryIssue(root,root,'lsp',args,validate))
 })
 test('second independent seal reuses path encoding only on exact fresh membership',()=>{
  const old=sealInventory(new Map([['B','H'],['A','?']]))

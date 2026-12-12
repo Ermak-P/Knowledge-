@@ -24,7 +24,16 @@ const features={
   replay:['dsh-agent-loop-testkit','dsh-llm-replay','dsh-llm-mock-server'],
   guard:['dsh-repeat-tool-reminder','dsh-tool-call-timeout-policy'],
   compaction:['dsh-compaction','dsh-compaction-basic','dsh-compaction-tool-result-pruner'],
-  resume:['dsh-session-auto-resume','dsh-session-checkpoint-policy','dsh-session-persistence-jsonl']
+  resume:['dsh-session-auto-resume','dsh-session-checkpoint-policy','dsh-session-persistence-jsonl'],
+  lsp:['dsh-lsp','dsh-lsp-stdio','dsh-tool-lsp'],
+  ptc:['dsh-ptc-runtime','dsh-ptc-runtime-node','dsh-tool-registry-ptc'],
+  jobs:['dsh-jobs','dsh-jobs-local','dsh-subprocess','dsh-subprocess-local'],
+  sessionQuery:['dsh-session-query','dsh-session-query-sqlite'],
+  timeline:['dsh-timeline'],
+  stats:['dsh-session-stats','dsh-session-telemetry-otel'],
+  spill:['dsh-spill','dsh-spill-local','dsh-spill-policy','dsh-output-retention'],
+  presets:['dsh-agent-preset-registry','dsh-system-prompt'],
+  sdk:['dsh-sdk-app','dsh-sdk-preset']
 }
 const featureVersions=Object.fromEntries(Object.entries(features).map(([key,names])=>[key,{
   status:'unverified',versions:Object.fromEntries(names.map(name=>[name,packageVersion('@deepseek-ai/'+name)]))

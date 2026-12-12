@@ -8,9 +8,9 @@ Use `overlay.example.yml` for DSH and INSTALL-OPENCODE.md for OpenCode. Keep use
 - `maxAttempts`, `recoveryLimits`, `roleOutputLimits`, `agentTextLimit`: bounded execution and recovery.
 - `fingerprintStrategy`, `fingerprintBudgetMs`, `fingerprintRecoveryBudgetMs`, `fingerprintMetrics`: measured fingerprint options; auto is portable.
 - `checkTimeoutMs`, `checkEvidenceDirectory`: controlled checks and optional external evidence.
-- `readOnlyTools`, `knowledgeReadTimeoutMs`: exact approved MCP read tools and timeout.
+- `readOnlyTools`, `knowledgeReadTimeoutMs`: exact approved MCP read tools and timeout; `lsp` explicitly opts into native DSH semantic navigation. It is limited to in-workspace queries in eligible managed roles, not a substitute for source inspection or compiler evidence. Configure a trusted offline C# server via the commented native overlay; do not enable it before local qualification.
 - `subagentReasoningEffort`: off when advertised, otherwise inherit.
-- `presets`: DSH agent selection; OpenCode uses its own agent configuration.
+- `presets`: DSH agent selection; omit unchanged roles (default `standard`), use a named preset or `null` for inherited composition. Unknown roles and invalid values are rejected. OpenCode uses its own agent configuration.
 
 Requirement coverage and blocking test quality are mandatory in every supported workflow. Unknown and removed settings are rejected at mount, even if their old values were harmless. Remove former requirement-audit, advisory-quality and compact-review switches from overlays. Existing audit markers in stored receipts are historical evidence, not configuration. Experimental semantic compilation, evaluated graph and compiler provenance remain opt-in live observations. They do not replace actual build/test execution. The former checkpoint directory/budgets and frozen test proposal settings have been removed. Remove them from existing overlays. Independently confirmed test defects route to Testing with task-local rollback and fresh RED/GREEN, not historical environment reconstruction.
 

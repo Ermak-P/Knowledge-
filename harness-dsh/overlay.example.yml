@@ -38,13 +38,8 @@
         # roleOutputLimits: {planning: 32768, coding: 32768, testing: 16384, refactoring: 16384, verification: 16384, reviewing: 16384}
         # Continuous text/reasoning watchdog uses characters, not tokens.
         # agentTextLimit: 131072
-        presets:
-          planning: standard
-          coding: standard
-          testing: standard
-          refactoring: standard
-          verification: standard
-          reviewing: standard
+        # All roles already default to standard. Override only a role that differs.
+        # presets: {planning: standard}
         # Optional Knowledge reads have a short deadline; one timeout disables Knowledge for that engineering run.
         knowledgeReadTimeoutMs: 8000
         # Reviewed Knowledge read tools; the MCP server must be connected separately.
@@ -55,6 +50,23 @@
           - mcp__knowledge__knowledge_get_claim
           - mcp__knowledge__knowledge_get_evidence
           - mcp__knowledge__knowledge_instructions
+          # Enable only after mounting and qualifying the local C# server below.
+          # - lsp
+    # Optional DSH 0.3 native C# navigation (no custom client). Uncomment together
+    # with the lsp allowlist entry; use a trusted, locally installed server.
+    # - id: harness-csharp-lsp
+    #   name: '@deepseek-ai/dsh-lsp-stdio'
+    #   config:
+    #     servers:
+    #       csharp:
+    #         command: 'C:/LLM/Tools/csharp-ls.exe'
+    #         extensionToLanguage: {'.cs': 'csharp'}
+    #         args: []
+    # - id: harness-tool-lsp
+    #   name: '@deepseek-ai/dsh-tool-lsp'
+    #   config: {maxLocations: 50, maxResultChars: 8000, timeoutMs: 60000}
+    # If the profile has no lsp service, mount '@deepseek-ai/dsh-lsp' too.
+    # Do not duplicate an already mounted provider/tool.
     # Optional live handoff graph in DSH Desktop/Web. Reload the app after enabling.
     - id: harness-dsh-handoffs
       name: 'C:/LLM/Plugins/Harness-DSH/src/handoffs.ts'
