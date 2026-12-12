@@ -211,7 +211,6 @@ class HistoricalGraphTests(unittest.TestCase):
             self.assertEqual(life.history(s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
 
 
-class UpgradeLegacyTests(unittest.TestCase):
 class ConcurrentSourceTests(unittest.TestCase):
     def test_source_drift_during_apply_rolls_back_knowledge_only(self):
         from unittest.mock import patch

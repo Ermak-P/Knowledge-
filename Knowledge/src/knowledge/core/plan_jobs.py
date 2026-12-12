@@ -4,6 +4,7 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 
 from . import scan_jobs
 from .auto_init import read_json
