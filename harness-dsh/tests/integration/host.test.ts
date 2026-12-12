@@ -624,7 +624,7 @@ test('plan audit visibility and guard allow only source discovery and dispositio
   for(const name of [...globals,'structured_output','unknown_tool'])assert.equal(planAuditToolAllowed(name),audit.names().includes(name))
   const leaked=make()
   leaked.ctx.tools.getAll=()=>[...leaked.names(),'local_mutation'].map(name=>({name}))
-  assert.throws(()=>restrictPlanAuditTools(leaked.ctx,leaked.agent),/unexpected tools/)
+  assert.throws(()=>restrictPlanAuditTools(leaked.ctx,leaked.agent),error=>error instanceof Error&&error.message.includes('local_mutation'))
 })
 
 test('plan audit retains all kinds of successful discovery with arguments and bounded excerpts',()=>{
