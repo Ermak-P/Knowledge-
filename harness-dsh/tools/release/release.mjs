@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {json,digest,readVendorSums,verifyLockedArchive,compileDistributionSources,runtimeToolPaths} from './release-support.mjs'
+import {buildHandoffClient} from './build-handoff-client.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const npmCli = process.env.npm_execpath
@@ -93,6 +94,8 @@ try {
   const overlay = readFileSync(join(root, 'overlay.example.yml'), 'utf8')
     .replace('/Harness-DSH/src/engineering.ts', '/Harness-DSH/node_modules/harness-dsh/src/engineering.js')
     .replace('src/index.ts', 'src/index.js')
+    .replace('/Harness-DSH/src/adapters/dsh/ui/index.mjs', '/Harness-DSH/node_modules/harness-dsh/src/adapters/dsh/ui/index.mjs')
+    .replace('/Harness-DSH/src/handoffs.ts', '/Harness-DSH/node_modules/harness-dsh/src/handoffs.js')
   writeFileSync(join(stage, 'overlay.example.yml'), overlay)
   mkdirSync(join(stage, 'vendor'))
   for (const path of ['LICENSE-APACHE-2.0.txt', 'LICENSE-stalegreen-MIT.txt',
@@ -103,6 +106,7 @@ try {
   // Node cannot strip TypeScript under node_modules. The deployed package uses
   // the same source and relative module graph compiled to JavaScript.
   compileDistributionSources(stage)
+  await buildHandoffClient(stage)
   const dependencies = Object.fromEntries(Object.keys(manifest.dependencies).map(name =>
     [name, lock.packages['node_modules/' + name].version]))
   const packaged = {

@@ -67,6 +67,9 @@
     #   config: {maxLocations: 50, maxResultChars: 8000, timeoutMs: 60000}
     # If the profile has no lsp service, mount '@deepseek-ai/dsh-lsp' too.
     # Do not duplicate an already mounted provider/tool.
-    # Optional live handoff graph in DSH Desktop/Web. Reload the app after enabling.
-    - id: harness-dsh-handoffs
-      name: 'C:/LLM/Plugins/Harness-DSH/src/handoffs.ts'
+    # Native Harness tab (source checkout: run npm run build:ui before enabling).
+    - id: harness-dsh-ui
+      name: 'C:/LLM/Plugins/Harness-DSH/src/adapters/dsh/ui/index.mjs'
+    # Legacy overlay fallback for Desktop qualification only. Do not mount both.
+    # - id: harness-dsh-handoffs
+    #   name: 'C:/LLM/Plugins/Harness-DSH/src/handoffs.ts'

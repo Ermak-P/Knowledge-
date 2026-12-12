@@ -17,18 +17,20 @@ export function handoffStage(role,extra={}){
 
 // Passive, bounded host facts. No model calls, workspace writes or task authority.
 export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,clock=Date.now}={}){
-  const runs=new Map(),stageCounts=new WeakMap()
+  const runs=new Map(),stageCounts=new WeakMap(),listeners=new Set()
   let revision=0
   const text=(v,n=4000)=>diagnosticText(v,n)
-  const changed=r=>{r.updatedAt=clock();r.revision++;revision++}
+  const publish=()=>{revision++;for(const listener of [...listeners])try{listener()}catch{/* UI observers never affect Host acceptance */}}
+  const changed=r=>{r.updatedAt=clock();r.revision++;publish()}
   return {
     get revision(){return revision},
+    subscribe(listener){listeners.add(listener);return ()=>listeners.delete(listener)},
     start({runId,sessionId,workspace}){
       const now=clock()
       const r={id:runId,sessionId,workspace,startedAt:now,updatedAt:now,revision:0,status:'running',phase:'setup',lastWorkPhase:'setup',lastWorkTaskId:null,taskId:null,detail:'',acceptedTaskIds:[],plannedTasks:[],steps:[],totalSteps:0,truncated:false,diagnostics:[],omittedDiagnostics:0}
       runs.set(runId,r)
-      revision++
       while(runs.size>maxRuns)runs.delete(runs.keys().next().value)
+      publish()
     },
     phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase)){r.lastWorkPhase=r.phase;r.lastWorkTaskId=p.taskId??null}r.taskId=p.taskId??null;if(r.taskId&&r.phase==='accepted'&&!r.acceptedTaskIds.includes(r.taskId))r.acceptedTaskIds.push(r.taskId);if(r.taskId&&['repair','repair-attempt','green-failure','frozen-test-recovery'].includes(r.phase))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==r.taskId);r.detail=text(p.detail);changed(r)},
     // Publish the entire accepted plan once, not partial Testing registrations.
@@ -80,7 +82,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       for(const s of r.steps)if(s.status==='validating'){s.status=r.status==='cancelled'?'cancelled':'rejected';s.detail=text(detail||'Host did not accept the result')}
       r.endedAt=clock();changed(r)
     },
-    snapshot(){return structuredClone({runs:[...runs.values()].reverse()})}
+    snapshot(sessionId=undefined){return structuredClone({runs:[...runs.values()].reverse().filter(r=>sessionId===undefined||r.sessionId===sessionId)})}
   }
 }
 

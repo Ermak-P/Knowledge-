@@ -1,9 +1,10 @@
-// Self-contained browser function: injected by the optional observer, no bundle/build.
+// Shared rendering for the native Conversation View and the opt-in legacy overlay.
 export function mountHandoffPanel(options,view){
   const boot=()=>{
-    const old=document.getElementById('harness-dsh-handoffs')
-    if(old)old.remove()
-    const host=document.createElement('div');host.id='harness-dsh-handoffs';document.body.append(host)
+    const embedded=!!options.container,lifetime=new AbortController()
+    const host=document.createElement('div')
+    if(embedded){host.style.cssText='display:block;width:100%;height:100%;min-height:0';options.container.append(host)}
+    else{document.getElementById('harness-dsh-handoffs')?.remove();host.id='harness-dsh-handoffs';document.body.append(host)}
     const shadow=host.attachShadow({mode:'open'})
     shadow.innerHTML=`<style>
       :host{all:initial;color-scheme:dark;font:14px system-ui,sans-serif;color:#e7edf7}
@@ -18,9 +19,13 @@ export function mountHandoffPanel(options,view){
       .diagnostics{margin:12px 0 20px;padding:16px;border:1px solid #e46a75;border-radius:12px;background:#30141d;color:#fff;overflow-wrap:anywhere}.diagnostics h3{margin:0 0 10px;font-size:17px}.diagnostic-section{margin:9px 0;padding:10px;border:1px solid #64748b;border-radius:8px;background:#182334;color:#e7edf7}.diagnostic-section summary{cursor:pointer;font-weight:650}.diagnostic-line{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0;font-size:13px;line-height:1.55}.diagnostic-link{display:inline-block;border:1px solid;border-radius:7px;font-size:12px;padding:4px 7px;margin-top:7px;background:#39121b;border-color:#fda4af;color:#fff}.diagnostic-link:focus-visible,.diagnostic-section summary:focus-visible{outline:2px solid #73c9ff}.diagnostic-title{font-weight:650;margin-top:10px}.note{border-top:1px solid #28374f;color:#91a5c0;font-size:12px;padding:12px 22px}.empty{padding:30px 0;color:#aabbd2}#connection{color:#aabbd2;font-size:12px}@media(max-width:650px){.panel{inset:2vh 2vw}header{flex-wrap:wrap}select{max-width:100%;width:100%}.node{min-width:110px}.group-head{flex-wrap:wrap}.group-meta{width:100%;padding-left:20px}.group-nodes{padding:0 10px 10px}}
       </style><button class="launch" type="button">⇄ Передача работы</button><section class="panel" role="dialog" aria-modal="true" aria-label="Передача работы между агентами" hidden><header><h2>Передача работы</h2><select aria-label="Запуск Harness"></select><button class="close" type="button" aria-label="Закрыть">Закрыть</button></header><div class="meta"><div id="connection">Подключение…</div><div id="status" class="state"></div><div id="workspace"></div><div id="phase"></div><div id="task-progress"></div></div><div class="content"><div class="route"></div><div id="failure-report"></div><div id="history"></div></div><div class="note">Кубики сгруппированы по задачам; номера сохраняют фактический порядок запуска. Общие этапы вынесены отдельно. Нажмите на кубик, чтобы увидеть подробности выбранного этапа; повторное нажатие скроет их. Агенты выполняют свои проверки через инструменты Harness. Harness независимо принимает результат. Ожидаемые падения до реализации подтверждают, что тесты обнаруживают отсутствующее поведение.</div></section>`
     const $=s=>shadow.querySelector(s),panel=$('.panel'),launch=$('.launch'),select=$('select')
+    if(embedded){
+      panel.style.cssText='position:relative;inset:auto;height:100%;border:0;border-radius:0;box-shadow:none'
+      panel.removeAttribute('role');panel.removeAttribute('aria-modal');panel.hidden=false;launch.hidden=true;$('.close').hidden=true
+    }
     // Keep localized display names separate from stable journal identifiers.
     const {labels,states,label,phaseLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,formatDuration,counters,tone}=view
-    let open=false,timer,controller,epoch=0,snapshot={runs:[]},selected='',revision='',priorFocus,followLatest=true,etag=''
+    let open=embedded,timer,controller,epoch=0,snapshot={runs:[]},selected='',revision='',priorFocus,followLatest=true,etag=''
     // Store user collapse choices across polling; bound by retained run IDs.
     const collapsedByRun=new Map()
     let displayedGroups=[],detailRun='',selectedStep=null
@@ -95,9 +100,14 @@ export function mountHandoffPanel(options,view){
         button.onclick=async()=>{
           button.disabled=true;status.textContent='Поиск в журнале DSH…'
           try{
-            const response=await fetch(options.path,{headers:{'x-harness-handoff-token':options.token,'x-harness-trace':encodeURIComponent(JSON.stringify([run.id,x.sessionId,x.callId]))},cache:'no-store',signal:AbortSignal.timeout(5000)})
-            if(!response.ok)throw Error('HTTP '+response.status)
-            const trace=await response.json()
+            const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(5000)])
+            let trace
+            if(options.trace)trace=await options.trace(run.id,x.sessionId,x.callId,signal)
+            else{
+              const response=await fetch(options.path,{headers:{'x-harness-handoff-token':options.token,'x-harness-trace':encodeURIComponent(JSON.stringify([run.id,x.sessionId,x.callId]))},cache:'no-store',signal})
+              if(!response.ok)throw Error('HTTP '+response.status)
+              trace=await response.json()
+            }
             status.textContent='Сессия '+trace.sessionId+' · вызов #'+trace.callSeq+' · результат #'+trace.resultSeq
           }catch{status.textContent='Событие пока недоступно в журнале DSH.'}finally{button.disabled=false}
         }
@@ -233,15 +243,22 @@ export function mountHandoffPanel(options,view){
     async function poll(){
       if(!open||document.hidden)return
       const mine=epoch,requestController=new AbortController();controller=requestController
-      const deadline=setTimeout(()=>requestController.abort(),5000)
+      const deadline=setTimeout(()=>requestController.abort(),embedded?30000:5000)
+      let connected=false
       try{
+        if(options.watch){
+          const next=await options.watch(etag,requestController.signal)
+          if(!next||!Array.isArray(next.runs)||typeof next.revision!=='string')throw Error('Некорректный ответ DSH')
+          if(mine===epoch){snapshot=next;etag=next.revision;$('#connection').textContent='Наблюдение подключено';render();connected=true}
+          return
+        }
         const headers={'x-harness-handoff-token':options.token};if(etag)headers['If-None-Match']=etag
         const response=await fetch(options.path,{headers,cache:'no-store',signal:requestController.signal})
         if(response.status===304){if(mine===epoch){$('#connection').textContent='Наблюдение подключено';render()}return}
         if(!response.ok)throw Error('HTTP '+response.status)
         const next=await response.json();if(mine===epoch){snapshot=next;etag=response.headers.get('ETag')??'';$('#connection').textContent='Наблюдение подключено';render()}
       }catch(e){if(mine===epoch)$('#connection').textContent='Связь потеряна: '+e.message+' · последнее состояние сохранено'}
-      finally{clearTimeout(deadline);if(controller===requestController)controller=undefined;if(mine===epoch&&open&&!document.hidden)timer=setTimeout(poll,1000)}
+      finally{clearTimeout(deadline);if(controller===requestController)controller=undefined;if(mine===epoch&&open&&!document.hidden)timer=setTimeout(poll,embedded&&connected?0:1000)}
     }
     function stop(){epoch++;clearTimeout(timer);controller?.abort();controller=undefined}
     function close(){open=false;panel.hidden=true;launch.hidden=false;stop();priorFocus?.focus?.()}
@@ -250,8 +267,12 @@ export function mountHandoffPanel(options,view){
     select.onchange=()=>{selected=select.value;followLatest=select.selectedIndex===0;render(true)}
     const visibility=()=>{stop();if(open&&!document.hidden)poll()}
     const keys=e=>{if(!open)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}else if(e.key==='Tab'){const xs=[select,$('.close'),...[...shadow.querySelectorAll('.group-head,.node,.diagnostic-section summary,button.diagnostic-link')].filter(e=>e.getClientRects().length)],at=shadow.activeElement;if(!e.shiftKey&&at===xs.at(-1)){e.preventDefault();xs[0].focus()}else if(e.shiftKey&&at===xs[0]){e.preventDefault();xs.at(-1).focus()}}}
-    document.addEventListener('visibilitychange',visibility);shadow.addEventListener('keydown',keys)
-    window.addEventListener('pagehide',stop,{once:true})
+    document.addEventListener('visibilitychange',visibility,{signal:lifetime.signal});if(!embedded)shadow.addEventListener('keydown',keys,{signal:lifetime.signal})
+    window.addEventListener('pagehide',stop,{once:true,signal:lifetime.signal})
+    const clock=embedded?setInterval(()=>{if(open&&!document.hidden)render()},1000):undefined
+    if(embedded){render();poll()}
+    return ()=>{open=false;stop();lifetime.abort();clearInterval(clock);host.remove()}
   }
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot()
+  if(options.container||document.readyState!=='loading')return boot()
+  document.addEventListener('DOMContentLoaded',boot,{once:true})
 }
