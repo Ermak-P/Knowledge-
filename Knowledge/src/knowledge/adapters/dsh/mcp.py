@@ -270,8 +270,6 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             from ...core.cr_cli import execute
             return execute(r,action,request)
         return await invoke(ctx,call,max_bytes)
-    for name in TOOL_NAMES - tools:
-        server.remove_tool(name)
     return server
 
 

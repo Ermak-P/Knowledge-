@@ -1,0 +1,936 @@
+{
+  "date": "2026-12-12",
+  "baseline": "c14111170bd4076a0e7645c15e4e82af37a69ed1",
+  "refactor": [
+    "b326c19bbeafb0afbe7c0917231113e0d7f58bb1",
+    "7679c8f7c38d6c53c6f1435bbff411e8b3418c0e"
+  ],
+  "baseline_adjustments": [
+    "Same two-line MCP startup fix",
+    "Same one-decision CR transport fixture"
+  ],
+  "dependency_lock_sha256": "b3d850fe159249f77a49bd4d43a3d19747bee91288e64af0191a409a15caa9ad",
+  "windows": {
+    "python": "3.12.14",
+    "sqlite": "3.53.1",
+    "os": "Windows 11",
+    "cpu": "AMD Ryzen 7 4800H"
+  },
+  "linux": {
+    "python": "3.12.3",
+    "sqlite": "3.45.1",
+    "os": "Ubuntu 24.04 / WSL2"
+  },
+  "tests": {
+    "windows_functional": {
+      "total": 177,
+      "passed": 175,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 2,
+      "unittest_seconds": 532.386
+    },
+    "windows_load": [
+      {
+        "total": 7,
+        "passed": 7,
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "unittest_seconds": 18.045
+      },
+      {
+        "total": 7,
+        "passed": 7,
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "unittest_seconds": 18.316
+      },
+      {
+        "total": 7,
+        "passed": 7,
+        "errors": 0,
+        "failures": 0,
+        "skipped": 0,
+        "unittest_seconds": 18.161
+      }
+    ],
+    "linux_functional": {
+      "total": 177,
+      "passed": 177,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "unittest_seconds": 577.913
+    },
+    "linux_load": {
+      "total": 7,
+      "passed": 7,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "unittest_seconds": 256.578
+    },
+    "modified": 1,
+    "deleted": 0,
+    "added": 0
+  },
+  "sizes": {
+    "before": {
+      "production": {
+        "files": 56,
+        "lines": 10919,
+        "bytes": 685135
+      },
+      "tests": {
+        "files": 18,
+        "lines": 2908,
+        "bytes": 216641
+      }
+    },
+    "refactored": {
+      "production": {
+        "files": 57,
+        "lines": 10942,
+        "bytes": 685160
+      },
+      "tests": {
+        "files": 18,
+        "lines": 2906,
+        "bytes": 216531
+      }
+    },
+    "after": {
+      "production": {
+        "files": 57,
+        "lines": 10940,
+        "bytes": 685091
+      },
+      "tests": {
+        "files": 18,
+        "lines": 2907,
+        "bytes": 216649
+      }
+    }
+  },
+  "differential": {
+    "deduplication": 1000,
+    "retrieval": 1000
+  },
+  "moved_functions": {
+    "validation_check_control": true,
+    "diagnostic_pages_diagnostics": true,
+    "cr_knowledge_build": true
+  },
+  "suite_samples": [
+    {
+      "variant": "before",
+      "run": 1,
+      "suite": "compile",
+      "seconds": 0.3167301998473704,
+      "returncode": 0,
+      "log": "before-1-compile.log"
+    },
+    {
+      "variant": "before",
+      "run": 1,
+      "suite": "functional",
+      "seconds": 542.2592555996962,
+      "returncode": 0,
+      "log": "before-1-functional.log"
+    },
+    {
+      "variant": "before",
+      "run": 1,
+      "suite": "load",
+      "seconds": 17.91475410014391,
+      "returncode": 0,
+      "log": "before-1-load.log"
+    },
+    {
+      "variant": "after",
+      "run": 1,
+      "suite": "compile",
+      "seconds": 0.11329580005258322,
+      "returncode": 0,
+      "log": "after-1-compile.log"
+    },
+    {
+      "variant": "after",
+      "run": 1,
+      "suite": "functional",
+      "seconds": 533.2708926997148,
+      "returncode": 0,
+      "log": "after-1-functional.log"
+    },
+    {
+      "variant": "after",
+      "run": 1,
+      "suite": "load",
+      "seconds": 18.269038599915802,
+      "returncode": 0,
+      "log": "after-1-load.log"
+    },
+    {
+      "variant": "after",
+      "run": 2,
+      "suite": "compile",
+      "seconds": 0.11469849990680814,
+      "returncode": 0,
+      "log": "after-2-compile.log"
+    },
+    {
+      "variant": "after",
+      "run": 2,
+      "suite": "load",
+      "seconds": 18.57891259994358,
+      "returncode": 0,
+      "log": "after-2-load.log"
+    },
+    {
+      "variant": "before",
+      "run": 2,
+      "suite": "compile",
+      "seconds": 0.12123000016435981,
+      "returncode": 0,
+      "log": "before-2-compile.log"
+    },
+    {
+      "variant": "before",
+      "run": 2,
+      "suite": "load",
+      "seconds": 18.489800000097603,
+      "returncode": 0,
+      "log": "before-2-load.log"
+    },
+    {
+      "variant": "before",
+      "run": 3,
+      "suite": "compile",
+      "seconds": 0.11809120001271367,
+      "returncode": 0,
+      "log": "before-3-compile.log"
+    },
+    {
+      "variant": "before",
+      "run": 3,
+      "suite": "load",
+      "seconds": 18.760450900066644,
+      "returncode": 0,
+      "log": "before-3-load.log"
+    },
+    {
+      "variant": "after",
+      "run": 3,
+      "suite": "compile",
+      "seconds": 0.11982659995555878,
+      "returncode": 0,
+      "log": "after-3-compile.log"
+    },
+    {
+      "variant": "after",
+      "run": 3,
+      "suite": "load",
+      "seconds": 18.440092000178993,
+      "returncode": 0,
+      "log": "after-3-load.log"
+    }
+  ],
+  "scenario_samples": {
+    "before": [
+      {
+        "retrieval": {
+          "seconds": 16.945185599848628,
+          "sql": 3413,
+          "children": 294,
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "deduplication": {
+          "seconds": 1.805820600129664,
+          "sql": 4270,
+          "children": 0,
+          "tests": 13,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "confluence": {
+          "seconds": 0.7139149997383356,
+          "sql": 2867,
+          "children": 0,
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "identity": {
+          "seconds": 1.0305264997296035,
+          "sql": 3789,
+          "children": 0,
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "operations": {
+          "reconcile": {
+            "calls": 42,
+            "seconds": 0.009545499458909035,
+            "sql": 0,
+            "children": 0
+          },
+          "context": {
+            "calls": 20,
+            "seconds": 0.25238489964976907,
+            "sql": 517,
+            "children": 0
+          },
+          "confluence_integrity": {
+            "calls": 13,
+            "seconds": 0.0015536993741989136,
+            "sql": 88,
+            "children": 0
+          },
+          "identity_inventory": {
+            "calls": 16,
+            "seconds": 0.26678809989243746,
+            "sql": 2480,
+            "children": 0
+          }
+        }
+      },
+      {
+        "retrieval": {
+          "seconds": 17.239768099971116,
+          "sql": 3413,
+          "children": 294,
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "deduplication": {
+          "seconds": 2.0062818001024425,
+          "sql": 4270,
+          "children": 0,
+          "tests": 13,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "confluence": {
+          "seconds": 0.831680899951607,
+          "sql": 2867,
+          "children": 0,
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "identity": {
+          "seconds": 1.2331457999534905,
+          "sql": 3789,
+          "children": 0,
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "operations": {
+          "reconcile": {
+            "calls": 42,
+            "seconds": 0.009694799780845642,
+            "sql": 0,
+            "children": 0
+          },
+          "context": {
+            "calls": 20,
+            "seconds": 0.2591126998886466,
+            "sql": 517,
+            "children": 0
+          },
+          "confluence_integrity": {
+            "calls": 13,
+            "seconds": 0.0018066996708512306,
+            "sql": 88,
+            "children": 0
+          },
+          "identity_inventory": {
+            "calls": 16,
+            "seconds": 0.3388802991248667,
+            "sql": 2480,
+            "children": 0
+          }
+        }
+      },
+      {
+        "retrieval": {
+          "seconds": 17.44631480006501,
+          "sql": 3413,
+          "children": 294,
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "deduplication": {
+          "seconds": 1.7663052999414504,
+          "sql": 4270,
+          "children": 0,
+          "tests": 13,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "confluence": {
+          "seconds": 0.7320972001180053,
+          "sql": 2867,
+          "children": 0,
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "identity": {
+          "seconds": 1.0570102999918163,
+          "sql": 3789,
+          "children": 0,
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "operations": {
+          "reconcile": {
+            "calls": 42,
+            "seconds": 0.00939820148050785,
+            "sql": 0,
+            "children": 0
+          },
+          "context": {
+            "calls": 20,
+            "seconds": 0.27307150000706315,
+            "sql": 517,
+            "children": 0
+          },
+          "confluence_integrity": {
+            "calls": 13,
+            "seconds": 0.0015929997898638248,
+            "sql": 88,
+            "children": 0
+          },
+          "identity_inventory": {
+            "calls": 16,
+            "seconds": 0.28185599902644753,
+            "sql": 2480,
+            "children": 0
+          }
+        }
+      }
+    ],
+    "after": [
+      {
+        "retrieval": {
+          "seconds": 17.235108300112188,
+          "sql": 3413,
+          "children": 292,
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "deduplication": {
+          "seconds": 1.7349680000916123,
+          "sql": 4270,
+          "children": 0,
+          "tests": 13,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "confluence": {
+          "seconds": 0.7356899003498256,
+          "sql": 2860,
+          "children": 0,
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "identity": {
+          "seconds": 1.070313699543476,
+          "sql": 3769,
+          "children": 0,
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "operations": {
+          "reconcile": {
+            "calls": 42,
+            "seconds": 0.009290899150073528,
+            "sql": 0,
+            "children": 0
+          },
+          "context": {
+            "calls": 20,
+            "seconds": 0.25493199890479445,
+            "sql": 517,
+            "children": 0
+          },
+          "confluence_integrity": {
+            "calls": 13,
+            "seconds": 0.0015341006219387054,
+            "sql": 86,
+            "children": 0
+          },
+          "identity_inventory": {
+            "calls": 16,
+            "seconds": 0.28194919927045703,
+            "sql": 2464,
+            "children": 0
+          }
+        }
+      },
+      {
+        "retrieval": {
+          "seconds": 16.972509200219065,
+          "sql": 3413,
+          "children": 292,
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "deduplication": {
+          "seconds": 1.7213427000679076,
+          "sql": 4270,
+          "children": 0,
+          "tests": 13,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "confluence": {
+          "seconds": 0.6986958999186754,
+          "sql": 2860,
+          "children": 0,
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "identity": {
+          "seconds": 1.0138526000082493,
+          "sql": 3769,
+          "children": 0,
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "operations": {
+          "reconcile": {
+            "calls": 42,
+            "seconds": 0.009638500399887562,
+            "sql": 0,
+            "children": 0
+          },
+          "context": {
+            "calls": 20,
+            "seconds": 0.2618946027942002,
+            "sql": 517,
+            "children": 0
+          },
+          "confluence_integrity": {
+            "calls": 13,
+            "seconds": 0.001633000560104847,
+            "sql": 86,
+            "children": 0
+          },
+          "identity_inventory": {
+            "calls": 16,
+            "seconds": 0.26643640035763383,
+            "sql": 2464,
+            "children": 0
+          }
+        }
+      },
+      {
+        "retrieval": {
+          "seconds": 17.741085200104862,
+          "sql": 3413,
+          "children": 292,
+          "tests": 3,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "deduplication": {
+          "seconds": 1.7603355003520846,
+          "sql": 4270,
+          "children": 0,
+          "tests": 13,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "confluence": {
+          "seconds": 0.7286606999114156,
+          "sql": 2860,
+          "children": 0,
+          "tests": 2,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "identity": {
+          "seconds": 1.059186200145632,
+          "sql": 3769,
+          "children": 0,
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        },
+        "operations": {
+          "reconcile": {
+            "calls": 42,
+            "seconds": 0.009646403137594461,
+            "sql": 0,
+            "children": 0
+          },
+          "context": {
+            "calls": 20,
+            "seconds": 0.26677269814535975,
+            "sql": 517,
+            "children": 0
+          },
+          "confluence_integrity": {
+            "calls": 13,
+            "seconds": 0.001589601393789053,
+            "sql": 86,
+            "children": 0
+          },
+          "identity_inventory": {
+            "calls": 16,
+            "seconds": 0.28087319945916533,
+            "sql": 2464,
+            "children": 0
+          }
+        }
+      }
+    ]
+  },
+  "measurements": [
+    {
+      "metric": "Production-код",
+      "unit": "строк",
+      "before": 10919,
+      "after": 10940,
+      "difference": 21,
+      "percent": 0.1923253045150655,
+      "before_samples": [
+        10919
+      ],
+      "after_samples": [
+        10940
+      ]
+    },
+    {
+      "metric": "Production-код",
+      "unit": "байт",
+      "before": 685135,
+      "after": 685091,
+      "difference": -44,
+      "percent": -0.00642209199646785,
+      "before_samples": [
+        685135
+      ],
+      "after_samples": [
+        685091
+      ]
+    },
+    {
+      "metric": "Тестовый код",
+      "unit": "строк",
+      "before": 2908,
+      "after": 2907,
+      "difference": -1,
+      "percent": -0.0343878954607978,
+      "before_samples": [
+        2908
+      ],
+      "after_samples": [
+        2907
+      ]
+    },
+    {
+      "metric": "Тестовый код",
+      "unit": "байт",
+      "before": 216641,
+      "after": 216649,
+      "difference": 8,
+      "percent": 0.0036927451405781913,
+      "before_samples": [
+        216641
+      ],
+      "after_samples": [
+        216649
+      ]
+    },
+    {
+      "metric": "Полный функциональный набор",
+      "unit": "с",
+      "before": 542.2592555996962,
+      "after": 533.2708926997148,
+      "difference": -8.98836289998144,
+      "percent": -1.6575766678322557,
+      "before_samples": [
+        542.2592555996962
+      ],
+      "after_samples": [
+        533.2708926997148
+      ]
+    },
+    {
+      "metric": "Performance-набор",
+      "unit": "с",
+      "before": 18.489800000097603,
+      "after": 18.440092000178993,
+      "difference": -0.04970799991860986,
+      "percent": -0.2688401168122287,
+      "before_samples": [
+        17.91475410014391,
+        18.489800000097603,
+        18.760450900066644
+      ],
+      "after_samples": [
+        18.269038599915802,
+        18.57891259994358,
+        18.440092000178993
+      ]
+    },
+    {
+      "metric": "Retrieval: 3 сценария",
+      "unit": "с",
+      "before": 17.239768099971116,
+      "after": 17.235108300112188,
+      "difference": -0.004659799858927727,
+      "percent": -0.02702936508139883,
+      "before_samples": [
+        16.945185599848628,
+        17.239768099971116,
+        17.44631480006501
+      ],
+      "after_samples": [
+        17.235108300112188,
+        16.972509200219065,
+        17.741085200104862
+      ]
+    },
+    {
+      "metric": "Дедупликация: 13 сценариев",
+      "unit": "с",
+      "before": 1.805820600129664,
+      "after": 1.7349680000916123,
+      "difference": -0.0708526000380516,
+      "percent": -3.9235680461815616,
+      "before_samples": [
+        1.805820600129664,
+        2.0062818001024425,
+        1.7663052999414504
+      ],
+      "after_samples": [
+        1.7349680000916123,
+        1.7213427000679076,
+        1.7603355003520846
+      ]
+    },
+    {
+      "metric": "Confluence: 2 сценария",
+      "unit": "с",
+      "before": 0.7320972001180053,
+      "after": 0.7286606999114156,
+      "difference": -0.003436500206589699,
+      "percent": -0.46940491044574084,
+      "before_samples": [
+        0.7139149997383356,
+        0.831680899951607,
+        0.7320972001180053
+      ],
+      "after_samples": [
+        0.7356899003498256,
+        0.6986958999186754,
+        0.7286606999114156
+      ]
+    },
+    {
+      "metric": "Миграция идентичности: 1 сценарий",
+      "unit": "с",
+      "before": 1.0570102999918163,
+      "after": 1.059186200145632,
+      "difference": 0.0021759001538157463,
+      "percent": 0.20585420537837643,
+      "before_samples": [
+        1.0305264997296035,
+        1.2331457999534905,
+        1.0570102999918163
+      ],
+      "after_samples": [
+        1.070313699543476,
+        1.0138526000082493,
+        1.059186200145632
+      ]
+    },
+    {
+      "metric": "SQL: 19 сценариев",
+      "unit": "операторов",
+      "before": 14339,
+      "after": 14312,
+      "difference": -27,
+      "percent": -0.18829764976637142,
+      "before_samples": [
+        14339,
+        14339,
+        14339
+      ],
+      "after_samples": [
+        14312,
+        14312,
+        14312
+      ]
+    },
+    {
+      "metric": "Дочерние процессы: 19 сценариев",
+      "unit": "запусков",
+      "before": 294,
+      "after": 292,
+      "difference": -2,
+      "percent": -0.6802721088435374,
+      "before_samples": [
+        294,
+        294,
+        294
+      ],
+      "after_samples": [
+        292,
+        292,
+        292
+      ]
+    },
+    {
+      "metric": "Store.context: 20 вызовов",
+      "unit": "мс",
+      "before": 259.1126998886466,
+      "after": 261.8946027942002,
+      "difference": 2.7819029055535793,
+      "percent": 1.0736266137279644,
+      "before_samples": [
+        252.38489964976907,
+        259.1126998886466,
+        273.07150000706315
+      ],
+      "after_samples": [
+        254.93199890479445,
+        261.8946027942002,
+        266.77269814535975
+      ]
+    },
+    {
+      "metric": "reconcile: 42 вызовов",
+      "unit": "мс",
+      "before": 9.545499458909035,
+      "after": 9.638500399887562,
+      "difference": 0.09300094097852707,
+      "percent": 0.9742909879034894,
+      "before_samples": [
+        9.545499458909035,
+        9.694799780845642,
+        9.39820148050785
+      ],
+      "after_samples": [
+        9.290899150073528,
+        9.638500399887562,
+        9.646403137594461
+      ]
+    },
+    {
+      "metric": "Confluence integrity: 13 вызовов",
+      "unit": "мс",
+      "before": 1.5929997898638248,
+      "after": 1.589601393789053,
+      "difference": -0.003398396074771881,
+      "percent": -0.21333311506980096,
+      "before_samples": [
+        1.5536993741989136,
+        1.8066996708512306,
+        1.5929997898638248
+      ],
+      "after_samples": [
+        1.5341006219387054,
+        1.633000560104847,
+        1.589601393789053
+      ]
+    },
+    {
+      "metric": "Identity inventory: 16 вызовов",
+      "unit": "мс",
+      "before": 281.85599902644753,
+      "after": 280.87319945916533,
+      "difference": -0.9827995672821999,
+      "percent": -0.348688539778066,
+      "before_samples": [
+        266.78809989243746,
+        338.8802991248667,
+        281.85599902644753
+      ],
+      "after_samples": [
+        281.94919927045703,
+        266.43640035763383,
+        280.87319945916533
+      ]
+    },
+    {
+      "metric": "SQL Confluence",
+      "unit": "операторов",
+      "before": 2867,
+      "after": 2860,
+      "difference": -7,
+      "percent": -0.24415765608650158,
+      "before_samples": [
+        2867,
+        2867,
+        2867
+      ],
+      "after_samples": [
+        2860,
+        2860,
+        2860
+      ]
+    },
+    {
+      "metric": "SQL миграции идентичности",
+      "unit": "операторов",
+      "before": 3789,
+      "after": 3769,
+      "difference": -20,
+      "percent": -0.5278437582475587,
+      "before_samples": [
+        3789,
+        3789,
+        3789
+      ],
+      "after_samples": [
+        3769,
+        3769,
+        3769
+      ]
+    }
+  ]
+}

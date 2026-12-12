@@ -154,7 +154,8 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     review = await call('start', cr=snapshot['cr']['url'], pr=snapshot['pr']['url'])
                     sid = review['session']
                     review = await call('sources', session=sid, snapshot=snapshot, expected_revision=review['revision'])
-                    review = await call('analyze', session=sid, items=decisions(snapshot), expected_revision=review['revision'])
+                    # One decision covers the transport; workflow/replay tests cover multiple decisions.
+                    review = await call('analyze', session=sid, items=decisions(snapshot)[:1], expected_revision=review['revision'])
                     while review['questions']:
                         question = review['questions'][0]
                         review = await call('answer', session=sid, question=question['id'],
@@ -163,7 +164,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     review = await call('prepare', session=sid, expected_revision=review['revision'])
                     review = await call('apply', session=sid, approve=review['proposal']['plan'], expected_revision=review['revision'])
                     self.assertIn(review['state'], ('saved', 'partial_saved'))
-                    self.assertTrue(review['receipt']['records'])
+                    self.assertEqual(len(review['receipt']['records']), 1)
 
     async def test_readonly_refuses_mutating_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
