@@ -1,12 +1,12 @@
 // Author guidance and early deterministic feedback. No extra agent invocation.
 export const nunitAuthorGuidance=[
-  'Use NUnit/FluentAssertions; confirmed versions. FluentAssertions only in actual tests. Helpers/setup/teardown throw System.Exception for infrastructure faults; return observations.' ,
+  'Use confirmed NUnit/FluentAssertions versions. FluentAssertions only in tests. Helpers/setup/teardown throw System.Exception for infrastructure faults; return observations.' ,
   'NUnit [TestCase] cannot contain decimal literals (CS0182). Use typed TestCaseSource data or ordinary [Test]; preserve decimal semantics.',
   'Verify ProjectReference relative to test csproj. Use public APIs, global:: for conflicts, required imports.',
-  'Wrong: act.Should().Throw<Exception>(); right: act.Should().ThrowExactly<FormatException>() only if the contract requires that type. Otherwise assert the contract-defined error. A scaffold NotImplementedException must not satisfy a test. No invented types or exact messages.',
-  'Wrong: output.Should().Contain("5"); parse the result, e.g. actual.Should().Be(5m). Wrong: output.Should().NotBeEmpty() for an error; assert required diagnostic or error signal, not prompts. Exact decimal/integer equality; justified floating tolerance.',
-  'Exercise the required user-facing boundary. Pin/restore culture and Console streams; isolate shared state. For process tests use verified dotnet host/apphost, not Assembly.Location directly; drain both streams concurrently, enforce timeout, dispose/terminate safely.',
-  'Choose test cases and data from the original user request and required behavior. Compute and verify expected values independently, including signs/rounding; do not treat Planning-generated examples as authoritative. Preserve explicit user-supplied examples and values; report contradictions with the original request rather than changing user requirements. Trace correct/wrong behavior. Input is not echoed; prompts may share result lines. Assert extracted values; avoid unchecked Single/First.'
+  'Wrong: act.Should().Throw<Exception>(); use ThrowExactly<FormatException>() only if required, else assert the contract-defined error. A scaffold NotImplementedException must not satisfy tests. No invented types/messages.',
+  'Wrong: output.Should().Contain("5"); parse and assert actual.Should().Be(5m). Wrong: output.Should().NotBeEmpty() for errors; assert required error signal, not prompts. Exact decimal/integer equality; justified floating tolerance.',
+  'Exercise the user-facing boundary. Pin/restore culture and Console streams; isolate shared state. Use verified dotnet host/apphost, not Assembly.Location; drain both streams concurrently, timeout and dispose/terminate safely.',
+  'Choose cases/data from user requirements. Compute and verify expected values independently, including signs/rounding; do not treat Planning-generated examples as authoritative. Preserve explicit user-supplied examples and values; report contradictions, never change requirements. Trace correct/wrong behavior. Input is not echoed; prompts may share result lines. Assert extracted values; avoid unchecked Single/First.'
 ].join('\n')
 export function testingQualityPreflight({role,baselineCompileRepair=false,inspect}){
   if(role!=='testing'||baselineCompileRepair)return null

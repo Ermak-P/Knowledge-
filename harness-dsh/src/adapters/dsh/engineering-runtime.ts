@@ -7,21 +7,25 @@ import {readOnlyToolNames,commandTool,planTool,testingScopeTool,redDiagnosticToo
 export * from '../../core/orchestration/mount-engineering.ts'
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
+// The 0.3 registry returns the model-visible definitions for the exact scope.
+const toolDefinitions=(ctx,agent)=>(ctx.tools.getAll??ctx.tools.definitions).call(ctx.tools,agent)
 export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,allowWrite=false,focused=false,localOnly=false,allowPlan=false,allowTestingScope=false,allowedNames=null,allowRedDiagnostic=false){
-  const before=ctx.tools.definitions(agent)
+  const before=toolDefinitions(ctx,agent)
   const allow=readOnlyToolNames(before,trustedReads,allowCheck,allowWrite,localOnly,allowPlan,allowTestingScope,allowRedDiagnostic).filter(n=>(!focused||['read','write','edit',commandTool,redDiagnosticTool].includes(n))&&(!allowedNames||allowedNames(n)))
   const scope=agent.ctx.tools
   try{scope.restrict({allow})}catch(error){
-    if(!String(error).includes('tools.restrict() names unknown global tool'))throw error
+    const unknown=/tools\.restrict\(\) names unknown (?:global|inherited) tool/
+    if(!unknown.test(String(error)))throw error
     // Locally registered tools are exempt from the inherited mask. Only on
     // this compatibility path identify them using reversible public restrictions.
     const inherited=allow.filter(name=>{
-      try{const undo=scope.restrict({deny:[name]});undo();return true}
-      catch(e){if(String(e).includes('tools.restrict() names unknown global tool'))return false;throw e}
+      // 0.3 permits denying unknown names; only allow validates inheritance.
+      try{const undo=scope.restrict(typeof ctx.tools.getAll==='function'?{allow:[name]}:{deny:[name]});undo();return true}
+      catch(e){if(unknown.test(String(e)))return false;throw e}
     })
     scope.restrict({allow:inherited})
   }
-  const after=new Set(ctx.tools.definitions(agent).map(t=>t.name))
+  const after=new Set(toolDefinitions(ctx,agent).map(t=>t.name))
   for(const name of [...allow,...before.filter(t=>t.name==='structured_output').map(t=>t.name)]){
     if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
   }
@@ -32,7 +36,7 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
 // same visibility/guard allowlist; never expose shell, writes or MCP.
 export function restrictPlanAuditTools(ctx,agent){
   restrictReadOnlyTools(ctx,agent,new Set(),false,false,false,true,false,false,planAuditToolAllowed)
-  const names=ctx.tools.definitions(agent).map(t=>t.name)
+  const names=toolDefinitions(ctx,agent).map(t=>t.name)
   if(!names.includes('structured_output')||names.some(n=>!planAuditToolAllowed(n)))throw Error('plan audit exposes unexpected tools or lacks structured_output')
 }
 // Only tools denied to ALL managed roles are hidden at root: inherited masks
@@ -57,9 +61,9 @@ export function maskRootAgentTools(ctx,agent){
   const undos=[]
   for(const name of ['list_agents','todo_write','bash','pwsh','shell','run_code','apply_patch']){
     try{
-      if(!ctx.tools.definitions(agent).some(d=>d.name===name))continue
+      if(!toolDefinitions(ctx,agent).some(d=>d.name===name))continue
       const undo=agent.ctx.tools.restrict({deny:[name]})
-      if(!ctx.tools.definitions(agent).some(d=>d.name===name)){if(typeof undo==='function')undos.push(undo)}
+      if(!toolDefinitions(ctx,agent).some(d=>d.name===name)){if(typeof undo==='function')undos.push(undo)}
       else if(typeof undo==='function')undo()
     }catch{}
   }
