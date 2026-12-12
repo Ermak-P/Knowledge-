@@ -117,7 +117,8 @@ def discovered(db,run,page,origin):
         if not known:sync.save_page(db,dict(identity=sid,instance=cf.instance_id(page['instance']),page_id=cf.page_id(page['page_id']),title=page['title'],url=address,latest_version=0,last_analyzed_version=None,last_applied_version=None,processing_status='DISCOVERED',origin=origin))
     elif origin not in prior['origins']:prior['origins'].append(origin)
     stored=deepcopy(cf.page(db,sid));members=stored.get('discovery_scopes',[])
-    if digest(scope) not in members:members.append(digest(scope))
+    scope_hash=digest(scope)
+    if scope_hash not in members:members.append(scope_hash)
     stored['discovery_scopes']=members[-20:];sync.save_page(db,stored)
     save_seen(db,prior)
     origin='mandatory' if 'mandatory' in prior['origins'] else origin
@@ -218,21 +219,21 @@ def complete_work(store,identifier,result):
     if reason:
         require(reason in ('ACCESS_DENIED','TIMEOUT','UNAVAILABLE','NOT_FOUND_UNCONFIRMED','INCOMPLETE_RESPONSE','CAPABILITY_UNAVAILABLE','IRRELEVANT','OUTSIDE_SCOPE'),'invalid-confluence-work-failure')
         if page_work and reason not in ('CAPABILITY_UNAVAILABLE','IRRELEVANT','OUTSIDE_SCOPE'):sync.failure(store,sid,reason)
-    elif kind=='metadata':
-        page=result['page'];require(cf.identity(page['instance'],page['page_id'])==sid,'confluence-work-page-mismatch')
-        outcome=sync.observe(store,page)
-        require(outcome['action']!='IGNORE_OLDER_METADATA','confluence-mcp-metadata-older-than-observed')
-        if result.get('snapshot'):
-            snapshot=result['snapshot']
-            require(cf.identity(snapshot['instance'],snapshot['page_id'])==sid and snapshot['version']==page['version'],'confluence-work-page-mismatch')
-            cached=cf.register(store,snapshot)
-            if outcome['action']!='SKIP':outcome['action']='SKIP' if cached['sync']['action']=='SKIP_ANALYSIS' else 'RESUME_ANALYSIS'
-    elif kind=='content':
-        snapshot=result['snapshot'];require(cf.identity(snapshot['instance'],snapshot['page_id'])==sid,'confluence-work-page-mismatch')
-        with store.connection() as db:observed=cf.page(db,sid)['latest_version']
-        require(snapshot['version']>=observed,'confluence-mcp-snapshot-older-than-observed')
-        sync.observe(store,{k:v for k,v in snapshot.items() if k in ('instance','page_id','version','title','url','space_key','modified_at')})
-        outcome=cf.register(store,snapshot)
+    elif kind in ('metadata','content'):
+        require(cf.identity(data['instance'],data['page_id'])==sid,'confluence-work-page-mismatch')
+        if kind=='metadata':
+            outcome=sync.observe(store,data)
+            require(outcome['action']!='IGNORE_OLDER_METADATA','confluence-mcp-metadata-older-than-observed')
+            if result.get('snapshot'):
+                snapshot=result['snapshot']
+                require(cf.identity(snapshot['instance'],snapshot['page_id'])==sid and snapshot['version']==data['version'],'confluence-work-page-mismatch')
+                cached=cf.register(store,snapshot)
+                if outcome['action']!='SKIP':outcome['action']='SKIP' if cached['sync']['action']=='SKIP_ANALYSIS' else 'RESUME_ANALYSIS'
+        else:
+            with store.connection() as db:observed=cf.page(db,sid)['latest_version']
+            require(data['version']>=observed,'confluence-mcp-snapshot-older-than-observed')
+            sync.observe(store,{k:v for k,v in data.items() if k in ('instance','page_id','version','title','url','space_key','modified_at')})
+            outcome=cf.register(store,data)
     elif kind=='analysis':
         with store.connection() as db:
             page=cf.page(db,sid);source=sync.source_now(page);checkpoint=page.get('analysis_checkpoint')

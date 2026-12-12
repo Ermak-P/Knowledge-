@@ -103,9 +103,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         saved = read_checkpoint(checkpoint)
         if os.path.normcase(saved.get('root', '')) != os.path.normcase(root_text) or saved.get('scope', {'base': None, 'head': None, 'incremental': False}) != scope:
             raise ScanError('Checkpoint belongs to a different project or scan scope.')
-        scan_id = saved.get('scan_id')
-        if not isinstance(scan_id, str) or not scan_id.strip():
-            raise ScanError('Invalid checkpoint scan_id; inspect checkpoint.json.')
+        scan_id = saved['scan_id']
     if retry_blocked and (not scan_id or fresh):
         raise ScanError('Retrying blocked files requires an observed scan ID and cannot start a fresh scan.')
     print('Knowledge scan worker', flush=True)
@@ -206,8 +204,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
                 print('Review required: {0} lexical ambiguity/gap entries in last-result.json.'.format(len(gaps)), flush=True)
             print('Coverage completion is not semantic completeness. Candidates were not approved/applied.', flush=True)
             return 0 if complete else 2
-        current = (processed, remaining)
         if extracted == 0 or (previous is not None and processed <= previous[0] and remaining >= previous[1]):
             raise ScanError('No extraction progress; stopped to avoid an endless loop. Inspect last-result.json.')
-        previous = current
+        previous = (processed, remaining)
     raise ScanError('Scan call limit reached. Resume the saved scan with knowledge_scan.')

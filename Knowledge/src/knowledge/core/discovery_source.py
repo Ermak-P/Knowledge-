@@ -169,7 +169,6 @@ def inventory(root,base=None,head=None):
                 deleted=Path(path)
                 if deleted.suffix not in SUFFIXES or any(p in EXCLUDED or p.startswith('.') for p in deleted.parts):continue
             dirty.append({'path':path,'status':status,'original':original})
-        dirty.sort(key=lambda x:x['path'])
         index_raw=git_process(root,'ls-files','--stage','-z')
         require(index_raw.returncode==0,'invalid-git-range-or-checkout')
         for entry in index_raw.stdout.decode('utf-8','replace').split('\0'):
@@ -211,7 +210,7 @@ def inventory(root,base=None,head=None):
                 if path not in dirty_paths:dirty.append({'path':path,'status':'!!' if ignored else '??' if not indexed else ' M','original':None})
             else:entry['git_state']='committed'
             entry['head_blob']=head_blob
-        dirty.sort(key=lambda d:d['path'])
+    dirty.sort(key=lambda d:d['path'])
     core={'index_blobs':index_blobs,'policy':{**config,'excluded_dirs':sorted(EXCLUDED),'suffixes':sorted(SUFFIXES)},'extractor':VERSION,'files':{p:{k:v for k,v in item.items() if k!='status'} for p,item in sorted(files.items())},'exclusions':sorted(excluded,key=lambda x:x['path']), 'revision':revision,'dirty':dirty}
     if errors:core['coverage_errors']=sorted(errors,key=lambda e:(e['path'],e['phase'],e['errno'] or 0))
     return {'identity':digest(core),**core,'files':files,'delta':delta,'snapshot_kind':'working-tree-with-hashes' if dirty else 'committed' if revision else 'filesystem-no-history'}
