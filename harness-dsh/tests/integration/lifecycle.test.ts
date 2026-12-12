@@ -644,8 +644,15 @@ async function lifecycleCases(core,check){
     // task pair, refreshed group pair and post-review pair. No additional
     // scheduling pair is needed for b or c.
     check.equal(x.fingerprintCalls(),22)
+    const fast=scenario({tasks,checkSnapshot:true})
+    const completed=await fast.execute()
+    check.equal(completed.status,'completed',completed.reason)
+    check.deepEqual(fast.calls,x.calls)
+    // Three deterministic refresh passes are qualified together by the
+    // mandatory fresh group gate; no individual pair is needed.
+    check.equal(fast.fingerprintCalls(),16)
     let bChecks=0,drift
-    drift=scenario({tasks,checkOutcome:s=>{if(s.task.id==='b'&&++bChecks===2)drift.f.edit();return 'pass'}})
+    drift=scenario({tasks,checkSnapshot:true,checkOutcome:s=>{if(s.task.id==='b'&&++bChecks===2)drift.f.edit();return 'pass'}})
     const blocked=await drift.execute()
     check.equal(blocked.status,'blocked')
     check.match(blocked.reason,/final verification evidence changed during refresh/)

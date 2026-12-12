@@ -65,7 +65,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     recovery.classifyGreenRepair(id,'coding')
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
-  const verify=async(s,initialGate=undefined,advisorySnapshot=undefined)=>{
+  const verify=async(s,initialGate=undefined,advisorySnapshot=undefined,deferPassToBatch=false)=>{
     progress('verification',s.task)
     const evaluate=async(initial=false)=>{
       const gate=initial?(initialGate??await book.evaluateInitial(s)):await book.evaluate(s)
@@ -120,6 +120,11 @@ export function createTaskVerification({host,book,request,signal,progress,check,
         if(lastCheckSnapshot?.available&&lastCheckSnapshot.tree){
           await book.drain()
           const candidate=await book.evaluateAt(s,lastCheckSnapshot)
+          // In a final sweep with no queued repairs, a provisional pass may
+          // advance scheduling only. The caller must confirm the entire batch
+          // with a fresh pair before launching Reviewing. Failures, missing
+          // evidence and semantic judgments retain their own live gates.
+          if(deferPassToBatch&&candidate.status==='pass')return candidate
           if(candidate.status==='blocked'&&candidate.details.length&&candidate.details.every(d=>s.task.criteria.some(c=>c.id===d.id&&c.kind==='review')&&d.reason==='missing or stale independent semantic review'))pendingReview=candidate
         }
         gate=pendingReview??await evaluate()

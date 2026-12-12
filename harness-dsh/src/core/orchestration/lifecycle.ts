@@ -253,7 +253,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         // A preceding trusted gate may schedule missing work for the next
         // task, not authorize its acceptance or repair. verify() still checks
         // live evidence before any verdict, and the whole group is rechecked.
-        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined,lastRefreshSnapshot)
+        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined,lastRefreshSnapshot,!!initial&&!pendingReviewRepairs.size)
         refreshed=true
         lastRefreshSnapshot=gate.status==='pass'?gate.fingerprint:undefined
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
