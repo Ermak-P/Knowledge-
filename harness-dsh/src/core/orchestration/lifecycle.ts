@@ -224,7 +224,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // Fast path: all tasks already have fresh independent acceptance evidence.
       // If any task needs work, refresh each affected task and recheck the whole
       // group afterward. Never retain a pass across a check or repair.
-      let repaired=false,refreshed=false,lastRefreshSnapshot
+      let repaired=false,refreshed=false,lastRefreshSnapshot,provisionalPrefix=false
       // A queued repair of the first task immediately invalidates the batch.
       // No previous dependency needs refreshing, so scanning here cannot
       // contribute to any verdict. The repair and final gate still qualify
@@ -257,7 +257,15 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         refreshed=true
         lastRefreshSnapshot=gate.status==='pass'?gate.fingerprint:undefined
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
-        if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
+        if(gate.status==='fail'){
+          // A later repair may not rely on a provisional dependency pass.
+          if(provisionalPrefix){
+            const prefix=await book.evaluateMany(states.slice(0,i))
+            if(prefix.some(g=>g.status!=='pass'))throw Error('final verification evidence changed before ordered repair: '+JSON.stringify(prefix.flatMap(g=>g.details)).slice(0,4000))
+          }
+          await execute(s,JSON.stringify(gate.details));repaired=true;break
+        }
+        provisionalPrefix||=gate.provisional===true
       }
       if(repaired){if([...pendingReviewRepairs.values()].some(r=>r.testingRepair))pendingReviewRepairs.clear();continue}
       if(initial&&refreshed){

@@ -124,7 +124,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
           // advance scheduling only. The caller must confirm the entire batch
           // with a fresh pair before launching Reviewing. Failures, missing
           // evidence and semantic judgments retain their own live gates.
-          if(deferPassToBatch&&candidate.status==='pass')return candidate
+          if(deferPassToBatch&&candidate.status==='pass')return {...candidate,provisional:true}
           if(candidate.status==='blocked'&&candidate.details.length&&candidate.details.every(d=>s.task.criteria.some(c=>c.id===d.id&&c.kind==='review')&&d.reason==='missing or stale independent semantic review'))pendingReview=candidate
         }
         gate=pendingReview??await evaluate()
