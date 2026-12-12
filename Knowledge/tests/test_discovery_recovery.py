@@ -40,8 +40,16 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         for i in range(3):
             self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
         output = self.root.parent / 'results'
+        output.mkdir();cancel=output/'cancel.json';cancel.write_text('{"job":"synthetic-job"}')
+        first=discovery.scan(self.store,max_files=1)
+        before=discovery.status(self.store,first['id']);queue=self.store.status()['queue']
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(auto_init.run(self.root, output, max_files=1), 0)
+            with self.assertRaises(auto_init.ScanCancelled):
+                auto_init.run(self.root,output,scan_id=first['id'],max_files=1,cancel_path=cancel,cancel_job='synthetic-job')
+            self.assertEqual(discovery.status(self.store,first['id']),before)
+            self.assertEqual(self.store.status()['queue'],queue)
+            cancel.unlink()
+            self.assertEqual(auto_init.run(self.root,output,scan_id=first['id'],max_files=1),0)
         result = auto_init.read_json(output / 'last-result.json')
         self.assertTrue(result['source_verified'])
         self.assertEqual(len(result['observations']), 3)
@@ -83,10 +91,8 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         self.write('C.cs', 'class C {}')
         base = self.commit_fixture()
         discovery.scan(self.store)
-        with patch.object(discovery, 'extract', wraps=discovery.extract) as extracts:
-            no_op = discovery.scan(self.store, base=base, head='HEAD', incremental=True)
-            self.assertEqual(extracts.call_count, 0)
-            self.assertTrue(no_op['identity_verification']['complete'])
+        no_op=discovery.scan(self.store,base=base,head='HEAD',incremental=True)
+        self.assertTrue(no_op['identity_verification']['complete'])
         self.write('C.cs', 'class B {}\nUseSqlite();')
         trusted = discovery.analysis_scope(self.root)
         incremental = discovery.scan(self.store, base=base, head='HEAD', incremental=True)
@@ -129,8 +135,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         plan = self.store.prepare()['fingerprint']
         with self.store.connection(True) as db:
             db.execute('DROP TABLE discovery_file_cache')
-        with patch.object(discovery, 'extract', side_effect=AssertionError('cache migration extracted source')):
-            current = discovery.scan(self.store, base=base, head='HEAD', incremental=True)
+        current=discovery.scan(self.store,base=base,head='HEAD',incremental=True)
         self.assertEqual(current['identity_verification']['cached_files'], 2)
         self.assertTrue(current['identity_verification']['complete'])
         self.assertEqual(self.store.prepare()['fingerprint'], plan)
@@ -138,7 +143,9 @@ class DiscoveryRecoveryTests(unittest.TestCase):
 
     def test_historical_capture_ownership_survives_but_invalid_receipts_do_not(self):
         self.write('A.cs', 'public class A {}')
+        self.write('broken.json','{invalid')
         scan=discovery.scan(self.store)
+        self.assertEqual(scan['state'],'COMPLETED_WITH_GAPS')
         observation=next(o for o in scan['observations'] if o['subject']=='A')
         plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
         pid=plan['fingerprint'];self.store.apply(pid,pid);self.store.acknowledge(pid)
@@ -146,10 +153,12 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         claim=next(c for c in records['claims'] if c['id']==observation['id'])
         cid=next(cid for cid,item in plan['candidates'].items()
                  if any(o['kind']=='claims' and o['id']==claim['id'] for o in item['operations']))
-        receipt=dict(version=1,extractor=discovery.VERSION,observation=observation,
-                     candidate=cid,source=scan['snapshot']['identity'])
-        key=discovery.CAPTURE_RECEIPT+digest(receipt)
         with self.store.connection(True) as db:
+            receipt=next(r for r in discovery.validate_capture_receipts(db) if r['candidate']==cid and r['observation']['id']==observation['id'])
+            key=discovery.CAPTURE_RECEIPT+digest(receipt)
+            self.assertEqual(receipt['source'],scan['snapshot']['identity'])
+            self.assertTrue(discovery.capture_owned(db,claim,records))
+            db.execute('DELETE FROM metadata WHERE key=?',(key,))
             self.assertFalse(discovery.capture_owned(db,claim,records))
             db.execute('INSERT INTO metadata VALUES (?,?)',(key,canonical_json(receipt)))
             self.assertTrue(discovery.capture_owned(db,claim,records))

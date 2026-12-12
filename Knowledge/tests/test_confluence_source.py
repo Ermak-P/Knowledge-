@@ -142,6 +142,9 @@ class ConfluenceSource(unittest.TestCase):
             self.assertEqual(self.store.export()['records'],migrated.export()['records'])
             self.assertTrue(migrated.lookup('claims','cf.claim')['freshness']['trusted'])
             self.assertEqual(len(migrated.export()['confluence']['snapshots']),1)
+            rollback=identity_migration.rollback_preview(moved,applied['transaction'])
+            self.assertEqual(identity_migration.recover(moved,applied['transaction'],rollback=True,approval=rollback['fingerprint'])['state'],'ROLLED_BACK')
+            self.assertEqual(identity_migration.inventory(moved,self.store.project.identity),retry['preview']['source'])
 
 
 if __name__=='__main__':unittest.main()

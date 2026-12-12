@@ -103,7 +103,7 @@ class CoreTests(unittest.TestCase):
 
     def test_bad_candidates(self):
         originals=self.s.export()
-        mutations=[lambda x:x.update(operation='retire'),lambda x:x.update(version=True),
+        mutations=[lambda x:x.update(operation='retire'),lambda x:x['operations'][0].update(action='delete'),lambda x:x.update(version=True),
                    lambda x:x.update(lifecycle='retired'),lambda x:x['operations'][0]['payload'].update(id='../escape'),
                    lambda x:x['operations'][0]['payload'].update(statement=' '),
                    lambda x:x['operations'][0]['payload'].update(statement=chr(0xD800)),lambda x:x['operations'][0]['payload'].update(evidence=[])]

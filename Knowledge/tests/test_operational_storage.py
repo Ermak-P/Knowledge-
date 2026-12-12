@@ -164,7 +164,7 @@ class OperationalStorageTests(unittest.TestCase):
         self.assertEqual(self.store.records()['records'],[self.record])
         self.assertEqual(migrate(self.root,offline=True)['state'],'already-migrated')
 
-    def test_backup_does_not_include_harness(self):
+    def test_backup_and_restore_recovery_do_not_include_harness(self):
         harness = self.root / '.harness'
         harness.mkdir()
         sentinel = harness / 'runs.sqlite3'
@@ -179,6 +179,10 @@ class OperationalStorageTests(unittest.TestCase):
         op.teach(self.root,'New passive rule',{'type':'user-message','id':'after-backup'})
         recovery=Path(self.tmp.name)/'before-restore'
         restore=m.preview(self.root,'restore',archive=archive,recovery=recovery)
+        with patch.object(m,'fault',side_effect=lambda phase: (_ for _ in ()).throw(RuntimeError('interrupted restore')) if phase=='restore-old-moved' else None):
+            with self.assertRaisesRegex(RuntimeError,'interrupted restore'):
+                m.apply(self.root,restore['preview'],restore['fingerprint'])
+        self.assertEqual(m.recover(self.root)['status'],'COMPLETED')
         self.assertEqual(m.apply(self.root,restore['preview'],restore['fingerprint'])['status'],'COMPLETED')
         self.assertEqual(self.store.records()['records'],[self.record])
         self.assertTrue((recovery/'.knowledge/store.sqlite3').is_file())

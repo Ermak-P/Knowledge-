@@ -227,6 +227,15 @@ class RecoveryTests(unittest.TestCase):
             s.apply(plan['fingerprint'],plan['fingerprint']);s.recover()
             self.assertEqual(s.lookup('claims','other')['record'],pending['records']['claims'][0])
             self.assertEqual(life.upgrade(s,life.upgrade_preview(s)['fingerprint'])['result'],'already-upgraded')
+            from knowledge.core import plan_storage
+            before=s.export()
+            retention=plan_storage.preview(tmp,compact_receipts=True)
+            self.assertEqual([row['fingerprint'] for row in retention['preview']['compact_receipts']],[old['COMMITTED']])
+            result=plan_storage.clean(tmp,retention['preview'],retention['fingerprint'])
+            self.assertEqual(result['compacted_receipts'],1)
+            self.assertEqual(s.export(),before)
+            self.assertEqual(s.apply(old['COMMITTED'],old['COMMITTED'])['result'],'already-committed')
+            s.acknowledge(old['COMMITTED']);self.assertEqual(s.export(),before)
 
     def test_source_drift_during_apply_rolls_back_knowledge_only(self):
         from unittest.mock import patch

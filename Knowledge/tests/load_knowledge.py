@@ -45,6 +45,22 @@ class KnowledgeLoadTests(unittest.TestCase):
         with patch.object(store,'candidate',wraps=store.candidate) as validate:
             with self.s.connection():pass
         self.assertEqual(validate.call_count,1)
+        from fixtures import approve
+        import time
+        for i in range(10):
+            self.s.submit(addition('synthetic.load'+str(i),'Independent load assertion '+str(i)))
+        approve(self.s)
+        statements=[];trace=store.Connection._trace
+        def observed(connection,sql):
+            statements.append(sql);trace(connection,sql)
+        start=time.perf_counter()
+        with patch.object(store.Connection,'_trace',observed):
+            self.assertTrue(self.s.validate()['ok'])
+        elapsed=time.perf_counter()-start
+        revision_reads=[sql for sql in statements if 'SELECT' in sql.upper() and 'FROM REVISIONS' in sql.upper()]
+        self.assertTrue(revision_reads)
+        self.assertFalse(any('WHERE ID=' in sql.upper() for sql in revision_reads),revision_reads)
+        print(f'Validated historical revisions in {elapsed:.3f}s; {len(statements)} SQL statements, {len(revision_reads)} revision reads')
 
     def test_scan_worker_does_not_start_python_children(self):
         import contextlib,io,subprocess
@@ -89,3 +105,21 @@ class KnowledgeLoadTests(unittest.TestCase):
             approve(s)
             with patch.object(discovery,'analysis_scope',side_effect=AssertionError('retired-only scope')):
                 self.assertFalse(s.context('Target')['claims'])
+
+    def test_discovery_cache_reuses_extraction_after_legacy_cache_rebuild(self):
+        from fixtures import git
+        root=self.s.project.root
+        (root/'A.cs').write_text('class A {}');(root/'B.cs').write_text('class B {}')
+        (root/'.gitignore').write_text('.knowledge/\n.knowledge-control.lock\n')
+        git(root,'init');git(root,'config','user.name','Synthetic');git(root,'config','user.email','fixture@example.invalid')
+        git(root,'add','.');git(root,'commit','-m','cache fixture');base=git(root,'rev-parse','HEAD')
+        original=discovery.scan(self.s);self.assertTrue(original['complete'])
+        with patch.object(discovery,'extract',wraps=discovery.extract) as extracts:
+            cached=discovery.scan(self.s,base=base,head='HEAD',incremental=True)
+            self.assertTrue(cached['identity_verification']['complete'])
+            self.assertEqual(extracts.call_count,0)
+            with self.s.connection(True) as db:db.execute('DROP TABLE discovery_file_cache')
+            recovered=discovery.scan(self.s,base=base,head='HEAD',incremental=True)
+            self.assertEqual(recovered['identity_verification']['cached_files'],2)
+            self.assertTrue(recovered['identity_verification']['complete'])
+            self.assertEqual(extracts.call_count,0)

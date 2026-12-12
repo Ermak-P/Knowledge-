@@ -120,7 +120,13 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     retry = await call('knowledge_submit_candidates', proposals=proposals)
                     self.assertEqual(retry['added'], 0, retry)
                     self.assertEqual(retry['results'][0]['candidate'],submitted['results'][0]['candidate'])
-                    plan = await call('knowledge_plan', action='rebuild', scan_id=scan['scan_id'], wait_seconds=30)
+                    cancelled = await call('knowledge_plan', action='rebuild', scan_id=scan['scan_id'],
+                                           wait_seconds=30, execution_seconds=1e-9)
+                    self.assertEqual(cancelled['state'], 'CANCELLED', cancelled)
+                    self.assertFalse(Store(root).export()['records']['claims'])
+                    plan = await call('knowledge_plan', action='resume', job_id=cancelled['job_id'],
+                                      wait_seconds=30, execution_seconds=60)
+                    self.assertEqual(plan['job_id'],cancelled['job_id'])
                     self.assertEqual(plan['state'], 'AWAITING_EXACT_APPROVAL', plan)
                     self.assertTrue(plan['recovered_scan']['extraction_reused'])
                     self.assertFalse(Store(root).export()['records']['claims'])
