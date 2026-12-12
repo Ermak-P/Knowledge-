@@ -287,8 +287,9 @@ def extract(root,path,entry):
 def fresh_evidence(root,e,scope=None,db=None):
     from .confluence import is_binding,evidence_freshness
     if is_binding(e.get('source')):
+        if db is not None:return evidence_freshness(None,e,db)
         from .store import Store
-        return evidence_freshness(Store(root),e,db)
+        return evidence_freshness(Store(root),e)
     path=e.get('source'); path=path.get('reference') if isinstance(path,dict) else path
     location=e.get('location','');location=location.get('reference','') if isinstance(location,dict) else location
     if not e.get('content_hash') or not isinstance(path,str):return 'not-verifiable'

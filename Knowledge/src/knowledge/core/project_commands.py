@@ -21,7 +21,8 @@ def resolve_root(directory):
     process = discovery.git_process(candidate,'rev-parse','--show-toplevel') if discovery.has_git(candidate) else None
     if process is not None:
         require(process.returncode == 0, 'invalid-git-workspace')
-        candidate = Project(process.stdout.decode('utf-8').strip()).root
+        top = Path(process.stdout.decode('utf-8').strip())
+        if top!=candidate:candidate = Project(top).root
     return candidate
 
 
@@ -232,8 +233,8 @@ def execute(command, runtime, directory, value):
         require_maintainer()
     root = resolve_root(directory)
     require(not root.is_relative_to(runtime) and not runtime.is_relative_to(root), 'runtime-and-project-must-be-separate')
-    project = Project(root)
     store = Store(root)
+    project = store.project
     state_dir = safe_path(runtime / 'state/projects' / project.identity)
     action = value.get('action', 'prepare' if command=='plan' else 'start')
     if command in ('full','incremental'):
@@ -273,11 +274,10 @@ def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit
     from .diagnostic_contract import validate
     validate(scope, section, cursor, limit, max_bytes, group=group, candidate=candidate,
              operation=operation, plan=plan, collection=collection, scan_id=scan_id)
-    runtime=runtime_at(runtime);root=resolve_root(directory);project=Project(root)
+    runtime=runtime_at(runtime);root=resolve_root(directory);store=Store(root);project=store.project
     require(not root.is_relative_to(runtime) and not runtime.is_relative_to(root),'runtime-and-project-must-be-separate')
     from .diagnostic_pages import page
     if section == 'candidates':
-        store = Store(root)
         if scan_id is not None:
             scans = discovery.status(store, scan_id)['scans']
             require(len(scans) == 1, 'unknown-scan', {'next_invocation': {'section': 'scans'}})
@@ -304,24 +304,24 @@ def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit
             return page([progress] if progress else [], {'ok':True, 'section':section}, cursor, limit, max_bytes)
         pid = plan or job.get('canonical_plan')
         require(pid is not None, 'plan-dispositions-require-prepared-plan')
-        return page(Store(root).plan_dispositions(pid), {'ok':True, 'section':section, 'plan':pid},
+        return page(store.plan_dispositions(pid), {'ok':True, 'section':section, 'plan':pid},
                     cursor, limit, max_bytes)
     if section=='candidate':
         from .util import canonical_json
         import hashlib
         require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
         if max_bytes<1024:return {'ok':False,'error':'diagnostic-budget-too-small','minimum_budget':1024}
-        text=Store(root).candidate_text(candidate,operation,plan);require(cursor<=len(text),'invalid-diagnostic-offset')
+        text=store.candidate_text(candidate,operation,plan);require(cursor<=len(text),'invalid-diagnostic-offset')
         end=min(len(text),cursor+max(1,min(2048,(max_bytes-768)//8)))
         result={'ok':True,'section':section,'candidate':candidate,'operation':operation,'plan':plan,'cursor':cursor,
                 'next_cursor':end if end<len(text) else None,'total_chars':len(text),'text':text[cursor:end],
                 'record_hash':hashlib.sha256(text.encode()).hexdigest(),'canonical_unchanged':True}
         require(len(canonical_json(result).encode())<=max_bytes,'diagnostic-budget-too-small');return result
     if section=='duplicates':
-        counts,rows=Store(root).duplicate_diagnostics(group)
+        counts,rows=store.duplicate_diagnostics(group)
         return page(rows,{'ok':True,'section':section,'counts':counts,'group':group,'canonical_unchanged':True},cursor,limit,max_bytes)
     if section=='scans':
-        scans=discovery.status(Store(root),scan_id,summaries=True)['scans']
+        scans=discovery.status(store,scan_id,summaries=True)['scans']
         rows=[{'scan_id':s['id'],'source_identity':s['snapshot']['identity'],'revision':s['snapshot']['revision'],
                'complete':s['complete'],'state':s.get('state'),'coverage':s.get('counters'),'incremental':s.get('incremental',False),
                **({'recovery_of': s['recovery_of']} if s.get('recovery_of') else {})} for s in scans]
@@ -342,7 +342,7 @@ def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit
                  'scope': job['scope'], **compatibility}]
         return page(rows, {'ok':True,'section':section,'canonical_unchanged':True}, cursor, limit, max_bytes)
     require(scan_id, 'scan-checkpoint-not-yet-available', compatibility)
-    scans=discovery.status(Store(root),scan_id)['scans']
+    scans=discovery.status(store,scan_id)['scans']
     require(len(scans)==1,'unknown-scan')
     state=scans[0]
     require(bool(state.get('incremental')) == (scope == 'incremental'), 'scan-job-scope-binding-mismatch')
@@ -359,7 +359,7 @@ def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit
         identity=state.get('identity_verification') or {}
         rows=[{'path':path,'reason':'missing-compatible-cached-analysis'} for path in identity.get('missing_files',[])]+[{'id':identifier,'reason':'ambiguous-identity'} for identifier in identity.get('ambiguous_ids',[])]
     else:
-        review=discovery.reconcile(Store(root),state['id']);rows=review['claims']+review['negative_evidence_gaps']
+        review=discovery.reconcile(store,state['id']);rows=review['claims']+review['negative_evidence_gaps']
     return page(rows,{'ok':True,'section':section,'scan_id':state['id'],'state':job['state'] if job else state.get('state'),'coverage':state.get('counters'),
             **({'impact_summary':{k:len(v) for k,v in state.get('impact',{}).items() if isinstance(v,list)},'collection':collection} if section=='impact' else {}),
             **({'binding_matches_current':compatibility['configuration'] == 'unchanged', 'compatibility':compatibility} if job else {}),

@@ -143,7 +143,6 @@ def dispatch(base, project, action, value, binding=None):
 
 
 def worker(folder):
-    from pathlib import Path
     from .project_commands import runtime_at, scan_binding, process_plan, ready
 
     folder = safe_path(Path(folder))

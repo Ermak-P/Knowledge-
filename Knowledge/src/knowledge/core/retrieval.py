@@ -147,8 +147,8 @@ def conflict_ref(claim_id, partner_id, partner_claim):
 
 def entry(claim):
     value={k:deepcopy(claim[k]) for k in ('id','status','type','statement','last_verified','provenance','conflicts_with','depends_on')}
-    value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=list(claim['evidence']),revision=claim.get('_p1',{}).get('revision'))
-    if '_p1' in claim:value['current']=deepcopy(claim['_p1'])
+    value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=list(claim['evidence']),revision=claim.get('_revision_state',{}).get('revision'))
+    if '_revision_state' in claim:value['current']=deepcopy(claim['_revision_state'])
     return value
 
 

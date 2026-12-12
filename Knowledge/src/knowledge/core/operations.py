@@ -319,7 +319,7 @@ def applicable(r, environment):
 def context_view(record):
     """Bounded retrieval references durable source instead of echoing transcripts."""
     value=deepcopy(record)
-    original=value.pop('original','');latest=value.pop('source_text',None)
+    original=value.pop('original','').encode('utf-8');latest=value.pop('source_text',None)
     value['view']='operational-context-v1'
     value['recovery_authorized']=False
     value['authorization_intent']=False
@@ -329,8 +329,8 @@ def context_view(record):
         value['behavior']=None
         value['execution_state']='historical-procedure-not-supported'
     from hashlib import sha256
-    value['source_refs']={'original_sha256':sha256(original.encode('utf-8')).hexdigest(),'original_bytes':len(original.encode('utf-8')),
-        'latest_sha256':sha256((latest if latest is not None else original).encode('utf-8')).hexdigest(),'read':'memory-inspect / memory-history'}
+    value['source_refs']={'original_sha256':sha256(original).hexdigest(),'original_bytes':len(original),
+        'latest_sha256':sha256(latest.encode('utf-8') if latest is not None else original).hexdigest(),'read':'memory-inspect / memory-history'}
     for owner in (value,value.get('technical',{})):
         evidence=owner.get('evidence')
         if isinstance(evidence,list) and len(evidence)>8:

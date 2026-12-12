@@ -197,11 +197,18 @@ def active(store,db,records,diagnostics=False):
     scope=analysis_scope(store.project.root) if needs_scope else None
     checks={c['id']:freshness(store.project.root,c,records,scope,db=db) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
     allowed={i for i,check in checks.items() if check['trusted']}
-    while True:
-        filtered={c['id'] for c in records['claims'] if c['id'] in allowed and all(d in allowed for d in c['depends_on'])}
-        if filtered==allowed:break
-        allowed=filtered
-    result=dict(claims=[dict(c,_p1={'lifecycle':'active','revision':states[c['id']]['revision'],'freshness':checks[c['id']]}) for c in records['claims'] if c['id'] in allowed],
+    dependents={}
+    for claim in records['claims']:
+        if claim['id'] in allowed:
+            for dependency in claim['depends_on']:
+                dependents.setdefault(dependency,[]).append(claim['id'])
+    pending=[dependency for dependency in dependents if dependency not in allowed]
+    while pending:
+        for identifier in dependents.get(pending.pop(),()):
+            if identifier in allowed:
+                allowed.remove(identifier)
+                pending.append(identifier)
+    result=dict(claims=[dict(c,_revision_state={'lifecycle':'active','revision':states[c['id']]['revision'],'freshness':checks[c['id']]}) for c in records['claims'] if c['id'] in allowed],
         evidence=records['evidence'],relationships=[r for r in records['relationships'] if states[r['id']]['lifecycle']=='active' and r['from'] in allowed and r['to'] in allowed])
     if diagnostics:
         result['_excluded']=[]

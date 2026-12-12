@@ -54,7 +54,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
     if not include_unconfirmed:
         for claim in records['claims']:
             if claim['status']!='CONFIRMED' and relevant(task,claim,evidence):
-                filtered.append({'id':claim['id'],'revision':claim.get('_p1',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
+                filtered.append({'id':claim['id'],'revision':claim.get('_revision_state',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
     engine=ContextEngine()
     result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed)
     result['delivery_version']=2
