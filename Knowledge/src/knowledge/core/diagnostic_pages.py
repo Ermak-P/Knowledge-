@@ -1,16 +1,6 @@
 """Bounded diagnostic projections, never a truncated approval payload."""
 from .util import canonical_json, require
-
-
-def compact(value,depth=0):
-    if isinstance(value,str):return value if len(value)<=240 else value[:240]+'…'
-    if isinstance(value,list):return {'items':[compact(v,depth+1) for v in value[:4]],'total':len(value),'truncated':True} if len(value)>4 else [compact(v,depth+1) for v in value]
-    if isinstance(value,dict):
-        if depth>5:return {'truncated':True,'detail':'nested projection depth exceeded'}
-        result={k:compact(v,depth+1) for k,v in list(value.items())[:24]}
-        if len(value)>24:result['_truncated_keys']=len(value)-24
-        return result
-    return value
+from .diagnostic_contract import compact, validate
 
 
 def page(rows,header,cursor,limit,budget):
@@ -32,7 +22,6 @@ def page(rows,header,cursor,limit,budget):
 
 
 def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit=20,max_bytes=16000,group=None,candidate=None,operation=None,plan=None,collection=None,scan_id=None):
-    from .diagnostic_contract import validate
     from .project_commands import runtime_at, resolve_root, last_incremental, no_scan, scan_binding
     from . import discovery, scan_jobs
     from .auto_init import read_json
@@ -73,7 +62,6 @@ def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit
                     cursor, limit, max_bytes)
     if section=='candidate':
         import hashlib
-        require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
         if max_bytes<1024:return {'ok':False,'error':'diagnostic-budget-too-small','minimum_budget':1024}
         text=store.candidate_text(candidate,operation,plan);require(cursor<=len(text),'invalid-diagnostic-offset')
         end=min(len(text),cursor+max(1,min(2048,(max_bytes-768)//8)))

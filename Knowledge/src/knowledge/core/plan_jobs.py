@@ -10,7 +10,7 @@ from . import scan_jobs
 from .auto_init import read_json, cancel_requested
 from .util import write_json
 from .coordination import gate
-from .diagnostic_pages import compact
+from .diagnostic_contract import compact
 from .execution_lock import ExecutionLock, ProjectExecutionLock
 from .project import Project, safe_path
 from .store import Store

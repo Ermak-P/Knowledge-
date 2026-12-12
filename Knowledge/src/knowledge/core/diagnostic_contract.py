@@ -83,3 +83,14 @@ def validate(scope, section, cursor, limit, max_bytes, **arguments):
         require(valid, {'candidate': 'invalid-candidate-identifier', 'operation': 'invalid-candidate-operation',
                         'plan': 'invalid-fingerprint'}.get(key, 'invalid-diagnostic-' + key.replace('_', '-')),
                 {**hint, 'argument': key, 'expected_identifier': expected, 'next_invocation': discover})
+
+
+def compact(value,depth=0):
+    if isinstance(value,str):return value if len(value)<=240 else value[:240]+'…'
+    if isinstance(value,list):return {'items':[compact(v,depth+1) for v in value[:4]],'total':len(value),'truncated':True} if len(value)>4 else [compact(v,depth+1) for v in value]
+    if isinstance(value,dict):
+        if depth>5:return {'truncated':True,'detail':'nested projection depth exceeded'}
+        result={k:compact(v,depth+1) for k,v in list(value.items())[:24]}
+        if len(value)>24:result['_truncated_keys']=len(value)-24
+        return result
+    return value

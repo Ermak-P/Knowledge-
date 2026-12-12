@@ -8,7 +8,7 @@ from pathlib import Path
 from .. import __version__
 from . import lifecycle, discovery, discovery_source, discovery_reconciliation, scan_jobs
 from .auto_init import read_json
-from .diagnostic_pages import diagnostics
+from .diagnostic_contract import compact
 from .util import write_json
 from .coordination import gate
 from .execution_lock import ProjectExecutionLock
@@ -371,7 +371,6 @@ def process_plan(store, root, state_dir, binding, value, observe_progress=None):
     if prepared['ok']:
         path = plans / (approval[7:] + '.json')
         if not path.exists(): write_json(path, {'version': 1, 'binding': seal, 'approved': False})
-    from .diagnostic_pages import compact
     from .git_reconciliation import local
     resolved = prepared.get('resolved', prepared['candidates'])
     included = prepared['included']
