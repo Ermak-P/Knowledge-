@@ -1,0 +1,72 @@
+name: DSH upstream candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dsh-upstream-qualification.yml'
+      - 'harness-dsh/tools/release/vendor-test-dependencies.mjs'
+permissions:
+  contents: read
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Resolve and verify candidate archives
+        working-directory: harness-dsh
+        run: npm run vendor:upgrade
+      - name: Audit candidate and create binary patch
+        run: |
+          cd harness-dsh
+          npm run test:vendor
+          cd ..
+          git add -A -- harness-dsh
+          git diff --cached --binary > "$RUNNER_TEMP/dsh-upgrade.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-0.3.0-alpha.1-candidate
+          path: ${{ runner.temp }}/dsh-upgrade.patch
+          if-no-files-found: error
+  qualification:
+    needs: vendor
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: harness-dsh
+        shell: pwsh
+    env:
+      DSH_DOTNET_ACCEPTANCE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.404'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsh-0.3.0-alpha.1-candidate
+          path: ${{ runner.temp }}/dsh-candidate
+      - name: Apply candidate
+        working-directory: .
+        run: |
+          git apply --check "$env:RUNNER_TEMP/dsh-candidate/dsh-upgrade.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git apply "$env:RUNNER_TEMP/dsh-candidate/dsh-upgrade.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: npm ci --offline --no-audit --no-fund
+      - run: npm run test:vendor
+      - run: npm run probe:upstream
+      - run: npm run test:recovery
+      - run: npm run test:native
+      - run: npm run test:acceptance
+      - run: npm run test:mutation:safety
