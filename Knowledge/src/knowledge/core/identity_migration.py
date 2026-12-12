@@ -4,6 +4,7 @@ Only this module accepts a caller-supplied old identity. Ordinary Store access
 keeps its identity checks. Publication replaces directories under the existing
 maintenance fence, never source SQL rows. No model/provider or Harness dependency.
 """
+from collections import Counter
 from contextlib import closing
 from base64 import b64encode
 from copy import copy
@@ -88,10 +89,15 @@ def inventory_connection(db, project, old, knowledge_base=None):
     require(metadata.get('confluence-schema') in (None,*cf.SUPPORTED_SCHEMAS),'identity-unsupported-confluence-version')
     require(metadata.get('confluence-sync-schema') in (None,cs.SCHEMA),'identity-unsupported-confluence-sync-version')
     require(metadata.get(cc.META) in (None,cc.SCHEMA),'identity-unsupported-confluence-command-version')
-    require(all(k in ('format','project','p1','operations','migration','confluence-schema','confluence-sync-schema','confluence-gc-registrations',cc.META) or k.startswith((*PREFIXES,cs.REFRESH,APPROVAL_PREFIX,MAINTENANCE_PREFIX,PREPARED_PREFIX,SERIES_PREFIX))
+    metadata_prefixes=(*PREFIXES,cs.REFRESH,APPROVAL_PREFIX,MAINTENANCE_PREFIX,PREPARED_PREFIX,SERIES_PREFIX)
+    require(all(k in ('format','project','p1','operations','migration','confluence-schema','confluence-sync-schema','confluence-gc-registrations',cc.META) or k.startswith(metadata_prefixes)
                 for k in metadata),'identity-unknown-metadata-extension')
     require(not any(t in ('trigger','view') for t,_,_,_ in schema),'identity-unknown-schema-object')
-    require(all(t!='index' or sql is None or (metadata.get('confluence-schema') in cf.SUPPORTED_SCHEMAS and n in cf.INDEX_SQL) or (metadata.get('confluence-sync-schema')==cs.SCHEMA and n in cs.INDEX_SQL) or (metadata.get(cc.META)==cc.SCHEMA and n in cc.INDEX_SQL) for t,n,_,sql in schema),'identity-unknown-index')
+    indexes=set()
+    if metadata.get('confluence-schema') in cf.SUPPORTED_SCHEMAS:indexes.update(cf.INDEX_SQL)
+    if metadata.get('confluence-sync-schema')==cs.SCHEMA:indexes.update(cs.INDEX_SQL)
+    if metadata.get(cc.META)==cc.SCHEMA:indexes.update(cc.INDEX_SQL)
+    require(all(t!='index' or sql is None or n in indexes for t,n,_,sql in schema),'identity-unknown-index')
     checkpoints={'discovery_runs','discovery_chunks'}
     require(not (source_tables & checkpoints) or checkpoints <= source_tables, 'identity-incomplete-discovery-checkpoint-schema')
     extensions={t:columns for t,columns in DISCOVERY.items() if t in source_tables and metadata.get('p1')=='1'}
@@ -157,9 +163,8 @@ def inventory_connection(db, project, old, knowledge_base=None):
                 relative=Path(item['path']).relative_to('.knowledge')
                 p=safe_path((knowledge_base or project.base)/relative)
                 require(p.is_file() and p.stat().st_size<=LIMIT and 'sha256:'+m.sha(p.read_bytes())==item['hash'],'identity-missing-or-changed-cr-artifact',{'path':str(p)})
-    counts={'record_kinds':{},'queue_dispositions':{},'plan_states':{}}
-    for table,column,key in (('records',1,'record_kinds'),('queue',2,'queue_dispositions'),('plans',2,'plan_states')):
-        for row in rows[table]:counts[key][row[column]]=counts[key].get(row[column],0)+1
+    counts={key:dict(Counter(row[column] for row in rows[table]))
+            for table,column,key in (('records',1,'record_kinds'),('queue',2,'queue_dispositions'),('plans',2,'plan_states'))}
     for table,key in (('operational_current','operational_statuses'),('operational_events','operational_event_versions')):
         if table in rows:
             grouped={}

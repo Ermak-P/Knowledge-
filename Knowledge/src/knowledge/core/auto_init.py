@@ -97,9 +97,10 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         raise ScanError('The installed scan worker must be outside the project root.')
     output.mkdir(parents=True, exist_ok=True)
     checkpoint = output / 'checkpoint.json'
+    scope = {'base': base, 'head': head, 'incremental': incremental}
     if not scan_id and not fresh and not refresh and checkpoint.exists():
         saved = read_checkpoint(checkpoint)
-        if os.path.normcase(saved.get('root', '')) != os.path.normcase(str(root)) or saved.get('scope', {'base': None, 'head': None, 'incremental': False}) != {'base': base, 'head': head, 'incremental': incremental}:
+        if os.path.normcase(saved.get('root', '')) != os.path.normcase(str(root)) or saved.get('scope', {'base': None, 'head': None, 'incremental': False}) != scope:
             raise ScanError('Checkpoint belongs to a different project or scan scope.')
         scan_id = saved.get('scan_id')
         if not isinstance(scan_id, str) or not scan_id.strip():
@@ -134,6 +135,8 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             write_json(output / 'last-error.json', {'error': 'command-timeout-outcome-unknown',
                        'scan_id': scan_id, 'timeout_seconds': command_timeout})
             raise ScanError('Chunk exceeded the command timeout. Inspect Knowledge scan-status before resuming.')
+        if not isinstance(result, dict):
+            raise ScanError('Unexpected scan result; expected an object.')
         if result.get('ok') and not result['processing_complete']:
             # Complete per-file diagnostics are available through scan-status.
             result = {**{k: result[k] for k in ('ok','id','complete','work','counters','candidates')},
@@ -141,8 +144,6 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
                       'coverage': {p: result['coverage'][p] for p in result['work']['paths_this_call']
                                    if result['coverage'][p]['status'] == 'blocked'}}
         write_json(output / 'last-result.json', result)
-        if not isinstance(result, dict):
-            raise ScanError('Unexpected scan result; expected an object.')
         if result.get('ok') is not True:
             raise ScanError('Knowledge failed: ' + short_message(result.get('error', 'scan-failed')))
         returned_id = result.get('id')
@@ -152,7 +153,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             raise ScanError('Scan ID changed unexpectedly; stopped.')
         first_id = scan_id is None
         scan_id = returned_id
-        saved = {'version': 2, 'root': str(root), 'scan_id': scan_id, 'scope': {'base': base, 'head': head, 'incremental': incremental}}
+        saved = {'version': 2, 'root': str(root), 'scan_id': scan_id, 'scope': scope}
         if cancel_job is not None:
             saved['job'] = cancel_job
         saved['checksum'] = hashlib.sha256(json.dumps(saved,sort_keys=True).encode()).hexdigest()
@@ -172,14 +173,15 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             raise ScanError('Invalid progress counters; unsupported CLI response.')
         if any(not isinstance(item, dict) for item in coverage.values()):
             raise ScanError('Invalid coverage entries; unsupported CLI response.')
+        identity = result.get('identity_verification')
         write_json(output / 'progress.json', {'version':1,'job':cancel_job,'scan_id':scan_id,
                    'source':{'identity':snapshot['identity'],'revision':snapshot['revision'],'kind':snapshot['snapshot_kind']},
-                   'complete':result.get('complete',False),'source_verified':result.get('source_verified',False),'counters':result.get('counters'),
-                   'work':{k:v for k,v in result.get('work',{}).items() if k!='paths_this_call'},
+                   'complete':complete,'source_verified':result.get('source_verified',False),'counters':result.get('counters'),
+                   'work':{k:v for k,v in work.items() if k!='paths_this_call'},
                    'candidates':len(result.get('candidates',[])), 'gaps':len(result.get('gaps',[])),
-                   'identity_verification':({k:v for k,v in result['identity_verification'].items() if k not in ('missing_files','ambiguous_ids')} |
-                        {'missing_file_count':len(result['identity_verification'].get('missing_files',[])),
-                         'ambiguous_id_count':len(result['identity_verification'].get('ambiguous_ids',[]))}) if result.get('identity_verification') else None})
+                   'identity_verification':({k:v for k,v in identity.items() if k not in ('missing_files','ambiguous_ids')} |
+                        {'missing_file_count':len(identity.get('missing_files',[])),
+                         'ambiguous_id_count':len(identity.get('ambiguous_ids',[]))}) if identity else None})
         blocked = {path: item for path, item in coverage.items() if item.get('status') == 'blocked'}
         coverage_errors = snapshot.get('coverage_errors')
         # Keep redirected/non-interactive output small as well as terminal output.

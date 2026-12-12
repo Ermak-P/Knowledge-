@@ -193,11 +193,9 @@ class ContextEngine:
                           doc['id_tokens'] | doc['statement_tokens'] | doc['evidence_tokens']}:
                 doc_frequency[token] = doc_frequency.get(token, 0) + 1
 
-        def idf(token):
-            # doc_frequency is keyed by canonical form; look up the canonical form
-            # or suffixed tokens (targets, created, states) would read df=0 and get
-            # the maximum possible IDF, inflating generic plural/ed matches.
-            return math.log(1.0 + (total + 1) / (1.0 + doc_frequency.get(_canonical_form(token), 0)))
+        # All hit tokens occur in docs. Cache IDF by canonical form so suffix
+        # variants use the same document frequency and logarithm.
+        idf={token:math.log(1.0 + (total + 1) / (1.0 + frequency)) for token,frequency in doc_frequency.items()}
 
         def hits(doc_tokens):
             """(primary_hits, fragment_hits): doc tokens matching the query, split by strength."""
@@ -207,7 +205,7 @@ class ContextEngine:
 
         def weighted_sum(hit):
             primary, fragment = hit
-            return sum(idf(t) for t in primary) + FRAGMENT_WEIGHT * sum(idf(t) for t in fragment)
+            return sum(idf[_canonical_form(t)] for t in primary) + FRAGMENT_WEIGHT * sum(idf[_canonical_form(t)] for t in fragment)
 
         candidates = []
         for doc in docs:
@@ -218,17 +216,17 @@ class ContextEngine:
             if claim['id'].lower() in task_lower:
                 breakdown['id_exact'] = 100.0
             id_hits = hits(doc['id_tokens'])
-            if id_hits[0] or id_hits[1]:
+            if any(id_hits):
                 breakdown['id_tokens'] = round(min(15.0, 3.0 * weighted_sum(id_hits)), 6)
             statement_hits = hits(doc['statement_tokens'])
-            if statement_hits[0] or statement_hits[1]:
+            if any(statement_hits):
                 breakdown['statement'] = round(weighted_sum(statement_hits), 6)
             if doc['category'] in query:
                 breakdown['category'] = 1.5
             if claim['type'] in task_lower or claim['type'].replace('_', ' ') in task_lower:
                 breakdown['type'] = 2.0
             evidence_hits = hits(doc['evidence_tokens'])
-            if evidence_hits[0] or evidence_hits[1]:
+            if any(evidence_hits):
                 breakdown['evidence'] = round(min(5.0, 0.5 * weighted_sum(evidence_hits)), 6)
             if not breakdown:
                 continue
@@ -271,7 +269,7 @@ class ContextEngine:
         selected_evidence = set()
         conflict_pairs = set()
         reason = None
-        for score, claim_id, doc in candidates:
+        for _, _, doc in candidates:
             if len(result['claims']) >= max_items:
                 reason = 'max-items'
                 break
@@ -297,7 +295,7 @@ class ContextEngine:
         result['truncation'].update(returned=len(result['claims']),
                                     dropped=len(candidates) - len(result['claims']),
                                     reason=reason)
-        if not candidates and not result['claims']:
+        if not candidates:
             result['result'] = 'insufficient-evidence'
             result['message'] = ('No canonical claim matches the query under the status policy '
                                  'and lexical retrieval; no architecture knowledge is asserted for this question.')

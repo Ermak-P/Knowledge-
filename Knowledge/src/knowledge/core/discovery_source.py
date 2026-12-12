@@ -94,25 +94,25 @@ def inventory(root,base=None,head=None):
                                  **(rule or {'reason':'EXCLUDED_GENERATED','rule':'default-directory-filter'})})
                 dirs.remove(name)
         for name in names:
-            p=parent/name; rel=p.relative_to(root).as_posix()
+            p=parent/name; rel=p.relative_to(root).as_posix();suffix=p.suffix.lower()
             rule=source_reader.exclusion(rel,config)
             if rule:
                 excluded.append({'path':rel,'status':'excluded','kind':'file',**rule});continue
-            if p.suffix.lower() not in SUFFIXES or re.search(r'(?i)(secret|credential|\.env|\.g\.cs|\.designer\.cs)',name):
-                excluded.append({'path':rel,'status':'excluded','kind':'file','reason':'EXCLUDED_GENERATED' if p.suffix.lower() in SUFFIXES else 'EXCLUDED_BINARY','rule':'default-extension/generated/credential-filter'});continue
+            if suffix not in SUFFIXES or re.search(r'(?i)(secret|credential|\.env|\.g\.cs|\.designer\.cs)',name):
+                excluded.append({'path':rel,'status':'excluded','kind':'file','reason':'EXCLUDED_GENERATED' if suffix in SUFFIXES else 'EXCLUDED_BINARY','rule':'default-extension/generated/credential-filter'});continue
             try:
                 if p.is_symlink():
                     excluded.append({'path':rel,'status':'excluded','reason':'linked file'});continue
                 item=source_reader.fingerprint(p,config,object_format if repo else None,relative=rel,classify=True)
                 blobs[rel]=item.pop('working_blob',None);lf_blobs[rel]=item.pop('lf_blob',None)
                 files[rel]={**item,'partition':'.'}
-                if p.suffix.lower() in ('.csproj','.props','.targets'):
+                if suffix in ('.csproj','.props','.targets'):
                     try:
                         text,_=source_reader.read(root,rel,files[rel],config)
                         project_xml=ET.fromstring(text)
                         custom=any((node.tag.rsplit('}',1)[-1]=='Compile' and 'Include' in node.attrib) or node.tag.rsplit('}',1)[-1] in ('Import','EnableDefaultCompileItems') for node in project_xml.iter())
                         sdk=project_xml.attrib.get('Sdk','')
-                        if custom or (p.suffix.lower()=='.csproj' and not sdk.startswith('Microsoft.NET.Sdk')):
+                        if custom or (suffix=='.csproj' and not sdk.startswith('Microsoft.NET.Sdk')):
                             files[rel]['negative_scope_reason']='custom source inclusion/import/SDK requires manual coverage validation'
                     except (ET.ParseError,KnowledgeError,UnicodeError):files[rel]['negative_scope_reason']='unverifiable project/source-inclusion XML'
             except KnowledgeError as error:
@@ -141,16 +141,13 @@ def inventory(root,base=None,head=None):
     for p,item in files.items():
         directory=Path(p).parent
         if directory not in nearest_by_directory:
-            nearest=[]
-            for parent in (directory,*directory.parents):
-                if parent in projects_by_directory:
-                    nearest=projects_by_directory[parent]
-                    break
-            nearest_by_directory[directory]=nearest
+            nearest_by_directory[directory]=next((projects_by_directory[parent] for parent in (directory,*directory.parents)
+                                                   if parent in projects_by_directory),[])
         nearest=nearest_by_directory[directory]
         if nearest:
-            item['partition']=p if p.endswith('.csproj') else nearest[0]
-            item['partition_ambiguous']=not p.endswith('.csproj') and len(nearest)>1
+            is_project=p.endswith('.csproj')
+            item['partition']=p if is_project else nearest[0]
+            item['partition_ambiguous']=not is_project and len(nearest)>1
     revision=git(root,'rev-parse','--verify','HEAD')
     delta=None
     if base or head:
@@ -201,21 +198,21 @@ def inventory(root,base=None,head=None):
             ignored_paths.update(ignored_raw.stdout.decode('utf-8','replace').split('\0'))
         for path,entry in files.items():
             blob=blobs.get(path)
-            indexed=index_blobs.get(path,[])
+            indexed=index_blobs.get(path,[]);head_blob=head_blobs.get(path)
             entry['working_blob']=blob
             # Git status compares in Git's attribute/filter domain. Independently
             # prove the only normalization we use; retain raw evidence hashes.
-            if blob!=head_blobs.get(path) and path not in dirty_paths and lf_blobs.get(path)==head_blobs.get(path):
+            if blob!=head_blob and path not in dirty_paths and lf_blobs.get(path)==head_blob:
                 blob=lf_blobs[path]
             entry['git_blob']=blob
             if entry['hash'] is None:
-                entry.update(git_state='unverifiable',head_blob=head_blobs.get(path));continue
-            if path not in head_blobs or blob!=head_blobs[path] or path in dirty_paths:
+                entry.update(git_state='unverifiable',head_blob=head_blob);continue
+            if head_blob is None or blob!=head_blob or path in dirty_paths:
                 ignored=path in ignored_paths
                 entry['git_state']='ignored' if ignored else 'untracked' if not indexed else 'staged-or-unstaged'
                 if path not in dirty_paths:dirty.append({'path':path,'status':'!!' if ignored else '??' if not indexed else ' M','original':None})
             else:entry['git_state']='committed'
-            entry['head_blob']=head_blobs.get(path)
+            entry['head_blob']=head_blob
         dirty.sort(key=lambda d:d['path'])
     core={'index_blobs':index_blobs,'policy':{**config,'excluded_dirs':sorted(EXCLUDED),'suffixes':sorted(SUFFIXES)},'extractor':VERSION,'files':{p:{k:v for k,v in item.items() if k!='status'} for p,item in sorted(files.items())},'exclusions':sorted(excluded,key=lambda x:x['path']), 'revision':revision,'dirty':dirty}
     if errors:core['coverage_errors']=sorted(errors,key=lambda e:(e['path'],e['phase'],e['errno'] or 0))

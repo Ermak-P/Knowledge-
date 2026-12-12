@@ -19,10 +19,12 @@ def build(store,state,known,write_artifact):
     merged=source['pr']['status']=='merged';scope=('reviewed target '+source['target']['commit']) if merged else ('unmerged PR proposal '+source['pr']['url']+' @ '+source['pr']['head']+'; not target behavior')
     if not merged:
         require(all(i['existing_id'] is None and i['change']=='upsert' for i in state['map']),'ucr-unmerged-target-mutation-refused',{'resolution':'Save branch proposals with automatic scoped IDs; existing-ID updates and retirement require a merged PR present on the target.'})
+    questions={q['item']:q for q in reversed(state['questions']) if q['kind']=='reason'}
+    source_fingerprint=source_hash(source)
     for item in state['map']:
         identifier=item['existing_id'] or automatic_claim_id(state,item)
         old=existing.get(identifier);require(not item['existing_id'] or old is not None,'ucr-existing-record-missing')
-        q=next((q for q in state['questions'] if q['item']==item['key'] and q['kind']=='reason'),None);answer=state['answers'].get(q['id']) if q else None
+        q=questions.get(item['key']);answer=state['answers'].get(q['id']) if q else None
         unresolved=q is not None and (answer is None or answer['kind'] in ('unknown','skip'))
         reason=item['reason']['text'] if item['reason'] else answer['text'] if answer and not unresolved else None
         future=bool(answer and answer['kind']=='future_preference')
@@ -35,7 +37,7 @@ def build(store,state,known,write_artifact):
         statement+=f"Topic / Тема: {source['cr']['title']}. Scope: {source['pr']['repository']} — {scope}."
         if item['terms']:statement+=' Terms: '+', '.join(item['terms'])+'.'
         src.text(statement,8000)
-        explanation=dict(version=1,format='knowledge-update-cr-evidence-v1',project=state['project'],source_fingerprint=source_hash(source),cr=source['cr']['url'],pr=source['pr']['url'],pr_status=source['pr']['status'],base=source['pr']['base'],head=source['pr']['head'],target=source['target'],acquisition=source['acquisition'],observed_at=source['observed_at'],coverage=source['coverage'],item=item,user_answer=answer,references={r:known[r] for r in dict.fromkeys(item['refs']+(item['reason']['refs'] if item['reason'] else []))})
+        explanation=dict(version=1,format='knowledge-update-cr-evidence-v1',project=state['project'],source_fingerprint=source_fingerprint,cr=source['cr']['url'],pr=source['pr']['url'],pr_status=source['pr']['status'],base=source['pr']['base'],head=source['pr']['head'],target=source['target'],acquisition=source['acquisition'],observed_at=source['observed_at'],coverage=source['coverage'],item=item,user_answer=answer,references={r:known[r] for r in dict.fromkeys(item['refs']+(item['reason']['refs'] if item['reason'] else []))})
         artifact=write_artifact(state['id'],explanation);artifacts.append(artifact)
         eid='ucr.evidence.'+artifact['hash'][7:];evidence=dict(id=eid,type='direct-authoritative',status='active',source=artifact['path'],location={'reference':source['cr']['url']+' | '+source['pr']['url']+' | '+item['key']},content_hash=artifact['hash'],description=reason or item['statement'],substantiates=[identifier],captured_at=source['observed_at'],provenance={'actor':'user-CR-interview' if answer else source['acquisition']['kind'],'method':'update-by-cr-v1'})
         evidence_ids=[eid]

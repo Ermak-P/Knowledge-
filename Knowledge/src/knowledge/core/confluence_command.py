@@ -202,11 +202,13 @@ def complete_work(store,identifier,result):
     require(isinstance(result,dict) and set(result)<= {'page','pages','next_cursor','has_more','snapshot','findings','complete','terms','reason','references','analyzed_until','coverage','revalidations'},'invalid-confluence-work-result')
     with store.connection() as db:
         work=work_at(db,identifier);run=state(db,'run');require(work['run']==run['id'] and run['scope']==state(db,'scope'),'stale-confluence-work')
-        if work.get('last_partial_hash')==digest(result):return progress(store)
+        result_hash=digest(result)
+        if work.get('last_partial_hash')==result_hash:return progress(store)
         if work['status']=='DONE':
-            require(work.get('result_hash')==digest(result),'confluence-work-result-conflict');return progress(store)
+            require(work.get('result_hash')==result_hash,'confluence-work-result-conflict');return progress(store)
         require(work['status'] in ('RUNNING','PENDING'),'confluence-failed-work-needs-explicit-retry')
     reason=result.get('reason');kind=work['kind'];sid=work['target'];outcome={};origin=work['origin']
+    page_work=kind not in ('root','search')
     if not reason and kind in ('metadata','content'):
         data=result['page' if kind=='metadata' else 'snapshot'];scope=run['scope']
         require(not scope['spaces'] or data.get('space_key') is not None,'confluence-space-verification-required')
@@ -215,7 +217,7 @@ def complete_work(store,identifier,result):
         require(not hosts or urlsplit(cf.url(data['url'])).netloc in hosts,'confluence-page-outside-approved-instance')
     if reason:
         require(reason in ('ACCESS_DENIED','TIMEOUT','UNAVAILABLE','NOT_FOUND_UNCONFIRMED','INCOMPLETE_RESPONSE','CAPABILITY_UNAVAILABLE','IRRELEVANT','OUTSIDE_SCOPE'),'invalid-confluence-work-failure')
-        if kind not in ('root','search') and reason not in ('CAPABILITY_UNAVAILABLE','IRRELEVANT','OUTSIDE_SCOPE'):sync.failure(store,sid,reason)
+        if page_work and reason not in ('CAPABILITY_UNAVAILABLE','IRRELEVANT','OUTSIDE_SCOPE'):sync.failure(store,sid,reason)
     elif kind=='metadata':
         page=result['page'];require(cf.identity(page['instance'],page['page_id'])==sid,'confluence-work-page-mismatch')
         outcome=sync.observe(store,page)
@@ -242,19 +244,16 @@ def complete_work(store,identifier,result):
     with store.connection(True) as db:
         enable(db);run=state(db,'run');work=work_at(db,identifier)
         run.pop('integrity',None)
+        item=seen(db,run,sid) if page_work else None
         if reason:
             work.update(status='SKIPPED' if reason in ('IRRELEVANT','OUTSIDE_SCOPE') else 'FAILED',failure=reason)
-            if kind not in ('root','search'):
-                item=seen(db,run,sid)
-                if item:
-                    if item['state']!='FAILED':item['state_before_failure']=item['state']
-                    item.update(state='SKIPPED' if work['status']=='SKIPPED' else 'FAILED',failure=reason);save_seen(db,item)
+            if item:
+                if item['state']!='FAILED':item['state_before_failure']=item['state']
+                item.update(state='SKIPPED' if work['status']=='SKIPPED' else 'FAILED',failure=reason);save_seen(db,item)
         else:
-            if kind not in ('root','search'):
-                item=seen(db,run,sid)
-                if item and item.get('failure'):
-                    item.pop('failure',None);item['state']=item.pop('state_before_failure','DISCOVERED');save_seen(db,item)
-                work.pop('failure',None)
+            if item and item.get('failure'):
+                item.pop('failure',None);item['state']=item.pop('state_before_failure','DISCOVERED');save_seen(db,item)
+            if page_work:work.pop('failure',None)
             if kind=='root':discovered(db,run,result['page'],'mandatory')
             elif kind in ('children','search'):
                 pages=result.get('pages',[]);require(isinstance(pages,list) and len(pages)<=1000,'confluence-discovery-batch-too-large')
@@ -273,24 +272,24 @@ def complete_work(store,identifier,result):
                 work['coverage_exhausted']=not result['has_more']
             elif kind=='metadata':
                 enqueue(db,run,'children',sid,origin)
-                item=seen(db,run,sid);version=result['page']['version'];item.update(version=version,native_version_changed=bool(item['baseline_analyzed'] and item['baseline_analyzed']!=version),classification='new' if not item['baseline_analyzed'] else 'unchanged' if item['baseline_analyzed']==version or outcome['action']=='SKIP' else 'changed',state='UNCHANGED' if outcome['action']=='SKIP' else 'PENDING_ANALYSIS');save_seen(db,item)
+                version=result['page']['version'];item.update(version=version,native_version_changed=bool(item['baseline_analyzed'] and item['baseline_analyzed']!=version),classification='new' if not item['baseline_analyzed'] else 'unchanged' if item['baseline_analyzed']==version or outcome['action']=='SKIP' else 'changed',state='UNCHANGED' if outcome['action']=='SKIP' else 'PENDING_ANALYSIS');save_seen(db,item)
                 if outcome['action']=='FETCH_CONTENT':enqueue(db,run,'content',sid,origin)
                 elif outcome['action']=='RESUME_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
             elif kind=='content':
-                item=seen(db,run,sid);version=result['snapshot']['version'];item.update(version=version,classification='new' if not item['baseline_analyzed'] else 'unchanged' if item['baseline_analyzed']==version else 'changed');save_seen(db,item)
+                version=result['snapshot']['version'];item.update(version=version,classification='new' if not item['baseline_analyzed'] else 'unchanged' if item['baseline_analyzed']==version else 'changed')
                 if outcome['sync']['action']!='SKIP_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
-                else:
-                    item=seen(db,run,sid);item.update(state='UNCHANGED_CONTENT',classification='unchanged',analysis_reused=True);save_seen(db,item)
+                else:item.update(state='UNCHANGED_CONTENT',classification='unchanged',analysis_reused=True)
+                save_seen(db,item)
             elif kind=='analysis':
-                item=seen(db,run,sid);item.update(state='ANALYZED' if outcome.get('analysis_complete',True) else 'PARTIAL_ANALYSIS',counts={k:outcome.get(k,0) for k in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected')},questions=outcome.get('clarification_questions',[]));save_seen(db,item)
+                item.update(state='ANALYZED' if outcome.get('analysis_complete',True) else 'PARTIAL_ANALYSIS',counts={k:outcome.get(k,0) for k in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected')},questions=outcome.get('clarification_questions',[]));save_seen(db,item)
                 if not outcome.get('analysis_complete',True):
                     run['completed_operations']+=1;work.update(status='PENDING',last_partial_hash=digest(result),attempts=work['attempts']+1);save_work(db,work);save_state(db,'run',run)
                     return {'ok':True,'state':'PARTIAL_ANALYSIS','checkpoint':outcome['checkpoint'],'work':identifier,'canonical_unchanged':True}
             if result.get('terms'):terms(db,run,result['terms'])
             references=result.get('references',[]);require(isinstance(references,list) and len(references)<=100,'invalid-confluence-references')
-            for page in references:
-                if run['scope']['autonomous']:discovered(db,run,page,'referenced')
-                else:run['skipped_references_without_search_permission']=run.get('skipped_references_without_search_permission',0)+1
+            if run['scope']['autonomous']:
+                for page in references:discovered(db,run,page,'referenced')
+            elif references:run['skipped_references_without_search_permission']=run.get('skipped_references_without_search_permission',0)+len(references)
             work.update(status='DONE',result_hash=digest(result))
         run['completed_operations']+=1;save_work(db,work);save_state(db,'run',run)
     return progress(store)

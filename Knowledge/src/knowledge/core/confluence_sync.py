@@ -214,6 +214,7 @@ def _pending_records(db):
 def build_proposals(store,db,source,findings,complete,reviews=None,coverage_checkpoint=None):
     data=cf.verify_binding(db,source);records=store._records(db);states=life.latest(db)
     canonical={c['id']:c for c in records['claims']};proofs={e['id']:e for e in records['evidence']};known=dict(canonical)
+    canonical_evidence=set(proofs);findings=list(findings)
     normalized=[];review_token=None
     for r in reviews or []:
         require(isinstance(r,dict) and set(r)=={'evidence','expected','verdict','quote','reason'},'invalid-confluence-revalidation')
@@ -224,7 +225,7 @@ def build_proposals(store,db,source,findings,complete,reviews=None,coverage_chec
         normalized.append({**r,'old_record_hash':digest(old)})
         if r['verdict']=='retained':
             for cid in old['substantiates']:
-                c=canonical[cid];findings=list(findings)+[dict(statement=c['statement'],type=c['type'],role=role_of(c,[proofs[i] for i in c['evidence']]),quote=r['quote'])]
+                c=canonical[cid];findings.append(dict(statement=c['statement'],type=c['type'],role=role_of(c,[proofs[i] for i in c['evidence']]),quote=r['quote']))
     if normalized:
         require(len({r['evidence'] for r in normalized})==len(normalized),'duplicate-confluence-evidence-revalidation')
         group=dict(identity=source['identity'],kind='evidence-revalidation',source=source,coverage_checkpoint=coverage_checkpoint,reviews=sorted(normalized,key=lambda r:r['evidence']))
@@ -260,7 +261,7 @@ def build_proposals(store,db,source,findings,complete,reviews=None,coverage_chec
         if eid not in claim['evidence']:claim['evidence'].append(eid);enriched+=int(old is not None)
         else:duplicates+=1
         prior=proofs.get(eid)
-        if prior!=evidence:eops[eid]=life.op('update' if eid in {e['id'] for e in records['evidence']} else 'add','evidence',eid,states[eid]['revision'] if eid in states else 0,evidence)
+        if prior!=evidence:eops[eid]=life.op('update' if eid in canonical_evidence else 'add','evidence',eid,states[eid]['revision'] if eid in states else 0,evidence)
         conflicts=finding.get('conflicts_with',[])
         require(isinstance(conflicts,list) and all(isinstance(i,str) for i in conflicts),'invalid-confluence-conflict-targets')
         if conflicts:claim.update(status='NEEDS_HUMAN_CONFIRMATION',last_verified=None)
@@ -278,8 +279,7 @@ def build_proposals(store,db,source,findings,complete,reviews=None,coverage_chec
             updated=touched.setdefault(claim['id'],deepcopy(claim));removed={e['id'] for e in affected}
             updated['evidence']=[i for i in updated['evidence'] if i not in removed]
             for old in affected:eops[old['id']]=life.op('update','evidence',old['id'],states[old['id']]['revision'],{**old,'status':'retracted' if reviewed[old['id']]['verdict']=='removed' else 'superseded'})
-            if not updated['evidence']:updated.update(status='NEEDS_HUMAN_CONFIRMATION',last_verified=None)
-            if not updated['evidence']:updated['evidence']=list(claim['evidence'])
+            if not updated['evidence']:updated.update(status='NEEDS_HUMAN_CONFIRMATION',last_verified=None,evidence=list(claim['evidence']))
     cops=[]
     for cid,claim in touched.items():
         if canonical.get(cid)==claim or (cid not in canonical and known.get(cid)==claim):continue
