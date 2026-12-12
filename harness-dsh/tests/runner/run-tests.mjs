@@ -12,7 +12,7 @@ export function validateInventory(){
   const missing=actual.filter(p=>!known.has(p)),stale=[...known].filter(p=>!actual.includes(p))
   if(missing.length||stale.length)throw Error('Test inventory drift: '+JSON.stringify({missing,stale}))
   for(const [name,files] of Object.entries(suites))if(!files.length||new Set(files).size!==files.length)throw Error('Empty or duplicate test suite: '+name)
-  const nativeShards=[...suites['test:native:main'],...suites['test:native:orders']]
+  const nativeShards=[...suites['test:native:main'],...suites['test:native:orders'],...suites['test:native:calculator']]
   if(new Set(nativeShards).size!==nativeShards.length||JSON.stringify(nativeShards.sort())!==JSON.stringify([...suites['test:native']].sort()))throw Error('Native CI shards must partition the full native suite')
   const missingImports=[]
   for(const path of walk(join(root,'tests')).filter(p=>/\.(ts|mjs|js|cjs|tsx)$/.test(p))){

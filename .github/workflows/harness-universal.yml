@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [main, orders, sdk]
+        suite: [main, orders, calculator, sdk]
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -72,7 +72,7 @@ jobs:
       - name: Real SDK and DSH shell acceptance
         if: ${{ matrix.suite == 'sdk' }}
         run: npm run test:acceptance
-      # Both disjoint native shards run once on isolated runners.
+      # Disjoint native shards run once on isolated runners.
       - name: Native DSH and SDK end-to-end scripted-agent scenarios
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite != 'sdk' }}
         run: npm run test:native:${{ matrix.suite }}

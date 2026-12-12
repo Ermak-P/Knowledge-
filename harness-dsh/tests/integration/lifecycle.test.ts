@@ -657,6 +657,15 @@ async function lifecycleCases(core,check){
     check.equal(blocked.status,'blocked')
     check.match(blocked.reason,/final verification evidence changed during refresh/)
     check.equal(drift.counts.get('reviewing:root'),undefined)
+    let failingChecks=0,failed
+    failed=scenario({tasks,checkSnapshot:true,checkOutcome:s=>{
+      if(s.task.id==='b'&&++failingChecks===2){failed.f.edit();return 'fail'}
+      return 'pass'
+    }})
+    const stopped=await failed.execute()
+    check.equal(stopped.status,'blocked')
+    check.match(stopped.reason,/final verification evidence changed before ordered repair/)
+    check.equal(failed.counts.get('coding:b'),1)
   })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
