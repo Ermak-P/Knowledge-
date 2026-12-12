@@ -514,7 +514,7 @@ test('root tool mask hides todo_write and list_agents independently, preserves h
   for(const local of [null,'list_agents','todo_write']){
     const visible=new Set(['harness_run','read','list_agents','todo_write','pwsh','bash','write','edit'])
     const agent={ctx:{tools:{restrict:({deny})=>{const name=deny[0];if(name===local)throw Error('scope-local tool');visible.delete(name);return ()=>visible.add(name)}}}}
-    const ctx={tools:{definitions:()=>[...visible].map(name=>({name}))}}
+    const ctx={tools:{getAll:()=>[...visible].map(name=>({name}))}}
     const undo=maskRootAgentTools(ctx,agent)
     assert.equal(visible.has('harness_run'),true);assert.equal(visible.has('read'),true)
     assert.equal(visible.has('list_agents'),local==='list_agents')
@@ -605,14 +605,14 @@ test('plan audit visibility and guard allow only source discovery and dispositio
   const make=()=>{
     let visible=[...globals,'structured_output']
     const agent={ctx:{tools:{restrict({allow}){visible=[...globals.filter(n=>allow.includes(n)),'structured_output']}}}}
-    return {agent,ctx:{tools:{definitions:()=>visible.map(name=>({name}))}},names:()=>visible}
+    return {agent,ctx:{tools:{getAll:()=>visible.map(name=>({name}))}},names:()=>visible}
   }
   const audit=make()
   restrictPlanAuditTools(audit.ctx,audit.agent)
   assert.deepEqual(audit.names(),['read','grep','glob','structured_output'])
   for(const name of [...globals,'structured_output','unknown_tool'])assert.equal(planAuditToolAllowed(name),audit.names().includes(name))
   const leaked=make()
-  leaked.ctx.tools.definitions=()=>[...leaked.names(),'local_mutation'].map(name=>({name}))
+  leaked.ctx.tools.getAll=()=>[...leaked.names(),'local_mutation'].map(name=>({name}))
   assert.throws(()=>restrictPlanAuditTools(leaked.ctx,leaked.agent),/unexpected tools/)
 })
 

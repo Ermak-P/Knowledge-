@@ -22,7 +22,6 @@ import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
 import {recoverOriginalRequest} from '../../src/core/orchestration/resume-contract.ts'
 import {Script,mountRuntime,pass,output,planningSteps,scopeSelection} from '../fixtures/native-runtime.ts'
 
-const definitions=(ctx,agent?)=>(ctx.tools.getAll??ctx.tools.definitions).call(ctx.tools,agent)
 const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected,kind:'structural'}]})
 const source='App/Calculator.cs'
 
@@ -83,7 +82,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     await ctx.plugin(mcp,{transport:'stdio',serverName:'knowledge',command:python,
       args:['-m','knowledge.mcp','--root',knowledgeRoot],cwd:tmp,failOnStartupError:true,
       toolCallTimeoutMs:2000,reconnect:{enabled:false}})
-    const discovered=definitions(ctx).map(tool=>tool.name).filter(name=>name.startsWith('mcp__knowledge__'))
+    const discovered=ctx.tools.getAll().map(tool=>tool.name).filter(name=>name.startsWith('mcp__knowledge__'))
     assert.ok(discovered.includes(knowledgeTool),discovered.join(', '))
     assert.ok(!discovered.some(name=>/submit|candidate/.test(name)))
   }
@@ -198,7 +197,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const result=[],knowledgeResults=[],knowledgeDispatches=[],deniedWrites=[]
   ctx.on('tools/execute',async(exec,next)=>{if(exec.name.startsWith('mcp__knowledge__'))knowledgeDispatches.push(exec.name);return next()})
   const verifiedChildren=[],childTools=[]
-  ctx.on('subagent/start',info=>{verifiedChildren.push(info.id);childTools.push(definitions(ctx,ctx.agents.get(info.id)).map(t=>t.name))})
+  ctx.on('subagent/start',info=>{verifiedChildren.push(info.id);childTools.push(ctx.tools.getAll(ctx.agents.get(info.id)).map(t=>t.name))})
   ctx.on('agent/turn-stopping',({agent})=>{if(agent?.session.id==='acceptance-root')rootLifecycle.push('turn-stopping')})
   const children=new Set()
   ctx.on('tools/result',(exec,final)=>{
@@ -213,7 +212,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
-  assert.ok(definitions(ctx).some(tool=>tool.name==='harness_run'))
+  assert.ok(ctx.tools.getAll().some(tool=>tool.name==='harness_run'))
   const parent=await harness.create('acceptance-root',{provider:'script',model:'script'},{cwd:root})
   parent.followup(createUserMessage({source:{kind:'user'},content:[{type:'text',text:request}]}))
   if(cancel){
@@ -228,7 +227,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.equal(script.steps.length,0)
     ctx.loader.remove(entry)
     await ctx.loader.await()
-    assert.equal(definitions(ctx).some(tool=>tool.name==='harness_run'),false)
+    assert.equal(ctx.tools.getAll().some(tool=>tool.name==='harness_run'),false)
     await ctx.fiber.dispose()
 
     const resumedContext=new Context()
@@ -335,7 +334,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   for(const childId of new Set([...children,...verifiedChildren]))assert.equal(ctx.agents.get(childId),undefined)
   ctx.loader.remove(entry)
   await ctx.loader.await()
-  assert.equal(definitions(ctx).some(tool=>tool.name==='harness_run'),false)
+  assert.equal(ctx.tools.getAll().some(tool=>tool.name==='harness_run'),false)
 })
 
 // Desktop presets contribute native tools in an enclosing scope, not necessarily
@@ -353,18 +352,18 @@ test('read-only mask retains inherited preset reads and scoped structured output
   for(const name of ['read','grep','glob','write','edit','pwsh','harness_run_check'])parentScope.ctx.tools.register(tool(name))
   childScope.ctx.tools.register(tool('structured_output'))
   childScope.ctx.tools.register(tool('read_image'))
-  assert.ok(!definitions(ctx).some(t=>t.name==='read'))
+  assert.ok(!ctx.tools.getAll().some(t=>t.name==='read'))
   restrictReadOnlyTools(ctx,agent,new Set(['mcp__knowledge__knowledge_context']),true)
-  const actual=definitions(ctx,agent).map(t=>t.name).sort()
+  const actual=ctx.tools.getAll(agent).map(t=>t.name).sort()
   assert.deepEqual(actual,['glob','grep','harness_run_check','mcp__knowledge__knowledge_context','read','read_image','structured_output'])
-  assert.ok(definitions(ctx,preset).some(t=>t.name==='write'),'must not restrict the preset or another child')
+  assert.ok(ctx.tools.getAll(preset).some(t=>t.name==='write'),'must not restrict the preset or another child')
   const writer={},writerScope=createScope(scopedCtx,writer,{parent:preset});writer.ctx=writerScope.ctx
   writerScope.ctx.tools.register(tool('structured_output'))
   restrictReadOnlyTools(ctx,writer,new Set(),false,true)
-  assert.deepEqual(definitions(ctx,writer).map(t=>t.name).sort(),['edit','glob','grep','read','structured_output','write'])
+  assert.deepEqual(ctx.tools.getAll(writer).map(t=>t.name).sort(),['edit','glob','grep','read','structured_output','write'])
   const correction={},correctionScope=createScope(scopedCtx,correction,{parent:preset});correction.ctx=correctionScope.ctx
   correctionScope.ctx.tools.register(tool('structured_output'))
   restrictReadOnlyTools(ctx,correction,new Set(['mcp__knowledge__knowledge_context']),false,false,false,true)
-  assert.deepEqual(definitions(ctx,correction).map(t=>t.name).sort(),['glob','grep','read','structured_output'])
+  assert.deepEqual(ctx.tools.getAll(correction).map(t=>t.name).sort(),['glob','grep','read','structured_output'])
   await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
 })

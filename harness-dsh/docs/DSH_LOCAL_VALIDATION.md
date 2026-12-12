@@ -2,7 +2,7 @@
 
 ## Required for Windows deployment
 
-Use Windows x64 on local NTFS, Windows PowerShell 5.1, Git, Node.js 24.22.3, and the .NET SDK 10.0.404. Start in the clean `harness-dsh` checkout at the revision being qualified. The vendored DSH integration tests use `0.2.3-alpha.2`. Record the exact build and commit of the installed DSH distribution separately.
+Use Windows x64 on local NTFS, Windows PowerShell 5.1, Git, Node.js 24.22.3, and the .NET SDK 10.0.404. Start in the clean `harness-dsh` checkout at the revision being qualified. The vendored DSH integration tests use `0.3.0-alpha.1`. Record the exact build and commit of the installed DSH distribution separately.
 
 ```powershell
 Set-Location C:\LLM\Plugins\Harness-DSH
@@ -75,7 +75,7 @@ Measure fingerprint time and path count on a disposable copy of the deployment r
 
 ## Focused DSH P0.1–P0.6 qualification
 
-This qualification does not change the sandbox or Windows ACL configuration. The current offline dependency set remains pinned to DSH 0.2.3-alpha.2; the installed distribution may be different. Do not mix packages from incompatible releases or mark an optional upstream capability qualified just because its package resolves.
+This qualification does not change the sandbox or Windows ACL configuration. The offline dependency set is pinned to DSH 0.3.0-alpha.1; qualify the matching deployed distribution separately. Do not mix packages from incompatible releases or mark an optional upstream capability qualified just because its package resolves.
 
 1. Record the exact upstream distribution tag, package versions and commit. Run `npm run probe:upstream`, `npm run test:types`, `npm run test:native`, `npm run test:recovery`, `npm run test:coverage:critical` and `npm run test:mutation:safety`. The feature inventory reports resolution only; null means not resolved in the current Node environment, not necessarily absent from Desktop.
 2. Agent API: retain the native subagent activation API while it provides ownership, cancellation and validated structured output. On the target distribution exercise real creation, child disposal and persisted session restoration; do not replace the native API with a second orchestration layer.
@@ -86,8 +86,8 @@ This qualification does not change the sandbox or Windows ACL configuration. The
 
 Record each result as passed, failed or unverified, with the exact version and evidence. No optional feature becomes a mandatory dependency without the corresponding native qualification.
 
-### DSH 0.3.0-alpha.1 candidate
+### DSH 0.3.0-alpha.1 baseline
 
 The exact upstream source tag is [dsh-v0.3.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-alpha.1). Its Subagent API still owns caller-delivered structured activations; do not replace it with manual Agent creation. The new TestKit requires the split SessionData, SessionStore and tool registry services. The Replay package consumes actual recorded session fixtures. Native timeout is cooperative and only covers dispatched tools. Compaction preserves shadowed events in the session log; it does not replace engineering evidence. Auto-Resume sends a message with source kind `session-auto-resume`, not a direct user message. The current Harness deliberately requires a direct user message, so automatic engineering continuation remains disabled until an explicit safe recovery contract is qualified.
 
-The **DSH upstream candidate** workflow prepares an isolated upgrade, resolves the registry lock, checks archive integrity, removes superseded archives from the candidate only, and uploads a binary Git patch. It then applies that patch in a fresh Windows checkout and runs offline installation, vendor audit, native and recovery tests. It does not promote the candidate or alter the checked-in baseline. Use the patch and test report to make subsequent compatibility changes; do not apply a failed candidate to main. Registry access is required only during candidate preparation, not during installation of the resulting offline set.
+The manually dispatched **DSH upstream candidate** workflow prepares an isolated upgrade, resolves the registry lock, checks archive integrity, removes superseded archives from the candidate only, and uploads a binary Git patch. It then applies that patch in a fresh Windows checkout and runs offline installation, vendor audit, native and recovery tests. The checked-in baseline was promoted from the successful qualification run 48988228066. Future candidate runs do not promote automatically. Use the patch and test report to make subsequent compatibility changes; do not apply a failed candidate to main. Registry access is required only during candidate preparation, not during installation of the resulting offline set.
