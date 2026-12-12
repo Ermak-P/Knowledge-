@@ -152,10 +152,6 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.assertTrue(any(o['subject']=='NewThing' for o in r['observations']));self.assertTrue(r['snapshot']['dirty'])
         with self.assertRaises(KnowledgeError):self.scan(base='missing',head='HEAD')
 
-    def test_review_lock_contention(self):
-        with self.s.connection(True):
-            with self.assertRaisesRegex(KnowledgeError,'store-busy'):life.dispose(self.s,'none','rejected','test')
-
     def test_scan_interruption_preserves_completed_checkpoint(self):
         first=disc.scan(self.s,max_files=1)
         code="from knowledge.core import store,discovery;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;discovery.scan(s,"+repr(first['id'])+",100)"
@@ -227,8 +223,9 @@ class ConcurrentSourceTests(unittest.TestCase):
 class SuccessorIntegrityTests(unittest.TestCase):
     def test_successor_requires_claim_and_historical_chains_remain_valid(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=initialized(root);disc.scan(s,max_files=100);approve(s)
-            a,b,c=s.export()['records']['claims'][:3]
+            root=Path(tmp);s=initialized(root)
+            for name in ('a','b','c'):s.submit(addition('synthetic.'+name,'Independent claim '+name))
+            approve(s);a,b,c=s.export()['records']['claims']
             rejected=s.submit(life.batch([life.op('supersede','claims',a['id'],1,successor=a['evidence'][0])],'invalid evidence successor'))
             self.assertFalse(s.prepare()['ok']);life.dispose(s,rejected['candidate'],'rejected','successor must be a claim')
             s.submit(life.batch([life.op('supersede','claims',a['id'],1,successor=b['id'])],'first successor'));approve(s)
@@ -241,11 +238,10 @@ class SuccessorIntegrityTests(unittest.TestCase):
 
 class ReactivationModelTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=initialized(self.root)
-        disc.scan(self.s,max_files=100);approve(self.s)
-        records=self.s.export()['records']
-        self.a=next(c for c in records['claims'] if 'Independent' in c['statement'])
-        self.b=next(c for c in records['claims'] if c['id']!=self.a['id'])
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.s=initialized(self.root)
+        for name in ('a','b','c'):self.s.submit(addition('synthetic.'+name,'Independent claim '+name))
+        approve(self.s)
+        self.a,self.b,_=self.s.export()['records']['claims']
         self.s.submit(life.batch([life.op('retire','claims',self.a['id'],1)],'synthetic manual retirement'))
         self.retired_plan=approve(self.s)
     def tearDown(self):self.tmp.cleanup()
@@ -266,7 +262,7 @@ class ReactivationModelTests(unittest.TestCase):
         self.submit([life.op('add','claims',replacement['id'],0,replacement),life.op('add','evidence',evidence['id'],0,evidence)]);approve(self.s)
         self.assertTrue(self.s.validate()['ok']) # inactive historical duplicate is allowed
         before=life.history(self.s,self.a['id'])
-        disc.scan(self.s,max_files=100);preview=self.s.prepare()
+        self.submit([life.op('reactivate','claims',self.a['id'],2,self.a)]);preview=self.s.prepare()
         self.assertFalse(preview['ok']);self.assertIn('duplicate-statement',[b['code'] for b in preview['blocked']])
         self.assertEqual(life.history(self.s,self.a['id']),before)
         with self.assertRaises(KnowledgeError):self.s.apply(preview['fingerprint'],preview['fingerprint'])

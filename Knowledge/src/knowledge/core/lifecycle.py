@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import sqlite3
 from .util import require, canonical_json, loads, fingerprint
+from .sqlite_snapshot import view
 
 
 def now():
@@ -64,7 +65,7 @@ def batch(operations,reason,source=None):
 
 
 def latest(db):
-    return {i:loads(p) for i,p in db.execute('SELECT id,payload FROM revisions r WHERE revision=(SELECT MAX(revision) FROM revisions WHERE id=r.id)')}
+    return deepcopy(view(db,'latest-revisions',lambda:{i:loads(p) for i,p in db.execute('SELECT id,payload FROM revisions r WHERE revision=(SELECT MAX(revision) FROM revisions WHERE id=r.id)')}))
 
 
 def revision(db,identifier):

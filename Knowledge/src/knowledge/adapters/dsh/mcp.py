@@ -91,7 +91,6 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
                 'runtime-and-project-must-be-separate')
     shared_root = safe_path(Path(shared_root).absolute()) if shared_root is not None else (runtime / 'shared' if runtime else None)
     server = KnowledgeServer(consumer)
-    tools = READ_TOOLS if consumer else TOOL_NAMES
 
     @server.resource('knowledge://machine/capabilities-v2',mime_type='application/json')
     def registered_capabilities():
@@ -239,7 +238,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             require((action=='rebuild')==(scan_id is not None),'rebuild-requires-scan-id')
             value={'action': 'prepare' if action == 'rebuild' else action}
             if mutation:
-                value['plan' if action == 'recover' else 'approve'] = approve
+                value['approve'] = approve
             if scan_id is not None:value['rebuild_scan_id']=scan_id
             if job_id is not None:
                 require(action in ('status', 'cancel', 'resume'), 'invalid-plan-job-control')

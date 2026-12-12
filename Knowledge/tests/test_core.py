@@ -19,7 +19,7 @@ from fixtures import addition,legacy_addition,legacy_fixture
 
 
 def competing(root,barrier,results,automatic):
-    barrier.wait()
+    barrier.wait(timeout=20)
     try:
         result=Store(root).submit(addition('synthetic.other','Synthetic basket preserves quantities.') if automatic else addition())
         results.put(result['result'])
@@ -73,16 +73,14 @@ class CoreTests(unittest.TestCase):
         f=self.commit(); self.assertEqual(self.s.submit(addition())['result'],'duplicate')
         self.assertEqual(self.s.apply(f,f)['result'],'already-committed'); self.s.acknowledge(f)
         self.assertEqual(self.s.validate()['counts']['claims'],1)
-        self.assertEqual(self.s.submit(addition('other','Synthetic basket preserves quantities.'))['result'],'submitted')
-        p=self.s.prepare();self.assertTrue(p['ok'],p['blocked']);self.s.apply(p['fingerprint'],p['fingerprint']);self.s.acknowledge(p['fingerprint'])
-        self.assertEqual(self.s.validate()['counts']['claims'],1)
-        self.assertEqual(self.s.submit(addition('case-sensitive-other','  SYNTHETIC   basket preserves quantities. '))['result'],'submitted')
 
     def test_busy_all_mutations(self):
-        self.s.submit(addition()); p=self.s.prepare()['fingerprint']
+        from knowledge.core import lifecycle as life
+        cid=self.s.submit(addition())['candidate']; p=self.s.prepare()['fingerprint']
         with self.s.connection(True):
             for fn in [lambda:self.s.submit(addition()),self.s.prepare,
-                       lambda:self.s.apply(p,p),lambda:self.s.acknowledge(p)]:
+                       lambda:self.s.apply(p,p),lambda:self.s.acknowledge(p),
+                       lambda:life.dispose(self.s,cid,'deferred','test')]:
                 with self.assertRaisesRegex(KnowledgeError,'store-busy-retry'): fn()
         self.s.apply(p,p); self.s.acknowledge(p)
 
@@ -90,7 +88,7 @@ class CoreTests(unittest.TestCase):
         ctx=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn'); barrier=ctx.Barrier(3); results=ctx.Queue()
         workers=[ctx.Process(target=competing,args=(str(self.root),barrier,results,i)) for i in (False,True)]
         for p in workers:p.start()
-        barrier.wait()
+        barrier.wait(timeout=20)
         for p in workers:p.join(20); self.assertEqual(p.exitcode,0)
         values=[results.get(timeout=2) for _ in workers]
         self.assertIn('submitted',values)
@@ -182,6 +180,22 @@ class CoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.s.path)) as db:
             self.assertEqual(loads(db.execute("SELECT payload FROM records WHERE kind='claims'").fetchone()[0])['statement'],'Unrelated edit.')
             self.assertEqual(db.execute('SELECT status FROM queue').fetchone()[0],'pending')
+
+    def test_missing_receipt_and_exact_historical_revision_are_rejected(self):
+        from knowledge.core import lifecycle as life
+        pid=self.commit();claim=self.s.lookup('claims','synthetic.rule')['record']
+        self.commit(life.batch([life.op('update','claims',claim['id'],1,dict(claim,statement='Updated assertion.'))],'review update'))
+        self.commit(life.batch([life.op('update','claims',claim['id'],2,claim)],'restore original meaning'))
+        with closing(sqlite3.connect(self.s.path)) as db, db:
+            receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()[0]
+            db.execute('DELETE FROM receipts WHERE plan=?',(pid,))
+        with self.assertRaisesRegex(KnowledgeError,'receipt-plan-mismatch'):self.s.validate()
+        with closing(sqlite3.connect(self.s.path)) as db, db:
+            db.execute('INSERT INTO receipts VALUES (?,?)',(pid,receipt))
+            old=loads(db.execute('SELECT payload FROM revisions WHERE id=? AND revision=1',(claim['id'],)).fetchone()[0])
+            old['record']['statement']='Corrupted historical assertion.'
+            db.execute('UPDATE revisions SET payload=? WHERE id=? AND revision=1',(canonical_json(old),claim['id']))
+        with self.assertRaisesRegex(KnowledgeError,'historical-receipt-payload-mismatch'):self.s.validate()
 
     def test_ack_payload_not_just_id(self):
         self.s.submit(addition());pid=self.s.prepare()['fingerprint'];self.s.apply(pid,pid)

@@ -98,7 +98,7 @@ def dispatch(base, project, action, value, binding=None):
             else:
                 response['cancellation'] = 'already terminal'
             return response
-        require(action in ('prepare', 'resume'), 'invalid-push-action')
+        require(action in ('prepare', 'resume'), 'invalid-plan-action')
         request = {'rebuild_scan_id': value.get('rebuild_scan_id'), 'execution_seconds': duration}
         if action == 'resume':
             state = read_state(base, owner, job) if job is not None else latest
@@ -144,7 +144,7 @@ def dispatch(base, project, action, value, binding=None):
 
 def worker(folder):
     from pathlib import Path
-    from .project_commands import runtime_at, scan_binding, push, ready
+    from .project_commands import runtime_at, scan_binding, process_plan, ready
 
     folder = safe_path(Path(folder))
     state = scan_jobs.owned_job(folder)
@@ -177,7 +177,7 @@ def worker(folder):
             progress('validating-store')
             store = Store(project.root)
             ready(store)
-            result = push(store, project.root, folder.parent.parent, state['binding'], state['request'], observe_progress=progress)
+            result = process_plan(store, project.root, folder.parent.parent, state['binding'], state['request'], observe_progress=progress)
         state.update(state='COMPLETED' if result['ok'] else 'BLOCKED', result=result)
     except Cancelled as error:
         state.update(state='CANCELLED', result={'ok': True, 'state': 'CANCELLED',

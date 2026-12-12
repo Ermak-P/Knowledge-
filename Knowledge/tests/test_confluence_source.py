@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from knowledge.core import confluence as cf,discovery
 from knowledge.core.store import Store
-from knowledge.core.util import KnowledgeError,canonical_json
+from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import addition,initialized
 
 
@@ -127,7 +127,15 @@ class ConfluenceSource(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             moved=Path(tmp)/'moved';moved.mkdir();shutil.copytree(self.store.base,moved/'.knowledge')
             preview=identity_migration.preview(moved,self.store.project.identity,Path(tmp)/'migration')
-            identity_migration.apply(moved,preview['preview'],preview['fingerprint'])
+            with patch.object(identity_migration,'fault',side_effect=lambda phase: (_ for _ in ()).throw(RuntimeError('interrupted')) if phase=='identity-fenced' else None):
+                with self.assertRaisesRegex(RuntimeError,'interrupted'):
+                    identity_migration.apply(moved,preview['preview'],preview['fingerprint'])
+            tid=digest(preview['preview'])[:32]
+            self.assertEqual(identity_migration.recover(moved,tid)['state'],'ROLLED_BACK')
+            self.assertEqual(identity_migration.inventory(moved,self.store.project.identity),preview['preview']['source'])
+            retry=identity_migration.preview(moved,self.store.project.identity,Path(tmp)/'retry')
+            applied=identity_migration.apply(moved,retry['preview'],retry['fingerprint'])
+            self.assertEqual(identity_migration.recover(moved,applied['transaction'])['state'],'COMPLETED')
             migrated=Store(moved);self.assertTrue(migrated.validate()['ok'])
             self.assertEqual(self.store.export()['records'],migrated.export()['records'])
             self.assertTrue(migrated.lookup('claims','cf.claim')['freshness']['trusted'])

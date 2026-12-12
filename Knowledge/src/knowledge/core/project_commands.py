@@ -16,10 +16,7 @@ from .providers import shared
 from .store import Store
 from .util import KnowledgeError, require, digest, fingerprint, loads
 
-def resolve_root(directory, roots=None):
-    if roots is not None:
-        require(isinstance(roots, list) and len(roots) == 1, 'ambiguous-or-missing-workspace-roots')
-        directory = roots[0]
+def resolve_root(directory):
     candidate = Project(directory).root
     process = discovery.git_process(candidate,'rev-parse','--show-toplevel') if discovery.has_git(candidate) else None
     if process is not None:
@@ -222,32 +219,33 @@ def lexical_scan(runtime, project, store, state_dir, kind, action, value):
 
 def execute(command, runtime, directory, value):
     require(command in ('full','incremental','submit','plan'),'unknown-command')
-    extra={'recovery_of'} if command in ('full','incremental') else set()
-    if command == 'plan':
-        extra = {'job_id', 'wait_seconds', 'execution_seconds'}
-    require(isinstance(value, dict) and set(value) <= {'roots', 'directory', 'action', 'approve', 'plan', 'upgrade_approval', 'migration_approval', 'base', 'head', 'max_files', 'candidates', 'resume', 'fresh', 'allow_test_double','observed_scan_id','rebuild_scan_id'}|extra, 'invalid-command-input')
+    fields = ({'action','upgrade_approval','migration_approval','base','head','max_files','resume','fresh','observed_scan_id','recovery_of'}
+              if command in ('full','incremental') else {'candidates','allow_test_double'} if command=='submit'
+              else {'action','approve','rebuild_scan_id','job_id','wait_seconds','execution_seconds'})
+    require(isinstance(value, dict) and set(value)<=fields,'invalid-command-input')
+    require(command!='submit' or 'candidates' in value,'invalid-candidate-batch')
     require(all(key not in value or type(value[key]) is bool for key in ('resume', 'fresh','allow_test_double')), 'invalid-recovery-controls')
     require(value.get('observed_scan_id') is None or (value.get('resume') is True and not value.get('fresh') and value.get('action','start')=='start'),'observed-scan-requires-resume')
     runtime = runtime_at(runtime)
     from .access import readonly, require_maintainer
     if readonly():
         require_maintainer()
-    root = resolve_root(directory, value.get('roots'))
+    root = resolve_root(directory)
     require(not root.is_relative_to(runtime) and not runtime.is_relative_to(root), 'runtime-and-project-must-be-separate')
     project = Project(root)
     store = Store(root)
     state_dir = safe_path(runtime / 'state/projects' / project.identity)
-    action = value.get('action', 'start')
+    action = value.get('action', 'prepare' if command=='plan' else 'start')
     if command in ('full','incremental'):
         return lexical_scan(runtime, project, store, state_dir, command, action, value)
     if command == 'plan':
         from . import plan_jobs
-        if action in ('status', 'cancel', 'resume', 'prepare') or action == 'start' and 'approve' not in value:
-            require('approve' not in value and 'plan' not in value, 'prepare-is-not-approval')
-            require('rebuild_scan_id' not in value or action in ('start', 'prepare'), 'rebuild-requires-prepare')
+        if action in ('status', 'cancel', 'resume', 'prepare'):
+            require('approve' not in value, 'prepare-is-not-approval')
+            require('rebuild_scan_id' not in value or action=='prepare', 'rebuild-requires-prepare')
             plan_binding = scan_binding(runtime, project)[0] if action not in ('status', 'cancel') else None
-            return plan_jobs.dispatch(state_dir / 'plan', project, 'prepare' if action == 'start' else action, value, plan_binding)
-        require(action in ('start', 'apply', 'recover'), 'invalid-push-action')
+            return plan_jobs.dispatch(state_dir / 'plan', project, action, value, plan_binding)
+        require(action in ('apply', 'recover'), 'invalid-plan-action')
         require(not ({'job_id', 'wait_seconds', 'execution_seconds'} & value.keys()), 'invalid-plan-job-control')
     binding, provider = scan_binding(runtime, project)
     ready(store)
@@ -267,7 +265,7 @@ def execute(command, runtime, directory, value):
     lease = ProjectExecutionLock(root).acquire()
     try:
         with gate(root, exclusive=True):
-            return push(store, root, state_dir, binding, value)
+            return process_plan(store, root, state_dir, binding, value)
     finally: lease.close()
 
 
@@ -405,11 +403,11 @@ def submit_reviewed(store, root, proposals, semantic_binding=None):
     finally: lease.close()
 
 
-def push(store, root, state_dir, binding, value, observe_progress=None):
-    action = value.get('action', 'start')
+def process_plan(store, root, state_dir, binding, value, observe_progress=None):
+    action = value.get('action', 'prepare')
     plans = state_dir / 'plans'
-    if 'approve' in value or action in ('recover', 'apply'):
-        approval = value.get('approve') or value.get('plan')
+    if action in ('recover', 'apply'):
+        approval = value.get('approve')
         require(isinstance(approval, str) and approval.startswith('sha256:') and len(approval) == 71
                 and all(c in '0123456789abcdef' for c in approval[7:]), 'exact-approval-required')
         path = safe_path(plans / (approval[7:] + '.json'))
@@ -438,7 +436,7 @@ def push(store, root, state_dir, binding, value, observe_progress=None):
         status = store.status()
         return {'ok': validation['ok'], 'state': 'ACKNOWLEDGED', 'fingerprint': approval, 'canonical_plan': pid,
                 'validation': validation, 'queue': dict(Counter(row['status'] for row in status['queue']))}
-    require(action in ('start', 'prepare'), 'invalid-push-action')
+    require(action=='prepare' and 'approve' not in value, 'invalid-plan-action')
     import time
     started=time.monotonic();progress_state={}
     def progress(stage,**counts):

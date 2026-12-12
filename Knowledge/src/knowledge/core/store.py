@@ -370,7 +370,7 @@ class Store:
                     if value is not None:validated(value)
             require(plan['included']==(list(plan['candidates']) if not plan['blocked'] else []), 'corrupt-plan-inclusion')
             plans[pid]=(plan,state)
-        queue=[]
+        queue=[];queued={}
         for cid, payload, status, binding in db.execute('SELECT id,payload,status,binding FROM queue'):
             item = deepcopy(validated(loads(payload)))
             validate_native(item)
@@ -382,6 +382,7 @@ class Store:
                 require(bound is not None and bound[1] in ('COMMITTED','ACKNOWLEDGED') and
                         cid in bound[0]['included'] and bound[0]['candidates'][cid]==item, 'corrupt-queue-binding')
             queue.append((cid,status,payload,item))
+            queued[cid]=(status,item,binding)
         for payload, in db.execute('SELECT payload FROM history'):
             require(isinstance(loads(payload),dict),'corrupt-history')
 
@@ -395,9 +396,12 @@ class Store:
             require(set(states)=={r[0] for r in rows},'revision-identity-mismatch')
             for identifier,kind,payload in rows:
                 require(states[identifier]['record']==loads(payload) and states[identifier]['kind']==kind,'canonical-revision-mismatch')
-            for pid,payload in db.execute('SELECT plan,payload FROM receipts'):
-                require(pid in plans and plans[pid][1]!='PREPARED' and plan_receipts.matches(pid,payload,plans[pid][0]),'receipt-plan-mismatch')
-                self._verify_committed(db,pid,plans[pid][0])
+            receipts=dict(db.execute('SELECT plan,payload FROM receipts'))
+            require(set(receipts)=={pid for pid,(_,state) in plans.items() if state!='PREPARED'},'receipt-plan-mismatch')
+            for pid,payload in receipts.items():
+                plan,_=plans[pid]
+                require(plan_receipts.matches(pid,payload,plan),'receipt-plan-mismatch')
+                self._verify_committed(db,pid,plan,queued)
         view(db,'validated-queue',lambda:queue)
         from .confluence_sync import validate_relations
         validate_relations(db,queue)
@@ -719,7 +723,6 @@ class Store:
             require(life.enabled(db),'upgrade-required')
             plan,state = self._plan(db,pid)
             if state != 'PREPARED':
-                self._verify_committed(db,pid,plan)
                 return {'ok':True,'state':state,'fingerprint':pid,'result':'already-committed'}
             require(not plan['blocked'], 'blocked-plan')
             require(plan['version']==2,'stale-plan-prepare-again')
@@ -754,37 +757,38 @@ class Store:
         checkpoint('after-canonical-commit')
         return {'ok':True,'state':'COMMITTED','fingerprint':pid,'acknowledgment_required':True}
 
-    def _verify_committed(self, db, pid, plan):
-        receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()
-        require(receipt is not None and plan_receipts.matches(pid,receipt[0],plan),'committed-receipt-mismatch')
+    def _verify_committed(self, db, pid, plan, queued):
         for cid in plan['included']:
-            expected = plan['candidates'][cid]
-            row = db.execute('SELECT payload,status,binding FROM queue WHERE id=?',(cid,)).fetchone()
-            require(row is not None and loads(row[0]) == expected and
-                    (row[1:] == ('pending',None) or row[1:] == ('imported',pid)), 'acknowledgment-ownership-mismatch')
+            row=queued.get(cid)
+            require(row is not None and row[1]==plan['candidates'][cid] and
+                    (row[0],row[2]) in (('pending',None),('imported',pid)), 'acknowledgment-ownership-mismatch')
             effective=plan.get('resolved',plan['candidates'])[cid]
             if effective is None:continue
-            expected=effective
-            if expected['version']==1:
-                targets=[(g,r) for g,rs in expected['records'].items() for r in rs]
-            else:
-                targets=[(o['kind'],o['payload']) for o in expected['operations'] if o['payload'] is not None]
-            if expected['version']==2:
-                for op in expected['operations']:
-                    owned=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected']+1)).fetchone()
-                    require(owned is not None,'missing-committed-revision')
-                    owned=loads(owned[0])
-                    require(owned['plan']==pid and owned['lifecycle']=={'retire':'retired','supersede':'superseded'}.get(op['action'],'active') and owned['successor']==op['successor'],'historical-revision-ownership-mismatch')
-            for kind,record in targets:
-                versions=[loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=?',(record['id'],))]
-                require(any(v['record']==record and v['kind']==kind for v in versions),'historical-receipt-payload-mismatch')
+            if effective['version']==1:
+                for kind,records in effective['records'].items():
+                    for record in records:
+                        versions=(loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=?',(record['id'],)))
+                        require(any(v['record']==record and v['kind']==kind for v in versions),'historical-receipt-payload-mismatch')
+                continue
+            for op in effective['operations']:
+                owned=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected']+1)).fetchone()
+                require(owned is not None,'missing-committed-revision')
+                owned=loads(owned[0])
+                previous=None
+                if op['payload'] is None:
+                    row=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected'])).fetchone()
+                    require(row is not None,'missing-committed-revision')
+                    previous=loads(row[0])['record']
+                record,state,successor=life.resulting_record(op,previous)
+                require(owned['id']==op['id'] and owned['revision']==op['expected']+1 and owned['plan']==pid and
+                        owned['lifecycle']==state and owned['successor']==successor,'historical-revision-ownership-mismatch')
+                require(owned['record']==record and owned['kind']==op['kind'],'historical-receipt-payload-mismatch')
 
     def acknowledge(self, pid):
         with self.connection(True) as db:
             plan,state = self._plan(db,pid)
             require(life.enabled(db),'upgrade-required')
             require(state in ('COMMITTED','ACKNOWLEDGED'), 'plan-not-committed')
-            self._verify_committed(db,pid,plan)
             for cid in plan['included']:
                 db.execute("UPDATE queue SET status='imported',binding=? WHERE id=?",(pid,cid))
             db.execute("UPDATE plans SET status='ACKNOWLEDGED' WHERE id=?",(pid,))

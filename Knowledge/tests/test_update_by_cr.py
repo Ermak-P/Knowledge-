@@ -83,12 +83,13 @@ class UpdateByCR(unittest.TestCase):
         (self.root/'Retry.cs').write_text('changed externally\n')
         with self.assertRaisesRegex(KnowledgeError,'ucr-analysis-stale'):self.w.apply(s['session'],p['proposal']['plan'],p['revision'])
     def test_partial_coverage_truthfully_saves_independent_facts(self):
-        self.snapshot['coverage']['pr_discussion']='partial';s=self.save();self.assertEqual(s['state'],'partial_saved');self.assertEqual(s['coverage']['pr_discussion'],'partial')
+        self.snapshot['coverage']['pr_discussion']='partial';s=self.save();self.assertEqual(s['state'],'partial_saved');self.assertEqual(s['coverage']['pr_discussion'],'partial');self.assertTrue(s['receipt']['records'])
+        self.assertTrue(self.w.store.export()['records']['claims'])
     def test_unmerged_and_closed_are_scoped_not_target_facts(self):
         self.snapshot['pr'].update(status='closed',merge=None);s=self.save()
-        self.assertEqual(s['state'],'partial_saved');self.assertTrue(all(r['confidence']=='NEEDS_HUMAN_CONFIRMATION' for r in s['receipt']['records']))
+        self.assertEqual(s['state'],'partial_saved');self.assertTrue(s['receipt']['records']);self.assertTrue(all(r['confidence']=='NEEDS_HUMAN_CONFIRMATION' for r in s['receipt']['records']))
         self.assertFalse(self.w.store.context('retry transport deadline')['claims'])
-        seen=self.w.store.context('retry transport deadline',include_unconfirmed=True);self.assertTrue(all('not target behavior' in c['statement'] for c in seen['claims']))
+        seen=self.w.store.context('retry transport deadline',include_unconfirmed=True);self.assertTrue(seen['claims']);self.assertTrue(all('not target behavior' in c['statement'] for c in seen['claims']))
     def test_corrupt_session_or_supporting_artifact_refuses(self):
         s=self.ready();sid=s['session']
         with closing(sqlite3.connect(self.w.store.path)) as db,db:raw=db.execute('SELECT value FROM metadata WHERE key=?',('update-by-cr:'+sid,)).fetchone()[0];db.execute('UPDATE metadata SET value=? WHERE key=?',('{}','update-by-cr:'+sid))
@@ -164,7 +165,7 @@ class UpdateByCR(unittest.TestCase):
                 result=Workflow(root).resume(s['session'])
                 if action=='prepare':self.assertEqual(result['state'],'awaiting_approval')
                 else:
-                    self.assertIn(result['state'],('saved','partial_saved'));self.assertTrue(all(r['revision']==1 for r in result['receipt']['records']))
+                    self.assertIn(result['state'],('saved','partial_saved'));self.assertTrue(result['receipt']['records']);self.assertTrue(all(r['revision']==1 for r in result['receipt']['records']))
                     self.assertEqual(result['receipt'],Workflow(root).resume(s['session'])['receipt'])
 
     def test_recovery_after_commit_reports_newly_stale_code(self):
@@ -277,7 +278,7 @@ class ChangeReviewScopeTests(unittest.TestCase):
 
     def test_head_target_refresh_prepares_and_applies_without_manual_queue_repair(self):
         old,state=self.refreshed(True);plan=self.w.prepare(state['session'],state['revision']);saved=self.w.apply(state['session'],plan['proposal']['plan'],plan['revision'])
-        self.assertTrue(all(r['revision']==1 for r in saved['receipt']['records']));self.assertIn('five total',' '.join(r['statement'] for r in self.w.store.context('transient retry attempts')['claims']))
+        self.assertTrue(saved['receipt']['records']);self.assertTrue(all(r['revision']==1 for r in saved['receipt']['records']));self.assertIn('five total',' '.join(r['statement'] for r in self.w.store.context('transient retry attempts')['claims']))
         self.assertEqual(next(r for r in self.w.store.status()['queue'] if r['id']==old['proposal']['candidate'])['status'],'deferred')
 
     def test_refresh_never_disposes_unrelated_pending_candidate(self):

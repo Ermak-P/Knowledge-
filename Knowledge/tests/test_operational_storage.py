@@ -160,6 +160,14 @@ class OperationalStorageTests(unittest.TestCase):
         result = m.apply(self.root, preview['preview'], preview['fingerprint'])
         self.assertTrue(result['ok'])
         self.assertEqual(sentinel.read_bytes(), b'not a Knowledge database')
+        self.assertIn('.knowledge/store.sqlite3',result['backup']['manifest']['files'])
         self.assertTrue(all(name.startswith('.knowledge/') for name in result['backup']['manifest']['files']))
+        op.teach(self.root,'New passive rule',{'type':'user-message','id':'after-backup'})
+        recovery=Path(self.tmp.name)/'before-restore'
+        restore=m.preview(self.root,'restore',archive=archive,recovery=recovery)
+        self.assertEqual(m.apply(self.root,restore['preview'],restore['fingerprint'])['status'],'COMPLETED')
+        self.assertEqual(self.store.records()['records'],[self.record])
+        self.assertTrue((recovery/'.knowledge/store.sqlite3').is_file())
+        self.assertEqual(sentinel.read_bytes(),b'not a Knowledge database')
 
 if __name__=='__main__':unittest.main()
