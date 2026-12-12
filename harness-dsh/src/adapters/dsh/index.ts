@@ -12,15 +12,15 @@ export function apply(ctx: Context) {
       case 'step/start':
       case 'step/end':
       case 'tool/result':
-        console.log(`[harness-dsh] ${session.id} ${event.type}`)
+        console.error(`[harness-dsh] ${session.id} ${event.type}`)
         break
       case 'tool/call':
-        console.log(`[harness-dsh] ${session.id} ${event.type} ${event.data.name}`)
+        console.error(`[harness-dsh] ${session.id} ${event.type} ${event.data.name}`)
         break
     }
   })
   ctx.effect(() => {
-    console.log('[harness-dsh] loaded')
-    return () => { console.log('[harness-dsh] unloaded') }
+    console.error('[harness-dsh] loaded')
+    return () => { console.error('[harness-dsh] unloaded') }
   })
 }

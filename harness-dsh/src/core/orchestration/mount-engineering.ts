@@ -84,7 +84,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const routing=createRootRouting({runtime,sessionId,isRoot})
   const {hideRootAgentTools,maskTerminalRoot}=routing
   const scoped=(agent)=>inProject(agent)||!!assignment(agent)
-  const log=(run,p)=>console.log('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
+  const log=(run,p)=>console.error('[harness-dsh] '+JSON.stringify({runId:run.id,taskId:p.taskId,phase:p.phase,detail:p.detail?.slice(0,1000)}))
   const deny=reason=>'harness-dsh: '+reason
   const {controlledCheck,failProcessCleanup}=createControlledCheckService({runtime,root,fresh,s,xml,timeoutMs})
   const allowedWrite=(a,agent,args,hostRegistration=false)=>authorizeWorkspaceWrite(root,a,()=>cwdOf(agent),args,hostRegistration)
@@ -140,7 +140,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     const projectPaths=discoverProjects(root)
     const retainedEvidence=createCheckEvidence(checkEvidenceBase)
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),scaffoldTransactions:new Map(),codingTransactions:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',planValidationCalls:0,planValidationRejected:0,planValidationCodes:Object.create(null),book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:resumed?.plan?controlFiles(resumed.plan):[])}
-    const recoveryRuntime={signal,onEvent:event=>{console.log('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
+    const recoveryRuntime={signal,onEvent:event=>{console.error('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
     run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})
     run.recovery.bindRuntime(recoveryRuntime)
     fingerprints.bind(run)
@@ -193,7 +193,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       // A raw test pass is not acceptance if the frozen TDD inventory or
       // command changed. Never capture that raw pass as usable evidence.
       if(g.run||g.status==='blocked')await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.status==='blocked'?{kind:'test',exitCode:null,fingerprint:{available:false,tree:null},...g.run,outcome:'unverified',summary:g.reason}:g.run)
-      if(g.failure)console.log('[harness-dsh-green-failure] '+JSON.stringify({runId:run.id,taskId:state.task.id,...g.failure}))
+      if(g.failure)console.error('[harness-dsh-green-failure] '+JSON.stringify({runId:run.id,taskId:state.task.id,...g.failure}))
       if(g.status!=='pass')handoffJournal.diagnostic(run.id,{kind:'green-verdict',taskId:state.task.id,phase:run.phase,status:g.status,detail:g.reason,check:g.failure??g.run})
       return g
     }
@@ -276,7 +276,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         run.testingAudits??=new Map()
         const metrics=recordTestingAudit(run.testingAudits.get(state.task.id),outcome)
         run.testingAudits.set(state.task.id,metrics)
-        console.log('[harness-dsh-testing-audit] '+JSON.stringify({runId:run.id,taskId:state.task.id,...metrics}))
+        console.error('[harness-dsh-testing-audit] '+JSON.stringify({runId:run.id,taskId:state.task.id,...metrics}))
       },
       baseline:tdd.baseline,async red(state,base,expected,signal){
         run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
@@ -357,9 +357,9 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
           const terminalStatus=run.teardownFailed?'blocked':run.signal.aborted?'cancelled':cleaned&&displayResult?displayResult.status:'blocked'
           const terminalReason=run.teardownReason??(cleaned&&displayResult?displayResult.reason??'':'Run ended before a final result or cleanup did not complete')
           handoffJournal.finish(run.id,terminalStatus,terminalReason,cleaned?displayResult:{failureClass:'cleanup-unconfirmed',failedStage:run.phase,recovery:run.recovery.snapshot()})
-          console.log('[harness-dsh-run] '+JSON.stringify({runId:run.id,sessionId:sid,status:terminalStatus,elapsedMs:Math.round(performance.now()-runStartedAt),recovery:run.recovery.snapshot()}))
+          console.error('[harness-dsh-run] '+JSON.stringify({runId:run.id,sessionId:sid,status:terminalStatus,elapsedMs:Math.round(performance.now()-runStartedAt),recovery:run.recovery.snapshot()}))
           runs.delete(run.id);maskTerminalRoot(parent)
-          console.log('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',...fingerprintDiagnostic(run)}))
+          console.error('[harness-dsh] '+JSON.stringify({runId:run.id,phase:'fingerprint-summary',...fingerprintDiagnostic(run)}))
         }
         // The native dispatcher persists the Host tool result before concluding the turn.
         // Leave approval and clarification turns open for the Main response.

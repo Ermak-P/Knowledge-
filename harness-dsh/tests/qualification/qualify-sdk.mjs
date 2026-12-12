@@ -8,7 +8,7 @@ if(!workspace||!home||!patch||!assignment||!provider||!model)throw Error('Usage:
 const {DeepSeekHarness}=await import('@deepseek-ai/dsh-sdk-client')
 const {default:pkg}=await import('@deepseek-ai/dsh-sdk-client/package.json',{with:{type:'json'}})
 assert.equal(pkg.version,'0.3.0-alpha.1','qualify the pinned DSH SDK')
-const harness=new DeepSeekHarness({profile:'sdk-preset',cwd:realpathSync(workspace),dshHome:resolve(home),patches:[resolve(patch)],provider,model,...(dshBin?{dshBin:resolve(dshBin)}:{})})
+const harness=new DeepSeekHarness({profile:'sdk-preset',cwd:realpathSync(workspace),dshHome:resolve(home),patches:[resolve(patch)],provider,model,env:{...process.env,DSH_TELEMETRY_MODE:'DISABLED'},...(dshBin?{dshBin:resolve(dshBin)}:{})})
 try{
   const run=await harness.run(readFileSync(assignment,'utf8'))
   const calls=run.events.filter(e=>e.type==='tool/call'&&e.data?.name==='harness_run')

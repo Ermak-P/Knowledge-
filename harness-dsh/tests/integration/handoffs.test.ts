@@ -41,8 +41,10 @@ test('history is bounded and failed cleanup cannot become completed',()=>{
 
 test('observer serves only bounded read facts with a page capability and removes its route on unload',async t=>{
   const routes=new Map(),listeners=new Map(),cleanups=[]
-  const ctx={effect(fn){const d=fn();if(d)cleanups.push(d)},on(name,fn){listeners.set(name,fn)},webServer:{register(route){routes.set(route.path,route);return ()=>routes.delete(route.path)}}}
+  let reads=0
+  const ctx={effect(fn){const d=fn();if(d)cleanups.push(d)},on(name,fn){listeners.set(name,fn)},get(name){if(name==='sessionQuery')return {async readSession(id){reads++;return {session:{id},inheritedEventCount:1,events:[{seq:0,type:'tool/call',data:{name:'read',callId:'c',turn:1}},{seq:2,type:'tool/call',data:{name:'read',callId:'c',turn:2}},{seq:3,type:'tool/result',data:{turn:2,message:{toolCallId:'c',source:{kind:'tool',callId:'c'},content:[{type:'text',text:'private raw content'}]}}}]}}}},webServer:{register(route){routes.set(route.path,route);return ()=>routes.delete(route.path)}}}
   const j=createHandoffJournal();j.start({runId:'r',sessionId:'lead',workspace:'repo'})
+  j.diagnostic('r',{kind:'tool-error',agentId:'child',sessionId:'child',callId:'c',tool:'read',detail:'error'})
   mountHandoffs(ctx,j)
   const table=[];listeners.get('webserver/index-inject')(table)
   assert.equal(table.length,1);assert.equal(table[0].kind,'script')
@@ -58,6 +60,13 @@ test('observer serves only bounded read facts with a page capability and removes
   const response=await fetch(url,{headers})
   assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store')
   assert.equal((await response.json()).runs[0].id,'r')
+  const trace=(run,session,call)=>({...headers,'x-harness-trace':encodeURIComponent(JSON.stringify([run,session,call]))})
+  assert.equal(reads,0,'polling must never query session history')
+  assert.equal((await fetch(url,{headers:trace('r','foreign','c')})).status,404)
+  assert.equal((await fetch(url,{headers:trace('r','child','other')})).status,404)
+  assert.equal(reads,0)
+  const traced=await fetch(url,{headers:trace('r','child','c')})
+  assert.equal(traced.status,200);assert.deepEqual(await traced.json(),{sessionId:'child',callSeq:2,resultSeq:3});assert.equal(reads,1)
   const etag=response.headers.get('etag')
   assert.equal((await fetch(url,{headers:{...headers,'If-None-Match':etag}})).status,304)
   j.phase('r',{phase:'planning',taskId:null})

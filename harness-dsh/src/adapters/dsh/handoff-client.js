@@ -89,6 +89,19 @@ export function mountHandoffPanel(options,view){
       line(parent,'Этап / инструмент',[x.phase&&phaseLabel(x.phase),x.tool,x.code,x.criterion,x.type].filter(Boolean).join(' · '))
       line(parent,'Задача',x.taskId&&taskLabel(x.taskId,run))
       line(parent,'Описание',x.detail)
+      if(x.kind==='tool-error'&&x.sessionId&&x.callId){
+        const button=el('button','diagnostic-link','Найти событие DSH'),status=el('div','diagnostic-line')
+        button.type='button';parent.append(button,status)
+        button.onclick=async()=>{
+          button.disabled=true;status.textContent='Поиск в журнале DSH…'
+          try{
+            const response=await fetch(options.path,{headers:{'x-harness-handoff-token':options.token,'x-harness-trace':encodeURIComponent(JSON.stringify([run.id,x.sessionId,x.callId]))},cache:'no-store',signal:AbortSignal.timeout(5000)})
+            if(!response.ok)throw Error('HTTP '+response.status)
+            const trace=await response.json()
+            status.textContent='Сессия '+trace.sessionId+' · вызов #'+trace.callSeq+' · результат #'+trace.resultSeq
+          }catch{status.textContent='Событие пока недоступно в журнале DSH.'}finally{button.disabled=false}
+        }
+      }
       for(const d of x.diagnostics??[])line(parent,[d.code,d.path].filter(Boolean).join(' ')||'Валидация',d.reason??d.detail)
       showCheck(parent,x.check)
     }
@@ -236,7 +249,7 @@ export function mountHandoffPanel(options,view){
     $('.close').onclick=close
     select.onchange=()=>{selected=select.value;followLatest=select.selectedIndex===0;render(true)}
     const visibility=()=>{stop();if(open&&!document.hidden)poll()}
-    const keys=e=>{if(!open)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}else if(e.key==='Tab'){const xs=[select,$('.close'),...[...shadow.querySelectorAll('.group-head,.node,.diagnostic-section summary')].filter(e=>e.getClientRects().length)],at=shadow.activeElement;if(!e.shiftKey&&at===xs.at(-1)){e.preventDefault();xs[0].focus()}else if(e.shiftKey&&at===xs[0]){e.preventDefault();xs.at(-1).focus()}}}
+    const keys=e=>{if(!open)return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close()}else if(e.key==='Tab'){const xs=[select,$('.close'),...[...shadow.querySelectorAll('.group-head,.node,.diagnostic-section summary,button.diagnostic-link')].filter(e=>e.getClientRects().length)],at=shadow.activeElement;if(!e.shiftKey&&at===xs.at(-1)){e.preventDefault();xs[0].focus()}else if(e.shiftKey&&at===xs[0]){e.preventDefault();xs.at(-1).focus()}}}
     document.addEventListener('visibilitychange',visibility);shadow.addEventListener('keydown',keys)
     window.addEventListener('pagehide',stop,{once:true})
   }

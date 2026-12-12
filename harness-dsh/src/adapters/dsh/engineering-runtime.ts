@@ -131,5 +131,13 @@ export function mountEngineering(ctx,config,libs,xml){
 export async function apply(ctx,config){
   const [v,e,s,xml,{assertSupportedJsonSchema:schemaValidator}]=await Promise.all([import('@bpc-oss/dsh-verification'),import('@bpc-oss/dsh-evidence'),import('stalegreen'),import('fast-xml-parser'),import('@deepseek-ai/dsh-tools')])
   if(typeof schemaValidator!=='function')throw Error('DSH 0.3 native schema validator unavailable')
+  // Native spill-policy leaves explicit accepted values alone. Resume and SDK read
+  // the durable Host JSON, so keep this one result intact. Never override a
+  // downstream block, replacement, error or cancellation.
+  ctx.on('tools/post-execute',async(exec,result,next)=>{
+    const decision=await next()
+    if(exec.name==='harness_run'&&exec.definition?.execute&&decision.kind==='accept'&&!result.isError&&typeof result.value==='string'&&!Object.hasOwn(decision,'value')&&!Object.hasOwn(decision,'content'))return {...decision,value:result.value}
+    return decision
+  })
   mountEngineering(ctx,config,{v,e,s,schemaValidator},createTrxParser(xml))
 }
