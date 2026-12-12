@@ -23,14 +23,16 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
     preferred=preferred or {}
     bindings=bindings or {};ops={cid:operations(item,False) for cid,item in pending.items()};copied=False
     canonical={r['id']:(kind,r) for kind,rows in current.items() for r in rows}
-    groups=defaultdict(list);existing=defaultdict(list);report=[];aliases={};ealiases={};remove=set();updates=defaultdict(list)
+    groups=defaultdict(list);by_id=defaultdict(list);existing=defaultdict(list);report=[];aliases={};ealiases={};remove=set();updates=defaultdict(list)
     for claim in current['claims']:
         if revisions.get(claim['id'],{}).get('lifecycle','active')=='active':existing[claim['statement']].append(claim)
     total=sum(map(len,ops.values()));duplicate_refs=0
     tick('indexing-exact-statements',total_operations=total)
     for cid,items in ops.items():
         for index,op in enumerate(items):
-            if op['action'] in ('add','update','reactivate') and op['kind']=='claims':groups[op['payload']['statement']].append((cid,index,op['payload']))
+            if op['action'] in ('add','update','reactivate') and op['kind']=='claims':
+                claim=op['payload'];row=(cid,index,claim)
+                groups[claim['statement']].append(row);by_id[claim['id']].append(row)
     def meta(c):return {k:v for k,v in c.items() if k not in ('id','evidence','last_verified')}
     def scope(cid):return {'source':pending[cid].get('source'),'provider':bindings.get(cid)}
     proofs={r['id']:r for r in current['evidence']}
@@ -42,6 +44,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
     def mutable():
         nonlocal ops,copied
         if not copied:ops=deepcopy(ops);copied=True
+    statement_keys=set(groups)|set(existing)
     duplicate_sizes=[len(rows) for rows in groups.values() if len(rows)>1]
     duplicate_groups=len(duplicate_sizes);duplicate_claims=sum(duplicate_sizes)
     tick('detecting-duplicate-groups',total_operations=total,duplicate_groups=duplicate_groups)
@@ -56,10 +59,11 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         from .confluence import is_binding
         from .confluence_sync import role_of
         members=old+[c for _,_,c in rows]
-        roles={role_of(c,[all_proofs[i] for i in c['evidence'] if i in all_proofs]) for c in members}
-        has_native=any(is_binding(all_proofs[i].get('source')) for c in members for i in c['evidence'] if i in all_proofs)
+        member_proofs=[(c,[all_proofs[i] for i in c['evidence'] if i in all_proofs]) for c in members]
+        roles={role_of(c,items) for c,items in member_proofs}
+        source_types={is_binding(p.get('source')) for _,items in member_proofs for p in items}
         source_kinds={pending[cid].get('source',{}).get('kind') if pending[cid].get('source') else None for cid,_,_ in rows}
-        native=has_native and len(roles)==1 and None not in source_kinds and source_kinds<={'confluence','committed','working-tree-with-hashes','filesystem-no-history'}
+        native=True in source_types and len(roles)==1 and None not in source_kinds and source_kinds<={'confluence','committed','working-tree-with-hashes','filesystem-no-history'}
         if native and not old:
             rank={'CONFIRMED':0,'INFERRED':1,'UNKNOWN':2,'NEEDS_HUMAN_CONFIRMATION':3}
             reference=max((c for _,_,c in rows),key=lambda c:(rank[c['status']],c['id']))
@@ -71,6 +75,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         claim_ids={c['id'] for _,_,c in rows}
         targets={preferred[identifier] for identifier in claim_ids if identifier in preferred}
         producer=any(c['provenance']=={'actor':'deterministic-discovery','method':'dotnet-lexical-v3'} for _,_,c in rows)
+        leader_scope=scope(leader[0])
         if old:target=reference['id']
         elif len(targets)==1:target=next(iter(targets))
         elif native:
@@ -78,7 +83,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
             expected='cf.claim.'+digest([project,statement,reference['type'],role])[:40]
             target=expected if expected in claim_ids else reference['id'] if len(claim_ids)==1 else 'dedup.'+digest(['native-fact-v1',project,statement,reference['type'],role])[:40]
         else:
-            target=reference['id'] if len(claim_ids)==1 else 'dedup.'+digest(['exact-statement-v1',project,reference_meta,scope(leader[0])])[:40]
+            target=reference['id'] if len(claim_ids)==1 else 'dedup.'+digest(['exact-statement-v1',project,reference_meta,leader_scope])[:40]
         dates=[reference['last_verified']]+[c['last_verified'] for _,_,c in rows]
         removed_native=set()
         def controlled_update(cid,index,c):
@@ -99,13 +104,13 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                 for value in dates:date.fromisoformat(value)
             except (ValueError,TypeError):incompatible_dates=True
         trusts=[trust(None,c) for c in old]+[trust(cid,c) for cid,_,c in rows]
-        mixed_native=native and any(not is_binding(all_proofs[i].get('source')) for c in members for i in c['evidence'] if i in all_proofs)
+        mixed_native=native and False in source_types
         reasons=[]
         if actions!={'add'} and not additive_native:reasons.append('explicit-update-or-reactivation-target')
         if len(old)>1:reasons.append('multiple-canonical-identities')
         if any(not compatible_meta(c) for _,_,c in rows):reasons.append('incompatible-claim-metadata-or-confidence')
         if incompatible_dates:reasons.append('incompatible-verification-dates')
-        if not native and any(scope(cid)!=scope(leader[0]) for cid,_,_ in rows):reasons.append('source-or-provider-scope-differs')
+        if not native and any(scope(cid)!=leader_scope for cid,_,_ in rows):reasons.append('source-or-provider-scope-differs')
         if len(targets)>1:reasons.append('producer-identities-disagree')
         if not native and not old and producer and (len(targets)!=1 or any(c['id'] not in preferred for _,_,c in rows)):reasons.append('missing-verified-producer-identity')
         if not mixed_native and any(value!=trusts[0] for value in trusts[1:]):reasons.append('incompatible-evidence-trust')
@@ -135,9 +140,6 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                 updates[leader[0]].append(dict(action='update',kind='claims',id=reference['id'],expected=revisions[reference['id']]['revision'],payload=merged,successor=None))
         else:
             mutable();ops[leader[0]][leader[1]]['payload']=merged;ops[leader[0]][leader[1]]['id']=target
-    by_id=defaultdict(list)
-    for rows in groups.values():
-        for row in rows:by_id[row[2]['id']].append(row)
     for identifier,rows in sorted(by_id.items()):
         texts={c['statement'] for _,_,c in rows}
         old=canonical.get(identifier)
@@ -149,7 +151,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                        'classification':'identity-collision','actions':sorted({ops[cid][index]['action'] for cid,index,_ in rows}),
                        'resolution':'blocked','reason':'one claim identity has different exact statements; explicit identity review required'})
     legacy=defaultdict(set)
-    for text in set(groups)|set(existing):legacy[' '.join(unicodedata.normalize('NFKC',text).casefold().split())].add(text)
+    for text in statement_keys:legacy[' '.join(unicodedata.normalize('NFKC',text).casefold().split())].add(text)
     for key,texts in sorted(legacy.items()):
         if len(texts)<2:continue
         members=[row for text in sorted(texts) for row in groups.get(text,[])]
@@ -207,8 +209,8 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
             else:resolved[cid]={'version':2,'operation':'batch','operations':selected,'source':None,'reason':'Historical candidate migration'}
     blocked=[{'code':'duplicate-statement' if g['actions']!=['add'] else 'duplicate-conflict','details':{'group':g['group'],'reason':g['reason']}} for g in report if g['resolution']=='blocked']
     result_ops=[op for v in resolved.values() if v for op in operations(v,False)]
-    counts={'proposed_operations':total,'unique_statements':len(set(groups)|set(existing)),'duplicate_groups':duplicate_groups,
-            'proposed_claim_operations':sum(len(v) for v in groups.values()),'unique_claim_identities':len({c['id'] for rows in groups.values() for _,_,c in rows}),
+    counts={'proposed_operations':total,'unique_statements':len(statement_keys),'duplicate_groups':duplicate_groups,
+            'proposed_claim_operations':sum(len(v) for v in groups.values()),'unique_claim_identities':len(by_id),
             'exact_duplicate_statement_groups':duplicate_groups,
             'claims_in_duplicate_groups':duplicate_claims,
             'redundant_claim_records':duplicate_claims-duplicate_groups,

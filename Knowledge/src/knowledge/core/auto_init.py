@@ -90,6 +90,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
     from .access import require_maintainer
     require_maintainer()
     output = Path(output).resolve()
+    root_text = str(root)
     if inside(output, root):
         raise ScanError('Diagnostic output must be outside the project root.')
     # The driver itself must also stay outside the scanned project.
@@ -100,16 +101,14 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
     scope = {'base': base, 'head': head, 'incremental': incremental}
     if not scan_id and not fresh and not refresh and checkpoint.exists():
         saved = read_checkpoint(checkpoint)
-        if os.path.normcase(saved.get('root', '')) != os.path.normcase(str(root)) or saved.get('scope', {'base': None, 'head': None, 'incremental': False}) != scope:
+        if os.path.normcase(saved.get('root', '')) != os.path.normcase(root_text) or saved.get('scope', {'base': None, 'head': None, 'incremental': False}) != scope:
             raise ScanError('Checkpoint belongs to a different project or scan scope.')
         scan_id = saved.get('scan_id')
         if not isinstance(scan_id, str) or not scan_id.strip():
             raise ScanError('Invalid checkpoint scan_id; inspect checkpoint.json.')
     if retry_blocked and (not scan_id or fresh):
         raise ScanError('Retrying blocked files requires an observed scan ID and cannot start a fresh scan.')
-    print('Knowledge scan worker', flush=True)
-    print('Project: ' + str(root), flush=True)
-    print('Diagnostics: ' + str(output), flush=True)
+    print('Knowledge scan worker\nProject: ' + root_text + '\nDiagnostics: ' + str(output), flush=True)
     if scan_id:
         print('Scan ID: ' + short_message(scan_id), flush=True)
     previous = None
@@ -122,6 +121,9 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         if not store.path.exists():
             store.init()
         session = ScanSession(store)
+    saved = {'version': 2, 'root': root_text, 'scope': scope}
+    if cancel_job is not None:
+        saved['job'] = cancel_job
     for number in range(1, max_calls + 1):
         if cancel_requested(cancel_path, cancel_job):
             raise ScanCancelled('Scan cancelled at a durable chunk boundary; checkpoint and candidates preserved.')
@@ -153,11 +155,9 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             raise ScanError('Scan ID changed unexpectedly; stopped.')
         first_id = scan_id is None
         scan_id = returned_id
-        saved = {'version': 2, 'root': str(root), 'scan_id': scan_id, 'scope': scope}
-        if cancel_job is not None:
-            saved['job'] = cancel_job
-        saved['checksum'] = hashlib.sha256(json.dumps(saved,sort_keys=True).encode()).hexdigest()
-        write_json(checkpoint, saved)
+        checkpoint_data = {**saved, 'scan_id': scan_id}
+        checkpoint_data['checksum'] = hashlib.sha256(json.dumps(checkpoint_data,sort_keys=True).encode()).hexdigest()
+        write_json(checkpoint, checkpoint_data)
         if first_id:
             print('Scan ID: ' + short_message(scan_id), flush=True)
         complete = result.get('complete')
@@ -185,13 +185,14 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         blocked = {path: item for path, item in coverage.items() if item.get('status') == 'blocked'}
         coverage_errors = snapshot.get('coverage_errors')
         # Keep redirected/non-interactive output small as well as terminal output.
-        if number == 1 or number % 25 == 0 or complete or remaining == 0:
+        finished = complete or remaining == 0
+        if number == 1 or number % 25 == 0 or finished:
             print('Chunk {0}: processed={1}, remaining={2}, extracted={3}, blocked={4}'.format(
                 number, processed, remaining, extracted, len(blocked)), flush=True)
         if blocked or coverage_errors:
             write_json(output / 'coverage-errors.json', {
                 'scan_id': scan_id, 'coverage_errors': coverage_errors, 'blocked': blocked})
-        if complete or remaining == 0:
+        if finished:
             if remaining or any(item.get('status') == 'not-analyzed' for item in coverage.values()):
                 raise ScanError('Inconsistent complete=true response; files are still pending.')
             reconciliation = result.get('reconciliation')

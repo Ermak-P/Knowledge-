@@ -270,27 +270,33 @@ def complete_work(store,identifier,result):
                     require(not db.execute('SELECT 1 FROM confluence_work WHERE id=?',(next_id,)).fetchone(),'confluence-pagination-cycle-or-repeated-cursor')
                     enqueue(db,run,kind,work['target'],origin,cursor)
                 work['coverage_exhausted']=not result['has_more']
-            elif kind=='metadata':
-                enqueue(db,run,'children',sid,origin)
-                version=result['page']['version'];item.update(version=version,native_version_changed=bool(item['baseline_analyzed'] and item['baseline_analyzed']!=version),classification='new' if not item['baseline_analyzed'] else 'unchanged' if item['baseline_analyzed']==version or outcome['action']=='SKIP' else 'changed',state='UNCHANGED' if outcome['action']=='SKIP' else 'PENDING_ANALYSIS');save_seen(db,item)
-                if outcome['action']=='FETCH_CONTENT':enqueue(db,run,'content',sid,origin)
-                elif outcome['action']=='RESUME_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
-            elif kind=='content':
-                version=result['snapshot']['version'];item.update(version=version,classification='new' if not item['baseline_analyzed'] else 'unchanged' if item['baseline_analyzed']==version else 'changed')
-                if outcome['sync']['action']!='SKIP_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
-                else:item.update(state='UNCHANGED_CONTENT',classification='unchanged',analysis_reused=True)
-                save_seen(db,item)
+            elif kind in ('metadata','content'):
+                version=data['version'];baseline=item['baseline_analyzed']
+                item.update(version=version,classification='new' if not baseline else 'unchanged' if baseline==version else 'changed')
+                if kind=='metadata':
+                    enqueue(db,run,'children',sid,origin)
+                    action=outcome['action'];skipped=action=='SKIP'
+                    item.update(native_version_changed=bool(baseline and baseline!=version),state='UNCHANGED' if skipped else 'PENDING_ANALYSIS')
+                    if skipped and baseline:item['classification']='unchanged'
+                    save_seen(db,item)
+                    next_kind={'FETCH_CONTENT':'content','RESUME_ANALYSIS':'analysis'}.get(action)
+                    if next_kind:enqueue(db,run,next_kind,sid,origin)
+                else:
+                    if outcome['sync']['action']!='SKIP_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
+                    else:item.update(state='UNCHANGED_CONTENT',classification='unchanged',analysis_reused=True)
+                    save_seen(db,item)
             elif kind=='analysis':
-                item.update(state='ANALYZED' if outcome.get('analysis_complete',True) else 'PARTIAL_ANALYSIS',counts={k:outcome.get(k,0) for k in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected')},questions=outcome.get('clarification_questions',[]));save_seen(db,item)
-                if not outcome.get('analysis_complete',True):
-                    run['completed_operations']+=1;work.update(status='PENDING',last_partial_hash=digest(result),attempts=work['attempts']+1);save_work(db,work);save_state(db,'run',run)
+                complete=outcome.get('analysis_complete',True)
+                item.update(state='ANALYZED' if complete else 'PARTIAL_ANALYSIS',counts={k:outcome.get(k,0) for k in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected')},questions=outcome.get('clarification_questions',[]));save_seen(db,item)
+                if not complete:
+                    run['completed_operations']+=1;work.update(status='PENDING',last_partial_hash=result_hash,attempts=work['attempts']+1);save_work(db,work);save_state(db,'run',run)
                     return {'ok':True,'state':'PARTIAL_ANALYSIS','checkpoint':outcome['checkpoint'],'work':identifier,'canonical_unchanged':True}
             if result.get('terms'):terms(db,run,result['terms'])
             references=result.get('references',[]);require(isinstance(references,list) and len(references)<=100,'invalid-confluence-references')
             if run['scope']['autonomous']:
                 for page in references:discovered(db,run,page,'referenced')
             elif references:run['skipped_references_without_search_permission']=run.get('skipped_references_without_search_permission',0)+len(references)
-            work.update(status='DONE',result_hash=digest(result))
+            work.update(status='DONE',result_hash=result_hash)
         run['completed_operations']+=1;save_work(db,work);save_state(db,'run',run)
     return progress(store)
 

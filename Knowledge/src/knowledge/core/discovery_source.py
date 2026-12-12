@@ -76,8 +76,8 @@ def inventory(root,base=None,head=None):
         value={'path':relative,'phase':phase,'stage':phase,'errno':error.errno,'scope':'.','reason':'included source unavailable; negative proof blocked',
                'reason_code':'ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE','retry_eligible':False}
         if value not in errors:errors.append(value)
-    object_format=git(root,'rev-parse','--show-object-format',required=True) if repo else 'sha1'
-    require(object_format in ('sha1','sha256'),'unsupported-git-object-format')
+    object_format=git(root,'rev-parse','--show-object-format',required=True) if repo else None
+    require(not repo or object_format in ('sha1','sha256'),'unsupported-git-object-format')
     for folder,dirs,names in os.walk(root,followlinks=False,onerror=gap):
         parent=Path(folder)
         for name in list(dirs):
@@ -103,14 +103,15 @@ def inventory(root,base=None,head=None):
             try:
                 if p.is_symlink():
                     excluded.append({'path':rel,'status':'excluded','reason':'linked file'});continue
-                item=source_reader.fingerprint(p,config,object_format if repo else None,relative=rel,classify=True)
+                item=source_reader.fingerprint(p,config,object_format,relative=rel,classify=True)
                 blobs[rel]=item.pop('working_blob',None);lf_blobs[rel]=item.pop('lf_blob',None)
                 files[rel]={**item,'partition':'.'}
                 if suffix in ('.csproj','.props','.targets'):
                     try:
                         text,_=source_reader.read(root,rel,files[rel],config)
                         project_xml=ET.fromstring(text)
-                        custom=any((node.tag.rsplit('}',1)[-1]=='Compile' and 'Include' in node.attrib) or node.tag.rsplit('}',1)[-1] in ('Import','EnableDefaultCompileItems') for node in project_xml.iter())
+                        custom=any(tag in ('Import','EnableDefaultCompileItems') or (tag=='Compile' and 'Include' in node.attrib)
+                                   for node in project_xml.iter() for tag in (node.tag.rsplit('}',1)[-1],))
                         sdk=project_xml.attrib.get('Sdk','')
                         if custom or (suffix=='.csproj' and not sdk.startswith('Microsoft.NET.Sdk')):
                             files[rel]['negative_scope_reason']='custom source inclusion/import/SDK requires manual coverage validation'
@@ -156,30 +157,29 @@ def inventory(root,base=None,head=None):
         require(h==revision,'checkout-requested-head-first')
         git(root,'merge-base','--is-ancestor',b,h,required=True)
         delta={'base':b,'head':h,'committed':git(root,'diff','--name-status','-M',b,h,required=True)}
-    dirty_raw=git_process(root,'status','--porcelain=v1','-z','--untracked-files=all') if repo else subprocess.CompletedProcess([],128,b'',b'')
-    require(not repo or dirty_raw.returncode==0,'invalid-git-range-or-checkout')
-    dirty=[]
-    fields=dirty_raw.stdout.decode('utf-8','replace').split('\0');index=0
-    while index<len(fields):
-        item=fields[index];index+=1
-        if len(item)<4:continue
-        status=item[:2];path=item[3:]
-        original=None
-        if 'R' in status or 'C' in status:
-            original=fields[index];index+=1
-        allowed=path in files or (status.strip()=='D' and Path(path).suffix in SUFFIXES and not any(p in EXCLUDED or p.startswith('.') for p in Path(path).parts))
-        if allowed:dirty.append({'path':path,'status':status,'original':original})
-    dirty=sorted(dirty,key=lambda x:x['path'])
-    index_raw=git_process(root,'ls-files','--stage','-z') if repo else subprocess.CompletedProcess([],128,b'',b'')
-    require(not repo or index_raw.returncode==0,'invalid-git-range-or-checkout')
-    index_blobs={}
-    for entry in index_raw.stdout.decode('utf-8','replace').split('\0'):
-        if '\t' not in entry:continue
-        meta,path=entry.split('\t',1)
-        if path in files:
+    dirty=[];index_blobs={}
+    if repo:
+        dirty_raw=git_process(root,'status','--porcelain=v1','-z','--untracked-files=all')
+        require(dirty_raw.returncode==0,'invalid-git-range-or-checkout')
+        fields=iter(dirty_raw.stdout.decode('utf-8','replace').split('\0'))
+        for item in fields:
+            if len(item)<4:continue
+            status=item[:2];path=item[3:]
+            original=next(fields) if 'R' in status or 'C' in status else None
+            if path not in files:
+                if status.strip()!='D':continue
+                deleted=Path(path)
+                if deleted.suffix not in SUFFIXES or any(p in EXCLUDED or p.startswith('.') for p in deleted.parts):continue
+            dirty.append({'path':path,'status':status,'original':original})
+        dirty.sort(key=lambda x:x['path'])
+        index_raw=git_process(root,'ls-files','--stage','-z')
+        require(index_raw.returncode==0,'invalid-git-range-or-checkout')
+        for entry in index_raw.stdout.decode('utf-8','replace').split('\0'):
+            if '\t' not in entry:continue
+            meta,path=entry.split('\t',1)
+            if path not in files:continue
             index_blobs.setdefault(path,[]).append(meta)
-            if not meta.endswith(' 0'):
-                files[path].update(status='blocked',reason='unmerged Git index requires resolution')
+            if not meta.endswith(' 0'):files[path].update(status='blocked',reason='unmerged Git index requires resolution')
 
     if revision:
         head_raw=git_process(root,'ls-tree','-r','-z',revision);require(head_raw.returncode==0,'invalid-git-range-or-checkout')
