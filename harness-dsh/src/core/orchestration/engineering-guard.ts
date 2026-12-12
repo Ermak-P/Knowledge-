@@ -40,21 +40,18 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
     }
     if(a?.correcting&&(knowledgeTool(exec.name)||trustedReads.has(exec.name)||discoveryTools.has(exec.name)))return deny('planning correction uses the previous plan and verified discovery; external MCP discovery is disabled')
     if(a&&knowledgeTool(exec.name)&&a.run.knowledgeUnavailable)return deny(knowledgeUnavailable)
-    if(exec.name==='lsp'){
-      if(!canNavigateLsp(a,trustedReads))return deny('LSP is restricted to explicitly enabled repository navigation in eligible roles')
-      let path
-      const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>{path=safePath(root,p,'hash')})
-      if(issue)return deny(issue)
-      if(!/\.cs$/i.test(path))return deny('Native C# navigation requires a C# source file')
-      if(a.role==='planning'&&a.discoveryResults>=24)return deny('Planning: use authored repository sources and the existing discovery budget')
-      if(a.discovery.has(planningReadKey('lsp',{...exec.arguments,file_path:path})))return deny('identical discovery already succeeded; reuse its result')
-    }
-    if(a&&readTools.has(exec.name)){
-      const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>safePath(root,p,'hash'))
+    if(exec.name==='lsp'&&!canNavigateLsp(a,trustedReads))return deny('LSP is restricted to explicitly enabled repository navigation in eligible roles')
+    let discoveryPath
+    if(a&&(readTools.has(exec.name)||exec.name==='lsp')){
+      const issue=workspaceDiscoveryIssue(root,cwdOf(exec.agent),exec.name,exec.arguments,p=>{discoveryPath=safePath(root,p,'hash')})
       if(issue)return deny(issue+' Use assigned repository evidence; SDK/system discovery is not part of agent review.')
     }
-    if(a&&['read','glob','grep'].includes(exec.name)){
+    if(a&&['read','glob','grep','lsp'].includes(exec.name)){
       let args=exec.arguments??{}
+      if(exec.name==='lsp'){
+        if(!/\.cs$/i.test(discoveryPath))return deny('Native C# navigation requires a C# source file')
+        args={...args,file_path:discoveryPath}
+      }
       let size=0
       if(exec.name==='read'&&typeof args.file_path==='string'){
         try{const p=safePath(root,resolve(cwdOf(exec.agent),args.file_path));size=statSync(resolve(root,p)).size;args={...args,file_path:p}}catch{}

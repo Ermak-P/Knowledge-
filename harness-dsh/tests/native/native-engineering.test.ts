@@ -421,7 +421,10 @@ test('read-only mask retains inherited preset reads and scoped structured output
   // DSH reserves run_code for its own registry; a fake registration is invalid.
   assert.throws(()=>ptcScope.ctx.tools.register(tool('run_code')),/reserved.*PTC/)
   // A real, scope-local prohibited tool must still fail closed after masking.
-  ptcScope.ctx.tools.register(tool('workflow'))
-  assert.throws(()=>restrictReadOnlyTools(ctx,ptc,new Set()),/scope-local tool.*workflow/)
+  for(const name of ['workflow','p1_probe_program','lsp']){
+    const unregister=ptcScope.ctx.tools.register(tool(name))
+    try{assert.throws(()=>restrictReadOnlyTools(ctx,ptc,new Set()),error=>String(error).includes('scope-local tool')&&String(error).endsWith(name))}
+    finally{unregister()}
+  }
   await ptcScope.dispose();await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
 })

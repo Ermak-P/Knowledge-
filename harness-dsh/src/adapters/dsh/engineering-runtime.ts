@@ -3,7 +3,7 @@ import {mountEngineeringCore} from '../../core/orchestration/mount-engineering.t
 import {createDshAgentHost} from './agent-host.ts'
 import {runCheck,createTrxParser} from '../../dotnet/index.ts'
 import {probeNativeSandbox} from '../../core/workspace/sandbox-preflight.ts'
-import {readOnlyToolNames,commandTool,planTool,testingScopeTool,redDiagnosticTool,planAuditToolAllowed,discoveryTools} from '../../core/orchestration/role-policy.ts'
+import {readOnlyToolNames,commandTool,redDiagnosticTool,planAuditToolAllowed} from '../../core/orchestration/role-policy.ts'
 export * from '../../core/orchestration/mount-engineering.ts'
 export const name='harness-dsh-engineering'
 export const inject=['agents','subagents','tools','shell','llm']
@@ -27,11 +27,9 @@ export function restrictReadOnlyTools(ctx,agent,trustedReads,allowCheck=false,al
     scope.restrict({allow:inherited})
   }
   const after=new Set(ctx.tools.getAll(agent).map(t=>t.name))
-  for(const name of [...allow,...before.filter(t=>t.name==='structured_output').map(t=>t.name)]){
-    if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
-  }
-  for(const name of [...(allowWrite?[]:['write','edit']),...(allowCheck?[]:[commandTool]),...(allowPlan?[]:[planTool]),...(allowTestingScope?[]:[testingScopeTool]),...(allowRedDiagnostic?[]:[redDiagnosticTool]),'apply_patch','bash','pwsh','shell','run_code','workflow'])if(after.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
-  if(localOnly&&[...after].some(name=>name.startsWith('mcp__')||trustedReads.has(name)||discoveryTools.has(name)))throw Error('planning correction exposes a scope-local external discovery tool')
+  const expected=new Set([...allow,...before.filter(t=>t.name==='structured_output').map(t=>t.name)])
+  for(const name of expected)if(!after.has(name))throw Error('read-only tool visibility lost required tool: '+name)
+  for(const name of after)if(!expected.has(name))throw Error('role preset exposes a scope-local tool that cannot be masked: '+name)
 }
 // Plan audit is read-only. Use the
 // same visibility/guard allowlist; never expose shell, writes or MCP.

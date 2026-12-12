@@ -252,17 +252,25 @@ export function mountHandoffPanel(options,view){
       const deadline=setTimeout(()=>requestController.abort(),embedded?30000:5000)
       let connected=false
       try{
+        let next,nextRevision=etag
         if(options.watch){
-          const next=await options.watch(etag,requestController.signal)
+          next=await options.watch(etag,requestController.signal)
           if(!next||!Array.isArray(next.runs)||typeof next.revision!=='string')throw Error('Некорректный ответ DSH')
-          if(mine===epoch){snapshot=next;etag=next.revision;$('#connection').textContent='Наблюдение подключено';render();connected=true}
-          return
+          nextRevision=next.revision
+        }else{
+          const headers={'x-harness-handoff-token':options.token};if(etag)headers['If-None-Match']=etag
+          const response=await fetch(options.path,{headers,cache:'no-store',signal:requestController.signal})
+          if(response.status!==304){
+            if(!response.ok)throw Error('HTTP '+response.status)
+            next=await response.json()
+            if(!next||!Array.isArray(next.runs))throw Error('Некорректный ответ DSH')
+            nextRevision=response.headers.get('ETag')??''
+          }
         }
-        const headers={'x-harness-handoff-token':options.token};if(etag)headers['If-None-Match']=etag
-        const response=await fetch(options.path,{headers,cache:'no-store',signal:requestController.signal})
-        if(response.status===304){if(mine===epoch){$('#connection').textContent='Наблюдение подключено';render()}return}
-        if(!response.ok)throw Error('HTTP '+response.status)
-        const next=await response.json();if(mine===epoch){snapshot=next;etag=response.headers.get('ETag')??'';$('#connection').textContent='Наблюдение подключено';render()}
+        if(mine===epoch){
+          if(next){snapshot=next;etag=nextRevision}
+          $('#connection').textContent='Наблюдение подключено';render();connected=true
+        }
       }catch(e){if(mine===epoch)$('#connection').textContent='Связь потеряна: '+e.message+' · последнее состояние сохранено'}
       finally{clearTimeout(deadline);if(controller===requestController)controller=undefined;if(mine===epoch&&open&&!document.hidden)timer=setTimeout(poll,embedded&&connected?0:1000)}
     }

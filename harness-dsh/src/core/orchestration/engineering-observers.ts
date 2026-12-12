@@ -83,17 +83,20 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
       if(args.length<=65536&&value.length<=262144)identity=createHash('sha256').update(args).update('\0').update(value).digest('hex')
     }catch{}
     a.monitor.tool(exec.name,!result.isError&&!semanticRejected,identity,exec.arguments,result.isError?toolFailureObservation(result):null)
-    if(['read','glob','grep','lsp'].includes(exec.name)){a.discoveryResults++;if(typeof result.value==='string')a.discoveryChars+=result.value.length}
-    if(exec.name==='lsp'&&!result.isError){
-      try{a.discovery.add(planningReadKey('lsp',{...exec.arguments,file_path:safePath(root,resolve(cwdOf(exec.agent),exec.arguments.file_path),'hash')}))}catch{}
-    }
     if(!result.isError&&['write','edit'].includes(exec.name)){a.discovery.clear();a.deniedDiscovery.clear()} // mutations may invalidate prior reads
-    if(!result.isError&&['read','glob','grep'].includes(exec.name)){
-      let args=exec.arguments??{}
-      if(exec.name==='read')try{args={...args,file_path:safePath(root,resolve(cwdOf(exec.agent),args.file_path))}}catch{}
-      a.discovery.add(planningReadKey(exec.name,args))
-      if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result)
-      else if(['verification','reviewing'].includes(a.role))rememberPlanningRead(a.planningReads,exec.name,args,result)
+    if(['read','glob','grep','lsp'].includes(exec.name)){
+      a.discoveryResults++
+      a.discoveryChars+=typeof result.value==='string'?result.value.length:exec.name==='lsp'?(result.content??[]).reduce((n,b)=>n+(b.type==='text'?b.text.length:0),0):0
+      if(!result.isError){
+        let args=exec.arguments??{}
+        if(exec.name==='read'||exec.name==='lsp')try{args={...args,file_path:safePath(root,resolve(cwdOf(exec.agent),args.file_path),exec.name==='lsp'?'hash':'command')}}catch{}
+        a.discovery.add(planningReadKey(exec.name,args))
+        // LSP is navigation, never substitute symbol information for source evidence.
+        if(exec.name!=='lsp'){
+          if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result)
+          else if(['verification','reviewing'].includes(a.role))rememberPlanningRead(a.planningReads,exec.name,args,result)
+        }
+      }
     }
     if(exec.name==='read'&&!result.isError){
       try{

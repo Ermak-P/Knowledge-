@@ -56,6 +56,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
           assert.equal(deny(child,'lsp',args),false)
           assert.equal(deny(child,'lsp',{...args,file_path:'../Example.cs'}),true)
           assert.equal(deny(child,'lsp',{...args,file_path:'.git/config'}),true)
+          assert.equal(deny(child,'lsp',{...args,file_path:'Src/obj/generated.cs'}),true)
+          assert.equal(deny(child,'lsp',{...args,file_path:'Src/value.txt'}),true)
           emit(exec(child,'lsp',args),{kind:'hover',hover:null})
           assert.equal(deny(child,'lsp',args),true)
           assert.equal(deny(child,'lsp',{...args,file_path:join(root,'Src','Example.cs')}),true)
