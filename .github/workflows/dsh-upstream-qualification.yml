@@ -64,9 +64,16 @@ jobs:
           git apply "$env:RUNNER_TEMP/dsh-candidate/dsh-upgrade.patch"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: npm ci --offline --no-audit --no-fund
+        id: install
       - run: npm run test:vendor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run probe:upstream
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run test:recovery
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run test:native
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run test:acceptance
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       - run: npm run test:mutation:safety
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}

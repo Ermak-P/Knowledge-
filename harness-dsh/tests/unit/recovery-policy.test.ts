@@ -45,8 +45,10 @@ test('a resumed user turn rebinds cancellation and events without restoring the 
   const earlier=new AbortController(),later=new AbortController(),events=[]
   let time=0
   const p=createRecoveryPolicy({maxAgentRestarts:1,maxRecoveryWallTimeMs:1000},{signal:earlier.signal,clock:()=>time})
-  p.settle(reserve(p,'restart'),null,'failed')
-  time=100;p.verified('task');earlier.abort();time=10000
+  const restart=reserve(p,'restart')
+  time=100;p.settle(restart,null,'failed')
+  p.verified('task');earlier.abort();time=10000
+  assert.equal(p.snapshot()[0].elapsedMs,100)
   p.bindRuntime({signal:later.signal,onEvent:event=>events.push(event)})
   assert.throws(()=>reserve(p,'restart'),/restart budget exhausted/)
   const ticket=reserve(p,'repair')
