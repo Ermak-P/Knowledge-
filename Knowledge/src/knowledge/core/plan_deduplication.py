@@ -4,7 +4,7 @@ No case folding, whitespace rewriting, model, filesystem traversal or SQL loop.
 Source/provider/metadata incompatibility blocks rather than losing provenance.
 """
 from copy import deepcopy
-from collections import defaultdict
+from collections import ChainMap, defaultdict
 import unicodedata
 from datetime import date
 from .util import digest, canonical_json
@@ -37,7 +37,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
     candidate_proofs={cid:{o['id']:o['payload'] for o in items if o['kind']=='evidence' and o['payload']} for cid,items in ops.items()}
     all_proofs={**proofs,**{i:p for items in candidate_proofs.values() for i,p in items.items()}}
     def trust(cid,claim):
-        rows=proofs if cid is None else {**proofs,**candidate_proofs[cid]}
+        rows=proofs if cid is None else ChainMap(candidate_proofs[cid],proofs)
         return {canonical_json({k:rows[i][k] for k in ('type','status','provenance')}) for i in claim['evidence'] if i in rows}
     def mutable():
         nonlocal ops,copied
@@ -89,14 +89,8 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
             try:
                 for value in dates:date.fromisoformat(value)
             except (ValueError,TypeError):incompatible_dates=True
-        conflict=((actions!={'add'} and not additive_native) or len(old)>1 or any(not compatible_meta(c) for _,_,c in rows)
-                  or incompatible_dates
-                  or (not native and any(scope(cid)!=scope(leader[0]) for cid,_,_ in rows))
-                  or len(targets)>1 or bool(not native and not old and producer and (len(targets)!=1 or any(c['id'] not in preferred for _,_,c in rows)))
-                  or bool(old and revisions.get(reference['id'],{}).get('lifecycle','active')!='active'))
         trusts=[trust(None,c) for c in old]+[trust(cid,c) for cid,_,c in rows]
         mixed_native=native and any(not is_binding(all_proofs[i].get('source')) for c in members for i in c['evidence'] if i in all_proofs)
-        if not mixed_native and any(value!=trusts[0] for value in trusts[1:]):conflict=True
         reasons=[]
         if actions!={'add'} and not additive_native:reasons.append('explicit-update-or-reactivation-target')
         if len(old)>1:reasons.append('multiple-canonical-identities')
@@ -106,6 +100,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         if len(targets)>1:reasons.append('producer-identities-disagree')
         if not native and not old and producer and (len(targets)!=1 or any(c['id'] not in preferred for _,_,c in rows)):reasons.append('missing-verified-producer-identity')
         if not mixed_native and any(value!=trusts[0] for value in trusts[1:]):reasons.append('incompatible-evidence-trust')
+        conflict=bool(reasons or (old and revisions.get(reference['id'],{}).get('lifecycle','active')!='active'))
         entry={'group':digest([VERSION,statement]),'statement_hash':digest(statement),'preview':statement[:240],
                'candidates':sorted({cid for cid,_,_ in rows}),'claims':sorted({c['id'] for _,_,c in rows}),
                'canonical':[c['id'] for c in old],'classification':'canonical-match' if old else 'within-plan' if len(rows)>1 else 'identity-compatibility',

@@ -163,6 +163,7 @@ class ContextEngine:
     def assemble(self, records, task, max_tokens=DEFAULT_MAX_TOKENS,
                  include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS):
         claims = records['claims']
+        claims_by_id = {claim['id']: claim for claim in reversed(claims)}
         evidence = {item['id']: item for item in records['evidence']}
         task_lower = task.lower()
         primary_raw, fragment_raw = split_query(task)
@@ -267,7 +268,7 @@ class ContextEngine:
         def size(payload):
             return estimated_tokens(json.dumps(payload, sort_keys=True, ensure_ascii=False))
 
-        selected_evidence = []
+        selected_evidence = set()
         conflict_pairs = set()
         reason = None
         for score, claim_id, doc in candidates:
@@ -282,7 +283,7 @@ class ContextEngine:
                 if pair in conflict_pairs:
                     continue
                 conflict_pairs.add(pair)
-                partner_claim = next((c for c in claims if c['id'] == partner), None)
+                partner_claim = claims_by_id.get(partner)
                 new_conflicts.append(conflict_ref(claim['id'],partner,partner_claim))
             trial = dict(result)
             trial['claims'] = result['claims'] + [entry(claim)]
@@ -292,7 +293,7 @@ class ContextEngine:
                 reason = 'budget-exhausted-by-envelope' if not result['claims'] else 'token-budget'
                 break
             result = trial
-            selected_evidence.extend(new_evidence)
+            selected_evidence.update(new_evidence)
         result['truncation'].update(returned=len(result['claims']),
                                     dropped=len(candidates) - len(result['claims']),
                                     reason=reason)

@@ -184,7 +184,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
     async def knowledge_scan_diagnostics(ctx:Context,scope:Literal['full','incremental']='full',section:Section='failures',
                                          cursor:int=0,limit:int=20,max_bytes:int=16000,group:str|None=None,candidate:str|None=None,operation:int|None=None,plan:str|None=None,collection:str|None=None,scan_id:str|None=None)->CallToolResult:
         """Use candidates to discover IDs and candidate to inspect one. Use instructions (tool=knowledge_scan_diagnostics, name=sections) for argument rules."""
-        from ...core.project_commands import diagnostics
+        from ...core.diagnostic_pages import diagnostics
         return await invoke(ctx,lambda r:diagnostics(runtime,r,scope,section,cursor,limit,max_bytes,group,candidate,operation,plan,collection,scan_id),max_bytes)
 
     @server.tool()
