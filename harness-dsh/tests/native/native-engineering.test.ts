@@ -417,7 +417,11 @@ test('read-only mask retains inherited preset reads and scoped structured output
   restrictReadOnlyTools(ctx,correction,new Set(['mcp__knowledge__knowledge_context']),false,false,false,true)
   assert.deepEqual(ctx.tools.getAll(correction).map(t=>t.name).sort(),['glob','grep','read','structured_output'])
   const ptc={},ptcScope=createScope(scopedCtx,ptc,{parent:preset});ptc.ctx=ptcScope.ctx
-  ptcScope.ctx.tools.register(tool('structured_output'));ptcScope.ctx.tools.register(tool('run_code'))
-  assert.throws(()=>restrictReadOnlyTools(ctx,ptc,new Set()),/scope-local tool.*run_code/)
+  ptcScope.ctx.tools.register(tool('structured_output'))
+  // DSH reserves run_code for its own registry; a fake registration is invalid.
+  assert.throws(()=>ptcScope.ctx.tools.register(tool('run_code')),/reserved.*PTC/)
+  // A real, scope-local prohibited tool must still fail closed after masking.
+  ptcScope.ctx.tools.register(tool('workflow'))
+  assert.throws(()=>restrictReadOnlyTools(ctx,ptc,new Set()),/scope-local tool.*workflow/)
   await ptcScope.dispose();await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
 })

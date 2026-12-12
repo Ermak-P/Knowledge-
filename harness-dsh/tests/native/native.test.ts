@@ -41,7 +41,7 @@ test('native agent and tool events are observed until the plugin is disposed', {
   const tmp = mkdtempSync(join(tmpdir(), 'dsh-native-replay-'))
   t.after(async () => { try { await ctx.fiber.dispose() } finally { rmSync(tmp, { recursive: true, force: true }) } })
   const lines: string[] = []
-  t.mock.method(console, 'log', (line: unknown) => {
+  t.mock.method(console, 'error', (line: unknown) => {
     if (typeof line === 'string' && line.startsWith('[harness-dsh] ')) lines.push(line)
   })
   await mountAgentLoopTestDependencies(ctx)

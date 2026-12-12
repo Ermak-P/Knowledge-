@@ -4,7 +4,7 @@ import { apply, inject, name } from '../../src/index.ts'
 
 test('registers a passive observer, filters event data and releases it on unload', (t) => {
   const lines: string[] = []
-  t.mock.method(console, 'log', (line: string) => { lines.push(line) })
+  t.mock.method(console, 'error', (line: string) => { lines.push(line) })
   const disposers: (() => void)[] = []
   type Listener = (session: { id: string }, event: { type: string; data?: unknown }) => void
   const listeners = new Set<Listener>()
