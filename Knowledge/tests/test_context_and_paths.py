@@ -92,8 +92,17 @@ class ContextAndPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);s=self.reviewed_store(root)
             self.assertEqual([c['id'] for c in s.context('synthetic.rule')['claims']],['synthetic.rule'])
+            other=addition('synthetic.other','Independent architectural constraint.')
+            source=root/'Other.cs';source.write_text('Independent evidence.\n')
+            proof=other['operations'][1]['payload']
+            proof.update(source='Other.cs',location='Other.cs#L1',content_hash='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest())
+            s.submit(other);approve(s)
+            self.assertEqual({c['id'] for c in s.context('synthetic.rule synthetic.other')['claims']},{'synthetic.rule','synthetic.other'})
             (root/'Fixture.cs').write_text('Changed behavior.\n')
-            self.assertFalse(s.context('synthetic.rule')['claims'])
+            result=s.context('synthetic.rule synthetic.other')
+            self.assertEqual([c['id'] for c in result['claims']],['synthetic.other'])
+            self.assertTrue(result['partial'])
+            self.assertIn('synthetic.rule',[item['id'] for item in result['diagnostics']['filtered']])
 
     def test_empty_store_returns_no_claims(self):
         with tempfile.TemporaryDirectory() as tmp:

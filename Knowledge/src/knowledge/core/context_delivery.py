@@ -12,8 +12,7 @@ MAX_DEPTH=4
 MAX_DIAGNOSTICS=8
 
 
-def relevant(task,claim,evidence):
-    query=expand(tokenize(task)-STOPWORDS)
+def relevant(task,claim,evidence,query):
     text=' '.join([claim['id'],claim['statement'],*[str(canonical_source(evidence[e]))+' '+str(evidence[e].get('description','')) for e in claim['evidence'] if e in evidence]])
     return claim['id'].casefold() in task.casefold() or bool(expand(tokenize(text))&query)
 
@@ -43,9 +42,10 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
     evidence={e['id']:e for e in records['evidence']};available={c['id']:c for c in records['claims']}
     excluded={n['claim']['id']:n for n in records.get('_excluded',[])}
     filtered=[]
+    query=expand(tokenize(task)-STOPWORDS)
     for note in records.get('_excluded',[]):
         claim=note['claim']
-        if relevant(task,claim,evidence):
+        if relevant(task,claim,evidence,query):
             filtered.append({'id':claim['id'],'revision':note['revision'],'status':claim['status'],'lifecycle':note['lifecycle'],
                 'reason':note['reason'],'freshness':note['freshness'],'depends_on':list(claim['depends_on']),
                 'dependency_state':[{'id':i,'reason':excluded[i]['reason'],'freshness':excluded[i]['freshness'],'lifecycle':excluded[i]['lifecycle']} for i in claim['depends_on'][:4] if i in excluded],
@@ -53,7 +53,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
                 'next':'inspect claim/evidence; reverify with current source and normal review/approval'})
     if not include_unconfirmed:
         for claim in records['claims']:
-            if claim['status']!='CONFIRMED' and relevant(task,claim,evidence):
+            if claim['status']!='CONFIRMED' and relevant(task,claim,evidence,query):
                 filtered.append({'id':claim['id'],'revision':claim.get('_revision_state',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
     engine=ContextEngine()
     result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed)
@@ -107,8 +107,11 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
         elif result['truncation']['candidates']:
             result['result']='budget-exhausted';result['diagnostics']['selection']='budget-exhausted'
         else:result['result']='insufficient-evidence'
-        result['budget']['estimated_tokens']=max(1,len(canonical_json(result).encode())//4)
-        if len(canonical_json(result).encode())<=max_bytes-1:return result
+        size=len(canonical_json(result).encode())
+        previous=result['budget']['estimated_tokens']
+        estimate=max(1,size//4)
+        result['budget']['estimated_tokens']=estimate
+        if size+len(str(estimate))-len(str(previous))<=max_bytes-1:return result
         if result['diagnostics']['filtered']:
             result['diagnostics']['filtered'].pop();result['diagnostics']['omitted']+=1;continue
         if result['claims']:

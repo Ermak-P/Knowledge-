@@ -43,6 +43,15 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         r=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{1-i}'})
                         self.assertEqual(loads(r.content[0].text)['result'],'no-match')
                         if i==0:
+                            # Reuse the same stdio process: source edits must invalidate
+                            # context even when the lexical index is already warm.
+                            source=root/'Fixture.cs'; original=source.read_bytes()
+                            source.write_bytes(b'changed source')
+                            stale=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
+                            self.assertFalse(loads(stale.content[0].text)['claims'])
+                            source.write_bytes(original)
+                            restored=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
+                            self.assertEqual(loads(restored.content[0].text),expected)
                             s=Store(root)
                             proof='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
                             a=addition('synthetic.confirmed','Synthetic confirmed assertion.')

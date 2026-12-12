@@ -1,5 +1,6 @@
 """Provided lexical ranking/assembly, refactored to consume an in-memory snapshot."""
 from copy import deepcopy
+from functools import lru_cache
 import json
 import math
 import re
@@ -71,6 +72,27 @@ CROSS_LINGUAL = {
     'отображ': 'display',
     'публикац': 'publish',
     'дистрибуц': 'distribution',
+    'распределен': 'distribution',
+    'разрешен': 'permission',
+    'права': 'permission',
+    'право': 'permission',
+    'правам': 'permission',
+    'правом': 'permission',
+    'доступ': 'access',
+    'рол': 'role',
+    'согласован': 'approval',
+    'провер': 'check',
+    'валидац': 'validation',
+    'состояни': 'state',
+    'статус': 'status',
+    'конфигурац': 'configuration',
+    'настрой': 'configuration',
+    'генерац': 'generate',
+    'таблиц': 'table',
+    'пользовател': 'user',
+    'архитектур': 'architecture',
+    'зависимост': 'dependency',
+    'интерфейс': 'interface',
 }
 
 
@@ -94,6 +116,12 @@ def tokenize(text):
     """Lowercase word tokens (Latin, digits, Cyrillic) plus camel-case identifier splits."""
     primary, fragments = split_query(text)
     return primary | fragments
+
+
+@lru_cache(maxsize=2048)
+def _document_tokens(text):
+    # Cache only immutable lexical data, never claims, source trust or results.
+    return frozenset(tokenize(text))
 
 
 def _canonical_form(token):
@@ -122,7 +150,9 @@ def expand(tokens):
                         for synonym in _SYNONYM_LOOKUP.get(_canonical_form(token), ()))
         for ru_stem, en_term in CROSS_LINGUAL.items():
             if token.startswith(ru_stem):
-                expanded.add(_canonical_form(en_term))
+                canonical = _canonical_form(en_term)
+                expanded.add(canonical)
+                expanded.update(_canonical_form(synonym) for synonym in _SYNONYM_LOOKUP.get(canonical, ()))
     return expanded
 
 
@@ -180,9 +210,9 @@ class ContextEngine:
                 for item in evidence_items)
             docs.append({
                 'claim': claim,
-                'id_tokens': tokenize(claim['id']),
-                'statement_tokens': tokenize(claim['statement']),
-                'evidence_tokens': tokenize(evidence_text),
+                'id_tokens': _document_tokens(claim['id']),
+                'statement_tokens': _document_tokens(claim['statement']) if len(claim['statement']) <= 8192 else tokenize(claim['statement']),
+                'evidence_tokens': _document_tokens(evidence_text) if len(evidence_text) <= 8192 else tokenize(evidence_text),
                 'evidence_items': evidence_items,
                 'category': claim['id'].split('.', 1)[0],
             })
@@ -267,6 +297,9 @@ class ContextEngine:
         def size(payload):
             return estimated_tokens(json.dumps(payload, sort_keys=True, ensure_ascii=False))
 
+        # Lists use the default JSON separators here, matching size(). Only
+        # newly appended records need serialization for each budget trial.
+        used_bytes = len(json.dumps(result, sort_keys=True, ensure_ascii=False).encode('utf-8'))
         selected_evidence = set()
         conflict_pairs = set()
         reason = None
@@ -281,17 +314,21 @@ class ContextEngine:
                 pair = tuple(sorted((claim['id'], partner)))
                 if pair in conflict_pairs:
                     continue
-                conflict_pairs.add(pair)
                 partner_claim = claims_by_id.get(partner)
                 new_conflicts.append(conflict_ref(claim['id'],partner,partner_claim))
-            trial = dict(result)
-            trial['claims'] = result['claims'] + [entry(claim)]
-            trial['evidence'] = result['evidence'] + [evidence_ref(evidence[i]) for i in new_evidence]
-            trial['conflicts'] = result['conflicts'] + new_conflicts
-            if size(trial) > max_tokens:
+            additions = {'claims': [entry(claim)],
+                         'evidence': [evidence_ref(evidence[i]) for i in new_evidence],
+                         'conflicts': new_conflicts}
+            added_bytes = sum(
+                len(json.dumps(item, sort_keys=True, ensure_ascii=False).encode('utf-8')) + (2 if index or result[key] else 0)
+                for key, items in additions.items() for index, item in enumerate(items))
+            if max(1, (used_bytes + added_bytes) // 4) > max_tokens:
                 reason = 'budget-exhausted-by-envelope' if not result['claims'] else 'token-budget'
                 break
-            result = trial
+            for key, items in additions.items():
+                result[key].extend(items)
+            used_bytes += added_bytes
+            conflict_pairs.update(tuple(sorted((ref['claim_id'], ref['partner_id']))) for ref in new_conflicts)
             selected_evidence.update(new_evidence)
         result['truncation'].update(returned=len(result['claims']),
                                     dropped=len(candidates) - len(result['claims']),

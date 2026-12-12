@@ -101,13 +101,18 @@ def positive_scope_complete(scope,identifiers):
                for p,e in scope['snapshot']['files'].items() if p.endswith(('.cs','.csproj')) and e['partition'] in projects)
 
 
-def freshness(root,claim,records,scope=None,db=None,*,evidence=None):
+def freshness(root,claim,records,scope=None,db=None,*,evidence=None,evidence_checks=None):
     if evidence is None:
         evidence=scope['_evidence_by_id'] if scope is not None and scope.get('_identity_records') is records else {e['id']:e for e in records['evidence']}
     if any(evidence[i]['provenance']['method'] in DISCOVERY_METHODS for i in claim['evidence'] if i in evidence):
         scope=scope if scope is not None else analysis_scope(root)
         scope=identity_scope(scope,records)
-    results={i:fresh_evidence(root,evidence[i],scope,db=db) for i in claim['evidence'] if i in evidence}
+    checks = {} if evidence_checks is None else evidence_checks
+    results = {}
+    for i in claim['evidence']:
+        if i not in evidence:continue
+        if i not in checks:checks[i]=fresh_evidence(root,evidence[i],scope,db=db)
+        results[i]=checks[i]
     good=CURRENT_EVIDENCE
     native=any(isinstance(evidence[i]['source'],dict) and evidence[i]['source'].get('kind')=='confluence' for i in results)
     valid=[i for i,v in results.items() if v in good and evidence[i]['status']=='active']

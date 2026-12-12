@@ -37,6 +37,35 @@ Readonly is the default. The project root and mode cannot be changed by MCP requ
 
 Original host commands and legacy integration tests remain in `../old/`. Full integration parity is not established.
 
+## Retrieval quality and DSH acceptance
+
+Run the deterministic bilingual retrieval regression with the ordinary functional
+suite. To evaluate an actual migrated project against human-reviewed expected
+claim IDs (without modifying its database):
+
+```sh
+python tests/test_retrieval_eval.py --root /path/to/project --cases /path/to/cases.json
+```
+
+The cases file is a JSON array of objects with `task`, `expected` (nonempty
+claim IDs) and optional `required` (critical IDs within expected). Use the same
+case set and database snapshot before and after a change. The report includes
+Recall@5/10, Precision@5, missed required IDs, an estimate of tokens spent on
+irrelevant claim records, and latency. Synthetic regression cases are not
+production IPM ground truth. The local project database and human-reviewed
+answers are required for an actual IPM baseline. FTS5/embeddings are not a
+second production retrieval path; evaluate any replacement before adopting it.
+
+For real DSH 0.3 acceptance, register the documented readonly stdio MCP on
+a test project, then use an actual agent session to retrieve a known current
+claim and evidence; edit its supporting source and repeat the query in the
+same session (the stale claim must be withheld). Restore the source. Compact
+and resume the session, verify that claim/evidence IDs can still be resolved,
+and confirm readonly tools do not allow writes. Cancel an active request and
+verify the host and subsequent queries recover without a database change.
+Record DSH build, project revision, observed tool responses and cancellation
+result. Python stdio tests cover the backend contract, not DSH host acceptance.
+
 ## Maintenance boundary
 
 The [SQLite identity migration guide](src/knowledge/docs/SQLITE-IDENTITY-MIGRATION.md) is the single documentation source, also included in the installed package. The original documentation path links to it.
