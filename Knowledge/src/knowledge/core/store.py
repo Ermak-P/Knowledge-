@@ -372,7 +372,8 @@ class Store:
             plans[pid]=(plan,state)
         queue=[];queued={}
         for cid, payload, status, binding in db.execute('SELECT id,payload,status,binding FROM queue'):
-            item = deepcopy(validated(loads(payload)))
+            raw=loads(payload)
+            item = deepcopy(validated(raw))
             validate_native(item)
             require(valid_identity(cid,item) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
             require((status in ('pending','rejected','deferred') and binding is None) or
@@ -382,7 +383,7 @@ class Store:
                 require(bound is not None and bound[1] in ('COMMITTED','ACKNOWLEDGED') and
                         cid in bound[0]['included'] and bound[0]['candidates'][cid]==item, 'corrupt-queue-binding')
             queue.append((cid,status,payload,item))
-            queued[cid]=(status,item,binding)
+            queued[cid]=(status,raw,binding)
         for payload, in db.execute('SELECT payload FROM history'):
             require(isinstance(loads(payload),dict),'corrupt-history')
 
@@ -392,10 +393,10 @@ class Store:
             from .providers import semantic_bindings
             semantic_bindings(db)
             states=life.latest(db)
-            rows=list(db.execute('SELECT id,kind,payload FROM records'))
+            rows=view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')])
             require(set(states)=={r[0] for r in rows},'revision-identity-mismatch')
             for identifier,kind,payload in rows:
-                require(states[identifier]['record']==loads(payload) and states[identifier]['kind']==kind,'canonical-revision-mismatch')
+                require(states[identifier]['record']==payload and states[identifier]['kind']==kind,'canonical-revision-mismatch')
             receipts=dict(db.execute('SELECT plan,payload FROM receipts'))
             require(set(receipts)=={pid for pid,(_,state) in plans.items() if state!='PREPARED'},'receipt-plan-mismatch')
             for pid,payload in receipts.items():
@@ -437,11 +438,10 @@ class Store:
 
     def _records(self, db):
         records = empty()
-        for identifier, kind, payload in db.execute('SELECT id,kind,payload FROM records ORDER BY id'):
+        for identifier,kind,item in view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')]):
             require(kind in GROUPS, 'corrupt-record-kind')
-            item = loads(payload)
             require(isinstance(item, dict) and item.get('id') == identifier, 'corrupt-record-identity')
-            records[kind].append(item)
+            records[kind].append(deepcopy(item))
         if life.enabled(db):life.validate_model(records,life.latest(db))
         else:validate_records(records)
         from .confluence import is_binding,verify_evidence

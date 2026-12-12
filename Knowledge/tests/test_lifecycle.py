@@ -224,7 +224,8 @@ class ConcurrentSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(KnowledgeError,'source-drift-before-commit'):s.apply(p,p)
             self.assertEqual(s.export()['records']['claims'],[])
             self.assertEqual(source.read_text(),'public class ConcurrentEdit {}\n')
-            self.assertTrue(all(q['status']=='pending' for q in s.status()['queue']))
+            queue=s.status()['queue'];self.assertTrue(queue)
+            self.assertTrue(all(q['status']=='pending' for q in queue))
 
 
 class SuccessorIntegrityTests(unittest.TestCase):

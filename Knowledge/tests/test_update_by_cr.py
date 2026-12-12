@@ -1,6 +1,6 @@
 from copy import deepcopy
 from contextlib import closing
-import json,shutil
+import shutil
 from pathlib import Path
 import sqlite3,subprocess,sys,tempfile,unittest
 from unittest.mock import patch

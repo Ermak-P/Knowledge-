@@ -80,7 +80,7 @@ class ConfluenceSource(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'quote-not-found'):self.store.submit(value)
 
     def test_corruption_of_snapshot_or_body_is_detected(self):
-        for field in ('content','title','body'):
+        for field in ('content_hash','title','body'):
             with self.subTest(field=field),tempfile.TemporaryDirectory() as tmp:
                 store=initialized(Path(tmp));source=cf.register(store,document())['source']
                 with store.connection(True) as db:
@@ -89,8 +89,10 @@ class ConfluenceSource(unittest.TestCase):
                     else:
                         raw=json.loads(db.execute('SELECT payload FROM confluence_snapshots WHERE snapshot=?',(source['snapshot'],)).fetchone()[0])
                         raw[field]='CORRUPTED'
-                        db.execute('UPDATE confluence_snapshots SET payload=? WHERE snapshot=?',(canonical_json(raw),source['snapshot']))
-                code='corrupt-confluence-snapshot-body' if field=='body' else 'corrupt-confluence-snapshot'
+                        if field=='content_hash':
+                            db.execute('UPDATE confluence_snapshots SET payload=?,checksum=? WHERE snapshot=?',(canonical_json(raw),digest(raw),source['snapshot']))
+                        else:db.execute('UPDATE confluence_snapshots SET payload=? WHERE snapshot=?',(canonical_json(raw),source['snapshot']))
+                code={'body':'corrupt-confluence-snapshot-body','title':'corrupt-confluence-snapshot-checksum','content_hash':'corrupt-confluence-snapshot'}[field]
                 with self.assertRaises(KnowledgeError) as error:store.validate()
                 self.assertEqual(error.exception.code,code)
 

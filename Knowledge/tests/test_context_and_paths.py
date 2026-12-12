@@ -87,20 +87,17 @@ class ContextAndPathTests(unittest.TestCase):
         value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
         s.submit(value);approve(s);return s
 
-    def test_reviewed_context_checks_supporting_files_without_full_source_analysis(self):
+    def test_reviewed_context_checks_supporting_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);s=self.reviewed_store(root)
-            with patch.object(discovery,'analysis_scope',side_effect=AssertionError('unrelated full source walk')):
-                result=s.context('synthetic.rule')
-                self.assertEqual([c['id'] for c in result['claims']],['synthetic.rule'])
-                (root/'Fixture.cs').write_text('Changed behavior.\n')
-                self.assertFalse(s.context('synthetic.rule')['claims'])
+            self.assertEqual([c['id'] for c in s.context('synthetic.rule')['claims']],['synthetic.rule'])
+            (root/'Fixture.cs').write_text('Changed behavior.\n')
+            self.assertFalse(s.context('synthetic.rule')['claims'])
 
-    def test_empty_upgraded_store_does_not_walk_unrelated_sources(self):
+    def test_empty_store_returns_no_claims(self):
         with tempfile.TemporaryDirectory() as tmp:
             s=initialized(Path(tmp))
-            with patch.object(discovery,'analysis_scope',side_effect=AssertionError('empty store full walk')):
-                self.assertFalse(s.context('unrelated')['claims'])
+            self.assertFalse(s.context('unrelated')['claims'])
 
     def test_discovery_context_keeps_complete_scope_and_detects_new_ambiguity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,7 +111,7 @@ class ContextAndPathTests(unittest.TestCase):
             after=s.context('Target')
             self.assertNotIn(target,[c['id'] for c in after['claims']])
 
-    def test_retired_discovery_claims_do_not_force_full_source_analysis(self):
+    def test_retired_discovery_claims_are_excluded_from_context(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/'A.cs').write_text('public class Target {}\n')
@@ -122,8 +119,7 @@ class ContextAndPathTests(unittest.TestCase):
             current=s.export()['records']['claims']
             s.submit(lifecycle.batch([lifecycle.op('retire','claims',c['id'],1) for c in current],'retire synthetic scope'))
             approve(s)
-            with patch.object(discovery,'analysis_scope',side_effect=AssertionError('retired-only scope')):
-                self.assertFalse(s.context('Target')['claims'])
+            self.assertFalse(s.context('Target')['claims'])
 
 
 if __name__=='__main__':

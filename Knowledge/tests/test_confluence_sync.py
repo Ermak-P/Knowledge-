@@ -44,6 +44,7 @@ class ConfluenceSync(unittest.TestCase):
             result=analyze_page(self.s,source,[finding()]);self.assertEqual(len(result['candidates']),1)
             self.assertEqual(self.page(source)['last_analyzed_version'],1);self.assertIsNone(self.page(source).get('last_applied_version'))
             self.apply();self.assertEqual(self.page(source)['last_applied_version'],1)
+            before=self.records();analyze_page(self.s,source,[finding()]);self.assertEqual(self.records(),before)
             metadata={k:v for k,v in document().items() if k in ('instance','page_id','title','url','version')}
             with patch.object(sync,'analyze',side_effect=AssertionError('unchanged must skip analysis')):
                 self.assertEqual(sync.observe(self.s,metadata)['action'],'SKIP')
@@ -153,7 +154,8 @@ class ConfluenceSync(unittest.TestCase):
         b=self.register(page='102',content='Shipping address optional.')
         result=analyze_page(self.s,b,[finding('Shipping address optional.','Shipping address optional.',conflicts_with=[cid],question='Which shipping rule applies?')]);self.assertEqual(result['conflicts_detected'],1)
         self.assertEqual(result['clarification_questions'],['Which shipping rule applies?']);self.apply()
-        self.assertTrue(all(c['conflicts_with'] for c in self.records()['claims']))
+        claims=self.records()['claims'];self.assertEqual(len(claims),2)
+        self.assertTrue(all(c['conflicts_with'] for c in claims))
         c=self.register(page='103');
         with self.assertRaisesRegex(KnowledgeError,'scope-conflict'):analyze_page(self.s,c,[finding(role='implementation')])
     def test_retention_pins_canonical_and_pending_history_and_deduplicates_bodies(self):

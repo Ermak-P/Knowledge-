@@ -87,9 +87,13 @@ class CoreTests(unittest.TestCase):
     def test_competing_writers(self):
         ctx=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn'); barrier=ctx.Barrier(3); results=ctx.Queue()
         workers=[ctx.Process(target=competing,args=(str(self.root),barrier,results,i)) for i in (False,True)]
-        for p in workers:p.start()
-        barrier.wait(timeout=20)
-        for p in workers:p.join(20); self.assertEqual(p.exitcode,0)
+        try:
+            for p in workers:p.start()
+            barrier.wait(timeout=20)
+            for p in workers:p.join(20);self.assertEqual(p.exitcode,0)
+        finally:
+            for p in workers:
+                if p.is_alive():p.kill();p.join(5)
         values=[results.get(timeout=2) for _ in workers]
         self.assertIn('submitted',values)
         self.assertTrue(all(v in ('submitted','store-busy-retry') for v in values),values)
@@ -152,7 +156,7 @@ class CoreTests(unittest.TestCase):
     def test_crash_boundaries(self):
         ctx=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn')
         def run(phase,op,pid=None):
-            p=ctx.Process(target=crash,args=(str(self.root),phase,op,pid));p.start();p.join(20);self.assertEqual(p.exitcode,73)
+            p=ctx.Process(target=crash,args=(str(self.root),phase,op,pid));p.start();self.addCleanup(lambda p=p: p.kill() if p.is_alive() else None);p.join(20);self.assertEqual(p.exitcode,73)
         run('queue-written','submit');self.assertEqual(self.s.status()['queue'],[])
         self.s.submit(addition());pid=self.s.prepare()['fingerprint']
         run('canonical-record-written','apply',pid);self.assertEqual(self.s.validate()['counts']['claims'],0)
@@ -166,7 +170,7 @@ class CoreTests(unittest.TestCase):
         other=self.root.parent/'fresh';other.mkdir()
         for phase in ('init-before-publish','init-after-publish'):
             p=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn').Process(target=crash,args=(str(other),phase,'init'))
-            p.start();p.join(20);self.assertEqual(p.exitcode,73)
+            p.start();self.addCleanup(lambda p=p: p.kill() if p.is_alive() else None);p.join(20);self.assertEqual(p.exitcode,73)
             if phase=='init-before-publish':self.assertFalse((other/'.knowledge/store.sqlite3').exists())
             else:self.assertEqual(Store(other).validate()['counts']['claims'],0)
         Store(other).init()
@@ -186,6 +190,14 @@ class CoreTests(unittest.TestCase):
         pid=self.commit();claim=self.s.lookup('claims','synthetic.rule')['record']
         self.commit(life.batch([life.op('update','claims',claim['id'],1,dict(claim,statement='Updated assertion.'))],'review update'))
         self.commit(life.batch([life.op('update','claims',claim['id'],2,claim)],'restore original meaning'))
+        with self.s.connection(True) as db:
+            latest=life.latest(db);latest[claim['id']]['record']['statement']='detached mutation'
+            self.assertEqual(life.latest(db)[claim['id']]['record'],claim)
+            latest=life.latest(db)[claim['id']];latest['record']['statement']='transaction mutation'
+            db.execute('UPDATE revisions SET payload=? WHERE id=? AND revision=3',(canonical_json(latest),claim['id']))
+            self.assertEqual(life.latest(db)[claim['id']],latest)
+            db.rollback()
+        self.assertEqual(self.s.lookup('claims',claim['id'])['record'],claim)
         with closing(sqlite3.connect(self.s.path)) as db, db:
             receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()[0]
             db.execute('DELETE FROM receipts WHERE plan=?',(pid,))
@@ -310,7 +322,7 @@ class MigrationTests(unittest.TestCase):
     def test_interrupted_migration(self):
         before=migration.snapshot(self.root);pid=migration.preview(self.root)['fingerprint']
         for phase in ('migration-record-written','migration-before-publish'):
-            p=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn').Process(target=crash,args=(str(self.root),phase,'migrate',pid));p.start();p.join(20)
+            p=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn').Process(target=crash,args=(str(self.root),phase,'migrate',pid));p.start();self.addCleanup(lambda p=p: p.kill() if p.is_alive() else None);p.join(20)
             self.assertEqual(p.exitcode,73);self.assertFalse((self.root/'.knowledge/store.sqlite3').exists())
             self.assertEqual(migration.snapshot(self.root),before)
         migration.apply(self.root,pid);Store(self.root).validate()
@@ -318,7 +330,7 @@ class MigrationTests(unittest.TestCase):
     def test_migration_crash_after_publication(self):
         pid=migration.preview(self.root)['fingerprint']
         p=multiprocessing.get_context('fork' if os.name=='posix' else 'spawn').Process(target=crash,args=(str(self.root),'migration-after-publish','migrate',pid))
-        p.start();p.join(20);self.assertEqual(p.exitcode,73)
+        p.start();self.addCleanup(lambda p=p: p.kill() if p.is_alive() else None);p.join(20);self.assertEqual(p.exitcode,73)
         Store(self.root).validate()
         self.assertEqual(migration.apply(self.root,pid)['result'],'already-migrated')
 

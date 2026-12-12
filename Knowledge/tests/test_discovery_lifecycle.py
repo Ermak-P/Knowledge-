@@ -137,7 +137,8 @@ class DiscoveryIdentityTests(unittest.TestCase):
         self.assertEqual(scan['snapshot']['files']['Tests/Ignored.cs']['git_state'],'ignored')
         self.assertTrue(any(d['path']=='Tests/Ignored.cs' and d['status']=='!!' for d in scan['snapshot']['dirty']))
         self.assertTrue(any(o['subject']=='IgnoredYetCompiled' for o in scan['observations']))
-        self.assertTrue(all(v['source']['kind']=='working-tree-with-hashes' for v in self.s.prepare()['candidates'].values()))
+        candidates=self.s.prepare()['candidates'];self.assertTrue(candidates)
+        self.assertTrue(all(v['source']['kind']=='working-tree-with-hashes' for v in candidates.values()))
 
     def test_reactivation_approval_is_bound_to_current_source(self):
         identifier,_=self.retire();(self.root/'Tests/Independent.cs').write_text('public class UniqueDeclared {}\n');disc.scan(self.s,max_files=100)

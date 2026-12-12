@@ -69,3 +69,23 @@ class KnowledgeLoadTests(unittest.TestCase):
                     self.assertEqual(project_commands.runtime_release(),first)
                 source.write_text('changed source',encoding='utf-8')
                 self.assertNotEqual(project_commands.runtime_release(),first)
+
+    def test_context_avoids_source_walk_when_no_active_discovery_claim_exists(self):
+        import hashlib
+        from fixtures import approve
+        from knowledge.core import lifecycle
+        root=self.s.project.root
+        with patch.object(discovery,'analysis_scope',side_effect=AssertionError('unexpected full source walk')):
+            self.assertFalse(self.s.context('empty')['claims'])
+            source=root/'Fixture.cs';source.write_bytes(b'Synthetic basket preserves quantities.\n')
+            value=addition();value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+            self.s.submit(value);approve(self.s)
+            self.assertEqual([c['id'] for c in self.s.context('synthetic.rule')['claims']],['synthetic.rule'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'A.cs').write_text('public class Target {}\n')
+            s=initialized(root);discovery.scan(s,max_files=100);approve(s)
+            current=s.export()['records']['claims'];self.assertTrue(current)
+            s.submit(lifecycle.batch([lifecycle.op('retire','claims',c['id'],1) for c in current],'retire discovery scope'))
+            approve(s)
+            with patch.object(discovery,'analysis_scope',side_effect=AssertionError('retired-only scope')):
+                self.assertFalse(s.context('Target')['claims'])
