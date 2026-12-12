@@ -221,8 +221,9 @@ def lexical_scan(runtime, project, store, state_dir, kind, action, value):
 
 
 def execute(command, runtime, directory, value):
-    extra={'recovery_of'} if command in ('knowledge-init','knowledge-candidates-update') else set()
-    if command == 'knowledge-candidates-push':
+    require(command in ('full','incremental','submit','plan'),'unknown-command')
+    extra={'recovery_of'} if command in ('full','incremental') else set()
+    if command == 'plan':
         extra = {'job_id', 'wait_seconds', 'execution_seconds'}
     require(isinstance(value, dict) and set(value) <= {'roots', 'directory', 'action', 'approve', 'plan', 'upgrade_approval', 'migration_approval', 'base', 'head', 'max_files', 'candidates', 'resume', 'fresh', 'allow_test_double','observed_scan_id','rebuild_scan_id'}|extra, 'invalid-command-input')
     require(all(key not in value or type(value[key]) is bool for key in ('resume', 'fresh','allow_test_double')), 'invalid-recovery-controls')
@@ -237,10 +238,9 @@ def execute(command, runtime, directory, value):
     store = Store(root)
     state_dir = safe_path(runtime / 'state/projects' / project.identity)
     action = value.get('action', 'start')
-    if command == 'knowledge-init' or (command == 'knowledge-candidates-update' and 'candidates' not in value):
-        kind = 'full' if command == 'knowledge-init' else 'incremental'
-        return lexical_scan(runtime, project, store, state_dir, kind, action, value)
-    if command == 'knowledge-candidates-push':
+    if command in ('full','incremental'):
+        return lexical_scan(runtime, project, store, state_dir, command, action, value)
+    if command == 'plan':
         from . import plan_jobs
         if action in ('status', 'cancel', 'resume', 'prepare') or action == 'start' and 'approve' not in value:
             require('approve' not in value and 'plan' not in value, 'prepare-is-not-approval')
@@ -251,7 +251,7 @@ def execute(command, runtime, directory, value):
         require(not ({'job_id', 'wait_seconds', 'execution_seconds'} & value.keys()), 'invalid-plan-job-control')
     binding, provider = scan_binding(runtime, project)
     ready(store)
-    if command == 'knowledge-candidates-update':
+    if command == 'submit':
         from .confluence import is_binding
         require(isinstance(value['candidates'], list) and all(isinstance(p, dict) for p in value['candidates']),
                 'invalid-candidate-batch')
@@ -263,7 +263,6 @@ def execute(command, runtime, directory, value):
         semantic_binding = {'version': 1, 'provider_ref': binding['provider_reference'], 'model': provider['model'],
                             'evidence': provider['evidence'], 'contract': 'reviewed-v2-v1'}
         return submit_reviewed(store, root, value['candidates'], semantic_binding)
-    require(command == 'knowledge-candidates-push', 'unknown-command')
     from .coordination import gate
     lease = ProjectExecutionLock(root).acquire()
     try:

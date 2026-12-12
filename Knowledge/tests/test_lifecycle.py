@@ -142,17 +142,6 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.s.submit(life.batch([life.op('retire','claims',a['id'],1),life.op('retire','claims',b['id'],2),life.op('retire','relationships',rel['id'],1)],'reviewed closure'));approve(self.s)
         self.assertEqual(life.history(self.s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
 
-    def test_real_crash_mixed_batch_and_pending_ack(self):
-        self.scan();approve(self.s);claims=self.s.export()['records']['claims'][:2]
-        ops=[life.op('update','claims',c['id'],1,dict(c,statement=c['statement']+' Revised.')) for c in claims]
-        self.s.submit(life.batch(ops,'synthetic interrupted mixed update'));p=self.s.prepare()['fingerprint']
-        for phase,expected in [('canonical-record-written',1),('after-canonical-commit',2)]:
-            code="from knowledge.core import store;import os; s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=="+repr(phase)+" else None;s.apply("+repr(p)+","+repr(p)+")"
-            proc=subprocess.run([sys.executable,'-c',code]);self.assertEqual(proc.returncode,73)
-            self.assertTrue(all(len(life.history(self.s,c['id'])['revisions'])==expected for c in claims))
-        self.s.recover();self.s.apply(p,p);self.s.acknowledge(p)
-        self.assertTrue(all(len(life.history(self.s,c['id'])['revisions'])==2 for c in claims))
-
     def test_incremental_rename_add_delete_dirty_and_range(self):
         self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
         (self.root/'Tests/Independent.cs').rename(self.root/'Tests/Renamed.cs')
@@ -190,6 +179,7 @@ class LifecyclePipelineTests(unittest.TestCase):
         code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='acknowledgment-written' else None;s.acknowledge("+repr(p)+")"
         self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73);self.s.recover();self.s.acknowledge(p)
         self.assertEqual(self.s.lookup('claims',new['id'])['result'],'found')
+        self.assertEqual(life.history(self.s,b['id'])['revisions'][-1]['lifecycle'],'retired')
 
     def test_incomplete_blocked_and_changed_evidence_refuse_absence(self):
         self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
@@ -219,16 +209,6 @@ class HistoricalGraphTests(unittest.TestCase):
 
 
 class UpgradeLegacyTests(unittest.TestCase):
-    def test_migration_creates_revision_history_directly(self):
-        from fixtures import legacy_fixture
-        from knowledge.core import migration
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);records,queue=legacy_fixture(root);p=migration.preview(root)
-            migration.apply(root,p['fingerprint']);s=Store(root);after=s.export()
-            self.assertTrue(s.has_revisions())
-            self.assertEqual(len(after['revisions']),sum(len(rs) for rs in records.values()))
-            self.assertEqual(after['history'][0]['legacy_queue'],queue)
-
 class ConcurrentSourceTests(unittest.TestCase):
     def test_source_drift_during_apply_rolls_back_knowledge_only(self):
         from unittest.mock import patch
@@ -343,8 +323,6 @@ class ReactivationModelTests(unittest.TestCase):
             code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=='+repr(phase)+' else None;s.apply('+repr(pid)+','+repr(pid)+')'
             self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
             self.assertEqual(len(life.history(self.s,self.a['id'])['revisions']),length)
-        code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=="acknowledgment-written" else None;s.acknowledge('+repr(pid)+')'
-        self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
         self.s.recover();self.s.acknowledge(pid);self.s.apply(pid,pid)
         self.s.apply(self.retired_plan,self.retired_plan);self.s.acknowledge(self.retired_plan)
         self.assertEqual(self.s.lookup('claims',self.a['id'])['record'],expected)

@@ -157,7 +157,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
                     'scan_actions':['start','status','resume','fresh','cancel','recover'],
                     'plan_actions':['prepare','rebuild','status','cancel','resume','apply','recover'],
                     'diagnostic_sections':list(SECTIONS),
-                    'plan_deduplication':'exact-utf8-v1','plan_formats':[1,2],
+                    'plan_deduplication':'exact-utf8-v1','plan_formats':[2],
                     'candidate_actions':['submit','prepare','rebuild','apply','recover'],
                     'source_kinds':['git','confluence'],'confluence_actions':['register_snapshot','inventory','related','snapshot','observe','failure','analyze','resume_analysis','confirm_deleted','gc','scope','start','status','progress','diagnostics','next','complete_work','terms','retry','finish'],
                     'confluence_snapshot_integrity':'locally-verified; live MCP access is not independently attested',
@@ -178,7 +178,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             if scan_id is not None:value['recovery_of']=scan_id
             for key,item in (('base',base),('head',head),('upgrade_approval',upgrade_approval),('migration_approval',migration_approval),('observed_scan_id',observed_scan_id)):
                 if item is not None:value[key]=item
-            return execute('knowledge-init' if scope=='full' else 'knowledge-candidates-update',runtime,r,value)
+            return execute(scope,runtime,r,value)
         return await invoke(ctx,call,max_bytes)
 
     @server.tool()
@@ -227,7 +227,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
     async def knowledge_submit_candidates(proposals:list[dict],ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
         """Submit supported source-bound reviewed candidates; never apply them."""
         from ...core.project_commands import execute
-        return await invoke(ctx,lambda r:execute('knowledge-candidates-update',runtime,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
+        return await invoke(ctx,lambda r:execute('submit',runtime,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
 
     @server.tool()
     async def knowledge_plan(ctx:Context,action:Literal['prepare','rebuild','status','cancel','resume','apply','recover']='prepare',approve:str|None=None,max_bytes:int=16000,scan_id:str|None=None,job_id:str|None=None,wait_seconds:float|None=None,execution_seconds:float|None=None)->CallToolResult:
@@ -249,7 +249,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
                     require(action in ('prepare', 'rebuild', 'resume'), 'invalid-plan-job-control')
                     value[name] = duration
             require(mutation or approve is None,'prepare-is-not-approval')
-            return execute('knowledge-candidates-push',runtime,r,value)
+            return execute('plan',runtime,r,value)
         return await invoke(ctx,call,max_bytes)
 
     @server.tool()

@@ -140,20 +140,6 @@ class SQLiteOptimization(unittest.TestCase):
         self.assertEqual([r['id'] for r in result['records']],[shared['id']])
         self.assertEqual(op.OperationalStore(other,'shared',self.shared).history(shared['id'])[0]['original'],'Shared rule')
 
-    def test_legacy_candidate_history_and_current_candidate_identity(self):
-        from knowledge.core.migration import apply as migrate,preview
-        root=Path(self.tmp.name)/'legacy';root.mkdir();legacy_fixture(root)
-        # Exercise the supported predecessor migration, not a fabricated ID.
-        p=preview(root);migrate(root,p['fingerprint'])
-        store=Store(root)
-        with store.connection() as db:item=json.loads(db.execute("SELECT payload FROM queue WHERE id='legacy-pending'").fetchone()[0])
-        with self.assertRaisesRegex(KnowledgeError,'unsupported-candidate-version'):store.submit(item)
-        self.assertEqual(store.candidate_text('legacy-pending'),canonical_json(item))
-        first=addition('new','New fixture');registered=store.submit(first)
-        self.assertEqual(store.submit(first)['candidate'],registered['candidate'])
-        with closing(sqlite3.connect(store.path)) as db, db:db.execute('UPDATE queue SET payload=? WHERE id=?',(canonical_json(addition('wrong','Wrong payload')),digest(first)))
-        with self.assertRaises(KnowledgeError):store.submit(first)
-
     def test_offline_runtime_migration_preserves_store_and_refuses_online_move(self):
         from knowledge.core.runtime_migration import migrate
         from knowledge.core.runtime_paths import CONTROL_LOCK, WRITER_LOCK

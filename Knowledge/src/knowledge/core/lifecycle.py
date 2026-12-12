@@ -223,7 +223,7 @@ def validate_model(records,states):
     statements=[normalized(c['statement']) for i,c in claims.items() if i in active]
     require(len(statements)==len(set(statements)),'duplicate-statement')
     validate_successors(states,set(claims))
-    from .legacy_validator import validate_graph
+    from .validation import validate_graph
     validate_graph({'claim': claims, 'evidence': evidence,
                     'relationship': {r['id']: r for r in records['relationships']}}, active=active)
     return []

@@ -74,6 +74,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         return loads((await session.call_tool(name, params)).content[0].text)
                     caps = await call('knowledge_capabilities')
                     self.assertEqual(caps['mode'], 'maintainer')
+                    self.assertEqual(caps['plan_formats'], [2])
                     self.assertIsNone(caps['provider'])
                     self.assertEqual((await call('knowledge_semantic_preflight'))['error'], 'semantic-provider-not-configured')
                     self.assertEqual((await call('knowledge_scan'))['state'], 'NOT_STARTED')

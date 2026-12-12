@@ -16,7 +16,7 @@ import shutil
 import sqlite3
 import tempfile
 import unicodedata
-from . import legacy_validator as legacy
+from . import validation as legacy
 from . import lifecycle as life
 from . import plan_receipts
 from .project import Project, safe_path, safe_tree
@@ -569,7 +569,6 @@ class Store:
         queued=view(db,'validated-queue',lambda:self._check_control(db))
         pending = {cid:item for cid,status,raw,item in sorted(queued) if status=='pending'}
         tick('candidate-loading-complete', processed_candidates=len(pending), total_candidates=len(pending))
-        require(life.enabled(db),'upgrade-required')
         from .discovery import candidate_refreshes
         refreshed=candidate_refreshes(db)
         skipped=[dict(candidate=cid,reason='source-refreshed',replacement=refreshed[cid]['replacement']) for cid in pending if cid in refreshed]
@@ -630,6 +629,7 @@ class Store:
         tick=progress or (lambda *args,**kwargs:None)
         tick('loading-store')
         with self.connection(True) as db:
+            require(life.enabled(db),'upgrade-required')
             preview = self._preview(db,_source_identity,tick,source_snapshot=source_snapshot,
                                     reconcile_git=reconcile_git,observe_source=observe_source)
             tick('building-final-plan')
@@ -755,37 +755,29 @@ class Store:
         return {'ok':True,'state':'COMMITTED','fingerprint':pid,'acknowledgment_required':True}
 
     def _verify_committed(self, db, pid, plan):
-        if life.enabled(db):
-            receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()
-            require(receipt is not None and plan_receipts.matches(pid,receipt[0],plan),'committed-receipt-mismatch')
+        receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()
+        require(receipt is not None and plan_receipts.matches(pid,receipt[0],plan),'committed-receipt-mismatch')
         for cid in plan['included']:
             expected = plan['candidates'][cid]
             row = db.execute('SELECT payload,status,binding FROM queue WHERE id=?',(cid,)).fetchone()
             require(row is not None and loads(row[0]) == expected and
                     (row[1:] == ('pending',None) or row[1:] == ('imported',pid)), 'acknowledgment-ownership-mismatch')
-            if life.enabled(db):
-                effective=plan.get('resolved',plan['candidates'])[cid]
-                if effective is None:continue
-                expected=effective
-                if expected['version']==1:
-                    targets=[(g,r) for g,rs in expected['records'].items() for r in rs]
-                else:
-                    targets=[(o['kind'],o['payload']) for o in expected['operations'] if o['payload'] is not None]
-                if expected['version']==2:
-                    for op in expected['operations']:
-                        owned=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected']+1)).fetchone()
-                        require(owned is not None,'missing-committed-revision')
-                        owned=loads(owned[0])
-                        require(owned['plan']==pid and owned['lifecycle']=={'retire':'retired','supersede':'superseded'}.get(op['action'],'active') and owned['successor']==op['successor'],'historical-revision-ownership-mismatch')
-                for kind,record in targets:
-                    versions=[loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=?',(record['id'],))]
-                    require(any(v['record']==record and v['kind']==kind for v in versions),'historical-receipt-payload-mismatch')
-                continue
-            for g, items in expected['records'].items():
-                for record in items:
-                    stored = db.execute('SELECT kind,payload FROM records WHERE id=?',(record['id'],)).fetchone()
-                    require(stored is not None and stored[0] == g and loads(stored[1]) == record,
-                            'committed-payload-changed-recovery-required')
+            effective=plan.get('resolved',plan['candidates'])[cid]
+            if effective is None:continue
+            expected=effective
+            if expected['version']==1:
+                targets=[(g,r) for g,rs in expected['records'].items() for r in rs]
+            else:
+                targets=[(o['kind'],o['payload']) for o in expected['operations'] if o['payload'] is not None]
+            if expected['version']==2:
+                for op in expected['operations']:
+                    owned=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected']+1)).fetchone()
+                    require(owned is not None,'missing-committed-revision')
+                    owned=loads(owned[0])
+                    require(owned['plan']==pid and owned['lifecycle']=={'retire':'retired','supersede':'superseded'}.get(op['action'],'active') and owned['successor']==op['successor'],'historical-revision-ownership-mismatch')
+            for kind,record in targets:
+                versions=[loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=?',(record['id'],))]
+                require(any(v['record']==record and v['kind']==kind for v in versions),'historical-receipt-payload-mismatch')
 
     def acknowledge(self, pid):
         with self.connection(True) as db:

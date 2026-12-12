@@ -143,7 +143,11 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'blocked-plan'):self.s.apply(p['fingerprint'],p['fingerprint'])
 
     def test_corrupt_queue_refused(self):
-        self.s.submit(addition())
+        item=addition();registered=self.s.submit(item)
+        self.assertEqual(self.s.submit(item)['candidate'],registered['candidate'])
+        with closing(sqlite3.connect(self.s.path)) as db, db:
+            db.execute('UPDATE queue SET payload=?',(canonical_json(addition('wrong','Wrong payload')),))
+        with self.assertRaises(KnowledgeError):self.s.submit(item)
         with closing(sqlite3.connect(self.s.path)) as db, db:db.execute("UPDATE queue SET payload='{}'")
         for fn in [self.s.prepare,lambda:self.s.submit(addition()),self.s.recover,self.s.validate]:
             with self.assertRaises(KnowledgeError):fn()
@@ -256,7 +260,7 @@ class MigrationTests(unittest.TestCase):
     def test_lossless_repeat_restore(self):
         import hashlib
         from knowledge.core.store import SCHEMAS
-        from knowledge.core import legacy_validator as v
+        from knowledge.core import validation as v
         schema=loads((SCHEMAS/'evidence.schema.json').read_text(encoding='utf-8'))
         schema['properties']['source']['anyOf'].pop()
         self.assertEqual(hashlib.sha256(json.dumps(schema,sort_keys=True).encode()).hexdigest(),v.SCHEMA_HASHES['evidence'])
@@ -267,6 +271,9 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(exported['history'][0]['legacy_queue'],self.queue)
         self.assertEqual({q['id']:q['status'] for q in exported['queue']},{q['id']:q['status'] for q in self.queue})
         self.assertTrue(Store(self.root).has_revisions())
+        self.assertEqual(len(exported['revisions']),sum(len(rs) for rs in self.records.values()))
+        pending=next(q['payload'] for q in self.queue if q['id']=='legacy-pending')
+        self.assertEqual(Store(self.root).candidate_text('legacy-pending'),canonical_json(pending))
         for q in self.queue:
             self.assertEqual(next(row['payload'] for row in exported['queue'] if row['id']==q['id']),q['payload'])
             with self.assertRaisesRegex(KnowledgeError,'unsupported-candidate-version'):
