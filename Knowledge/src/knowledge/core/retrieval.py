@@ -182,6 +182,12 @@ def entry(claim):
     return value
 
 
+def matches_source(item, paths):
+    # LSP hints are repository-relative paths, not source identities or proof.
+    source = item['source']
+    return (not isinstance(source, dict) or source.get('kind') != 'confluence') and canonical_source(item) in paths
+
+
 def evidence_ref(item):
     return {'id':item['id'],'provenance':item['provenance'],'status':item['status'],'source':canonical_source(item),
         'location':_reference(item.get('location'))}
@@ -191,7 +197,7 @@ class ContextEngine:
     """Read-only retrieval and context assembly over validated canonical records."""
 
     def assemble(self, records, task, max_tokens=DEFAULT_MAX_TOKENS,
-                 include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS):
+                 include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS, *, source_paths=()):
         claims = records['claims']
         claims_by_id = {claim['id']: claim for claim in reversed(claims)}
         evidence = {item['id']: item for item in records['evidence']}
@@ -259,6 +265,12 @@ class ContextEngine:
             evidence_hits = hits(doc['evidence_tokens'])
             if any(evidence_hits):
                 breakdown['evidence'] = round(min(5.0, 0.5 * weighted_sum(evidence_hits)), 6)
+            if source_paths:
+                from .discovery_freshness import CURRENT_EVIDENCE
+                freshness = claim.get('_revision_state', {}).get('freshness', {}).get('evidence', {})
+                if any(matches_source(item, source_paths) and item['status'] == 'active'
+                       and freshness.get(item['id']) in CURRENT_EVIDENCE for item in doc['evidence_items']):
+                    breakdown['source_path'] = 20.0
             if not breakdown:
                 continue
             quality = sum(1 for item in doc['evidence_items']

@@ -5,14 +5,16 @@ records, dependency closure, evidence and diagnostics. No historical statements
 are copied into filtered diagnostics.
 """
 from . import lifecycle as life
-from .retrieval import ContextEngine,tokenize,expand,STOPWORDS,entry,evidence_ref,conflict_ref
+from .retrieval import ContextEngine,tokenize,expand,STOPWORDS,entry,evidence_ref,conflict_ref,matches_source
 from .util import canonical_json,canonical_source,require
 
 MAX_DEPTH=4
 MAX_DIAGNOSTICS=8
 
 
-def relevant(task,claim,evidence,query):
+def relevant(task,claim,evidence,query,source_paths):
+    if source_paths and any(matches_source(evidence[i],source_paths) for i in claim['evidence'] if i in evidence):
+        return True
     text=' '.join([claim['id'],claim['statement'],*[str(canonical_source(evidence[e]))+' '+str(evidence[e].get('description','')) for e in claim['evidence'] if e in evidence]])
     return claim['id'].casefold() in task.casefold() or bool(expand(tokenize(text))&query)
 
@@ -30,11 +32,17 @@ def prune(result):
     result['truncation'].update(returned=len(selected),dropped=max(0,result['truncation']['candidates']-len(selected)))
 
 
-def context(store,task,max_bytes,max_items,include_unconfirmed):
+def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
     require(isinstance(task,str) and bool(task.strip()) and len(task)<=10000,'invalid-query')
     require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
     require(type(max_items) is int and 1<=max_items<=100,'invalid-item-limit')
     require(type(include_unconfirmed) is bool,'invalid-status-policy')
+    require(isinstance(source_paths,(list,tuple)) and len(source_paths)<=32
+            and all(isinstance(p,str) and 0<len(p)<=512 and p.endswith(('.cs','.csproj'))
+                    and not any(ch in p for ch in '\\:<>"|?*~') and not any(ord(ch)<32 for ch in p)
+                    and all(part not in ('','.','..') and not part.endswith((' ','.')) for part in p.split('/'))
+                    for p in source_paths),'invalid-source-path-hints')
+    source_paths=frozenset(source_paths)
     if not store.path.exists():
         return {'ok':True,'result':'store-absent','claims':[],'evidence':[],'conflicts':[],'partial':True,'diagnostics':{'store':'absent','selection':'store-absent'}}
     with store.connection() as db:
@@ -45,7 +53,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
     query=expand(tokenize(task)-STOPWORDS)
     for note in records.get('_excluded',[]):
         claim=note['claim']
-        if relevant(task,claim,evidence,query):
+        if relevant(task,claim,evidence,query,source_paths):
             filtered.append({'id':claim['id'],'revision':note['revision'],'status':claim['status'],'lifecycle':note['lifecycle'],
                 'reason':note['reason'],'freshness':note['freshness'],'depends_on':list(claim['depends_on']),
                 'dependency_state':[{'id':i,'reason':excluded[i]['reason'],'freshness':excluded[i]['freshness'],'lifecycle':excluded[i]['lifecycle']} for i in claim['depends_on'][:4] if i in excluded],
@@ -53,12 +61,12 @@ def context(store,task,max_bytes,max_items,include_unconfirmed):
                 'next':'inspect claim/evidence; reverify with current source and normal review/approval'})
     if not include_unconfirmed:
         for claim in records['claims']:
-            if claim['status']!='CONFIRMED' and relevant(task,claim,evidence,query):
+            if claim['status']!='CONFIRMED' and relevant(task,claim,evidence,query,source_paths):
                 filtered.append({'id':claim['id'],'revision':claim.get('_revision_state',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
     engine=ContextEngine()
-    result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed)
+    result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed,source_paths=source_paths)
     result['delivery_version']=2
-    result['diagnostics']={'store':'available','selection':'matches' if result['claims'] else 'filtered' if filtered else 'budget-exhausted' if result['truncation']['candidates'] else 'lexical-no-match',
+    result['diagnostics']={'store':'available','selection':'matches' if result['claims'] else 'filtered' if filtered else 'budget-exhausted' if result['truncation']['candidates'] else 'source-or-lexical-no-match' if source_paths else 'lexical-no-match',
         'filtered':filtered[:MAX_DIAGNOSTICS],'filtered_count':len(filtered),'omitted':max(0,len(filtered)-MAX_DIAGNOSTICS)}
     result['dependencies']={'version':1,'max_depth':MAX_DEPTH,'complete':True,'references':[],'max_references':128,'omitted':0}
     selected={c['id'] for c in result['claims']};queue=[(c['id'],0) for c in result['claims']];expanded=set(selected)

@@ -70,6 +70,16 @@ verify the host and subsequent queries recover without a database change.
 Record DSH build, project revision, observed tool responses and cancellation
 result. Python stdio tests cover the backend contract, not DSH host acceptance.
 
+## Optional native C# navigation
+
+Reuse the DSH `lsp` tool for definitions, implementations and references.
+Pass resolved repository-relative C# paths as optional `source_paths` to
+the existing `knowledge_context` MCP tool; exact current evidence matches
+are ranked without a second index. See [the MCP contract](docs/KNOWLEDGE-MCP-CONTRACT.md)
+for source review, scope and fallback rules. Standalone Discovery remains
+lexical and partial: no LSP absence or navigation result authorizes retirement
+or automatic promotion of a claim.
+
 ## Maintenance boundary
 
 The [SQLite identity migration guide](src/knowledge/docs/SQLITE-IDENTITY-MIGRATION.md) is the single documentation source, also included in the installed package. The original documentation path links to it.

@@ -33,7 +33,8 @@ export function rolePrompt(role,mode){
     role==='testing'?(mode===undefined||mode==='test and assess coverage'?roleInstructions.testing:testingModes[mode]):
     roleInstructions[role]
   if(!roles.includes(role)||typeof instructions!=='string')throw Error('invalid Harness role instructions: '+role+'/'+mode)
-  if(role==='planning')return instructions
-  return instructions+'\n'+(role==='testing'&&mode!=='RED-contract'?testAssertionGuidance+'\n':'')+((role==='testing'&&mode!=='RED-contract'||role==='verification'&&mode==='test-coverage'||role==='reviewing')?interactionGuidance+minimalTestGuidance+'\n':'')+(['testing','verification','reviewing','refactoring'].includes(role)?extensionReviewGuidance+'\n':'')+conciseWork
+  const navigation=['planning','coding','reviewing','verification'].includes(role)&&!['scaffold','plan-coverage','green-diagnosis','test-coverage'].includes(mode)?' If available and needed, use native C# lsp for symbol navigation; read actual source at relevant locations. For missing project knowledge, pass exact repository-relative C# paths to knowledge_context as source_paths when supported. No external paths or inferred coverage.':'' 
+  if(role==='planning')return instructions+navigation
+  return instructions+navigation+'\n'+(role==='testing'&&mode!=='RED-contract'?testAssertionGuidance+'\n':'')+((role==='testing'&&mode!=='RED-contract'||role==='verification'&&mode==='test-coverage'||role==='reviewing')?interactionGuidance+minimalTestGuidance+'\n':'')+(['testing','verification','reviewing','refactoring'].includes(role)?extensionReviewGuidance+'\n':'')+conciseWork
 }
 

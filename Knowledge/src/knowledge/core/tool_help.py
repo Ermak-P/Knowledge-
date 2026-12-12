@@ -16,14 +16,14 @@ SUBMISSION = {
     }],
 }
 HELP = {
-    'knowledge_context': ('Find bounded relevant claims and evidence for a task.', {'task': 'Find persistence configuration'}),
+    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths. Hints do not bypass freshness or prove semantic relations.', {'task': 'Find persistence configuration'}),
     'knowledge_get_claim': ('Use an ID from context. Set history=true to read revisions.', {'identifier': 'example.claim'}),
     'knowledge_get_evidence': ('Use an evidence ID from a claim.', {'identifier': 'example.evidence'}),
     'knowledge_instructions': ('Omit the tool to list available help. Omit the name for a tool overview. Specify a project instruction name to query stored instructions.', {}),
     'knowledge_capabilities': ('Discover the current backend mode and supported tools.', {}),
     'knowledge_scan': ('Start a durable scan, poll status, then inspect failures. Use resume for a compatible checkpoint and recover with scan_id for changed structured source or dialect policy.', {'action': 'status'}),
     'knowledge_scan_diagnostics': ('Discover candidate IDs with candidates, then pass candidate to inspect one. Request sections for all argument contracts.', {'section': 'candidates'}),
-    'knowledge_source_read': ('Use an included relative file path. Continue at next_line and next_column when supplied.', {'path': 'appsettings.json'}),
+    'knowledge_source_read': ('Use an included relative file path. For LSP navigation, read the returned repository source at its line (LSP positions are zero-based; start_line is one-based). Record actual source lines and content_hash; navigation alone is not evidence. Continue at next_line and next_column when supplied.', {'path': 'appsettings.json'}),
     'knowledge_submit_candidates': ('Submit up to 100 reviewed, source-bound batch proposals. Replace the example source with the source identity from knowledge_source_read or a registered Confluence binding. Use current claim revisions and add linked evidence when adding claims. Submission never approves a plan. After an unknown outcome, inspect the queue before retrying.', SUBMISSION),
     'knowledge_semantic_preflight': ('Check semantic provider readiness and explicit test authorization before reviewing Git proposals.', {}),
     'knowledge_plan': ('Prepare, observe the job until terminal, and review dispositions. Apply only after explicit user authorization of the exact fingerprint. Observe status after an unknown outcome.', {'action': 'status'}),

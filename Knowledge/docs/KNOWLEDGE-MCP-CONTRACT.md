@@ -121,3 +121,25 @@ Schema integrity is checked for both legacy and revision-aware stores. Candidate
 ## Candidate submission
 
 There is one writable candidate contract: `{"version":2,"operation":"batch","operations":[...],"reason":"...","source":null}` (or the required source binding for MCP submission). `version` is a persisted serialization marker, not a selectable runtime mode. The former add-only envelope is accepted only when validating stored history or importing historical data. Previously prepared compact plans must be prepared again and explicitly approved; committed receipts retain their original identities. MCP `plan_formats` advertises only the writable format `[2]`; historical plans remain readable.
+
+## Native C# navigation (optional)
+
+When DSH exposes its native `lsp` tool, resolve definitions, references or
+implementations in the workspace. Convert local results to exact repository-
+relative forward-slash paths; discard SDK/external paths. Call
+`knowledge_context` with the original task and optional `source_paths`
+(up to 32 distinct .cs/.csproj paths, e.g.
+`{"task":"Review the publication contract","source_paths":["Core/PublicationService.cs"]}`).
+Current claims supported by matching local evidence receive a ranking signal;
+ordinary lexical matches and dependency closure remain available. No paths
+are opened just because the caller supplied a hint. Empty/failed LSP results
+do not establish absence, retirement, proof of coverage or a complete impact
+graph. Knowledge does not launch a server or cache semantic results.
+
+For maintenance, use existing `knowledge_source_read` at each relevant
+location (convert zero-based LSP lines to one-based source lines). Construct
+reviewed candidates using the actual source excerpt, file hash, source
+identity and revision, then use the existing semantic-provider preflight,
+submission, plan and exact approval workflow. LSP references are leads, not
+attested Evidence, and must not automatically create claims or change their
+status. Business rules and runtime behavior require independent evidence.

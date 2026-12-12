@@ -873,6 +873,6 @@ class Store:
                         'freshness':freshness(self.project.root,item,records,db=db) if item and kind=='claims' else None}
         return {'ok':True,'result':'found' if item else 'no-match','record':item}
 
-    def context(self, task, max_bytes=16000, max_items=10, include_unconfirmed=False):
+    def context(self, task, max_bytes=16000, max_items=10, include_unconfirmed=False, *, source_paths=()):
         from .context_delivery import context
-        return context(self,task,max_bytes,max_items,include_unconfirmed)
+        return context(self,task,max_bytes,max_items,include_unconfirmed,source_paths)

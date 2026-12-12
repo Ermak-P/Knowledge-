@@ -8,7 +8,7 @@ Use `overlay.example.yml` for DSH and INSTALL-OPENCODE.md for OpenCode. Keep use
 - `maxAttempts`, `recoveryLimits`, `roleOutputLimits`, `agentTextLimit`: bounded execution and recovery.
 - `fingerprintStrategy`, `fingerprintBudgetMs`, `fingerprintRecoveryBudgetMs`, `fingerprintMetrics`: measured fingerprint options; auto is portable.
 - `checkTimeoutMs`, `checkEvidenceDirectory`: controlled checks and optional external evidence.
-- `readOnlyTools`, `knowledgeReadTimeoutMs`: exact approved MCP read tools and timeout; `lsp` explicitly opts into native DSH semantic navigation. It is limited to in-workspace queries in eligible managed roles, not a substitute for source inspection or compiler evidence. Configure a trusted offline C# server via the commented native overlay; do not enable it before local qualification.
+- `readOnlyTools`, `knowledgeReadTimeoutMs`: exact approved MCP read tools and timeout; `lsp` explicitly opts into native DSH semantic navigation. It is limited to in-workspace queries in eligible managed roles, not a substitute for source inspection or compiler evidence. Configure a trusted offline C# server via the commented native overlay; do not enable it before local qualification. With the Knowledge MCP, use the existing `knowledge_context` optional `source_paths` hint for relevant LSP-returned local C# paths; verify actual source and preserve role restrictions.
 - `subagentReasoningEffort`: off when advertised, otherwise inherit.
 - `presets`: DSH agent selection; omit unchanged roles (default `standard`), use a named preset or `null` for inherited composition. Unknown roles and invalid values are rejected. OpenCode uses its own agent configuration.
 

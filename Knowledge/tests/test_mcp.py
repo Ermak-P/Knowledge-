@@ -43,15 +43,34 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         r=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{1-i}'})
                         self.assertEqual(loads(r.content[0].text)['result'],'no-match')
                         if i==0:
+                            # A navigation path is an exact evidence hint, not a
+                            # filename-token search or permission to read files.
+                            args={'task':'unrelatedxyz','source_paths':['Fixture.cs']}
+                            hinted=await session.call_tool('knowledge_context',args)
+                            self.assertFalse(hinted.isError)
+                            self.assertEqual([c['id'] for c in loads(hinted.content[0].text)['claims']],['synthetic.root0'])
+                            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak'):
+                                response=await session.call_tool('knowledge_context',{**args,'source_paths':[path]})
+                                if path=='other/Fixture.cs':
+                                    self.assertFalse(response.isError)
+                                    self.assertFalse(loads(response.content[0].text)['claims'])
+                                else:
+                                    self.assertTrue(response.isError)
                             # Reuse the same stdio process: source edits must invalidate
                             # context even when the lexical index is already warm.
                             source=root/'Fixture.cs'; original=source.read_bytes()
                             source.write_bytes(b'changed source')
                             stale=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
                             self.assertFalse(loads(stale.content[0].text)['claims'])
+                            stale=await session.call_tool('knowledge_context',args)
+                            value=loads(stale.content[0].text)
+                            self.assertFalse(value['claims'])
+                            self.assertIn('synthetic.root0',[c['id'] for c in value['diagnostics']['filtered']])
                             source.write_bytes(original)
                             restored=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
                             self.assertEqual(loads(restored.content[0].text),expected)
+                            restored=await session.call_tool('knowledge_context',args)
+                            self.assertEqual(loads(restored.content[0].text),Store(root).context('unrelatedxyz',source_paths=['Fixture.cs']))
                             s=Store(root)
                             proof='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
                             a=addition('synthetic.confirmed','Synthetic confirmed assertion.')
