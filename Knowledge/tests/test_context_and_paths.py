@@ -12,7 +12,7 @@ from knowledge.core import discovery, lifecycle, project
 from knowledge.core import discovery_source
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
-from fixtures import addition, approve, initialized
+from fixtures import addition, approve, initialized, legacy_addition
 
 
 class ContextAndPathTests(unittest.TestCase):
@@ -121,6 +121,31 @@ class ContextAndPathTests(unittest.TestCase):
             s.submit(lifecycle.batch([lifecycle.op('retire','claims',c['id'],1) for c in current],'retire synthetic scope'))
             approve(s)
             self.assertFalse(s.context('Target')['claims'])
+
+
+class RetrievalTests(unittest.TestCase):
+    def test_inflected_queries_share_evidence_and_report_one_conflict(self):
+        from knowledge.core.retrieval import ContextEngine
+        records=legacy_addition('synthetic.alpha','Target routes.')['records']
+        first=records['claims'][0]
+        second=legacy_addition('synthetic.beta','Targets are archived.')['records']['claims'][0]
+        proof=records['evidence'][0]
+        proof['substantiates']=[first['id'],second['id']]
+        proof['location']={'reference':'Fixture.cs#L1'}
+        second['evidence']=[proof['id']]
+        first['conflicts_with']=[second['id']]
+        second['conflicts_with']=[first['id']]
+        records['claims'].append(second)
+        engine=ContextEngine()
+        result=engine.assemble(records,'target')
+        self.assertEqual(result,engine.assemble(records,'targets'))
+        self.assertEqual({c['id'] for c in result['claims']},{first['id'],second['id']})
+        self.assertEqual([e['id'] for e in result['evidence']],[proof['id']])
+        self.assertEqual(result['evidence'][0]['location'],'Fixture.cs#L1')
+        self.assertEqual(len(result['conflicts']),1)
+        limited=engine.assemble(records,'target',max_items=1)
+        self.assertEqual(limited['truncation'],{'candidates':2,'returned':1,'dropped':1,'reason':'max-items'})
+        self.assertEqual(limited['claims'],result['claims'][:1])
 
 
 if __name__=='__main__':

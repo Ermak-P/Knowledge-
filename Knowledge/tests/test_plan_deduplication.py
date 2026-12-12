@@ -1,10 +1,11 @@
 """Synthetic exact-plan identity and preserved receipt regressions."""
+from copy import deepcopy
 import tempfile
 from pathlib import Path
 import unittest
-from knowledge.core import lifecycle as life
+from knowledge.core import lifecycle as life, plan_deduplication as dedup
 from knowledge.core.util import KnowledgeError
-from fixtures import addition,initialized,approve
+from fixtures import addition,initialized,approve,legacy_addition
 from unittest.mock import patch
 import json
 
@@ -143,3 +144,44 @@ class Deduplication(unittest.TestCase):
         plan=self.store.prepare();self.assertFalse(plan['ok'])
         self.assertTrue(any(g['classification']=='identity-collision' for g in plan['deduplication']['groups']))
         self.assertFalse(self.store.export()['records']['claims'])
+
+
+class ReconciliationProjectionTests(unittest.TestCase):
+    def test_legacy_conversion_and_merge_do_not_mutate_input(self):
+        current={'claims':[],'evidence':[],'relationships':[]}
+        for duplicate in (False,True):
+            with self.subTest(duplicate=duplicate):
+                pending={'legacy':legacy_addition('a','First fact.'),
+                         'modern':addition('b','First fact.' if duplicate else 'Second fact.')}
+                original=deepcopy(pending)
+                resolved,report,blocked=dedup.reconcile(current,pending,{})
+                self.assertEqual(blocked,[])
+                self.assertEqual(pending,original)
+                self.assertEqual(report['counts']['duplicate_groups'],int(duplicate))
+                self.assertEqual(report['counts']['resulting_claim_adds'],1 if duplicate else 2)
+                if not duplicate:
+                    self.assertEqual(resolved['legacy']['version'],2)
+                    self.assertEqual(resolved['legacy']['operations'],dedup.operations(original['legacy']))
+                    self.assertEqual(resolved['modern'],original['modern'])
+                else:
+                    claims=[o['payload'] for item in resolved.values() if item
+                            for o in item['operations'] if o['kind']=='claims']
+                    self.assertEqual([c['statement'] for c in claims],['First fact.'])
+
+    def test_duplicate_evidence_alone_rewrites_claim_reference(self):
+        current=legacy_addition('a')['records']
+        proof=current['evidence'][0]
+        alias=dict(proof,id='evidence.alias')
+        claim=dict(current['claims'][0],evidence=[proof['id'],alias['id']])
+        value=life.batch([life.op('add','evidence',alias['id'],0,alias),
+                          life.op('update','claims',claim['id'],1,claim)],'Duplicate proof')
+        pending={'candidate':value}
+        original=deepcopy((current,pending))
+        resolved,report,blocked=dedup.reconcile(current,pending,{'a':{'revision':1,'lifecycle':'active'}})
+        self.assertEqual(blocked,[])
+        self.assertEqual((current,pending),original)
+        self.assertEqual(report['evidence_aliases'],{alias['id']:proof['id']})
+        self.assertEqual(report['counts']['duplicate_groups'],0)
+        self.assertEqual(report['counts']['resulting_evidence_operations'],0)
+        self.assertEqual(resolved['candidate']['operations'],
+                         [life.op('update','claims',claim['id'],1,current['claims'][0])])

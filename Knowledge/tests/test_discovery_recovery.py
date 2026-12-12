@@ -37,8 +37,8 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         git(self.root, 'commit', '-m', 'fixture')
         return git(self.root, 'rev-parse', 'HEAD')
 
-    def test_worker_completes_bounded_scan(self):
-        for i in range(3):
+    def test_worker_cancellation_preserves_checkpoint_and_candidates(self):
+        for i in range(2):
             self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
         output = self.root.parent / 'results'
         output.mkdir();cancel=output/'cancel.json';cancel.write_text('{"job":"synthetic-job"}')
@@ -49,11 +49,29 @@ class DiscoveryRecoveryTests(unittest.TestCase):
                 auto_init.run(self.root,output,scan_id=first['id'],max_files=1,cancel_path=cancel,cancel_job='synthetic-job')
             self.assertEqual(discovery.status(self.store,first['id']),before)
             self.assertEqual(self.store.status()['queue'],queue)
-            cancel.unlink()
-            self.assertEqual(auto_init.run(self.root,output,scan_id=first['id'],max_files=1),0)
-        result = auto_init.read_json(output / 'last-result.json')
+
+    def test_worker_resumes_bounded_scan_from_verified_locator(self):
+        for i in range(3):
+            self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
+        output=self.root.parent/'results'
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(auto_init.ScanError,'Scan call limit reached'):
+                auto_init.run(self.root,output,max_files=1,max_calls=1)
+            locator=output/'checkpoint.json'
+            saved=auto_init.read_checkpoint(locator)
+            before=discovery.status(self.store,saved['scan_id'])
+            with self.assertRaisesRegex(auto_init.ScanError,'different project or scan scope'):
+                auto_init.run(self.root,output,max_files=1,incremental=True)
+            auto_init.write_json(locator,{**saved,'checksum':'invalid'})
+            with self.assertRaises(auto_init.CheckpointError):
+                auto_init.run(self.root,output,max_files=1)
+            self.assertEqual(discovery.status(self.store,saved['scan_id']),before)
+            auto_init.write_json(locator,saved)
+            self.assertEqual(auto_init.run(self.root,output,max_files=1),0)
+        result=auto_init.read_json(output/'last-result.json')
+        self.assertEqual(result['id'],saved['scan_id'])
         self.assertTrue(result['source_verified'])
-        self.assertEqual(len(result['observations']), 3)
+        self.assertEqual(len(result['observations']),3)
 
     def test_same_size_changed_file_after_proposals_invalidates_completion(self):
         path = self.write('A.cs', 'class Old {}')

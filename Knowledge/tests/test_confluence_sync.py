@@ -6,7 +6,7 @@ from knowledge.core import confluence as cf,confluence_sync as sync,discovery
 from knowledge.core import discovery_source
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
-from confluence_fixtures import document, analyze_page
+from confluence_fixtures import document, analyze_page, coverage
 from fixtures import initialized
 
 RULE='Synthetic checkout requires a shipping address.'
@@ -38,6 +38,41 @@ class ConfluenceSync(unittest.TestCase):
         self.assertEqual(resumed['run'],started['run'])
         self.assertIsNotNone(cf.dispatch(self.s,'next',{})['work'])
         self.assertEqual(self.records(),before)
+
+    def test_command_partial_analysis_retry_and_completion(self):
+        value=document(content=RULE+' Another useful constraint.')
+        metadata={k:value[k] for k in ('instance','page_id','title','url','version')}
+        cf.dispatch(self.s,'scope',{'scope':{'roots':[value['url']],'spaces':[],'autonomous':False}})
+        cf.dispatch(self.s,'start',{'operations':20})
+        for kind,result in [('root',{'page':metadata}),
+                            ('children',{'pages':[],'has_more':False}),
+                            ('metadata',{'page':metadata}),
+                            ('content',{'snapshot':value})]:
+            work=cf.dispatch(self.s,'next',{})['work']
+            self.assertEqual(work['kind'],kind)
+            cf.dispatch(self.s,'complete_work',{'work':work['id'],'result':result})
+        work=cf.dispatch(self.s,'next',{})['work']
+        self.assertEqual(work['kind'],'analysis')
+        with self.s.connection() as db:
+            source=sync.source_now(cf.page(db,work['target']))
+        covered=coverage(self.s,source)
+        partial={'work':work['id'],'result':{'findings':[finding()],'complete':False,'coverage':covered}}
+        response=cf.dispatch(self.s,'complete_work',partial)
+        self.assertEqual(response['state'],'PARTIAL_ANALYSIS')
+        self.assertFalse(self.records()['claims'])
+        self.assertEqual(cf.dispatch(self.s,'complete_work',partial)['completed_operations'],5)
+        self.assertEqual(cf.dispatch(self.s,'next',{})['work']['id'],work['id'])
+        final={'work':work['id'],'result':{'findings':[finding('Another constraint.','Another useful constraint.')],
+                                          'complete':True,'coverage':covered}}
+        response=cf.dispatch(self.s,'complete_work',final)
+        self.assertEqual(response['completed_operations'],6)
+        self.assertEqual(cf.dispatch(self.s,'complete_work',final)['completed_operations'],6)
+        with self.assertRaisesRegex(KnowledgeError,'confluence-work-result-conflict'):
+            cf.dispatch(self.s,'complete_work',{'work':work['id'],'result':{**final['result'],'findings':[]}})
+        self.assertIsNone(cf.dispatch(self.s,'next',{})['work'])
+        self.assertFalse(self.records()['claims'])
+        self.apply()
+        self.assertEqual({c['statement'] for c in self.records()['claims']},{RULE,'Another constraint.'})
 
     def test_observe_analyze_apply_and_retrieve_without_git(self):
         with patch.object(discovery_source, 'inventory',side_effect=AssertionError('Confluence must not scan Git')):
@@ -110,7 +145,7 @@ class ConfluenceSync(unittest.TestCase):
         rows=self.records();self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),2)
         self.assertEqual(rows['claims'][0]['status'],'CONFIRMED');self.assertEqual({e['type'] for e in rows['evidence']},{'supporting','direct-technical'})
     def test_documentation_then_git_preserves_existing_claim_id_and_scope(self):
-        (self.root/'A.cs').write_text('class A {}');snapshot=discovery_source.inventory(self.s.project.root)
+        (self.root/'A.cs').write_text('class A {}')
         # Use the actual deterministic observation wording rather than assuming it.
         discovery.scan(self.s,max_files=100)
         with self.s.connection() as db:batch=json.loads(db.execute('SELECT payload FROM queue').fetchone()[0])
