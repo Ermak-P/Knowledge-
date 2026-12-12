@@ -253,14 +253,14 @@ class BoundedExtractionTests(unittest.TestCase):
             root=Path(tmp);copytree(self.root/'Tests',root/'Tests')
             other=initialized(root);full=disc.scan(other,max_files=100)
             self.assertEqual(result['observations'],full['observations'])
-            def records(s):return sorted([v['payload']['operations'] for v in s.export()['queue']],key=canonical_json)
-            def semantic(operations):
+            def semantic(store):
+                operations=sorted([v['payload']['operations'] for v in store.export()['queue']],key=canonical_json)
                 for ops in operations:
                     for op in ops:
                         if op['payload']:
                             op['payload'].pop('captured_at',None);op['payload'].pop('last_verified',None)
                 return operations
-            self.assertEqual(semantic(records(self.s)),semantic(records(other)))
+            self.assertEqual(semantic(self.s),semantic(other))
         saved=disc.status(self.s,result['id']);queue=self.s.status()['queue']
         artifact=disc.completed_artifact(self.s,result['id'])
         self.assertTrue(artifact['extraction_reused']);self.assertFalse(artifact['fresh_scan_started'])

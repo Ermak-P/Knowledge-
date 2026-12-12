@@ -37,20 +37,17 @@ def legacy_fixture(root):
                                'to':'synthetic.inferred','provenance':{'actor':'synthetic-test','method':'fixture'}},
                               {'id':'synthetic.dependency','type':'depends_on','from':'synthetic.inferred',
                                'to':'synthetic.confirmed','provenance':{'actor':'synthetic-test','method':'fixture'}}]
-    groups={'claims':'knowledge/claims','evidence':'evidence','relationships':'knowledge/relationships'}
-    for g,items in records.items():
-        d=base/groups[g]; d.mkdir(parents=True,exist_ok=True)
-        for i,item in enumerate(items): (d/f'{i}.json').write_text(json.dumps(item))
-    state=base/'state'; state.mkdir()
     pending=legacy_addition('synthetic.pending','Synthetic pending item.')
     source=Path(root)/'Fixture.cs'
     source.write_bytes(b'Synthetic source fixture supports the statement.\n')
     proof='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
     for value in (a,b,pending):
         value['records']['evidence'][0]['content_hash']=proof
-    # The canonical files were written above; update them with the same sealed source proof.
-    for i,record in enumerate(records['evidence']):
-        (base/groups['evidence']/f'{i}.json').write_text(json.dumps(record))
+    groups={'claims':'knowledge/claims','evidence':'evidence','relationships':'knowledge/relationships'}
+    for g,items in records.items():
+        d=base/groups[g]; d.mkdir(parents=True,exist_ok=True)
+        for i,item in enumerate(items): (d/f'{i}.json').write_text(json.dumps(item))
+    state=base/'state'; state.mkdir()
     queue=[{'id':'legacy-pending','payload':pending,'status':'pending','history':[{'event':'captured','synthetic':True}]},
            {'id':'legacy-imported','payload':a,'status':'imported','history':[{'event':'imported','synthetic':True}]}]
     (state/'candidates.json').write_text(json.dumps(queue))

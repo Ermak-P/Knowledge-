@@ -16,15 +16,15 @@ class ArchitectureTests(unittest.TestCase):
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
                 elif isinstance(node, ast.ImportFrom):
-                    names = [node.module or '']
-                    if node.level >= 2 and not node.module:
-                        names.extend(alias.name for alias in node.names)
+                    module = node.module or ''
+                    if module in ('', 'knowledge.core'):
+                        names = [module + '.' + alias.name if module else alias.name for alias in node.names]
+                    else:
+                        names = [module]
                 else:
                     continue
                 for name in names:
-                    self.assertFalse(name == 'adapters' or name.startswith(('adapters.', 'knowledge.adapters')), f'{path.name}:{node.lineno}: {name}')
-                if isinstance(node, ast.ImportFrom) and node.level == 1 and not node.module:
-                    names = [alias.name for alias in node.names]
-                for name in names:
+                    location = f'{path.name}:{node.lineno}: {name}'
+                    self.assertFalse(name == 'adapters' or name.startswith(('adapters.', 'knowledge.adapters')), location)
                     module = name.removeprefix('knowledge.core.').split('.')[0]
-                    self.assertNotIn(module, forbidden.get(path.stem, ()), f'{path.name}:{node.lineno}: {name}')
+                    self.assertNotIn(module, forbidden.get(path.stem, ()), location)
