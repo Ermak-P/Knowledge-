@@ -75,9 +75,8 @@ def statistics(root):
 
 def _selection(store, db, policy):
     records = store._records(db)
-    canonical_v0 = fingerprint(records)
     upgraded = lifecycle.enabled(db)
-    canonical = fingerprint({'records': records, 'revisions': lifecycle.latest(db)}) if upgraded else canonical_v0
+    canonical = fingerprint({'records': records, 'revisions': lifecycle.latest(db)}) if upgraded else fingerprint(records)
     bindings = semantic_bindings(db) if upgraded else {}
     timestamps = {key[len(PREPARED_PREFIX):]: value for key, value in db.execute(
         "SELECT key,value FROM metadata WHERE key LIKE ?", (PREPARED_PREFIX + '%',))}

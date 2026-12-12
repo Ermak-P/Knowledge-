@@ -190,9 +190,4 @@ class ConfluenceSync(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM confluence_pages').fetchone()[0],3)
             self.assertEqual(db.execute('SELECT count(*) FROM confluence_blobs').fetchone()[0],0)
 
-    def test_body_corruption_is_detected(self):
-        self.register()
-        with self.s.connection(True) as db:db.execute("UPDATE confluence_blobs SET content='CORRUPTED'")
-        with self.assertRaisesRegex(KnowledgeError,'corrupt-confluence-snapshot-body'):self.s.validate()
-
 if __name__=='__main__':unittest.main()

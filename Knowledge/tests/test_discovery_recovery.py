@@ -14,7 +14,7 @@ from knowledge.core.util import KnowledgeError
 from fixtures import git, initialized
 
 
-class DiscoveryOptimization(unittest.TestCase):
+class DiscoveryRecoveryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

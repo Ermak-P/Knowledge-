@@ -9,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 from .util import canonical_json, digest, fingerprint, loads, require, KnowledgeError
 from .project import safe_path
+from .sqlite_snapshot import view
 from .runtime_paths import DIRECTORY as RUNTIME_DIR
 from . import lifecycle as life
 from . import source_reader
@@ -1516,8 +1517,12 @@ def validate_capture_receipt(key,receipt):
 
 
 def validate_capture_receipts(db):
+    receipts=[]
     for key,payload in db.execute("SELECT key,value FROM metadata WHERE key LIKE 'capture-observation-v1:%'"):
-        validate_capture_receipt(key,loads(payload))
+        receipt=loads(payload)
+        validate_capture_receipt(key,receipt)
+        receipts.append(receipt)
+    return receipts
 
 
 def capture_owned(db,claim,records):
@@ -1527,16 +1532,18 @@ def capture_owned(db,claim,records):
     it never authorizes negative coverage/automatic retirement. Historical receipts
     remain useful after explicit retirement, but cannot own a different meaning.
     """
+    receipts=view(db,'capture-receipts',lambda:validate_capture_receipts(db))
+    if not receipts:return False
+    from .persistence_identity import canonical_match
+    from .plan_receipts import plans
     evidence={e['id']:e for e in records['evidence']}
-    for key,payload in db.execute("SELECT key,value FROM metadata WHERE key LIKE 'capture-observation-v1:%'"):
-        receipt=loads(payload)
-        validate_capture_receipt(key,receipt)
+    for receipt in receipts:
         observation=receipt['observation']
-        from .persistence_identity import canonical_match
-        match=canonical_match(observation,records,{})
-        if receipt['extractor']!=VERSION or (observation['id']!=claim['id'] and (match is None or match['id']!=claim['id'])) or observation['statement']!=claim['statement']:continue
+        if receipt['extractor']!=VERSION or observation['statement']!=claim['statement']:continue
+        if observation['id']!=claim['id']:
+            match=canonical_match(observation,records,{})
+            if match is None or match['id']!=claim['id']:continue
         if not any(evidence[i]['provenance']=={'actor':'deterministic-discovery','method':VERSION} and evidence[i]['content_hash']==observation['content_hash'] and evidence[i]['source']==observation['path'] and evidence[i]['description']==observation['anchor'] and claim['id'] in evidence[i]['substantiates'] for i in claim['evidence']):continue
-        from .plan_receipts import plans
         for pid,plan in plans(db):
             candidate=plan['candidates'].get(receipt['candidate'])
             if candidate is None or digest(candidate)!=receipt['candidate']:continue
@@ -1546,5 +1553,7 @@ def capture_owned(db,claim,records):
                 if change['kind']!='claims' or change['id']!=claim['id'] or change['payload'] is None:continue
                 if change['payload']['statement']!=observation['statement']:continue
                 version=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(claim['id'],change['expected']+1)).fetchone()
-                if version and loads(version[0])['plan']==pid and loads(version[0])['record']==change['payload']:return True
+                if version:
+                    saved=loads(version[0])
+                    if saved['plan']==pid and saved['record']==change['payload']:return True
     return False

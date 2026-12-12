@@ -24,7 +24,7 @@ python -m unittest discover -s tests -v
 
 Run the separate load suite explicitly: `python -m unittest discover -s tests -p "load_*.py" -v`. This includes the 1,000-page inventory and large snapshot cache tests; ordinary CI retains the small pagination and corruption cases.
 
-The public commands remain `knowledge`, `knowledge-mcp`, `knowledge-maintain` and `knowledge-update-cr`.
+Functional tests cover public behavior and durable recovery; schema corruption, graph integrity, source drift, and exact approval remain mandatory. Internal call counts are not part of the functional contract. The public commands remain `knowledge`, `knowledge-mcp`, `knowledge-maintain` and `knowledge-update-cr`.
 For the read-only MCP, launch `knowledge-mcp --root <project>` using DSH's stdio MCP configuration, or invoke `python -m knowledge.adapters.dsh.mcp --root <project>` with the same Python environment.
 
 For maintenance, explicitly select a separate existing state directory (outside the project):
@@ -49,7 +49,7 @@ Use the DSH MCP for durable scanning, diagnostics, candidate submission, plan pr
 
 Operational memory is passive: explicit `memory-teach`, lookup, inspection, history and retirement remain available. No Docker/Kafka probes, automatic message ingestion, new execution bindings or recovery grants are provided. Existing instruction history and stored receipts are preserved; historic procedure bindings are not exposed as executable instructions through MCP. Complete pending legacy executable instruction transfers with the archived runtime before upgrading. Historical transfers are inspected and validated only; no transfer can be created or resumed through current interfaces.
 
-SQLite record validation checks the pinned package schemas and the record graph directly in memory. The `.ai` migration still verifies its source layout and schema compatibility. Context delivery supports the compact representation only. All current writes use the revision-aware batch contract and the same pinned schema set. Historical payloads are validated only for inspection and migration. Execution telemetry remains historical data, not a reconstructed instruction state.
+SQLite record validation checks the pinned package schemas and the record graph directly in memory. The `.ai` migration still verifies its source layout and schema compatibility. Context delivery supports the compact representation only. All current writes use the revision-aware batch contract and the same pinned schema set through `validation.py`. MCP advertises only the writable plan format; persisted historical markers and receipt hashes remain unchanged. Historical payloads are validated only for inspection and migration. Execution telemetry remains historical data, not a reconstructed instruction state.
 
 The maintenance modules are intentionally retained: `confluence_command.py` owns scoped, resumable collection work exposed by MCP; `plan_storage.py` owns approved plan retention and receipt protection; `runtime_migration.py` resolves the offline legacy-layout fence without overwriting user data. These are not obsolete installer routes.
 

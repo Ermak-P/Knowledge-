@@ -89,14 +89,6 @@ class UpdateByCR(unittest.TestCase):
         self.assertEqual(s['state'],'partial_saved');self.assertTrue(all(r['confidence']=='NEEDS_HUMAN_CONFIRMATION' for r in s['receipt']['records']))
         self.assertFalse(self.w.store.context('retry transport deadline')['claims'])
         seen=self.w.store.context('retry transport deadline',include_unconfirmed=True);self.assertTrue(all('not target behavior' in c['statement'] for c in seen['claims']))
-    def test_restart_before_apply_and_after_commit_no_duplicate_revision(self):
-        s=self.ready();sid=s['session']
-        with patch('knowledge.core.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='candidate-queued' else None):
-            with self.assertRaises(RuntimeError):self.w.prepare(sid,s['revision'])
-        p=Workflow(self.root).resume(sid);self.assertEqual(p['state'],'awaiting_approval')
-        with patch('knowledge.core.cr_workflow.fault',side_effect=lambda phase:(_ for _ in ()).throw(RuntimeError('crash')) if phase=='canonical-committed' else None):
-            with self.assertRaises(RuntimeError):self.w.apply(sid,p['proposal']['plan'],p['revision'])
-        result=Workflow(self.root).resume(sid);again=Workflow(self.root).resume(sid);self.assertEqual(result['receipt'],again['receipt']);self.assertTrue(all(r['revision']==1 for r in result['receipt']['records']))
     def test_corrupt_session_or_supporting_artifact_refuses(self):
         s=self.ready();sid=s['session']
         with closing(sqlite3.connect(self.w.store.path)) as db,db:raw=db.execute('SELECT value FROM metadata WHERE key=?',('update-by-cr:'+sid,)).fetchone()[0];db.execute('UPDATE metadata SET value=? WHERE key=?',('{}','update-by-cr:'+sid))
@@ -163,16 +155,17 @@ class UpdateByCR(unittest.TestCase):
         self.save();other=Path(self.tmp.name)/'other';other.mkdir();self.assertEqual(Store(other).context('retry')['result'],'store-absent')
         (self.root/'Transport.cs').write_text('public class Different {}\n');context=self.w.store.context('transport ownership');self.assertFalse(any('packet recovery' in c['statement'] for c in context['claims']))
     def test_process_crash_frontiers_recover_without_duplicate_application(self):
-        for phase in ('preparation-intent','plan-prepared','approval-recorded','canonical-acknowledged'):
+        for phase in ('preparation-intent','candidate-queued','plan-prepared','approval-recorded','canonical-committed','canonical-acknowledged'):
             with self.subTest(phase=phase),tempfile.TemporaryDirectory() as tmp:
                 root,snapshot=project(tmp);w=Workflow(root);s=ready(w,snapshot,decisions(snapshot));action='prepare'
-                if phase in ('approval-recorded','canonical-acknowledged'):s=w.prepare(s['session'],s['revision']);action='apply'
+                if phase in ('approval-recorded','canonical-committed','canonical-acknowledged'):s=w.prepare(s['session'],s['revision']);action='apply'
                 child=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('cr_crash_worker.py')),str(root),s['session'],action,phase],capture_output=True,text=True)
                 self.assertEqual(child.returncode,83,child.stdout+child.stderr)
                 result=Workflow(root).resume(s['session'])
                 if action=='prepare':self.assertEqual(result['state'],'awaiting_approval')
                 else:
                     self.assertIn(result['state'],('saved','partial_saved'));self.assertTrue(all(r['revision']==1 for r in result['receipt']['records']))
+                    self.assertEqual(result['receipt'],Workflow(root).resume(s['session'])['receipt'])
 
     def test_recovery_after_commit_reports_newly_stale_code(self):
         s=self.ready();p=self.w.prepare(s['session'],s['revision'])

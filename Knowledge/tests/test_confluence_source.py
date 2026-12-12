@@ -79,17 +79,20 @@ class ConfluenceSource(unittest.TestCase):
         value=proposal(self.store,source);value['operations'][0]['payload']['description']='Quote not present in source'
         with self.assertRaisesRegex(KnowledgeError,'quote-not-found'):self.store.submit(value)
 
-    def test_corruption_of_content_or_metadata_is_detected(self):
-        for field in ('content','title'):
-            with self.subTest(field=field):
-                source=self.register(page='page-'+field)
-                with self.store.connection(True) as db:
-                    raw=json.loads(db.execute('SELECT payload FROM confluence_snapshots WHERE snapshot=?',(source['snapshot'],)).fetchone()[0]);raw[field]='CORRUPTED'
-                    db.execute('UPDATE confluence_snapshots SET payload=? WHERE snapshot=?',(canonical_json(raw),source['snapshot']))
-                with self.assertRaisesRegex(KnowledgeError,'corrupt-confluence-snapshot'):self.store.validate()
-                # Fixture cleanup removes the deliberately corrupt, unused source.
-                with self.store.connection(True) as db:
-                    db.execute('DELETE FROM confluence_snapshots WHERE snapshot=?',(source['snapshot'],));db.execute('DELETE FROM confluence_pages WHERE identity=?',(source['identity'],))
+    def test_corruption_of_snapshot_or_body_is_detected(self):
+        for field in ('content','title','body'):
+            with self.subTest(field=field),tempfile.TemporaryDirectory() as tmp:
+                store=initialized(Path(tmp));source=cf.register(store,document())['source']
+                with store.connection(True) as db:
+                    if field=='body':
+                        db.execute("UPDATE confluence_blobs SET content='CORRUPTED'")
+                    else:
+                        raw=json.loads(db.execute('SELECT payload FROM confluence_snapshots WHERE snapshot=?',(source['snapshot'],)).fetchone()[0])
+                        raw[field]='CORRUPTED'
+                        db.execute('UPDATE confluence_snapshots SET payload=? WHERE snapshot=?',(canonical_json(raw),source['snapshot']))
+                code='corrupt-confluence-snapshot-body' if field=='body' else 'corrupt-confluence-snapshot'
+                with self.assertRaises(KnowledgeError) as error:store.validate()
+                self.assertEqual(error.exception.code,code)
 
     def test_registration_is_idempotent_and_stores_one_body_per_revision(self):
         source=self.register()

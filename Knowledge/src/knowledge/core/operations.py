@@ -154,16 +154,19 @@ def validate_binding(trigger, behavior):
     require(isinstance(trigger, dict) and set(trigger) == {'tool', 'name'} and
         all(isinstance(v,str) and 0<len(v)<=200 for v in trigger.values()), 'invalid-memory-trigger')
     require(isinstance(behavior,dict) and behavior.get('adapter') in ('preserve-format','check','dependency'), 'unsupported-memory-action')
-    expected={'adapter'} if behavior['adapter']=='preserve-format' else {'adapter','procedure'}
+    if behavior['adapter']=='preserve-format':
+        require(set(behavior)=={'adapter'},'invalid-memory-behavior')
+        return
+    expected={'adapter','procedure'}
     require(expected<=set(behavior)<=expected|({'capability'} if behavior['adapter']=='dependency' else set()),'invalid-memory-behavior')
     if 'capability' in behavior:
         cap=behavior['capability'];require(isinstance(cap,dict) and set(cap)=={'template','parameters'} and isinstance(cap['template'],str),'invalid-procedure-capability')
         parameters = cap['parameters']
         require(isinstance(parameters,dict) and set(parameters)=={'container','host','port'},'invalid-template-parameters')
-        if 'container' in parameters:require(isinstance(parameters['container'],str) and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',parameters['container']),'invalid-container-binding')
-        if 'host' in parameters:require(parameters['host'] in ('127.0.0.1','localhost','::1'),'template-requires-loopback-readiness')
-        if 'port' in parameters:require(type(parameters['port']) is int and 1<=parameters['port']<=65535,'invalid-template-port')
-    if behavior['adapter'] != 'preserve-format': validate_procedure(behavior['procedure'])
+        require(isinstance(parameters['container'],str) and re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',parameters['container']),'invalid-container-binding')
+        require(parameters['host'] in ('127.0.0.1','localhost','::1'),'template-requires-loopback-readiness')
+        require(type(parameters['port']) is int and 1<=parameters['port']<=65535,'invalid-template-port')
+    validate_procedure(behavior['procedure'])
 
 
 def validate_procedure(p):
@@ -343,6 +346,7 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
     waiting=pending(root,action,shared)
     require(not waiting,'instruction-transfer-pending',waiting)
     selected=[];decisions=[];states={}
+    words=[word for word in normalized(action['name']).split() if len(word)>3]
     for scope in SCOPES:
         store=OperationalStore(root,scope,shared)
         result=store.records();states[scope]=result['state']
@@ -351,7 +355,7 @@ def lookup(root, action, environment, *, shared=None, max_items=8, max_bytes=120
             if r['status']=='unbound':
                 # Surface missing binding without pretending an absent trigger
                 # can authorize execution. Kept bounded like other selections.
-                triggered=matches(r['trigger'],action) if r['trigger'] else any(word in normalized(r['normalized']) for word in normalized(action['name']).split() if len(word)>3)
+                triggered=matches(r['trigger'],action) if r['trigger'] else any(word in normalized(r['normalized']) for word in words)
                 if applicable(r,environment) and triggered:
                     selected.append(r)
                 continue

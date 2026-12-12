@@ -1,4 +1,4 @@
-"""Provided Contract v1 validator; retained for semantic compatibility. Filesystem installer removed; semantic validation retained."""
+"""Shared record schema and graph validation; historical import manifests remain pinned."""
 from datetime import date, datetime
 import json
 import re

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Continue a durable lexical scan without applying candidates.
 
 Used by the durable scan worker.
@@ -83,27 +82,27 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
         cancel_path=None, cancel_job=None, refresh=False, session=None):
     root = Path(root).resolve(strict=True)
     if not root.is_dir():
-        raise ScanError('--root must be an existing project directory.')
+        raise ScanError('Project root must be an existing directory.')
     from .access import require_maintainer
     require_maintainer()
     output = Path(output).resolve()
     if inside(output, root):
-        raise ScanError('Output must be outside --root to avoid changing the scan snapshot.')
+        raise ScanError('Diagnostic output must be outside the project root.')
     # The driver itself must also stay outside the scanned project.
     if inside(Path(__file__).resolve(), root):
-        raise ScanError('Move this helper outside the project, for example C:\\Temp.')
+        raise ScanError('The installed scan worker must be outside the project root.')
     output.mkdir(parents=True, exist_ok=True)
     checkpoint = output / 'checkpoint.json'
     if not scan_id and not fresh and not refresh and checkpoint.exists():
         saved = read_checkpoint(checkpoint)
         if os.path.normcase(saved.get('root', '')) != os.path.normcase(str(root)) or saved.get('scope', {'base': None, 'head': None, 'incremental': False}) != {'base': base, 'head': head, 'incremental': incremental}:
-            raise ScanError('Checkpoint belongs to a different root; choose another --output.')
+            raise ScanError('Checkpoint belongs to a different project or scan scope.')
         scan_id = saved.get('scan_id')
         if not isinstance(scan_id, str) or not scan_id.strip():
             raise ScanError('Invalid checkpoint scan_id; inspect checkpoint.json.')
     if retry_blocked and (not scan_id or fresh):
-        raise ScanError('--retry-blocked requires the observed scan ID/checkpoint and cannot be combined with --fresh.')
-    print('Knowledge scan helper 2', flush=True)
+        raise ScanError('Retrying blocked files requires an observed scan ID and cannot start a fresh scan.')
+    print('Knowledge scan worker', flush=True)
     print('Project: ' + str(root), flush=True)
     print('Diagnostics: ' + str(output), flush=True)
     if scan_id:
@@ -145,14 +144,14 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
                                    if result['coverage'][p]['status'] == 'blocked'}}
         write_json(output / 'last-result.json', result)
         if not isinstance(result, dict):
-            raise ScanError('Unexpected CLI JSON shape; expected an object.')
+            raise ScanError('Unexpected scan result; expected an object.')
         if result.get('ok') is not True:
             raise ScanError('Knowledge failed: ' + short_message(result.get('error', 'scan-failed')))
         returned_id = result.get('id')
         if not isinstance(returned_id, str) or not returned_id.strip():
-            raise ScanError('Successful response has no scan id; unsupported CLI response.')
+            raise ScanError('Successful scan result has no scan ID.')
         if scan_id and returned_id != scan_id:
-            raise ScanError('CLI changed the scan id unexpectedly; stopped.')
+            raise ScanError('Scan ID changed unexpectedly; stopped.')
         first_id = scan_id is None
         scan_id = returned_id
         saved = {'version': 2, 'root': str(root), 'scan_id': scan_id, 'scope': {'base': base, 'head': head, 'incremental': incremental}}

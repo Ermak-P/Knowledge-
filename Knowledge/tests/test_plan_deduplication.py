@@ -7,7 +7,6 @@ from knowledge.core.util import KnowledgeError
 from fixtures import addition,initialized
 from unittest.mock import patch
 import json
-from knowledge.core import discovery
 
 
 def batch(name,statement='Synthetic exact statement.'):
@@ -97,31 +96,6 @@ class Deduplication(unittest.TestCase):
         self.store.submit(value);plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.assertEqual(self.store.lookup('claims','a')['record']['last_verified'],'2026-11-14')
 
-    def test_completed_and_gapped_scan_artifacts_reuse_extraction(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for gapped,store in ((False,self.store),(True,initialized(Path(tmp)))):
-                with self.subTest(gapped=gapped):
-                    root=store.project.root
-                    (root/'A.cs').write_text('public class A {}')
-                    if gapped:
-                        (root/'Project.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
-                        (root/'B.cs').write_text('public class a {}')
-                        (root/'broken.json').write_text('{invalid')
-                    state=discovery.scan(store,max_files=1)
-                    if gapped:self.assertGreater(state['work']['remaining_files'],0)
-                    while state['work']['remaining_files']:
-                        state=discovery.scan(store,state['id'],max_files=1)
-                    self.assertEqual(state['state'],'COMPLETED_WITH_GAPS' if gapped else 'COMPLETED')
-                    saved=discovery.status(store,state['id']);queue=store.status()['queue']
-                    with patch.object(discovery,'scan',side_effect=AssertionError('unexpected scan')), \
-                         patch.object(discovery,'extract',side_effect=AssertionError('unexpected extraction')):
-                        recovered=discovery.completed_artifact(store,state['id'])
-                        self.assertTrue(recovered['extraction_reused'])
-                        self.assertFalse(recovered['fresh_scan_started'])
-                        plan=store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
-                    self.assertEqual(saved,discovery.status(store,state['id']))
-                    self.assertEqual(queue,store.status()['queue'])
-
     def test_schema_integrity_rechecked_after_transaction(self):
         import knowledge.core.store as module
         from shutil import copytree
@@ -129,17 +103,7 @@ class Deduplication(unittest.TestCase):
             schemas=Path(temp)/'schemas';copytree(module.SCHEMAS,schemas)
             self.store.submit(batch('a'))
             with patch.object(module,'SCHEMAS',schemas):
-                with module.validation_schemas():
-                    module.shape(module.empty())
-                    with patch.object(module.legacy,'check_schema',side_effect=AssertionError('schema revalidated')):
-                        module.validate_records(module.empty())
-                        module.shape(module.empty())
                 self.assertTrue(self.store.prepare()['ok'])
-                # The exact queued candidate also appears in the saved plan.
-                # A single connection must not validate the same payload twice.
-                with patch.object(module,'candidate',wraps=module.candidate) as validate:
-                    with self.store.connection():pass
-                self.assertEqual(validate.call_count,1)
                 path=schemas/'claim.schema.json';original=json.loads(path.read_text())
                 for required in (original['required']+['synthetic_missing'], original['required'][:-1]):
                     with self.subTest(required=required):

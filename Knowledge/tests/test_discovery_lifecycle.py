@@ -251,9 +251,11 @@ class BoundedExtractionTests(unittest.TestCase):
                             op['payload'].pop('captured_at',None);op['payload'].pop('last_verified',None)
                 return operations
             self.assertEqual(semantic(records(self.s)),semantic(records(other)))
-
-    def test_imported_evidence_does_not_trigger_hidden_full_extraction(self):
-        disc.scan(self.s,max_files=100);approve(self.s)
+        saved=disc.status(self.s,result['id']);queue=self.s.status()['queue']
+        artifact=disc.completed_artifact(self.s,result['id'])
+        self.assertTrue(artifact['extraction_reused']);self.assertFalse(artifact['fresh_scan_started'])
+        self.assertEqual(saved,disc.status(self.s,result['id']));self.assertEqual(queue,self.s.status()['queue'])
+        approve(self.s)
         (self.root/'Tests/New.cs').write_text('public class NewlyAdded {}\n')
         result=disc.scan(self.s,max_files=1)
         self.assertFalse(result['complete'])
@@ -261,6 +263,22 @@ class BoundedExtractionTests(unittest.TestCase):
         self.assertEqual(result['work']['extracted_this_call'],1)
         resumed=disc.scan(self.s,result['id'],1)
         self.assertLessEqual(resumed['work']['extracted_this_call'],1)
+
+
+    def test_gapped_scan_artifact_reuses_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);store=initialized(root)
+            (root/'A.cs').write_text('public class A {}')
+            (root/'Project.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
+            (root/'B.cs').write_text('public class a {}')
+            (root/'broken.json').write_text('{invalid')
+            state=disc.scan(store,max_files=100)
+            self.assertEqual(state['state'],'COMPLETED_WITH_GAPS')
+            saved=disc.status(store,state['id']);queue=store.status()['queue']
+            recovered=disc.completed_artifact(store,state['id'])
+            self.assertTrue(recovered['extraction_reused']);self.assertFalse(recovered['fresh_scan_started'])
+            plan=store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
+            self.assertEqual(saved,disc.status(store,state['id']));self.assertEqual(queue,store.status()['queue'])
 
     def test_late_collision_withholds_first_and_drift_invalidates_resume(self):
         (self.root/'Tests/Independent.cs').write_text('public class Collision {}\n')

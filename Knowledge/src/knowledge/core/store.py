@@ -387,7 +387,7 @@ class Store:
 
         if life.enabled(db):
             from .discovery import validate_capture_receipts,candidate_refreshes
-            validate_capture_receipts(db);candidate_refreshes(db)
+            view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db)
             from .providers import semantic_bindings
             semantic_bindings(db)
             states=life.latest(db)
@@ -804,14 +804,15 @@ class Store:
         from .identity_migration import summary
         with self.connection() as db:
             self._records(db)
+            revised=life.enabled(db)
             return {'ok':True,'project':self.project.describe(),'identity_history':summary(db),
                     'queue':[{'id':i,'status':s,'binding':b} for i,s,b in db.execute('SELECT id,status,binding FROM queue ORDER BY id')],
                     'plans':[{'fingerprint':i,'state':s} for i,s in db.execute('SELECT id,status FROM plans ORDER BY id')],
                     'history':[loads(p) for p, in db.execute('SELECT payload FROM history ORDER BY sequence')],
-                    'candidate_refreshes':list(candidate_refreshes(db).values()) if life.enabled(db) else [],
-                    'p1':life.enabled(db),
-                    'revisions':life.latest(db) if life.enabled(db) else {},
-                    'reviews':[loads(p) for p, in db.execute('SELECT payload FROM reviews ORDER BY sequence')] if life.enabled(db) else []}
+                    'candidate_refreshes':list(candidate_refreshes(db).values()) if revised else [],
+                    'p1':revised,
+                    'revisions':life.latest(db) if revised else {},
+                    'reviews':[loads(p) for p, in db.execute('SELECT payload FROM reviews ORDER BY sequence')] if revised else []}
 
     def _export_extension(self,db):
         if not life.enabled(db):return {}

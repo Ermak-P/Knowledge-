@@ -1,7 +1,6 @@
 """SQLite integrity, transaction snapshots and Knowledge-only backup."""
 from contextlib import closing
 from copy import deepcopy
-import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -10,10 +9,9 @@ from unittest.mock import patch
 from knowledge.core import operations as op,maintenance as m
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
-from fixtures import addition,legacy_fixture
 
 
-class SQLiteOptimization(unittest.TestCase):
+class OperationalStorageTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)/'project';self.root.mkdir()
         (self.root/'Fixture.cs').write_text('class Fixture {}\n')

@@ -14,7 +14,7 @@ from knowledge.core.util import KnowledgeError
 from fixtures import addition, approve, initialized
 
 
-class ContextPathPerformanceTests(unittest.TestCase):
+class ContextAndPathTests(unittest.TestCase):
     def test_missing_target_below_link_and_broken_link_still_rejected(self):
         with tempfile.TemporaryDirectory() as tmp,tempfile.TemporaryDirectory() as other:
             root=Path(tmp);outside=Path(other)
