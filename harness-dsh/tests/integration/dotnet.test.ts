@@ -259,6 +259,21 @@ test('new project paths are allowed only when planned, and control files require
   assert.throws(()=>validateTaskPaths(root,[{...task,criteria:[...task.criteria,{kind:'build',target:'Missing.Tests/Missing.Tests.csproj'}]}],[],['App.sln']),/Missing\.Tests\/Missing\.Tests\.csproj/)
   assert.throws(()=>validateTaskPaths(root,[{...task,testFiles:[]}],[],['App.sln']),/not a discovered or planned/)
   assert.throws(()=>validateTaskPaths(root,[{...task,codingFiles:['App.sln']}],[],['App.sln']),/build target/)
+  // Both missing tracked projects must still be rejected in one plan, and
+  // after removing them from the index the same paths are valid new projects.
+  const deleted=[task.codingFiles[0],task.testFiles[0]]
+  for(const path of deleted){
+    mkdirSync(join(root,path.split('/')[0]),{recursive:true})
+    writeFileSync(join(root,path),'<Project/>')
+  }
+  execFileSync('git',['add','--',...deleted],{cwd:root})
+  for(const path of deleted)rmSync(join(root,path))
+  assert.throws(()=>validateTaskPaths(root,[task],[],['App.sln']),error=>{
+    const missing=error.diagnostics.filter(d=>d.code==='PLAN_TRACKED_PROJECT_MISSING').map(d=>d.reason)
+    return deleted.every(path=>missing.some(reason=>reason.includes(path)))
+  })
+  execFileSync('git',['rm','--cached','-f','--',...deleted],{cwd:root})
+  assert.doesNotThrow(()=>validateTaskPaths(root,[task],[],['App.sln']))
 })
 
 test('new declared test project has no historical baseline, but must produce real RED and GREEN',async t=>{

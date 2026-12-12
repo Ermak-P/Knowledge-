@@ -6,7 +6,7 @@ on:
     paths:
       - '.github/workflows/dsh-upstream-qualification.yml'
       - 'harness-dsh/tools/release/vendor-test-dependencies.mjs'
-      - 'harness-dsh/src/adapters/dsh/**'
+      - 'harness-dsh/src/**'
       - 'harness-dsh/tests/native/**'
       - 'harness-dsh/tests/fixtures/**'
       - 'harness-dsh/tests/runner/**'
@@ -42,11 +42,11 @@ jobs:
           path: ${{ runner.temp }}/dsh-upgrade.patch
           if-no-files-found: error
   qualification:
-    name: ${{ matrix.suite == 'main' && 'qualification' || 'qualification (dependent orders)' }}
+    name: qualification (${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
-        suite: [main, orders]
+        suite: [main, orders, sdk]
     needs: vendor
     runs-on: windows-latest
     timeout-minutes: 45
@@ -80,14 +80,14 @@ jobs:
       - run: npm ci --offline --no-audit --no-fund
         id: install
       - run: npm run test:vendor
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
       - run: npm run probe:upstream
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
       - run: npm run test:recovery
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
       - run: npm run test:native:${{ matrix.suite }}
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite != 'sdk' }}
       - run: npm run test:acceptance
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
       - run: npm run test:mutation:safety
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}

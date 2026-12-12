@@ -43,11 +43,11 @@ jobs:
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run test:library
   sdk-acceptance:
-    name: ${{ matrix.suite == 'main' && 'sdk-acceptance' || 'sdk-acceptance (dependent orders)' }}
+    name: sdk-acceptance (${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
-        suite: [main, orders]
+        suite: [main, orders, sdk]
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -70,14 +70,14 @@ jobs:
         id: install
         run: npm ci --offline --no-audit --no-fund
       - name: Real SDK and DSH shell acceptance
-        if: ${{ matrix.suite == 'main' }}
+        if: ${{ matrix.suite == 'sdk' }}
         run: npm run test:acceptance
       # Both disjoint native shards run once on isolated runners.
       - name: Native DSH and SDK end-to-end scripted-agent scenarios
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite != 'sdk' }}
         run: npm run test:native:${{ matrix.suite }}
       - name: Fingerprint benchmark (synthetic clean and dirty 38000 tracked inputs)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'main' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
         run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
   distributions:
     runs-on: windows-latest

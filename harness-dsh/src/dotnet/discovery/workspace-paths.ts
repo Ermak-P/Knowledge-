@@ -137,7 +137,15 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   const ignored=spawnSync('git',['check-ignore','--stdin','-z'],{cwd:root,input:paths.join('\0')+'\0',timeout:30000,encoding:'utf8',windowsHide:true})
   if(ignored.error||![0,1].includes(ignored.status))throw Error('cannot determine Git input scope')
   if(ignored.status===0)for(const path of ignored.stdout.split('\0').filter(Boolean))add('PLAN_IGNORED_PATH','tasks.files','plan path is Git-ignored: '+path)
-  for(const detail of newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!gitContainsPath(root,p),knownProjects))add('PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles','invalid new test project layout: '+detail)
+  // One bounded literal Git query for the missing project candidates in this
+  // validation. Never reuse membership across validations or acceptance gates.
+  const missingProjects=paths.filter(p=>/\.(csproj|sln|slnx)$/i.test(p)&&!existsSync(resolve(root,p)))
+  const missingSet=new Set(missingProjects)
+  const indexed=missingProjects.length>1&&missingProjects.length<=128&&missingProjects.join(' ').length<=12000
+    ?new Set(execFileSync('git',['--literal-pathspecs','ls-files','-z','--cached','--others','--exclude-standard','--',...missingProjects],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0'))
+    :null
+  const isIndexed=p=>indexed&&missingSet.has(p)?indexed.has(p):gitContainsPath(root,p)
+  for(const detail of newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!isIndexed(p),knownProjects))add('PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles','invalid new test project layout: '+detail)
   for(const detail of testOwnershipIssues(plan))add('PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles','PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+detail)
   const key=p=>process.platform==='win32'?p.toLowerCase():p
   for(const task of plan){
@@ -148,7 +156,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
       if(task.codingFiles.includes(p)&&isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.codingFiles','Coding scope contains tests: '+p+' (task '+task.id+')')
       if(task.testFiles.includes(p)&&!isTestPath(p,allTests))add('PLAN_ROLE_SCOPE',field+'.testFiles','Testing scope contains production file: '+p+' (task '+task.id+')')
       if(task.testFiles.includes(p)&&/\.csproj$/i.test(p)&&existsSync(resolve(root,p))&&!discovered.has(p))add('PLAN_TEST_PROJECT_IDENTITY',field+'.testFiles','existing project is not established as a test project: '+p+'; use evaluated project facts before granting test write scope')
-      if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&gitContainsPath(root,p))add('PLAN_TRACKED_PROJECT_MISSING',field,'tracked project is missing: '+p)
+      if(!existsSync(resolve(root,p))&&/\.(csproj|sln|slnx)$/i.test(p)&&isIndexed(p))add('PLAN_TRACKED_PROJECT_MISSING',field,'tracked project is missing: '+p)
     }
     for(const p of task.sharedFiles??[]){if(!/\.sln$/i.test(p)||!existsSync(resolve(root,p))||!lstatSync(resolve(root,p)).isFile())add('PLAN_SHARED_SCOPE',field+'.sharedFiles','shared registration requires an existing solution file: '+p);else availableBuilds.add(p)}
     for(const rootPath of task.testRoots??[]){
