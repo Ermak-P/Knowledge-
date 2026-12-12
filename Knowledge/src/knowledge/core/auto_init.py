@@ -51,6 +51,10 @@ def read_json(path, max_bytes=None):
         return decode(stream)
 
 
+def cancel_requested(path, job, max_bytes=None):
+    return bool(path and Path(path).exists() and read_json(path, max_bytes=max_bytes).get('job') == job)
+
+
 def short_message(value, limit=240):
     text = ' '.join(str(value).split())
     return text if len(text) <= limit else text[:limit] + '...'
@@ -118,7 +122,7 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
             store.init()
         session = ScanSession(store)
     for number in range(1, max_calls + 1):
-        if cancel_path and Path(cancel_path).exists() and read_json(cancel_path).get('job') == cancel_job:
+        if cancel_requested(cancel_path, cancel_job):
             raise ScanCancelled('Scan cancelled at a durable chunk boundary; checkpoint and candidates preserved.')
         started = time.monotonic()
         try:

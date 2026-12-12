@@ -313,7 +313,6 @@ def progress(store):
             'new':"sum(json_extract(payload,'$.classification')='new')",
             'changed':"sum(json_extract(payload,'$.classification')='changed')",
             'unchanged':"sum(json_extract(payload,'$.state') IN ('UNCHANGED','UNCHANGED_CONTENT'))",
-            'failed':"sum(json_extract(payload,'$.state')='FAILED')",
             'successfully_analyzed':"sum(json_extract(payload,'$.state') IN ('ANALYZED','UNCHANGED','UNCHANGED_CONTENT'))",
             'awaiting_processing':"sum(json_extract(payload,'$.state') NOT IN ('ANALYZED','UNCHANGED','UNCHANGED_CONTENT','FAILED'))",
             'native_version_changed':"sum(coalesce(json_extract(payload,'$.native_version_changed'),0))"}
@@ -334,11 +333,12 @@ def progress(store):
 
 def status(store):
     with store.connection() as db:
-        scope=state(db,'scope');run=state(db,'run')
+        values={key:checked(raw,checksum) for key,raw,checksum in db.execute("SELECT key,payload,checksum FROM confluence_command_state WHERE key IN ('scope','run')")} if validate_control(db) else {}
+        scope=values.get('scope');run=values.get('run')
         if scope is None:return {'ok':True,'state':'SCOPE_REQUIRED','required_questions':['Root page/section URLs (multiple or none for autonomous-only)?','Optional space keys?','Allow autonomous discovery?'],'canonical_unchanged':True}
         if run is None:return {'ok':True,'state':'CONFIGURED','scope':scope,'canonical_unchanged':True}
         rows=[checked(*r) for r in db.execute('SELECT payload,checksum FROM confluence_seen WHERE run=?',(run['id'],))]
-        counts=dict(total_unique_pages=len(rows),mandatory_pages=sum('mandatory' in r['origins'] for r in rows),autonomous_pages=sum('mandatory' not in r['origins'] for r in rows),new=sum(r['classification']=='new' for r in rows),changed=sum(r['classification']=='changed' for r in rows),unchanged=sum(r['state'] in ('UNCHANGED','UNCHANGED_CONTENT') for r in rows),failed=sum(r['state']=='FAILED' for r in rows),successfully_analyzed=sum(r['state'] in ('ANALYZED','UNCHANGED','UNCHANGED_CONTENT') for r in rows),awaiting_processing=sum(r['state'] not in ('ANALYZED','UNCHANGED','UNCHANGED_CONTENT','FAILED') for r in rows))
+        counts=dict(total_unique_pages=len(rows),mandatory_pages=sum('mandatory' in r['origins'] for r in rows),autonomous_pages=sum('mandatory' not in r['origins'] for r in rows),new=sum(r['classification']=='new' for r in rows),changed=sum(r['classification']=='changed' for r in rows),unchanged=sum(r['state'] in ('UNCHANGED','UNCHANGED_CONTENT') for r in rows),successfully_analyzed=sum(r['state'] in ('ANALYZED','UNCHANGED','UNCHANGED_CONTENT') for r in rows),awaiting_processing=sum(r['state'] not in ('ANALYZED','UNCHANGED','UNCHANGED_CONTENT','FAILED') for r in rows))
         for key in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected'):counts[key]=sum(r['counts'].get(key,0) for r in rows)
         counts['native_version_changed']=sum(r.get('native_version_changed',False) for r in rows)
         # Independent failures on the same page survive successful sibling work.

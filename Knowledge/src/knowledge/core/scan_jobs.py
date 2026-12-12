@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 from .util import write_json
-from .auto_init import run, read_json, read_checkpoint, ScanError, ScanCancelled
+from .auto_init import run, read_json, read_checkpoint, ScanError, ScanCancelled, cancel_requested
 from .execution_lock import ExecutionLock, ProjectExecutionLock
 from .project import safe_path
 from .util import KnowledgeError, digest, require
@@ -183,7 +183,7 @@ def status(folder, owner=None):
             state['progress_scan_id'] = value.get('scan_id')
     state.update(checkpoint_status(folder, state))
     cancellation = safe_path(folder / 'cancel.json')
-    if state['state'] in ACTIVE and cancellation.exists() and read_json(cancellation, max_bytes=8192).get('job') == state['job']:
+    if state['state'] in ACTIVE and cancel_requested(cancellation, state['job'], 8192):
         state['phase'] = 'CANCELLING_AT_CHUNK_BOUNDARY'
     return state
 
@@ -266,7 +266,7 @@ def cancel(folder, owner, scope):
         require(state['scope'] == scope, 'scan-job-scope-binding-mismatch')
         active = state['state'] in ACTIVE or state.get('legacy_worker_may_be_active')
         marker = safe_path(folder / 'cancel.json')
-        if active and (not marker.exists() or read_json(marker, max_bytes=8192).get('job') != state['job']):
+        if active and not cancel_requested(marker, state['job'], 8192):
             write_json(marker, {'version': 1, 'job': state['job']})
         message = 'requested at durable chunk boundary' if active else 'already terminal'
         if state['state'] == 'OUTCOME_UNKNOWN' and not active:

@@ -26,9 +26,9 @@ def validate_control(db):
 
 def integrity(db):
     if not validate_control(db):return
-    for identifier, in db.execute('SELECT event FROM confluence_events'):event(db,identifier)
-    for identifier,sid,snapshot,status in db.execute('SELECT id,source_id,snapshot,status FROM confluence_outbox'):
-        data=_outbox(db,identifier)
+    for identifier,*row in db.execute('SELECT event,source_id,kind,payload,checksum FROM confluence_events'):event(db,identifier,row=row)
+    for identifier,sid,snapshot,status,payload,checksum in db.execute('SELECT id,source_id,snapshot,status,payload,checksum FROM confluence_outbox'):
+        data=_outbox(db,identifier,row=(payload,checksum,status))
         require(data['source']['identity']==sid and data['source']['snapshot']==snapshot and status in ('COLLECTING','PREPARED','DONE'),'corrupt-confluence-analysis-checkpoint')
         cf.verify_binding(db,data['source'],False)
 
@@ -94,23 +94,23 @@ def legacy_unverified_candidates(db):
     """
     if not db.execute("SELECT 1 FROM metadata WHERE key='confluence-sync-schema'").fetchone():return {}
     legacy={};certified=set();certificates=[]
-    for identifier, in db.execute("SELECT id FROM confluence_outbox WHERE status IN ('PREPARED','DONE')"):
-        data=_outbox(db,identifier)
+    for identifier,*row in db.execute("SELECT id,payload,checksum,status FROM confluence_outbox WHERE status IN ('PREPARED','DONE')"):
+        data=_outbox(db,identifier,row=row)
         if not data.get('complete') or data.get('deletion'):continue
         ids=set(data.get('candidates',[]))|{digest(b) for b in data.get('batches',[])}
         if data.get('coverage_certificate'):
             certificates.append((ids,data))
         else:legacy.update({cid:identifier for cid in ids})
     for ids,data in certificates:
-        if ids & set(legacy):
+        if not ids.isdisjoint(legacy):
             from .confluence_coverage import verify
             verify(db,data['source'],data['coverage_certificate']);certified.update(ids)
     return {cid:identifier for cid,identifier in legacy.items() if cid not in certified}
 
 
 def quarantine_legacy_prepared(db,source):
-    for identifier, in list(db.execute("SELECT id FROM confluence_outbox WHERE source_id=? AND snapshot=? AND status='PREPARED'",(source['identity'],source['snapshot']))):
-        data=_outbox(db,identifier)
+    for identifier,*row in list(db.execute("SELECT id,payload,checksum,status FROM confluence_outbox WHERE source_id=? AND snapshot=? AND status='PREPARED'",(source['identity'],source['snapshot']))):
+        data=_outbox(db,identifier,row=row)
         if data.get('complete') and not data.get('deletion') and not data.get('coverage_certificate'):
             data.update(status='DONE',coverage_revalidation_required=True)
             # Preserve original batches and counts as immutable review history.
@@ -121,8 +121,8 @@ def incomplete_candidates(db,pending):
     if not db.execute("SELECT 1 FROM metadata WHERE key='confluence-sync-schema'").fetchone():return {}
     sources={v['source']['identity'] for v in pending.values() if cf.is_binding(v.get('source'))};result={}
     for sid in sources:
-        for identifier, in db.execute("SELECT id FROM confluence_outbox WHERE source_id=? AND status='PREPARED'",(sid,)):
-            data=_outbox(db,identifier)
+        for identifier,*row in db.execute("SELECT id,payload,checksum,status FROM confluence_outbox WHERE source_id=? AND status='PREPARED'",(sid,)):
+            data=_outbox(db,identifier,row=row)
             if data.get('complete') and not data.get('deletion') and not data.get('coverage_certificate'):continue
             for batch in data.get('batches',[]):result[digest(batch)]=identifier
     return result
@@ -292,8 +292,8 @@ def build_proposals(store,db,source,findings,complete,reviews=None,coverage_chec
     return batches,dict(new_claim_candidates=new_count,existing_claims_enriched=enriched,duplicates_prevented=duplicates,operations=len(ops),conflicts_detected=sum(len(f.get('conflicts_with',[])) for f in findings),clarification_questions=questions)
 
 
-def _outbox(db,identifier):
-    row=db.execute('SELECT payload,checksum,status FROM confluence_outbox WHERE id=?',(identifier,)).fetchone()
+def _outbox(db,identifier,*,row=None):
+    if row is None:row=db.execute('SELECT payload,checksum,status FROM confluence_outbox WHERE id=?',(identifier,)).fetchone()
     require(row is not None,'unknown-confluence-analysis-checkpoint')
     data=loads(row[0]);require(digest(data)==row[1] and data['status']==row[2],'corrupt-confluence-analysis-checkpoint')
     return data
@@ -396,8 +396,8 @@ def refresh_links(db):
     for key,payload in db.execute('SELECT key,value FROM metadata WHERE key LIKE ?',(REFRESH+'%',)):
         link=loads(payload);old=link['previous'];new=link['replacement']
         require(key==REFRESH+old and link.get('version')==1,'corrupt-confluence-refresh')
-        rows=[db.execute('SELECT payload FROM queue WHERE id=?',(cid,)).fetchone() for cid in (old,new)];require(all(rows),'corrupt-confluence-refresh')
-        first,second=(loads(r[0]) for r in rows)
+        rows=dict(db.execute('SELECT id,payload FROM queue WHERE id IN (?,?)',(old,new)));require(old in rows and new in rows,'corrupt-confluence-refresh')
+        first,second=(loads(rows[cid]) for cid in (old,new))
         require(cf.is_binding(first.get('source')) and cf.is_binding(second.get('source')) and first['source']['identity']==second['source']['identity'] and first['source']['revision']<second['source']['revision'],'corrupt-confluence-refresh')
         a=cf.snapshot(db,first['source']['snapshot']);b=cf.snapshot(db,second['source']['snapshot'])
         require(a['content_hash']==b['content_hash'] and a['representation']==b['representation'] and rebind(first,b,second['source'])==second,'corrupt-confluence-refresh')
@@ -432,13 +432,14 @@ def refresh_unchanged_pending(store,source):
 
 def record_applied(db,plan,pid):
     if not db.execute("SELECT 1 FROM metadata WHERE key='confluence-sync-schema'").fetchone():return
+    included=set(plan['included'])
     for value in plan['candidates'].values():
         if not cf.is_binding(value.get('source')):continue
         source=value['source'];page=deepcopy(cf.page(db,source['identity']))
         if db.execute("SELECT 1 FROM confluence_outbox WHERE source_id=? AND snapshot=? AND status='PREPARED'",(source['identity'],source['snapshot'])).fetchone():
             page['last_partially_applied_version']=source['revision'];save_page(db,page);continue
         remaining=db.execute("SELECT candidate FROM confluence_candidates c JOIN queue q ON q.id=c.candidate WHERE c.source_id=? AND c.snapshot=? AND q.status='pending'",(source['identity'],source['snapshot'])).fetchall()
-        if any(cid not in plan['included'] for cid, in remaining):
+        if any(cid not in included for cid, in remaining):
             page['last_partially_applied_version']=source['revision'];save_page(db,page);continue
         page.update(last_applied_version=max(page.get('last_applied_version') or 0,source['revision']),last_applied_plan=pid,last_applied_at=life.now())
         if source.get('deletion'):page['last_applied_deletion']=source['deletion']
@@ -446,8 +447,8 @@ def record_applied(db,plan,pid):
         save_page(db,page)
 
 
-def event(db,identifier):
-    row=db.execute('SELECT source_id,kind,payload,checksum FROM confluence_events WHERE event=?',(identifier,)).fetchone()
+def event(db,identifier,*,row=None):
+    if row is None:row=db.execute('SELECT source_id,kind,payload,checksum FROM confluence_events WHERE event=?',(identifier,)).fetchone()
     require(row is not None,'unknown-confluence-deletion-event');data=loads(row[2]);require(digest(data)==row[3]==identifier and data['identity']==row[0] and data['kind']==row[1],'corrupt-confluence-deletion-event')
     return data
 

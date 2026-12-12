@@ -37,5 +37,6 @@ def targeted_reviews(store,source,findings):
 
 
 def analyze_page(store,source,findings,**kw):
-    kw.setdefault('coverage',coverage(store,source));kw.setdefault('revalidations',targeted_reviews(store,source,findings) if kw.get('complete',True) else [])
+    if 'coverage' not in kw:kw['coverage']=coverage(store,source)
+    if 'revalidations' not in kw:kw['revalidations']=targeted_reviews(store,source,findings) if kw.get('complete',True) else []
     return cs.analyze(store,source,findings,**kw)

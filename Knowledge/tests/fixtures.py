@@ -3,9 +3,8 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
-from knowledge.core.store import Store, empty
+from knowledge.core.store import Store
 from knowledge.core import lifecycle as life
-from knowledge.core.util import digest
 
 
 def legacy_addition(name='synthetic.rule', statement='Synthetic basket preserves quantities.',status='CONFIRMED'):
@@ -57,7 +56,6 @@ def legacy_fixture(root):
     (state/'candidates.json').write_text(json.dumps(queue))
     (state/'population/plans').mkdir(parents=True)
     def seal(value):
-        import hashlib
         value=dict(value)
         value['fingerprint']='sha256:'+hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
         return value

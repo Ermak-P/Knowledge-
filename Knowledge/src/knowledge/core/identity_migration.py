@@ -77,7 +77,9 @@ def inventory_connection(db, project, old, knowledge_base=None):
 
     require(isinstance(old,str) and re.fullmatch('[a-f0-9]{64}',old),'invalid-old-project-identity')
     require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'identity-source-integrity-failed')
-    require(set(CORE)<={r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")},'identity-source-missing-core-tables')
+    schema=list(db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"))
+    source_tables={n for t,n,_,_ in schema if t=='table'}
+    require(set(CORE)<=source_tables,'identity-source-missing-core-tables')
     metadata=dict(db.execute('SELECT key,value FROM metadata'))
     require(metadata.get('project')==old,'identity-source-identity-mismatch',
             {'expected_old_identity':old,'stored_identity':metadata.get('project')})
@@ -88,16 +90,14 @@ def inventory_connection(db, project, old, knowledge_base=None):
     require(metadata.get(cc.META) in (None,cc.SCHEMA),'identity-unsupported-confluence-command-version')
     require(all(k in ('format','project','p1','operations','migration','confluence-schema','confluence-sync-schema','confluence-gc-registrations',cc.META) or k.startswith((*PREFIXES,cs.REFRESH,APPROVAL_PREFIX,MAINTENANCE_PREFIX,PREPARED_PREFIX,SERIES_PREFIX))
                 for k in metadata),'identity-unknown-metadata-extension')
-    schema=list(db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"))
     require(not any(t in ('trigger','view') for t,_,_,_ in schema),'identity-unknown-schema-object')
     require(all(t!='index' or sql is None or (metadata.get('confluence-schema') in cf.SUPPORTED_SCHEMAS and n in cf.INDEX_SQL) or (metadata.get('confluence-sync-schema')==cs.SCHEMA and n in cs.INDEX_SQL) or (metadata.get(cc.META)==cc.SCHEMA and n in cc.INDEX_SQL) for t,n,_,sql in schema),'identity-unknown-index')
-    source_tables={n for t,n,_,_ in schema if t=='table'}
     checkpoints={'discovery_runs','discovery_chunks'}
     require(not (source_tables & checkpoints) or checkpoints <= source_tables, 'identity-incomplete-discovery-checkpoint-schema')
     extensions={t:columns for t,columns in DISCOVERY.items() if t in source_tables and metadata.get('p1')=='1'}
     expected={**CORE,**(P1 if metadata.get('p1')=='1' else {}),**extensions,
               **(OPS if metadata.get('operations')=='1' else {}),**(cf.schema_tables(metadata['confluence-schema']) if metadata.get('confluence-schema') else {}),**(cs.TABLES if metadata.get('confluence-sync-schema') else {}),**(cc.TABLES if metadata.get(cc.META) else {})}
-    require({n for t,n,_,_ in schema if t=='table'}==set(expected),'identity-unknown-or-missing-table')
+    require(source_tables==set(expected),'identity-unknown-or-missing-table')
     # Recognize constraints/indexes as well as column names. Never execute DDL
     # from a supplied source while constructing the destination.
     with closing(sqlite3.connect(':memory:')) as known:
@@ -175,8 +175,9 @@ def inventory_connection(db, project, old, knowledge_base=None):
     unresolved=[]
     for identifier,kind,payload in rows['records']:
         if kind!='evidence':continue
+        evidence=loads(payload)
         for field in ('source','location'):
-            ref=loads(payload).get(field)
+            ref=evidence.get(field)
             if isinstance(ref,dict):ref=ref.get('reference')
             if isinstance(ref,str) and (Path(ref).is_absolute() or PureWindowsPath(ref).is_absolute()):
                 unresolved.append({'id':identifier,'field':field,'reference_hash':digest(ref),'disposition':'preserved unchanged; absolute binding unresolved'})
@@ -274,10 +275,9 @@ def physical_copy(source,target):
 
 
 def rows_digest(db):
-    values={}
-    for table in ('records','revisions','history'):
-        if db.execute('SELECT 1 FROM sqlite_schema WHERE type=\'table\' AND name=?',(table,)).fetchone():
-            values[table]=list(db.execute('SELECT * FROM '+table+' ORDER BY '+('id,revision' if table=='revisions' else 'id' if table=='records' else 'sequence')))
+    tables={n for n, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    values={table:list(db.execute('SELECT * FROM '+table+' ORDER BY '+order))
+            for table,order in (('records','id'),('revisions','id,revision'),('history','sequence')) if table in tables}
     return digest(values)
 
 

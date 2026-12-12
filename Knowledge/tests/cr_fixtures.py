@@ -1,7 +1,5 @@
 """Synthetic CR/PR sources and two decision domains, never production requests."""
-from copy import deepcopy
 from pathlib import Path
-from knowledge.core.util import digest
 from knowledge.core.cr_sources import COVERAGE
 
 
@@ -27,10 +25,11 @@ def project(base,language='en',scenario='retry'):
     git(root,'add','.');git(root,'commit','-m','synthetic base');base_sha=git(root,'rev-parse','HEAD')
     changed='Retry.cs' if scenario=='retry' else 'Cache.cs';old=(root/changed).read_text();(root/changed).write_text(old.replace('= 1;','= 4;') if scenario=='retry' else old.replace('= 8;','= 32;'))
     git(root,'add','.');git(root,'commit','-m','synthetic implementation');head=git(root,'rev-parse','HEAD')
+    branch=git(root,'branch','--show-current')
     snapshot=dict(version=1,acquisition={'kind':'user-export','reference':'synthetic fixture export, not independently fetched'},observed_at='2026-11-22T12:00:00Z',
         cr=dict(url='https://github.com/synthetic/project/issues/7',id='7',title=title,requirements=[dict(id='body',text=body,reference='https://github.com/synthetic/project/issues/7')],discussion=[],attachments=[]),
-        pr=dict(url='https://github.com/synthetic/project/pull/8',id='8',repository='https://github.com/synthetic/project',target_branch=git(root,'branch','--show-current'),base=base_sha,head=head,merge=head,status='merged',description='Implements https://github.com/synthetic/project/issues/7',changed_files=[changed],discussion=[],checks=[] ,cr_links=['https://github.com/synthetic/project/issues/7']),
-        target=dict(commit=head,branch=git(root,'branch','--show-current')),coverage={key:'complete' for key in COVERAGE})
+        pr=dict(url='https://github.com/synthetic/project/pull/8',id='8',repository='https://github.com/synthetic/project',target_branch=branch,base=base_sha,head=head,merge=head,status='merged',description='Implements https://github.com/synthetic/project/issues/7',changed_files=[changed],discussion=[],checks=[] ,cr_links=['https://github.com/synthetic/project/issues/7']),
+        target=dict(commit=head,branch=branch),coverage={key:'complete' for key in COVERAGE})
     return root,snapshot
 
 

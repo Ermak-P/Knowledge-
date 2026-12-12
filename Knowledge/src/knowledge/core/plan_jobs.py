@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from . import scan_jobs
-from .auto_init import read_json
+from .auto_init import read_json, cancel_requested
 from .util import write_json
 from .coordination import gate
 from .diagnostic_pages import compact
@@ -162,7 +162,7 @@ def worker(folder):
     def progress(stage, **counts):
         elapsed = time.monotonic()-started
         if stage not in ('prepared', 'awaiting-exact-approval', 'blocked', 'failed'):
-            if marker.exists() and read_json(marker, max_bytes=8192).get('job') == state['job']:
+            if cancel_requested(marker, state['job'], 8192):
                 raise Cancelled('cancellation-requested')
             if duration is not None and elapsed >= duration:
                 raise Cancelled('plan-execution-deadline')
