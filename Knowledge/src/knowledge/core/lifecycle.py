@@ -1,9 +1,9 @@
-from contextlib import closing
 """Revision-aware knowledge operations and historical store migration."""
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone
 import sqlite3
-from .util import require, canonical_json, loads, fingerprint, digest
+from .util import require, canonical_json, loads, fingerprint
 
 
 def now():

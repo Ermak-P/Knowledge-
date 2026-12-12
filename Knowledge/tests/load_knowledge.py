@@ -1,14 +1,14 @@
-"""Opt-in Confluence scale regressions; not collected by test_*.py discovery."""
+"""Opt-in load and implementation-performance regressions; excluded from functional discovery."""
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 from knowledge.core import confluence as cf, confluence_sync as sync, discovery
-from fixtures import initialized
+from fixtures import addition,initialized
 from confluence_fixtures import document
 
 
-class ConfluenceLoadTests(unittest.TestCase):
+class KnowledgeLoadTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.s=initialized(Path(self.tmp.name))
@@ -32,3 +32,16 @@ class ConfluenceLoadTests(unittest.TestCase):
             cf.snapshot(db,a['snapshot']);cf.snapshot(db,b['snapshot'])
             from knowledge.core.sqlite_snapshot import view
             cache=view(db,'confluence-body-lru',lambda:None);self.assertLessEqual(cache['bytes'],8*1024*1024)
+
+    def test_transaction_reuses_schema_and_candidate_validation(self):
+        from knowledge.core import store
+        self.s.submit(addition())
+        with store.validation_schemas():
+            store.shape(store.empty())
+            with patch.object(store.validation,'check_schema',side_effect=AssertionError('schema revalidated')):
+                store.validate_records(store.empty())
+                store.shape(store.empty())
+        self.assertTrue(self.s.prepare()['ok'])
+        with patch.object(store,'candidate',wraps=store.candidate) as validate:
+            with self.s.connection():pass
+        self.assertEqual(validate.call_count,1)

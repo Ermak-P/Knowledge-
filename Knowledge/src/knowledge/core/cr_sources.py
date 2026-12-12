@@ -7,13 +7,12 @@ tools or exports; lack of access never becomes proof of absence.
 from copy import deepcopy
 from datetime import datetime,timezone
 import hashlib
-from pathlib import Path,PurePosixPath
+from pathlib import PurePosixPath
 import re,shutil,subprocess,tempfile
 from urllib.parse import urlsplit,unquote
-from .util import canonical_json,digest,loads,require,KnowledgeError
+from .util import canonical_json,loads,require,KnowledgeError
 from .operations import reject_secrets
 from .discovery import git_process,inventory
-from .project import safe_path
 
 LIMIT=512000
 SHA=re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')

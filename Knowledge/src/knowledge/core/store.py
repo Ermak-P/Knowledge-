@@ -16,7 +16,7 @@ import shutil
 import sqlite3
 import tempfile
 import unicodedata
-from . import validation as legacy
+from . import validation
 from . import lifecycle as life
 from . import plan_receipts
 from .project import Project, safe_path, safe_tree
@@ -68,14 +68,14 @@ def shape(records):
             if path not in cache:
                 schema = loads(path.read_text(encoding='utf-8'))
                 hashed = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
-                supported = {legacy.SCHEMA_HASHES[kind]}
+                supported = {validation.SCHEMA_HASHES[kind]}
                 if kind == 'evidence':
-                    supported.update((legacy.CONFLUENCE_EVIDENCE_SCHEMA, legacy.CONFLUENCE_STAGE2_SCHEMA))
+                    supported.update((validation.CONFLUENCE_EVIDENCE_SCHEMA, validation.CONFLUENCE_STAGE2_SCHEMA))
                 require(hashed in supported, 'invalid-dataset', [str(path) + ': unsupported schema'])
-                legacy.check_schema(schema)
+                validation.check_schema(schema)
                 cache[path] = schema
             for item in items:
-                issues = legacy.schema_errors(item, cache[path])
+                issues = validation.schema_errors(item, cache[path])
                 require(not issues, 'invalid-record', issues)
                 require(item['id'] not in ids, 'duplicate-record-id')
                 ids.add(item['id'])
@@ -87,7 +87,7 @@ def validate_records(records):
     names = {item['id']:GROUPS[group]+'/'+str(index)+'.json' for group,items in records.items() for index,item in enumerate(items)}
     # Reject values that cannot be persisted as canonical UTF-8 JSON.
     canonical_json(records)
-    errors, warnings = legacy.validate_graph(indexed, names)
+    errors, warnings = validation.validate_graph(indexed, names)
     require(not errors, 'invalid-dataset', errors)
     return warnings
 

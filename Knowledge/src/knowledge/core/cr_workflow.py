@@ -10,7 +10,7 @@ from pathlib import Path
 from . import cr_sources as src,lifecycle as life
 from .project import safe_path,safe_tree
 from .store import Store
-from .util import canonical_json,digest,fingerprint,loads,read_text,require,KnowledgeError
+from .util import canonical_json,digest,fingerprint,loads,require,KnowledgeError
 
 PREFIX='update-by-cr:'
 STATES={'awaiting_links','awaiting_sources','analyzing','awaiting_answers','ready_for_review','preparing','awaiting_approval','persisting','saved','partial_saved','blocked','stale'}

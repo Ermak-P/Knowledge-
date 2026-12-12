@@ -690,7 +690,7 @@ def _load_checkpoint(db, scan_id, by_file=None):
     return scan_checkpoint.load(db, scan_id, replay)
 
 
-def _legacy_scan(db, scan_id):
+def _stored_scan(db, scan_id):
     row = db.execute('SELECT payload FROM scans WHERE id=?', (scan_id,)).fetchone()
     return row[0] if row else None
 
@@ -750,16 +750,16 @@ class ScanSession:
             if verify_resume:
                 scan_checkpoint.verify_schema(db)
             persisted = _load_checkpoint(db, scan_id, self.by_file)
-            self.legacy = _legacy_scan(db, scan_id)
-            terminal = scan_history.decode(db, scan_id, self.legacy) if self.legacy and not persisted else None
+            self.stored_scan = _stored_scan(db, scan_id)
+            terminal = scan_history.decode(db, scan_id, self.stored_scan) if self.stored_scan and not persisted else None
             if parent and not (persisted or terminal):
-                prior_payload = _legacy_scan(db, parent)
+                prior_payload = _stored_scan(db, parent)
                 require(prior_payload is not None, 'unknown-scan', {'scan_id': parent})
                 prior = scan_history.decode(db, parent, prior_payload)
                 state = self._recover_state(prior, scan_id, snap, chosen, incremental)
         if persisted:
             state, self.generation = persisted
-        elif self.legacy:
+        elif self.stored_scan:
             state = terminal
             self.by_file.update(file_cache.historical_observations(state))
         elif not parent:
@@ -798,7 +798,7 @@ class ScanSession:
         state['git_branch'] = self.branch
         self.initial = None
         if not persisted:
-            if self.legacy:
+            if self.stored_scan:
                 # A legacy partial artifact can start a new provisional chain.
                 from copy import deepcopy
                 if any(entry['status'] in ('not-analyzed','blocked') for entry in state['coverage'].values()):
@@ -966,7 +966,7 @@ class ScanSession:
             def append():
                 with self.store.discovery_checkpoint_connection() as db:
                     if self.generation is None:
-                        require(_legacy_scan(db, state['id']) == self.legacy, 'concurrent-scan-checkpoint-changed')
+                        require(_stored_scan(db, state['id']) == self.stored_scan, 'concurrent-scan-checkpoint-changed')
                     return scan_checkpoint.append(db, state['id'], self.generation, encoded)
 
             self.generation = _retry_busy(append)
@@ -985,7 +985,7 @@ class ScanSession:
         snap = state['snapshot']
         with self.store.discovery_completion_connection() as db:
             require(life.enabled(db), 'upgrade-required')
-            require(_legacy_scan(db, state['id']) == self.legacy and scan_checkpoint.generation(db, state['id']) == self.generation,
+            require(_stored_scan(db, state['id']) == self.stored_scan and scan_checkpoint.generation(db, state['id']) == self.generation,
                     'concurrent-scan-checkpoint-changed')
             records = self.store._records(db)
             states = life.latest(db)
@@ -1128,7 +1128,7 @@ def reconcile(store,scan_id):
     with store.connection() as db:
         require(life.enabled(db),'upgrade-required')
         pending=_load_checkpoint(db,scan_id)
-        payload=_legacy_scan(db,scan_id) if pending is None else None
+        payload=_stored_scan(db,scan_id) if pending is None else None
         require(pending is not None or payload is not None,'unknown-scan')
         scan=pending[0] if pending else scan_history.decode(db, scan_id, payload)
         current=inventory(store.project.root)

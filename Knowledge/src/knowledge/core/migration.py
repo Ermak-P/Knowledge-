@@ -7,13 +7,13 @@ A complete private staging database is atomically linked into an absent target.
 import base64
 import hashlib
 import json
-import os
 from pathlib import Path
 import sqlite3
 import tempfile
 from .project import Project, safe_tree
-from .store import Store, GROUPS, SCHEMAS, legacy, validate_records, candidate, create_tables, checkpoint, publish_directory
-from .util import canonical_json, loads, fingerprint, digest, require, read_text, read_document
+from .store import Store, GROUPS, SCHEMAS, validate_records, candidate, create_tables, checkpoint, publish_directory
+from .validation import MANIFEST
+from .util import canonical_json, loads, fingerprint, digest, require, read_document
 
 
 def snapshot(root):
@@ -28,7 +28,7 @@ def snapshot(root):
                   'bytes': interchange.stat().st_size if interchange.is_file() else None,
                   'sha256': hashlib.sha256(interchange.read_bytes()).hexdigest() if interchange.is_file() else None}]
     require((source/'manifest.yaml').is_file() and
-            read_document(source/'manifest.yaml',dict,'invalid-legacy-manifest')==legacy.MANIFEST, 'unsupported-legacy-manifest')
+            read_document(source/'manifest.yaml',dict,'invalid-legacy-manifest')==MANIFEST, 'unsupported-legacy-manifest')
     for schema in SCHEMAS.glob('*.json'):
         actual=source/'schema'/schema.name
         require(actual.is_file() and read_document(actual,dict,'invalid-legacy-schema')==read_document(schema,dict,'invalid-legacy-schema'), 'unsupported-legacy-schema')

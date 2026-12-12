@@ -1,13 +1,13 @@
 from copy import deepcopy
 from contextlib import closing
-import json,os,shutil
+import json,shutil
 from pathlib import Path
 import sqlite3,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 from knowledge.core.cr_workflow import Workflow
 from knowledge.core import cr_sources as src,lifecycle as life
 from knowledge.core.store import Store
-from knowledge.core.util import KnowledgeError,canonical_json,digest
+from knowledge.core.util import KnowledgeError,canonical_json
 from cr_fixtures import project,decisions,ready,git,item
 from fixtures import addition
 

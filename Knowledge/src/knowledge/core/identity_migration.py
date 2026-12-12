@@ -7,17 +7,15 @@ maintenance fence, never source SQL rows. No model/provider or Harness dependenc
 from contextlib import closing
 from base64 import b64encode
 from copy import copy
-import hashlib
 import os
 from pathlib import Path, PureWindowsPath
 import shutil
 import re
 import sqlite3
-import tempfile
 from .project import Project, safe_path, safe_tree
 from .store import Store, create_tables
 from . import maintenance as m
-from .util import require, loads, canonical_json, digest, fingerprint, KnowledgeError, write_json
+from .util import require, loads, canonical_json, digest, fingerprint, write_json
 from .sqlite_snapshot import view
 from . import confluence as cf
 from . import confluence_sync as cs

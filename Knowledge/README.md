@@ -22,7 +22,7 @@ python -m pip install --no-build-isolation .
 python -m unittest discover -s tests -v
 ```
 
-Run the separate load suite explicitly: `python -m unittest discover -s tests -p "load_*.py" -v`. This includes the 1,000-page inventory and large snapshot cache tests; ordinary CI retains the small pagination and corruption cases.
+Run the separate load suite explicitly: `python -m unittest discover -s tests -p "load_*.py" -v`. This includes the 1,000-page inventory, large snapshot cache and transaction-validation reuse checks; ordinary CI retains small pagination, schema integrity and corruption cases.
 
 Functional tests cover public behavior and durable recovery; schema corruption, graph integrity, source drift, and exact approval remain mandatory. Internal call counts are not part of the functional contract. The public commands remain `knowledge`, `knowledge-mcp`, `knowledge-maintain` and `knowledge-update-cr`.
 For the read-only MCP, launch `knowledge-mcp --root <project>` using DSH's stdio MCP configuration, or invoke `python -m knowledge.adapters.dsh.mcp --root <project>` with the same Python environment.

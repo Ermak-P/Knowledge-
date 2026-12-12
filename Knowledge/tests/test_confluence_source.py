@@ -1,10 +1,10 @@
 """Native MCP snapshots; no private URLs, credentials or live Confluence needed."""
-import contextlib,json,tempfile,unittest,sys
+import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from knowledge.core import confluence as cf,discovery,lifecycle as life
+from knowledge.core import confluence as cf,discovery
 from knowledge.core.store import Store
-from knowledge.core.util import KnowledgeError,canonical_json,digest
+from knowledge.core.util import KnowledgeError,canonical_json
 from fixtures import addition,initialized
 
 

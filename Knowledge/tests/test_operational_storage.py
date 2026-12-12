@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from knowledge.core import operations as op,maintenance as m
-from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 
 

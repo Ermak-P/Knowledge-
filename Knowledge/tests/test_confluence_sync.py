@@ -2,7 +2,7 @@
 import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from knowledge.core import confluence as cf,confluence_sync as sync,discovery,lifecycle as life
+from knowledge.core import confluence as cf,confluence_sync as sync,discovery
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from confluence_fixtures import document, analyze_page

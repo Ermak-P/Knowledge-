@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from knowledge.core import auto_init, discovery
-from knowledge.core.util import KnowledgeError
+from knowledge.core.util import KnowledgeError,canonical_json,digest
 from fixtures import git, initialized
 
 
@@ -138,6 +138,30 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         self.assertTrue(current['identity_verification']['complete'])
         self.assertEqual(self.store.prepare()['fingerprint'], plan)
         self.assertEqual(discovery.completed_artifact(self.store, original['id'])['scan_id'], original['id'])
+
+    def test_historical_capture_ownership_survives_but_invalid_receipts_do_not(self):
+        self.write('A.cs', 'public class A {}')
+        scan=discovery.scan(self.store)
+        observation=next(o for o in scan['observations'] if o['subject']=='A')
+        plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
+        pid=plan['fingerprint'];self.store.apply(pid,pid);self.store.acknowledge(pid)
+        records=self.store.export()['records']
+        claim=next(c for c in records['claims'] if c['id']==observation['id'])
+        cid=next(cid for cid,item in plan['candidates'].items()
+                 if any(o['kind']=='claims' and o['id']==claim['id'] for o in item['operations']))
+        receipt=dict(version=1,extractor=discovery.VERSION,observation=observation,
+                     candidate=cid,source=scan['snapshot']['identity'])
+        key=discovery.CAPTURE_RECEIPT+digest(receipt)
+        with self.store.connection(True) as db:
+            self.assertFalse(discovery.capture_owned(db,claim,records))
+            db.execute('INSERT INTO metadata VALUES (?,?)',(key,canonical_json(receipt)))
+            self.assertTrue(discovery.capture_owned(db,claim,records))
+            self.assertFalse(discovery.capture_owned(db,dict(claim,statement='Different reviewed statement.'),records))
+            db.execute('UPDATE metadata SET value=? WHERE key=?',('{}',key))
+            with self.assertRaises(KnowledgeError) as error:discovery.capture_owned(db,claim,records)
+            self.assertEqual(error.exception.code,'corrupt-capture-observation-receipt')
+            db.execute('UPDATE metadata SET value=? WHERE key=?',(canonical_json(receipt),key))
+        self.assertTrue(self.store.validate()['ok'])
 
     def test_checkpoint_checksum_blocks_recovery_before_any_extraction(self):
         self.write('A.cs', 'class A {}')
