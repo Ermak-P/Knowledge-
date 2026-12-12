@@ -266,7 +266,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
         for(const productionTarget of new Set(criterion.compileIsolation)){
           const rel=safePath(root,productionTarget),productionPath=resolve(root,rel)
           if(!existsSync(productionPath)||!members.has(rel))throw Error('production project is missing or outside sealed scope: '+rel)
-          const production=rel===target?{frameworks,docs}:await evaluateVariants(false,productionPath)
+          const production=await evaluateVariants(false,productionPath)
           const overlap=compileInputOverlap(testInputs,evaluatedCompileInputs(production.frameworks,production.docs,productionPath,canonical))
           if(overlap.length)throw new PlanScopeError('PLAN_COMPILE_INPUT_OVERLAP at '+rel+': '+overlap.slice(0,8).map(p=>relative(root,p)).join(', ')+'; production and test Compile items must be disjoint','PLAN_COMPILE_INPUT_OVERLAP',rel)
         }

@@ -1,6 +1,12 @@
 name: Harness universal qualification
 on:
   workflow_dispatch:
+    inputs:
+      fingerprint_baseline:
+        description: 'Optional baseline commit SHA for same-runner fingerprint comparison'
+        type: string
+        required: false
+        default: ''
   pull_request:
     branches: [main]
     paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
@@ -80,9 +86,28 @@ jobs:
       - name: Native DSH and SDK end-to-end scripted-agent scenarios
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite != 'sdk' }}
         run: npm run test:native:${{ matrix.suite }}
+      - name: Checkout optional fingerprint baseline
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' && github.event_name == 'workflow_dispatch' && inputs.fingerprint_baseline != '' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.fingerprint_baseline }}
+          path: .fingerprint-baseline
+          persist-credentials: false
+      - name: Install optional baseline offline
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' && github.event_name == 'workflow_dispatch' && inputs.fingerprint_baseline != '' }}
+        working-directory: .fingerprint-baseline/harness-dsh
+        run: npm ci --offline --no-audit --no-fund
       - name: Fingerprint benchmark (synthetic clean and dirty 38000 tracked inputs)
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
-        run: npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
+        env:
+          FINGERPRINT_BASELINE: ${{ inputs.fingerprint_baseline }}
+        run: |
+          if ($env:FINGERPRINT_BASELINE) {
+            npm run benchmark:fingerprint:scale -- 38000 5 60000 auto --baseline (Join-Path $env:GITHUB_WORKSPACE '.fingerprint-baseline/harness-dsh')
+          } else {
+            npm run benchmark:fingerprint:scale -- 38000 5 60000 auto
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   distributions:
     runs-on: windows-latest
     timeout-minutes: 10

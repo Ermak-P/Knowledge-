@@ -239,18 +239,16 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(run.classifier==='plan_layout_failure')throw new PlanScopeError(run.summary,'PLAN_COMPILE_INPUT_OVERLAP','tasks.testFiles')
       if(signal.aborted)return {valid:false,reason:'RED cancelled during execution'}
       if(semanticReceipt&&compare(semanticReceipt.fingerprint,run.fingerprint)!=='same')return {valid:false,reason:'semantic compilation evidence stale before RED acceptance'}
-      const afterProduction=production(s),changes=[]
       const afterInputs=new Map(),afterTestHash=testDigest(s,initialProject,afterInputs)
+      const afterProduction=production(s),changes=[]
       if(afterTestHash!==testPatchHash)changes.push('test inputs: '+describeInputChanges(beforeInputs,afterInputs))
       if(compare(beforeProduction,afterProduction)!=='same')changes.push('production/outside-test scope: '+describeFingerprintDifference(beforeProduction,afterProduction))
       if(changes.length)return {valid:false,reason:'inputs changed during RED: '+changes.join('; ')+(run.outcome==='unverified'?'; SDK check: '+String(run.summary??'unverified').slice(0,700):'')}
       const testProject=run.testProject??initialProject
       if(conflict(s,testProject))return {valid:false,reason:'evaluated test input overlaps Coding scope: '+conflict(s,testProject)}
       if(recovering&&!sameProject(initialProject,run.testProject))return {valid:false,reason:'existing RED evaluated test project changed'}
-      const sameInputs=sameProject(initialProject,testProject)
-      const frozenInputs=otherTasks(s).length?(sameInputs?afterInputs:new Map()):undefined
-      // Identical evaluated input lists already have a freshly checked digest.
-      testPatchHash=sameInputs?afterTestHash:testDigest(s,testProject,frozenInputs)
+      const frozenInputs=otherTasks(s).length?new Map():undefined
+      testPatchHash=testDigest(s,testProject,frozenInputs)
       if(run.classifier==='test_pass'){
         const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
         // A fully passing suite is never RED. Do not invite the model to force
