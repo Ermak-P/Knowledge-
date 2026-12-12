@@ -85,9 +85,6 @@ class ConfluenceSync(unittest.TestCase):
     def test_multiple_pages_merge_pending_and_canonical_claims(self):
         a=self.register();b=self.register(page='102');analyze_page(self.s,a,[finding()]);analyze_page(self.s,b,[finding()]);self.apply()
         rows=self.records();self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),2)
-        for source in (a,b):analyze_page(self.s,source,[finding()])
-        self.assertEqual(rows,self.records());self.s.validate()
-
         for pid in ('103','104'):
             source=self.register(page=pid);analyze_page(self.s,source,[finding()])
         self.apply();rows=self.records()

@@ -9,10 +9,10 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 from knowledge.core.store import Store
 from knowledge.core.util import loads
 
-from fixtures import addition,legacy_fixture,fixture,initialized,approve
+from fixtures import addition,initialized,approve
 from confluence_fixtures import document, proposal
 from cr_fixtures import project, decisions
-from knowledge.core import migration, discovery as disc, lifecycle as life
+from knowledge.core import lifecycle as life
 
 
 class McpTests(unittest.IsolatedAsyncioTestCase):
@@ -45,7 +45,16 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_conflicts_and_unconfirmed_stdio(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);legacy_fixture(root);p=migration.preview(root);migration.apply(root,p['fingerprint'])
+            root=Path(tmp);s=initialized(root)
+            source=root/'Fixture.cs';source.write_bytes(b'Synthetic fixture source.\n')
+            proof='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+            a=addition('synthetic.confirmed','Synthetic confirmed assertion.')
+            b=addition('synthetic.inferred','Synthetic alternative assertion.','INFERRED')
+            a['operations'][0]['payload']['conflicts_with']=['synthetic.inferred']
+            b['operations'][0]['payload']['conflicts_with']=['synthetic.confirmed']
+            b['operations'][0]['payload']['depends_on']=['synthetic.confirmed']
+            for item in (a,b):item['operations'][1]['payload']['content_hash']=proof
+            s.submit(life.batch(a['operations']+b['operations'],'reviewed conflicting assertions'));approve(s)
             params=StdioServerParameters(command=sys.executable,args=['-B','-m','knowledge.adapters.dsh.mcp','--root',str(root)])
             async with stdio_client(params) as (reader,writer):
                 async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
@@ -155,8 +164,11 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
 class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_active_history_unicode_budgets_and_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=initialized(root);scan=disc.scan(s,max_files=10000);approve(s)
-            c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
+            root=Path(tmp);s=initialized(root)
+            source=root/'Fixture.cs';source.write_bytes(b'Independent synthetic evidence.\n')
+            value=addition('synthetic.independent','Independent synthetic fact.')
+            value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+            s.submit(value);approve(s);c=value['operations'][0]['payload']
             update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
             s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
             params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.adapters.dsh.mcp','--root',str(root)])

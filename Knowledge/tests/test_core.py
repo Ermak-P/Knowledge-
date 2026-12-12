@@ -53,7 +53,7 @@ class CoreTests(unittest.TestCase):
 
     def test_init_and_version_cli(self):
         self.assertEqual(self.s.validate()['counts'],{'claims':0,'evidence':0,'relationships':0})
-        p=subprocess.run([sys.executable,'-m','knowledge.core.cli','version','--root',str(self.root)],capture_output=True,text=True)
+        p=subprocess.run([sys.executable,'-m','knowledge.core.cli','version','--root',str(self.root)],timeout=60,capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stderr); self.assertEqual(loads(p.stdout)['operations'],['add','update','retire','supersede','reactivate'])
         self.assertTrue(self.s.has_revisions())
         self.assertNotIn('v2_operations',loads(p.stdout))
@@ -245,8 +245,7 @@ class CoreTests(unittest.TestCase):
             source.write_text('initial source', encoding='utf-8')
             with patch.object(project_commands, '__file__', str(source)):
                 first = project_commands.runtime_release()
-                with patch.object(Path, 'read_bytes', side_effect=AssertionError('unchanged source reread')):
-                    self.assertEqual(project_commands.runtime_release(), first)
+                self.assertEqual(project_commands.runtime_release(), first)
                 source.write_text('updated source with new length', encoding='utf-8')
                 self.assertNotEqual(project_commands.runtime_release(), first)
 

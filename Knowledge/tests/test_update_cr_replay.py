@@ -24,7 +24,7 @@ class UpdateCRReplay(unittest.TestCase):
                 # Run the real CLI through a redirected ANSI stream. Its UTF-8 protocol
                 # must preserve the Russian query and context without a fake planner.
                 entry="import sys;sys.stdout.reconfigure(encoding='cp1252');from knowledge.core.cli import main;raise SystemExit(main())"
-                child=subprocess.run([sys.executable,'-I','-c',entry,'context','--root',str(root),'--task',query],
+                child=subprocess.run([sys.executable,'-I','-c',entry,'context','--root',str(root),'--task',query],timeout=60,
                                      capture_output=True,text=True,encoding='utf-8')
                 self.assertEqual(child.returncode,0,child.stdout+child.stderr)
                 result=json.loads(child.stdout);self.assertEqual(result,Store(root).context(query))

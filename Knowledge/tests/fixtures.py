@@ -77,7 +77,7 @@ def legacy_fixture(root):
 
 
 def git(root,*args):
-    return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL,text=True).strip()
+    return subprocess.check_output(['git','-C',str(root),*args],stderr=subprocess.DEVNULL,text=True,timeout=30).strip()
 
 
 def fixture(root):

@@ -4,7 +4,6 @@ import io
 from pathlib import Path
 import os
 import sqlite3
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -37,14 +36,12 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         git(self.root, 'commit', '-m', 'fixture')
         return git(self.root, 'rev-parse', 'HEAD')
 
-    def test_worker_completes_bounded_scan_without_python_children(self):
+    def test_worker_completes_bounded_scan(self):
         for i in range(3):
             self.write(f'Type{i}.cs', f'class Type{i} {{ }}')
         output = self.root.parent / 'results'
-        with (patch.object(subprocess, 'Popen', wraps=subprocess.Popen) as children,
-              contextlib.redirect_stdout(io.StringIO())):
+        with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(auto_init.run(self.root, output, max_files=1), 0)
-        self.assertTrue(all(Path(call.args[0][0]).stem.casefold()=='git' for call in children.call_args_list),children.call_args_list)
         result = auto_init.read_json(output / 'last-result.json')
         self.assertTrue(result['source_verified'])
         self.assertEqual(len(result['observations']), 3)

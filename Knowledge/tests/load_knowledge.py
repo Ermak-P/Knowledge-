@@ -45,3 +45,27 @@ class KnowledgeLoadTests(unittest.TestCase):
         with patch.object(store,'candidate',wraps=store.candidate) as validate:
             with self.s.connection():pass
         self.assertEqual(validate.call_count,1)
+
+    def test_scan_worker_does_not_start_python_children(self):
+        import contextlib,io,subprocess
+        from knowledge.core import auto_init
+        root=self.s.project.root
+        for i in range(3):(root/f'Type{i}.cs').write_text(f'class Type{i} {{ }}')
+        with tempfile.TemporaryDirectory() as output, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(subprocess,'Popen',wraps=subprocess.Popen) as children:
+                self.assertEqual(auto_init.run(root,Path(output),max_files=1),0)
+            self.assertTrue(all(Path(call.args[0][0]).stem.casefold()=='git' for call in children.call_args_list))
+            result=auto_init.read_json(Path(output)/'last-result.json')
+            self.assertEqual(len(result['observations']),3)
+
+    def test_runtime_release_reuses_hash_until_files_change(self):
+        from knowledge.core import project_commands
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'knowledge/core/project_commands.py';source.parent.mkdir(parents=True)
+            source.write_text('initial source',encoding='utf-8')
+            with patch.object(project_commands,'__file__',str(source)):
+                first=project_commands.runtime_release()
+                with patch.object(Path,'read_bytes',side_effect=AssertionError('unchanged source reread')):
+                    self.assertEqual(project_commands.runtime_release(),first)
+                source.write_text('changed source',encoding='utf-8')
+                self.assertNotEqual(project_commands.runtime_release(),first)

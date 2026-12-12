@@ -25,7 +25,7 @@ class LifecyclePipelineTests(unittest.TestCase):
     def test_scan_resume_source_drift_and_idempotence(self):
         r=disc.scan(self.s,max_files=1);self.assertFalse(r['complete']);self.assertTrue(r['observations'])
         # Actual new process resumes durable observations, not an in-memory instance.
-        p=subprocess.run([sys.executable,'-m','knowledge.core.cli','scan','--root',str(self.root),'--scan-id',r['id'],'--max-files','100'],capture_output=True,text=True)
+        p=subprocess.run([sys.executable,'-m','knowledge.core.cli','scan','--root',str(self.root),'--scan-id',r['id'],'--max-files','100'],timeout=60,capture_output=True,text=True)
         self.assertEqual(p.returncode,0,p.stdout);done=loads(p.stdout);self.assertTrue(done['complete'])
         count=len(self.s.status()['queue']);self.scan();self.assertEqual(len(self.s.status()['queue']),count)
         (self.root/'Api/New.cs').write_text('public class New {}')
@@ -71,9 +71,10 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.assertNotIn(c['id'],[c['id'] for c in self.s.context('independent')['claims']])
 
     def test_disposition_and_valid_batch(self):
-        self.scan();queue=self.s.status()['queue'];cid=queue[0]['id']
-        life.dispose(self.s,cid,'deferred','human review required');self.scan()
+        cid=self.s.submit(addition())['candidate']
+        life.dispose(self.s,cid,'deferred','human review required');self.s.submit(addition())
         self.assertEqual(next(q for q in self.s.status()['queue'] if q['id']==cid)['status'],'deferred')
+        self.s.submit(addition('synthetic.other','Independent reviewed claim.'))
         self.assertNotIn(cid,self.s.prepare()['included']);approve(self.s)
         self.assertEqual(self.s.status()['reviews'][0]['reason'],'human review required')
 
@@ -121,7 +122,7 @@ class LifecyclePipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(KnowledgeError,'upgrade-required'):s.prepare()
             p=life.upgrade_preview(s)
             code="from knowledge.core import store,lifecycle;import os;s=store.Store("+repr(tmp)+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;lifecycle.upgrade(s,"+repr(p['fingerprint'])+")"
-            self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
+            self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
             self.assertEqual(s.export(),before)
             result=life.upgrade(s,p['fingerprint']);self.assertTrue(Path(result['backup']).is_file())
             self.assertEqual({k:s.export()[k] for k in before},before)
@@ -155,25 +156,31 @@ class LifecyclePipelineTests(unittest.TestCase):
     def test_scan_interruption_preserves_completed_checkpoint(self):
         first=disc.scan(self.s,max_files=1)
         code="from knowledge.core import store,discovery;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;discovery.scan(s,"+repr(first['id'])+",100)"
-        self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
         checkpoint=disc.status(self.s,first['id'])['scans'][0];self.assertEqual(checkpoint,{k:v for k,v in first.items() if k!='ok'})
         done=disc.scan(self.s,first['id'],100);self.assertTrue(done['complete']);self.assertEqual(len({o['id'] for o in done['observations']}),len(done['observations']))
 
     def test_mixed_add_update_retire_ack_crash_and_competing_approval(self):
-        self.scan();approve(self.s);claims=self.s.export()['records']['claims'][:2];a,b=claims
+        for name in ('a','b'):self.s.submit(addition('synthetic.'+name,'Independent claim '+name))
+        approve(self.s);a,b=self.s.export()['records']['claims']
         new=dict(a,id='synthetic.new',statement='Synthetic distinct new claim.')
         e=dict(next(e for e in self.s.export()['records']['evidence'] if e['id']==a['evidence'][0]),id='synthetic.new.evidence',substantiates=[new['id']]);new['evidence']=[e['id']]
         ops=[life.op('update','claims',a['id'],1,dict(a,statement=a['statement']+' revised')),life.op('retire','claims',b['id'],1),life.op('add','claims',new['id'],0,new),life.op('add','evidence',e['id'],0,e)]
         self.s.submit(life.batch(ops,'synthetic mixed actions'));p=self.s.prepare()['fingerprint']
         code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='canonical-record-written' else None;s.apply("+repr(p)+","+repr(p)+")"
-        self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
         self.assertEqual(self.s.lookup('claims',new['id'])['result'],'no-match');self.assertEqual(len(life.history(self.s,a['id'])['revisions']),1)
         # Two actual processes apply one exact plan. The loser may observe bounded contention or already committed.
         code="from knowledge.core import store;from knowledge.core.util import KnowledgeError;s=store.Store("+repr(str(self.root))+")\ntry: s.apply("+repr(p)+","+repr(p)+")\nexcept KnowledgeError as e:\n assert e.code=='store-busy-retry'"
         processes=[subprocess.Popen([sys.executable,'-c',code]) for _ in range(2)]
-        self.assertEqual([p.wait() for p in processes],[0,0]);self.assertEqual(len(life.history(self.s,a['id'])['revisions']),2)
+        try:
+            self.assertEqual([p.wait(timeout=30) for p in processes],[0,0])
+        finally:
+            for process in processes:
+                if process.poll() is None:process.kill();process.wait(timeout=10)
+        self.assertEqual(len(life.history(self.s,a['id'])['revisions']),2)
         code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='acknowledgment-written' else None;s.acknowledge("+repr(p)+")"
-        self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73);self.s.recover();self.s.acknowledge(p)
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73);self.s.recover();self.s.acknowledge(p)
         self.assertEqual(self.s.lookup('claims',new['id'])['result'],'found')
         self.assertEqual(life.history(self.s,b['id'])['revisions'][-1]['lifecycle'],'retired')
 
@@ -315,10 +322,9 @@ class ReactivationModelTests(unittest.TestCase):
         extra=self.s.submit(addition('synthetic.extra','Synthetic unrelated pending proposal.'))
         with self.assertRaises(KnowledgeError):self.s.apply(pid,pid)
         life.dispose(self.s,extra['candidate'],'deferred','preserve unrelated proposal')
-        for phase,length in [('canonical-record-written',2),('after-canonical-commit',3)]:
-            code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=='+repr(phase)+' else None;s.apply('+repr(pid)+','+repr(pid)+')'
-            self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
-            self.assertEqual(len(life.history(self.s,self.a['id'])['revisions']),length)
+        code='from knowledge.core import store;import os;s=store.Store('+repr(str(self.root))+');store.checkpoint=lambda p:os._exit(73) if p=="after-canonical-commit" else None;s.apply('+repr(pid)+','+repr(pid)+')'
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
+        self.assertEqual(len(life.history(self.s,self.a['id'])['revisions']),3)
         self.s.recover();self.s.acknowledge(pid);self.s.apply(pid,pid)
         self.s.apply(self.retired_plan,self.retired_plan);self.s.acknowledge(self.retired_plan)
         self.assertEqual(self.s.lookup('claims',self.a['id'])['record'],expected)

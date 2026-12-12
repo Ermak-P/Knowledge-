@@ -40,19 +40,22 @@ class DiscoveryIdentityTests(unittest.TestCase):
         rec=disc.reconcile(self.s,self.after(base)['id']);self.assertIsNone(rec['proposal'])
         self.assertTrue(rec['negative_evidence_gaps'])
 
-    def test_same_id_historical_revision_is_not_retired(self):
-        identifier,base=self.initial();claim=self.s.lookup('claims',identifier)['record']
-        historical=dict(claim,statement='UniqueDeclared was declared in Tests in the recorded earlier source snapshot.',provenance={'actor':'human-reviewer','method':'reviewed-historical-statement'})
-        self.s.submit(life.batch([life.op('update','claims',identifier,1,historical)],'reviewed history'));approve(self.s)
-        (self.root/'Tests/Independent.cs').unlink();rec=disc.reconcile(self.s,self.after(base)['id'])
-        self.assertFalse(any(op['id']==identifier for op in (rec['proposal'] or {}).get('operations',[])))
-        self.assertEqual(self.s.lookup('claims',identifier)['record'],historical)
-        self.assertEqual(len(life.history(self.s,identifier)['revisions']),2)
-
-    def test_changed_statement_with_retained_extractor_method_also_abstains(self):
-        identifier,base=self.initial();claim=self.s.lookup('claims',identifier)['record']
-        self.s.submit(life.batch([life.op('update','claims',identifier,1,dict(claim,statement='Reviewed assertion with a different meaning.'))],'reviewed meaning'));approve(self.s)
-        (self.root/'Tests/Independent.cs').unlink();rec=disc.reconcile(self.s,self.after(base)['id']);self.assertIsNone(rec['proposal'])
+    def test_reviewed_meaning_is_not_retired_with_removed_source(self):
+        extra=self.root/'Tests/Other.cs';extra.write_text('public class OtherDeclared {}\n')
+        git(self.root,'add','-A');git(self.root,'commit','-m','second independent declaration')
+        identifier,base=self.initial()
+        claims=self.s.export()['records']['claims']
+        first=next(c for c in claims if c['id']==identifier)
+        second=next(c for c in claims if 'OtherDeclared' in c['statement'])
+        historical=dict(first,statement='UniqueDeclared was declared in Tests in the recorded earlier source snapshot.',provenance={'actor':'human-reviewer','method':'reviewed-historical-statement'})
+        reviewed=dict(second,statement='Reviewed assertion with a different meaning.')
+        self.s.submit(life.batch([life.op('update','claims',c['id'],1,c) for c in (historical,reviewed)],'reviewed history'));approve(self.s)
+        (self.root/'Tests/Independent.cs').unlink();extra.unlink()
+        rec=disc.reconcile(self.s,self.after(base)['id'])
+        self.assertIsNone(rec['proposal'])
+        for claim in (historical,reviewed):
+            self.assertEqual(self.s.lookup('claims',claim['id'])['record'],claim)
+            self.assertEqual(len(life.history(self.s,claim['id'])['revisions']),2)
 
     def test_namespaces_do_not_collapse_and_removal_does_not_transfer_history(self):
         (self.root/'Tests/Independent.cs').write_text('namespace A { public class Independent : System.Exception {} }\n')

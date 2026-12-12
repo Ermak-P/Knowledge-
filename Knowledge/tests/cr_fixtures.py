@@ -1,14 +1,11 @@
 """Synthetic CR/PR sources and two decision domains, never production requests."""
 from copy import deepcopy
 from pathlib import Path
-import subprocess
 from knowledge.core.util import digest
 from knowledge.core.cr_sources import COVERAGE
 
 
-def git(root,*args):
-    return subprocess.check_output(['git','-C',str(root),*args],text=True,stderr=subprocess.DEVNULL).strip()
-
+from fixtures import git
 
 def project(base,language='en',scenario='retry'):
     root=Path(base)/'project';root.mkdir()

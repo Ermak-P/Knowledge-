@@ -30,8 +30,7 @@ class UpdateByCR(unittest.TestCase):
         self.assertTrue(any('Transport.cs' in q['text'] and 'ownership' in q['text'] for q in s['questions']))
     def test_apply_retrieve_and_repeat_completed_workflow(self):
         result=self.save();self.assertIn(result['state'],('saved','partial_saved'));self.assertEqual(len(result['receipt']['records']),3)
-        out=subprocess.run([sys.executable,'-I','-m','knowledge.core.cli','context','--root',str(self.root),'--task','transient retry transport deadline','--max-items','10'],capture_output=True,text=True)
-        self.assertEqual(out.returncode,0,out.stdout+out.stderr);value=json.loads(out.stdout);statements=' '.join(c['statement'] for c in value['claims'])
+        value=self.w.store.context('transient retry transport deadline');statements=' '.join(c['statement'] for c in value['claims'])
         self.assertIn('four total',statements);self.assertIn('120 ms',statements);self.assertIn('Transport unchanged',statements)
         for r in result['receipt']['records']:self.assertTrue(self.w.store.lookup('claims',r['id'])['freshness']['trusted'])
         saved=result;before=self.w.store.export()['revisions'];again=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])
@@ -160,7 +159,7 @@ class UpdateByCR(unittest.TestCase):
             with self.subTest(phase=phase),tempfile.TemporaryDirectory() as tmp:
                 root,snapshot=project(tmp);w=Workflow(root);s=ready(w,snapshot,decisions(snapshot));action='prepare'
                 if phase in ('approval-recorded','canonical-committed','canonical-acknowledged'):s=w.prepare(s['session'],s['revision']);action='apply'
-                child=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('cr_crash_worker.py')),str(root),s['session'],action,phase],capture_output=True,text=True)
+                child=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('cr_crash_worker.py')),str(root),s['session'],action,phase],timeout=60,capture_output=True,text=True)
                 self.assertEqual(child.returncode,83,child.stdout+child.stderr)
                 result=Workflow(root).resume(s['session'])
                 if action=='prepare':self.assertEqual(result['state'],'awaiting_approval')
@@ -189,7 +188,9 @@ class UpdateByCR(unittest.TestCase):
             fetched=src.github_snapshot(snap['cr']['url'],snap['pr']['url'],snap['target']['commit']);resolved=src.resolve_comparison(self.root,fetched)
         self.assertEqual(resolved['pr']['base'],snap['pr']['base']);self.assertEqual(fetched['coverage']['attachments'],'unavailable')
         self.assertEqual({v['id'] for v in fetched['pr']['discussion']},{'comment-1','inline-1','review-1'})
-        self.assertTrue(all(pages for endpoint,pages in calls if any(k in endpoint for k in ('/comments?','/reviews?','/files?','/commits?'))))
+        for route in ('/comments?','/reviews?','/files?','/commits?'):
+            relevant=[pages for endpoint,pages in calls if route in endpoint]
+            self.assertTrue(relevant,route);self.assertTrue(all(relevant),route)
 
 
 class ChangeReviewScopeTests(unittest.TestCase):
@@ -268,7 +269,7 @@ class ChangeReviewScopeTests(unittest.TestCase):
 
     def test_refresh_owns_old_candidate_and_recovers_hard_crash_during_disposition(self):
         old,state=self.refreshed();sid=state['session']
-        child=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('cr_crash_worker.py')),str(self.root),sid,'prepare','owned-candidate-deferred'],capture_output=True,text=True)
+        child=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('cr_crash_worker.py')),str(self.root),sid,'prepare','owned-candidate-deferred'],timeout=60,capture_output=True,text=True)
         self.assertEqual(child.returncode,83,child.stdout+child.stderr);plan=Workflow(self.root).resume(sid);self.assertEqual(plan['state'],'awaiting_approval')
         self.assertNotEqual(old['proposal']['plan'],plan['proposal']['plan'])
         with self.assertRaisesRegex(KnowledgeError,'exact-approval-required'):self.w.apply(sid,old['proposal']['plan'],plan['revision'])
