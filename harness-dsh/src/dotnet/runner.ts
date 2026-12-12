@@ -6,7 +6,7 @@ import {evaluatedFrameworks,evaluatedCompileInputs,compileInputOverlap,evaluated
 export {evaluatedFrameworks,evaluatedCompileInputs,compileInputOverlap,evaluatedTestProject,bindTrxToProject} from './discovery/evaluated-test-project.ts'
 import {classifyTest,sdkFailureDiagnostics,compileInventoryDiagnosis,compilerDiagnostics,testDiagnosticSummary,infrastructureFailure} from './compiler/check-diagnostics.ts'
 export {classifyTest,sdkFailureDiagnostics,compileInventoryDiagnosis,compilerDiagnostics,scopedCompileRepair,testDiagnosticSummary} from './compiler/check-diagnostics.ts'
-import {describeFingerprintDifference} from './workspace-fingerprint.ts'
+import {describeFingerprintDifference,sealedPathMembership} from './workspace-fingerprint.ts'
 export {describeSealChanges,describeFingerprintDifference,describeInputChanges,createWorkspaceFingerprint} from './workspace-fingerprint.ts'
 import {summarizeTrx} from './testing/trx.ts'
 export {trxNotificationText,trxDiagnosticText,summarizeTrx,createTrxParser} from './testing/trx.ts'
@@ -57,7 +57,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const recoveryExpired=()=>recoveryDeadline&&remaining()<=0
     const target=safePath(root,criterion.target)
     const path=resolve(root,target)
-    if(existsSync(path)&&!gitContainsPath(root,target))return unknown('check target is outside the fingerprint scope')
+    if(existsSync(path)&&!(sealedPathMembership(root,before,target)??gitContainsPath(root,target)))return unknown('check target is outside the fingerprint scope')
     if(criterion.kind==='file'){
       const exists=existsSync(path)&&lstatSync(path).isFile()
       const after=fresh()

@@ -13,6 +13,17 @@ import {resolve,relative,sep,join} from 'node:path'
 // Retain only run-local, weakly referenced diagnostic data. Never serialize
 // per-file metadata into a public receipt or reuse it as acceptance evidence.
 const sealDetails=new WeakMap()
+// An exact full seal already enumerated tracked and nonignored untracked
+// inputs twice. Only the original live snapshot for this root can answer
+// membership; projected, serialized and foreign snapshots cannot.
+export function sealedPathMembership(root,fingerprint,path){
+  const detail=sealDetails.get(fingerprint)
+  if(!detail?.full||!fingerprint.available||detail.root!==realpathSync.native(root))return undefined
+  const {paths}=detail.seal
+  let low=0,high=paths.length
+  while(low<high){const mid=(low+high)>>>1;if(paths[mid]<path)low=mid+1;else high=mid}
+  return paths[low]===path
+}
 // Only an authorized, byte-verified task-local rollback may use this
 // comparison. Normal build/test/review freshness requires the full seal.
 // Git membership and index entries must still match.
@@ -250,7 +261,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       inventories.delete(inventoryKey)
       inventories.set(inventoryKey,{paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths})
       if(inventories.size>4)inventories.delete(inventories.keys().next().value)
-      sealDetails.set(result,{content:fp.tree,seal:after})
+      sealDetails.set(result,{content:fp.tree,seal:after,root:canonicalRoot,full:ignore.length===0})
       return result
     }catch(error){
       metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)

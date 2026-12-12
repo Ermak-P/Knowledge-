@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, summarizeTrx, classifyTest, evaluatedFrameworks, evaluatedTestProject, bindTrxToProject, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, evaluatedCompileInputs, compileInputOverlap, compilerDiagnostics, scopedCompileRepair, testDiagnosticSummary, safePath, hashFiles, discoverProjects, validateTaskPaths, controlFiles, plannedTestProjects, runCheck, reusableCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../../src/dotnet/index.ts'
+import {sealedPathMembership} from '../../src/dotnet/workspace-fingerprint.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason, nunitDecimalCaseEdits } from '../../src/core/testing/tdd.ts'
 import {buildRedEvidence} from '../../src/core/evidence/red-evidence.ts'
 import { compilerComparison } from '../../src/dotnet/compiler/compiler-provenance.ts'
@@ -90,7 +91,8 @@ test('native shell interface double: timeout cannot pass; valid TRX succeeds',as
 test('targeted Git path selection and combined seal keep ignored and hidden inputs fail-closed',async t=>{
   const root=mkdtempSync(join(tmpdir(),'dsh seal '));t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
-  writeFileSync(join(root,'.gitignore'),'hidden.cs\n')
+  writeFileSync(join(root,'.gitignore'),'hidden.cs\nignored.txt\n')
+  writeFileSync(join(root,'ignored.txt'),'ignored non-project input')
   writeFileSync(join(root,'tracked.cs'),'initial');execFileSync('git',['add','.'],{cwd:root})
   writeFileSync(join(root,'untracked.cs'),'new')
   assert.equal(gitContainsPath(root,'tracked.cs'),true)
@@ -101,6 +103,17 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   const fresh=createWorkspaceFingerprint(root,stub,5000,m=>{metrics=m})
   const initial=fresh()
   assert.equal(initial.available,true,initial.reason)
+  for(const path of ['tracked.cs','untracked.cs','missing.cs','ignored.txt'])assert.equal(sealedPathMembership(root,initial,path),gitContainsPath(root,path))
+  assert.equal(sealedPathMembership(root,structuredClone(initial),'tracked.cs'),undefined)
+  assert.equal(sealedPathMembership(tmpdir(),initial,'tracked.cs'),undefined)
+  const signal=new AbortController().signal,compare=(a,b)=>a.tree===b.tree?'same':'different'
+  const check=target=>runCheck({shell:{}},{session:{}},root,{kind:'file',target},fresh,compare,undefined,signal)
+  assert.equal((await check('tracked.cs')).outcome,'pass')
+  assert.equal((await check('untracked.cs')).outcome,'pass')
+  assert.equal((await check('missing.cs')).outcome,'fail')
+  const ignored=await check('ignored.txt')
+  assert.equal(ignored.outcome,'unverified')
+  assert.match(ignored.summary,/outside the fingerprint scope/)
   assert.ok(metrics.sealGitCommands>0&&metrics.sealGitCommands<=4,'Git command budget: '+metrics.sealGitCommands)
   const warm=fresh([],6000)
   assert.equal(warm.available,true,warm.reason)
@@ -111,6 +124,7 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.ok(metrics.sealGitCommands>0&&metrics.sealGitCommands<=4,'Git command budget: '+metrics.sealGitCommands)
   const scoped=fresh(['untracked.cs'])
   assert.equal(scoped.available,true,scoped.reason);assert.notEqual(scoped.tree,warm.tree)
+  assert.equal(sealedPathMembership(root,scoped,'tracked.cs'),undefined)
   assert.equal(fresh().tree,warm.tree)
   assert.ok(metrics.sealInventoryReuses>=2,'returning to a prior scope reuses both inventories after fresh enumeration')
   assert.equal(fresh(['untracked.cs']).tree,scoped.tree)
@@ -120,6 +134,11 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   const changed=fresh()
   assert.equal(changed.available,true,changed.reason)
   assert.notEqual(changed.tree,warm.tree)
+  writeFileSync(join(root,'new.cs'),'new input')
+  const added=fresh()
+  assert.equal(sealedPathMembership(root,added,'new.cs'),true)
+  rmSync(join(root,'new.cs'))
+  assert.equal(sealedPathMembership(root,fresh(),'new.cs'),false)
   assert.equal(fresh([],0).available,false)
   writeFileSync(join(root,'hidden.cs'),'ignored')
   assert.equal(gitContainsPath(root,'hidden.cs'),false)

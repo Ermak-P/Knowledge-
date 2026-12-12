@@ -141,7 +141,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   // validation. Never reuse membership across validations or acceptance gates.
   const missingProjects=paths.filter(p=>/\.(csproj|sln|slnx)$/i.test(p)&&!existsSync(resolve(root,p)))
   const missingSet=new Set(missingProjects)
-  const indexed=missingProjects.length>1&&missingProjects.length<=128&&missingProjects.join(' ').length<=12000
+  const indexed=missingProjects.length>0&&missingProjects.length<=128&&missingProjects.join(' ').length<=12000
     ?new Set(execFileSync('git',['--literal-pathspecs','ls-files','-z','--cached','--others','--exclude-standard','--',...missingProjects],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0'))
     :null
   const isIndexed=p=>indexed&&missingSet.has(p)?indexed.has(p):gitContainsPath(root,p)
