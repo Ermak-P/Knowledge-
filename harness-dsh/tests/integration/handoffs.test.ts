@@ -3,7 +3,13 @@ import { test } from 'node:test'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createHandoffJournal, handoffStage } from '../../src/core/ui/handoff-state.ts'
-import { mountHandoffs } from '../../src/handoffs.ts'
+import { mountHandoffs, mountNativeHandoffs } from '../../src/handoffs.ts'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { buildHandoffClient } from '../../tools/release/build-handoff-client.mjs'
+import { createHandoffClient } from '../../src/adapters/dsh/ui/client-entry.js'
 
 test('handoffs preserve actual order, repair reasons, task attempts and final host authority',()=>{
   let time=1000
@@ -229,4 +235,97 @@ test('task labels and pending groups reflect the entire approved plan, not obser
  assert.equal(taskProgress({steps:[]}),'')
  const groups=routeGroups(run);assert.deepEqual(groups.map(g=>g.key),['common:plan','task:task-9','task:custom','task:task-2'])
  assert.equal(groups[2].objective,'Second');assert.equal(groupState(groups[2],run).text,'Ожидает выполнения')
+})
+
+test('native DSH watch is owner-only, session scoped, event driven and cancellable',async()=>{
+  const j=createHandoffJournal({maxRuns:2}),cleanups=[]
+  let handler,reads=0
+  const ctx={
+    effect(fn){cleanups.push(fn())},
+    connection:{rpc:{handle(channel,fn){assert.equal(channel,'/harness-handoffs');handler=fn;return async()=>{handler=undefined}}}},
+    get(name){if(name==='sessionQuery')return {async readSession(id){
+      reads++
+      return {session:{id},inheritedEventCount:0,events:[
+        {seq:1,type:'tool/call',data:{name:'read',callId:'c',turn:1}},
+        {seq:2,type:'tool/result',data:{turn:1,message:{toolCallId:'c',source:{kind:'tool',callId:'c'},content:[{type:'text',text:'not sent to the client'}]}}}
+      ]}
+    }}}
+  }
+  j.start({runId:'r',sessionId:'lead',workspace:'repo'})
+  j.diagnostic('r',{kind:'tool-error',agentId:'child',sessionId:'child',callId:'c',tool:'read',detail:'error'})
+  j.start({runId:'foreign',sessionId:'other',workspace:'private'})
+  mountNativeHandoffs(ctx,j)
+  const owner={principal:{kind:'owner'}},signal=new AbortController().signal
+  const call=(method,payload,s=signal,p=owner)=>handler(method,payload,s,p)
+  assert.equal((await call('watch',{sessionId:'lead',revision:''},signal,{principal:{kind:'viewer'}})).error.code,'harness/forbidden')
+  assert.equal((await call('watch',{revision:''})).error.code,'harness/invalid')
+  const first=await call('watch',{sessionId:'lead',revision:''})
+  assert.equal(first.ok,true);assert.deepEqual(first.value.runs.map(r=>r.id),['r'])
+  assert.equal(reads,0)
+  const trace={sessionId:'lead',runId:'r',childSessionId:'child',callId:'c'}
+  assert.equal((await call('trace',{...trace,sessionId:'other'})).ok,false)
+  assert.equal(reads,0)
+  assert.deepEqual(await call('trace',trace),{ok:true,value:{sessionId:'child',callSeq:1,resultSeq:2}})
+  assert.equal(reads,1)
+  let settled=false
+  const waiting=call('watch',{sessionId:'lead',revision:first.value.revision})
+  waiting.then(()=>{settled=true})
+  j.phase('foreign',{phase:'coding'})
+  await Promise.resolve();assert.equal(settled,false,'another session must not publish a snapshot')
+  j.phase('r',{phase:'planning'})
+  const next=await waiting
+  assert.equal(next.value.runs[0].phase,'planning')
+  assert.notEqual(next.value.revision,first.value.revision)
+  // Eviction changes the scoped snapshot, including a transition to an empty list.
+  const evicted=call('watch',{sessionId:'lead',revision:next.value.revision})
+  j.start({runId:'new',sessionId:'other',workspace:'private'})
+  assert.deepEqual((await evicted).value.runs,[])
+  const controller=new AbortController()
+  const cancelled=assert.rejects(call('watch',{sessionId:'lead',revision:'[]'},controller.signal),/tab closed/)
+  controller.abort(Error('tab closed'));await cancelled
+  const closing=assert.rejects(call('watch',{sessionId:'lead',revision:'[]'}),{name:'AbortError'})
+  await cleanups[0]();await closing
+  assert.equal(handler,undefined)
+})
+
+test('offline native UI bundle registers only the session-scoped Harness conversation view',async t=>{
+  const root=fileURLToPath(new URL('../..',import.meta.url)),tmp=mkdtempSync(join(tmpdir(),'harness-ui-'))
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}))
+  const output=await buildHandoffClient(root,join(tmp,'client.js'))
+  const code=readFileSync(output,'utf8'),registrations=[]
+  new Function('window',code)({__ModuleLoader__:{load(row){registrations.push(row)}}})
+  assert.equal(registrations.length,1)
+  const manifest=JSON.parse(readFileSync(join(root,'src/adapters/dsh/ui/package.json'),'utf8'))
+  assert.equal(registrations[0].id,manifest.name)
+  assert.equal(manifest.exports['./client'],'./client.js')
+  let slot
+  const connection={rpc:{call(){throw Error('must not call before mounting')}}}
+  const plugin=registrations[0].factory(spec=>{assert.equal(spec,'react');return {}})
+  assert.deepEqual(plugin.inject,['slots','connection'])
+  plugin.apply({connection,slots:{
+    inject(name,fn){assert.equal(name,'conversation.view');fn()},
+    register(row,view){slot={row,view}}
+  }})
+  assert.equal(slot.row.id,'harness');assert.equal(slot.row.label(),'Harness')
+  assert.deepEqual(slot.row.inject('a'),{sessionId:'a',connection})
+  assert.deepEqual(slot.row.inject('b'),{sessionId:'b',connection})
+})
+
+test('native slot forwards only its session and disposes the shared renderer on unmount',async()=>{
+  const calls=[],container={},effects=[]
+  let options,cleaned=false,slot
+  const react={createElement(){return {}},useRef(){return {current:container}},useEffect(fn){effects.push(fn)}}
+  const plugin=createHandoffClient(()=>react,(value)=>{options=value;return ()=>{cleaned=true}},()=>({}))
+  const connection={rpc:{async call(channel,method,payload,signal){calls.push({channel,method,payload,signal});return {ok:true,value:{runs:[],revision:'[]'}}}}}
+  plugin.apply({connection,slots:{inject(_name,fn){fn()},register(row,view){slot={row,view}}}})
+  slot.view(slot.row.inject('lead'))
+  const cleanup=effects[0](),signal=new AbortController().signal
+  assert.equal(options.container,container)
+  await options.watch('revision',signal)
+  await options.trace('r','child','c',signal)
+  assert.deepEqual(calls,[
+    {channel:'/harness-handoffs',method:'watch',payload:{sessionId:'lead',revision:'revision'},signal},
+    {channel:'/harness-handoffs',method:'trace',payload:{sessionId:'lead',runId:'r',childSessionId:'child',callId:'c'},signal}
+  ])
+  cleanup();assert.equal(cleaned,true)
 })

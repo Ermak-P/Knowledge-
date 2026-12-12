@@ -33,7 +33,7 @@ if(errors.length)process.exitCode=1
 // Report module reachability from actual package and GUI entry points, not from
 // every shared file. Literal require/import and worker URL edges are included.
 // This is a candidate inventory, not proof that an exported symbol is unused.
-const productionRoots=['index.ts','engineering.ts','handoffs.ts','core/index.ts','dotnet/index.ts','adapters/opencode/plugin.mjs','adapters/opencode/tui.tsx','adapters/opencode/gui-entry.cjs'].map(p=>join(src,p))
+const productionRoots=['index.ts','engineering.ts','handoffs.ts','adapters/dsh/ui/index.mjs','adapters/dsh/ui/client-entry.js',...existsSync(join(src,'adapters/dsh/ui/client.js'))?['adapters/dsh/ui/client.js']:[],'core/index.ts','dotnet/index.ts','adapters/opencode/plugin.mjs','adapters/opencode/tui.tsx','adapters/opencode/gui-entry.cjs'].map(p=>join(src,p))
 const reachable=new Set(),unresolved=[],outside=[]
 function trace(path){
   if(reachable.has(path))return

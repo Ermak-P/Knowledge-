@@ -29,7 +29,7 @@ export function mountHandoffPanel(options,view){
     // Store user collapse choices across polling; bound by retained run IDs.
     const collapsedByRun=new Map()
     let displayedGroups=[],detailRun='',selectedStep=null
-    const diagnosticChoices=new Map()
+    const diagnosticChoices=new Map(),traceResults=new Map()
     const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
     const failureLabels={
       'agent-no-progress':['Агент перестал продвигаться','Harness остановил повторяющиеся операции или генерацию без подтверждённого результата.'],
@@ -96,7 +96,8 @@ export function mountHandoffPanel(options,view){
       line(parent,'Описание',x.detail)
       if(x.kind==='tool-error'&&x.sessionId&&x.callId){
         const button=el('button','diagnostic-link','Найти событие DSH'),status=el('div','diagnostic-line')
-        button.type='button';parent.append(button,status)
+        const key=JSON.stringify([run.id,x.sessionId,x.callId])
+        button.type='button';status.textContent=traceResults.get(key)??'';parent.append(button,status)
         button.onclick=async()=>{
           button.disabled=true;status.textContent='Поиск в журнале DSH…'
           try{
@@ -108,7 +109,8 @@ export function mountHandoffPanel(options,view){
               if(!response.ok)throw Error('HTTP '+response.status)
               trace=await response.json()
             }
-            status.textContent='Сессия '+trace.sessionId+' · вызов #'+trace.callSeq+' · результат #'+trace.resultSeq
+            const label='Сессия '+trace.sessionId+' · вызов #'+trace.callSeq+' · результат #'+trace.resultSeq
+            traceResults.set(key,label);status.textContent=label
           }catch{status.textContent='Событие пока недоступно в журнале DSH.'}finally{button.disabled=false}
         }
       }
@@ -167,6 +169,10 @@ export function mountHandoffPanel(options,view){
         $('#phase').textContent='Этап: '+phaseLabel(shownPhase)+(r.taskId?' · '+taskLabel(r.taskId,r):'')+(r.detail?' · '+r.detail:'')
         $('#task-progress').textContent=taskProgress(r)
         for(const k of diagnosticChoices.keys())if(!runs.some(x=>k.startsWith(x.id+':')))diagnosticChoices.delete(k)
+        for(const key of traceResults.keys()){
+          const [runId,sessionId,callId]=JSON.parse(key)
+          if(!runs.some(r=>r.id===runId&&r.diagnostics?.some(d=>d.event?.sessionId===sessionId&&d.event?.callId===callId)))traceResults.delete(key)
+        }
         displayedGroups=routeGroups(r)
         for(const id of collapsedByRun.keys())if(!runs.some(x=>x.id===id))collapsedByRun.delete(id)
         let choices=collapsedByRun.get(r.id);if(!choices){choices=new Map();collapsedByRun.set(r.id,choices)}

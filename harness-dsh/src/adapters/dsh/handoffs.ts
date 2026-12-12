@@ -23,7 +23,8 @@ export function mountHandoffs(ctx,journal=handoffJournal){
       try{if(typeof trace==='string'&&trace.length<=2048)key=JSON.parse(decodeURIComponent(trace))}catch{}
       const [runId,sessionId,callId]=Array.isArray(key)&&key.length===3?key:[]
       const result=await readTrace(runId,sessionId,callId)
-      res.writeHead(result.status,result.value?{'Content-Type':'application/json; charset=utf-8'}:undefined)
+      if(result.value)res.writeHead(result.status,{'Content-Type':'application/json; charset=utf-8'})
+      else res.writeHead(result.status)
       res.end(result.value?JSON.stringify(result.value):undefined)
       return
     }
