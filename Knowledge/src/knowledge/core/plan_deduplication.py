@@ -68,12 +68,17 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         comparison_meta={k:v for k,v in reference_meta.items() if k not in ignored}
         def compatible_meta(c):
             return {k:v for k,v in meta(c).items() if k not in ignored}==comparison_meta
-        targets={preferred[c['id']] for _,_,c in rows if c['id'] in preferred}
+        claim_ids={c['id'] for _,_,c in rows}
+        targets={preferred[identifier] for identifier in claim_ids if identifier in preferred}
         producer=any(c['provenance']=={'actor':'deterministic-discovery','method':'dotnet-lexical-v3'} for _,_,c in rows)
-        target=reference['id'] if old else next(iter(targets)) if len(targets)==1 else reference['id'] if len({c['id'] for _,_,c in rows})==1 else 'dedup.'+digest(['exact-statement-v1',project,meta(reference),scope(leader[0])])[:40]
-        if native and not old and len(targets)!=1:
-            expected='cf.claim.'+digest([project,statement,reference['type'],next(iter(roles))])[:40]
-            target=expected if any(c['id']==expected for _,_,c in rows) else reference['id'] if len({c['id'] for _,_,c in rows})==1 else 'dedup.'+digest(['native-fact-v1',project,statement,reference['type'],next(iter(roles))])[:40]
+        if old:target=reference['id']
+        elif len(targets)==1:target=next(iter(targets))
+        elif native:
+            role=next(iter(roles))
+            expected='cf.claim.'+digest([project,statement,reference['type'],role])[:40]
+            target=expected if expected in claim_ids else reference['id'] if len(claim_ids)==1 else 'dedup.'+digest(['native-fact-v1',project,statement,reference['type'],role])[:40]
+        else:
+            target=reference['id'] if len(claim_ids)==1 else 'dedup.'+digest(['exact-statement-v1',project,reference_meta,scope(leader[0])])[:40]
         dates=[reference['last_verified']]+[c['last_verified'] for _,_,c in rows]
         removed_native=set()
         def controlled_update(cid,index,c):
@@ -106,7 +111,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         if not mixed_native and any(value!=trusts[0] for value in trusts[1:]):reasons.append('incompatible-evidence-trust')
         conflict=bool(reasons)
         entry={'group':digest([VERSION,statement]),'statement_hash':digest(statement),'preview':statement[:240],
-               'candidates':sorted({cid for cid,_,_ in rows}),'claims':sorted({c['id'] for _,_,c in rows}),
+               'candidates':sorted({cid for cid,_,_ in rows}),'claims':sorted(claim_ids),
                'canonical':[c['id'] for c in old],'classification':'canonical-match' if old else 'within-plan' if len(rows)>1 else 'identity-compatibility',
                'target_identity':target,'evidence_references':sum(len(c['evidence']) for _,_,c in rows),
                'independent_native_sources':bool(native),
@@ -155,15 +160,14 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                        'classification':'legacy-normalization-collision','resolution':'kept-distinct','reason':None})
     tick('reconciling-evidence',resolved_groups=sum(g['resolution']=='reconciled' for g in report))
     proof_repeat=False
-    for kind in ('evidence','relationships'):
-        signatures={canonical_json({k:v for k,v in r.items() if k!='id'}) for r in current[kind]}
-        for items in ops.values():
-            for op in items:
-                if op['action']!='add' or op['kind']!=kind:continue
-                signature=canonical_json({k:v for k,v in op['payload'].items() if k!='id'})
-                if signature in signatures:proof_repeat=True
-                signatures.add(signature)
-    if not aliases and not remove and not updates and not proof_repeat:
+    if not (aliases or remove or updates):
+        for kind in ('evidence','relationships'):
+            signatures={canonical_json({k:v for k,v in r.items() if k!='id'}) for r in current[kind]}
+            proposed=[canonical_json({k:v for k,v in op['payload'].items() if k!='id'})
+                      for items in ops.values() for op in items if op['action']=='add' and op['kind']==kind]
+            if len(set(proposed))!=len(proposed) or not signatures.isdisjoint(proposed):
+                proof_repeat=True;break
+    if not (aliases or remove or updates or proof_repeat):
         resolved={cid:item if item['version']==2 else {'version':2,'operation':'batch','operations':ops[cid],'source':None,'reason':'Historical candidate migration'} for cid,item in pending.items()}
     else:
         mutable()

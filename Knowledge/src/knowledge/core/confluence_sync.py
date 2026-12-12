@@ -1,6 +1,5 @@
 """Durable native-page analysis and candidate outbox; no remote/LLM client."""
 from copy import deepcopy
-import re
 from . import confluence as cf,lifecycle as life
 from .util import require,KnowledgeError,canonical_json,loads,digest
 

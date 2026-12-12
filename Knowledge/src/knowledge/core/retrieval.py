@@ -195,7 +195,8 @@ class ContextEngine:
 
         # All hit tokens occur in docs. Cache IDF by canonical form so suffix
         # variants use the same document frequency and logarithm.
-        idf={token:math.log(1.0 + (total + 1) / (1.0 + frequency)) for token,frequency in doc_frequency.items()}
+        idf={token:math.log(1.0 + (total + 1) / (1.0 + doc_frequency[token]))
+             for token in query if token in doc_frequency}
 
         def hits(doc_tokens):
             """(primary_hits, fragment_hits): doc tokens matching the query, split by strength."""

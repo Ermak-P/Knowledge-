@@ -9,7 +9,7 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 from knowledge.core.store import Store
 from knowledge.core.util import loads
 
-from fixtures import addition,initialized,approve
+from fixtures import addition,approve
 from confluence_fixtures import document, proposal
 from cr_fixtures import project, decisions
 from knowledge.core import lifecycle as life
