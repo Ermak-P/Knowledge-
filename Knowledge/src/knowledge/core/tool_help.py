@@ -16,7 +16,7 @@ SUBMISSION = {
     }],
 }
 HELP = {
-    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths. Hints do not bypass freshness or prove semantic relations.', {'task': 'Find persistence configuration'}),
+    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations.', {'task': 'Find persistence configuration'}),
     'knowledge_get_claim': ('Use an ID from context. Set history=true to read revisions.', {'identifier': 'example.claim'}),
     'knowledge_get_evidence': ('Use an evidence ID from a claim.', {'identifier': 'example.evidence'}),
     'knowledge_instructions': ('Omit the tool to list available help. Omit the name for a tool overview. Specify a project instruction name to query stored instructions.', {}),

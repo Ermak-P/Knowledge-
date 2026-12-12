@@ -128,8 +128,12 @@ When DSH exposes its native `lsp` tool, resolve definitions, references or
 implementations in the workspace. Convert local results to exact repository-
 relative forward-slash paths; discard SDK/external paths. Call
 `knowledge_context` with the original task and optional `source_paths`
-(up to 32 distinct .cs/.csproj paths, e.g.
-`{"task":"Review the publication contract","source_paths":["Core/PublicationService.cs"]}`).
+(up to 32 .cs/.csproj paths or exact stored source anchors, e.g.
+`{"task":"Review the publication contract","source_paths":["Core/PublicationService.cs#L42"]}`).
+Use a plain path for file-level matching or append a one-based `#L42` to
+match that exact Evidence location. A line hint does not match other lines
+in the same file; lexical matches still work. This is not a symbol identity
+or proof that a particular reference implements the business rule.
 Current claims supported by matching local evidence receive a ranking signal;
 ordinary lexical matches and dependency closure remain available. No paths
 are opened just because the caller supplied a hint. Empty/failed LSP results

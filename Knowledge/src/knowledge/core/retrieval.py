@@ -185,7 +185,11 @@ def entry(claim):
 def matches_source(item, paths):
     # LSP hints are repository-relative paths, not source identities or proof.
     source = item['source']
-    return (not isinstance(source, dict) or source.get('kind') != 'confluence') and canonical_source(item) in paths
+    if isinstance(source, dict) and source.get('kind') == 'confluence':
+        return False
+    path = canonical_source(item)
+    location = _reference(item.get('location'))
+    return path in paths or (isinstance(location, str) and location.startswith(path+'#L') and location in paths)
 
 
 def evidence_ref(item):

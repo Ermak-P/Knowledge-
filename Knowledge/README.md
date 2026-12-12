@@ -74,8 +74,9 @@ result. Python stdio tests cover the backend contract, not DSH host acceptance.
 
 Reuse the DSH `lsp` tool for definitions, implementations and references.
 Pass resolved repository-relative C# paths as optional `source_paths` to
-the existing `knowledge_context` MCP tool; exact current evidence matches
-are ranked without a second index. See [the MCP contract](docs/KNOWLEDGE-MCP-CONTRACT.md)
+the existing `knowledge_context` MCP tool; optional `#L42` anchors match
+exact stored Evidence locations. Current evidence matches are ranked without
+a second index. See [the MCP contract](docs/KNOWLEDGE-MCP-CONTRACT.md)
 for source review, scope and fallback rules. Standalone Discovery remains
 lexical and partial: no LSP absence or navigation result authorizes retirement
 or automatic promotion of a claim.

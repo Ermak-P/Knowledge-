@@ -49,13 +49,17 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                             hinted=await session.call_tool('knowledge_context',args)
                             self.assertFalse(hinted.isError)
                             self.assertEqual([c['id'] for c in loads(hinted.content[0].text)['claims']],['synthetic.root0'])
-                            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak','file:///Fixture.cs','other\\Fixture.cs'):
+                            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak','file:///Fixture.cs','other\\Fixture.cs','Fixture.cs#L0','Fixture.cs#L../1'):
                                 response=await session.call_tool('knowledge_context',{**args,'source_paths':[path]})
                                 if path=='other/Fixture.cs':
                                     self.assertFalse(response.isError)
                                     self.assertFalse(loads(response.content[0].text)['claims'])
                                 else:
                                     self.assertTrue(response.isError)
+                            for line,expected_ids in ((1,['synthetic.root0']),(2,[])):
+                                response=await session.call_tool('knowledge_context',{**args,'source_paths':[f'Fixture.cs#L{line}']})
+                                self.assertFalse(response.isError)
+                                self.assertEqual([c['id'] for c in loads(response.content[0].text)['claims']],expected_ids)
                             # Reuse the same stdio process: source edits must invalidate
                             # context even when the lexical index is already warm.
                             source=root/'Fixture.cs'; original=source.read_bytes()

@@ -54,8 +54,16 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters, stdio_client
 sys.path.insert(0, sys.argv[2])
 from fixtures import addition, approve, initialized
+from knowledge.core import discovery_source
 root=Path(sys.argv[1])
 paths=json.loads(sys.argv[3])
+# The existing lexical extractor can observe declarations but does not attest
+# call/reference edges. Compare with the real cross-file LSP result above.
+snapshot=discovery_source.inventory(root)
+entry=dict(snapshot['files']['Consumer.cs'],_source_policy=snapshot['policy'])
+observations,status,_=discovery_source.extract(root,'Consumer.cs',entry)
+assert any(o['category']=='declaration' and o['subject']=='Consumer' for o in observations),observations
+assert status=='partial' and not any(o['category'] in ('reference','call') for o in observations),observations
 (root/'Unrelated.cs').write_text('public class Unrelated {}')
 store=initialized(root)
 for path in [*paths,'Unrelated.cs']:

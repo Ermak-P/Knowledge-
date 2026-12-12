@@ -37,11 +37,15 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
     require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
     require(type(max_items) is int and 1<=max_items<=100,'invalid-item-limit')
     require(type(include_unconfirmed) is bool,'invalid-status-policy')
-    require(isinstance(source_paths,(list,tuple)) and len(source_paths)<=32
-            and all(isinstance(p,str) and 0<len(p)<=512 and p.endswith(('.cs','.csproj'))
-                    and not any(ch in p for ch in '\\:<>"|?*~') and not any(ord(ch)<32 for ch in p)
-                    and all(part not in ('','.','..') and not part.endswith((' ','.')) for part in p.split('/'))
-                    for p in source_paths),'invalid-source-path-hints')
+    require(isinstance(source_paths,(list,tuple)) and len(source_paths)<=32,'invalid-source-path-hints')
+    for hint in source_paths:
+        require(isinstance(hint,str) and 0<len(hint)<=512,'invalid-source-path-hints')
+        path, marker, line = hint.partition('#L')
+        require(path.endswith(('.cs','.csproj')) and not any(ch in path for ch in '\\:<>"|?*~')
+                and not any(ord(ch)<32 for ch in path)
+                and all(part not in ('','.','..') and not part.endswith((' ','.')) for part in path.split('/'))
+                and (not marker or (0<len(line)<=9 and line.isascii() and line.isdigit() and line[0]!='0')),
+                'invalid-source-path-hints')
     source_paths=frozenset(source_paths)
     if not store.path.exists():
         return {'ok':True,'result':'store-absent','claims':[],'evidence':[],'conflicts':[],'partial':True,'diagnostics':{'store':'absent','selection':'store-absent'}}

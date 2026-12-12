@@ -44,7 +44,9 @@ the current Knowledge package installed). With `DSH_CSHARP_LS` configured,
 the existing native C# scenario resolves real cross-file references, then
 passes their paths to the actual readonly Knowledge stdio MCP. It checks
 selection of reviewed local claims, exclusion of an unrelated claim and
-withholding stale evidence after a source edit. Without the Python setting,
+withholding stale evidence after a source edit. It also compares the cross-file
+reference with the existing lexical extractor, which reports a partial
+declaration observation rather than reference coverage. Without the Python setting,
 only this cross-component subtest is skipped; the native LSP checks still run.
 This does not replace full Desktop/agent acceptance or prove complete
 semantic Discovery coverage.
