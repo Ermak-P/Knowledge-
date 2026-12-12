@@ -1,4 +1,5 @@
 """All fixture statements/history are synthetic, never production records."""
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -7,7 +8,7 @@ from knowledge.core import lifecycle as life
 from knowledge.core.util import digest
 
 
-def addition(name='synthetic.rule', statement='Synthetic basket preserves quantities.',status='CONFIRMED'):
+def legacy_addition(name='synthetic.rule', statement='Synthetic basket preserves quantities.',status='CONFIRMED'):
     eid='evidence.'+name
     return {'version':1,'operation':'add','records':{
         'claims':[{'id':name,'statement':statement,'type':'technical_fact','status':status,
@@ -20,9 +21,15 @@ def addition(name='synthetic.rule', statement='Synthetic basket preserves quanti
         'relationships':[]}}
 
 
+def addition(name='synthetic.rule', statement='Synthetic basket preserves quantities.',status='CONFIRMED'):
+    records=legacy_addition(name,statement,status)['records']
+    return {'version':2,'operation':'batch','operations':[life.op('add',kind,r['id'],0,r)
+            for kind,items in records.items() for r in items],'reason':'Synthetic review','source':None}
+
+
 def legacy_fixture(root):
     base=Path(root)/'.ai'
-    a=addition('synthetic.confirmed'); b=addition('synthetic.inferred','Synthetic alternative interpretation.','INFERRED')
+    a=legacy_addition('synthetic.confirmed'); b=legacy_addition('synthetic.inferred','Synthetic alternative interpretation.','INFERRED')
     a['records']['claims'][0]['conflicts_with']=['synthetic.inferred']
     b['records']['claims'][0]['conflicts_with']=['synthetic.confirmed']
     b['records']['claims'][0]['depends_on']=['synthetic.confirmed']
@@ -36,7 +43,15 @@ def legacy_fixture(root):
         d=base/groups[g]; d.mkdir(parents=True,exist_ok=True)
         for i,item in enumerate(items): (d/f'{i}.json').write_text(json.dumps(item))
     state=base/'state'; state.mkdir()
-    pending=addition('synthetic.pending','Synthetic pending item.')
+    pending=legacy_addition('synthetic.pending','Synthetic pending item.')
+    source=Path(root)/'Fixture.cs'
+    source.write_bytes(b'Synthetic source fixture supports the statement.\n')
+    proof='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+    for value in (a,b,pending):
+        value['records']['evidence'][0]['content_hash']=proof
+    # The canonical files were written above; update them with the same sealed source proof.
+    for i,record in enumerate(records['evidence']):
+        (base/groups['evidence']/f'{i}.json').write_text(json.dumps(record))
     queue=[{'id':'legacy-pending','payload':pending,'status':'pending','history':[{'event':'captured','synthetic':True}]},
            {'id':'legacy-imported','payload':a,'status':'imported','history':[{'event':'imported','synthetic':True}]}]
     (state/'candidates.json').write_text(json.dumps(queue))
@@ -78,8 +93,8 @@ def fixture(root):
     git(root,'add','.');git(root,'commit','-m','synthetic before')
 
 
-def upgraded(root):
-    s=Store(root);s.init();life.upgrade(s,life.upgrade_preview(s)['fingerprint']);return s
+def initialized(root):
+    s=Store(root);s.init();return s
 
 
 def approve(s):

@@ -40,7 +40,7 @@ data. Canonical knowledge is populated from the source, not rediscovered as
 replacement facts. A backup ZIP alone is not the usable destination.
 
 Review old pending candidates using identity-history, validate their meaning,
-current evidence and expected revisions, and submit freshly reviewed v2 proposals
+current evidence and expected revisions, and submit freshly reviewed proposals
 with current source binding using existing Knowledge APIs. Keep old archived IDs
 and decisions as audit history; do not copy SQL rows back into live tables or
 reuse an old plan fingerprint. Re-enroll operational instructions through the
@@ -163,3 +163,5 @@ backup/original/raw-copy locations, integrity/staged/product validation results,
 transaction and rollback command. Distinguish migration success from semantic
 reconciliation and later separately approved candidate application. Never state
 that Codex migrated the private database remotely.
+
+When the source has no revision tables, the destination initializes them only after verifying identical historical canonical rows; original tables remain sealed in the identity archive.

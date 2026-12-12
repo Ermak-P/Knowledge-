@@ -86,8 +86,8 @@ def initialize(store, value):
         require(value.get('migration_approval') == preview['fingerprint'], 'legacy-migration-approval-required', preview)
         migration.apply(root, value['migration_approval'])
     if not store.path.exists():
-        lifecycle.initialize_new(store)
-    else:
+        store.init()
+    elif not store.has_revisions():
         preview = lifecycle.upgrade_preview(store)
         if not preview['already_upgraded']:
             require(value.get('upgrade_approval') == preview['fingerprint'], 'upgrade-approval-required', preview)
@@ -97,7 +97,7 @@ def initialize(store, value):
 def ready(store):
     require(store.path.exists(), 'project-not-initialized-run-knowledge-init',
             {'next_action':'Call knowledge_scan(action=start, scope=full).'})
-    if not store.upgraded():
+    if not store.has_revisions():
         raise KnowledgeError('upgrade-required', lifecycle.upgrade_preview(store))
 
 
@@ -123,7 +123,7 @@ def job_summary(folder, binding, provider):
               'semantic_status': 'BLOCKED_CAPABILITY' if state.get('identity_verification') and not state['identity_verification']['complete'] else 'PARTIAL', 'identity_verification': state.get('identity_verification'), 'semantic_coverage_complete': False,
               'limitations': ['Deterministic .NET lexical extraction and content inventory; no runtime/business understanding.',
                               'Unverifiable/dependent/conflicting assertions need semantic review. Absence does not establish retirement.',
-                              'add/update are discovered; retire/supersede require reviewed positive evidence and supported v2 proposals.'],
+                              'add/update are discovered; retire/supersede require reviewed positive evidence and supported proposals.'],
               'next_action': 'Poll knowledge_scan until terminal; then call knowledge_plan(action=prepare) for separate review.'}
     if state['state'] == 'COMPLETED': result.update(state='PARTIAL', next_action='Call knowledge_plan(action=prepare); review semantic gaps before approval.')
     if result['semantic_status'] == 'BLOCKED_CAPABILITY':
@@ -370,7 +370,7 @@ def diagnostics(runtime,directory,scope='full',section='failures',cursor=0,limit
 
 
 def submit_reviewed(store, root, proposals, semantic_binding=None):
-    """Validate a reviewed, source-bound v2 batch before normal queue submission."""
+    """Validate a reviewed, source-bound batch before normal queue submission."""
     from .coordination import gate
     require(isinstance(proposals, list) and len(proposals) <= 100, 'invalid-candidate-batch')
     lease = ProjectExecutionLock(root).acquire()
@@ -380,7 +380,7 @@ def submit_reviewed(store, root, proposals, semantic_binding=None):
             with store.connection() as db:
                 for proposal in proposals:
                     lifecycle.envelope(proposal)
-                    require(proposal['source'] is not None, 'source-bound-v2-proposal-required')
+                    require(proposal['source'] is not None, 'source-bound-proposal-required')
                     equivalent = discovery.equivalent_candidate(db, proposal)
                     if equivalent:
                         if equivalent[1]=='pending' and semantic_binding is not None:

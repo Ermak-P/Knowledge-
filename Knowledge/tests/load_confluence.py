@@ -4,14 +4,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from knowledge.core import confluence as cf, confluence_sync as sync, discovery
-from fixtures import upgraded
+from fixtures import initialized
 from confluence_fixtures import document
 
 
 class ConfluenceLoadTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.s=upgraded(Path(self.tmp.name))
+        self.s=initialized(Path(self.tmp.name))
 
     def register(self,**kw):return cf.register(self.s,document(**kw))['source']
 

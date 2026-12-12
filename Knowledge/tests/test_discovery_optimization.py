@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from knowledge.core import auto_init, discovery
 from knowledge.core.util import KnowledgeError
-from fixtures import git, upgraded
+from fixtures import git, initialized
 
 
 class DiscoveryOptimization(unittest.TestCase):
@@ -20,7 +20,7 @@ class DiscoveryOptimization(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / 'source'
         self.root.mkdir()
-        self.store = upgraded(self.root)
+        self.store = initialized(self.root)
 
     def write(self, path, text):
         item = self.root / path

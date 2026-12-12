@@ -11,7 +11,7 @@ from unittest.mock import patch
 from knowledge.core import discovery, lifecycle, project
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
-from fixtures import addition, approve, upgraded
+from fixtures import addition, approve, initialized
 
 
 class ContextPathPerformanceTests(unittest.TestCase):
@@ -81,10 +81,10 @@ class ContextPathPerformanceTests(unittest.TestCase):
     def reviewed_store(self,root):
         text='Synthetic basket preserves quantities.\n'
         (root/'Fixture.cs').write_text(text)
-        s=upgraded(root);value=addition()
+        s=initialized(root);value=addition()
         # Evidence binds the persisted bytes (write_text uses CRLF on Windows),
         # not the logical string before platform newline translation.
-        value['records']['evidence'][0]['content_hash']='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
+        value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
         s.submit(value);approve(s);return s
 
     def test_reviewed_context_checks_supporting_files_without_full_source_analysis(self):
@@ -98,7 +98,7 @@ class ContextPathPerformanceTests(unittest.TestCase):
 
     def test_empty_upgraded_store_does_not_walk_unrelated_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
-            s=upgraded(Path(tmp))
+            s=initialized(Path(tmp))
             with patch.object(discovery,'analysis_scope',side_effect=AssertionError('empty store full walk')):
                 self.assertFalse(s.context('unrelated')['claims'])
 
@@ -107,7 +107,7 @@ class ContextPathPerformanceTests(unittest.TestCase):
             root=Path(tmp)
             (root/'App.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>')
             (root/'A.cs').write_text('namespace Sample; public class Target {}\n')
-            s=upgraded(root);discovery.scan(s,max_files=100);approve(s)
+            s=initialized(root);discovery.scan(s,max_files=100);approve(s)
             before=s.context('Target')
             target=next(c['id'] for c in before['claims'] if 'Target' in c['statement'])
             (root/'New.cs').write_text('namespace Sample; public class Target {}\n')
@@ -118,7 +118,7 @@ class ContextPathPerformanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/'A.cs').write_text('public class Target {}\n')
-            s=upgraded(root);discovery.scan(s,max_files=100);approve(s)
+            s=initialized(root);discovery.scan(s,max_files=100);approve(s)
             current=s.export()['records']['claims']
             s.submit(lifecycle.batch([lifecycle.op('retire','claims',c['id'],1) for c in current],'retire synthetic scope'))
             approve(s)

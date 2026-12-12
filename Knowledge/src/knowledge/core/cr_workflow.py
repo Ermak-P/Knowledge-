@@ -88,7 +88,7 @@ class Workflow:
         return state
     def _base(self):
         with self.store.connection() as db:
-            require(life.enabled(db),'ucr-p1-upgrade-required')
+            require(life.enabled(db),'upgrade-required')
             return life.state_fingerprint(self.store,db)
     def _artifacts(self,state):
         result={}
@@ -115,8 +115,9 @@ class Workflow:
             if value:links[kind]=src.link(value,kind)['url']
         language=('ru' if re.search('[А-Яа-яЁё]',arguments) else 'en') if language=='auto' else language
         require(language in ('en','ru'),'ucr-invalid-language')
-        life.initialize_new(self.store)
+        self.store.init()
         with self.store.connection(True) as db:
+            require(life.enabled(db),'upgrade-required')
             states=[loads(p) for p, in db.execute('SELECT value FROM metadata WHERE key LIKE ?',(PREFIX+'%',))]
             if session:
                 draft=next((s for s in states if s['id']==session),None)
@@ -293,7 +294,16 @@ class Workflow:
         return life.batch(list(unique.values()),reason+(' — retirement evidence: '+retirements if retirements else ''),state['binding']),artifacts,claims
     def prepare(self,sid,expected):
         state=self.get(sid);require(state['revision']==expected,'ucr-session-cas-conflict');self._fresh(state)
-        if state['state']=='awaiting_approval':self._require_proposal_scope(state);return self.view(state)
+        if state['state'] in ('awaiting_approval','persisting'):
+            self._require_proposal_scope(state)
+            with self.store.connection() as db:
+                plan,status=self.store._plan(db,state['proposal']['plan'])
+            if status=='PREPARED' and plan['version']==1:
+                def reprepare(s):
+                    s['history'].append(dict(event='proposal-superseded',proposal=s['proposal'],approval=s['approved']))
+                    s.update(state='preparing',proposal={**s['proposal'],'plan':None},approved=None)
+                state=self._change(sid,expected,reprepare)
+            elif state['state']=='awaiting_approval':return self.view(state)
         if state['state']=='preparing':return self._prepare_finish(state)
         require(state['state']=='ready_for_review' and state['map'],'ucr-interview-not-ready')
         require(all(q['id'] in state['answers'] for q in state['questions'] if q['kind']=='association'),'ucr-association-confirmation-required')
@@ -347,6 +357,9 @@ class Workflow:
         state=self.get(sid);require(state['revision']==expected,'ucr-session-cas-conflict');self._fresh(state)
         require(state['state']=='awaiting_approval' and state['proposal']['plan']==approval,'exact-approval-required')
         self._require_proposal_scope(state)
+        with self.store.connection() as db:
+            plan,status=self.store._plan(db,approval)
+            require(status!='PREPARED' or plan['version']==2,'stale-plan-prepare-again')
         state=self._change(sid,expected,lambda s:s.update(state='persisting',approved=approval));fault('approval-recorded')
         return self.recover(sid)
     def recover(self,sid):
@@ -357,6 +370,7 @@ class Workflow:
         with self.store.connection() as db:plan,status=self.store._plan(db,pid)
         if status=='PREPARED':
             if not self._proposal_in_scope(state):return self.view(self._change(sid,state['revision'],lambda s:s.update(state='stale',approved=None)))
+            if plan['version']==1:return self.prepare(sid,state['revision'])
             self._fresh(state);self.store.apply(pid,pid);fault('canonical-committed')
         self.store.acknowledge(pid);fault('canonical-acknowledged')
         base=self._base();saved=[];untrusted=[]

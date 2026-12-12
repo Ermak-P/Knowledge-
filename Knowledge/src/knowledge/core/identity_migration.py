@@ -103,7 +103,7 @@ def inventory_connection(db, project, old, knowledge_base=None):
     # Recognize constraints/indexes as well as column names. Never execute DDL
     # from a supplied source while constructing the destination.
     with closing(sqlite3.connect(':memory:')) as known:
-        create_tables(known,'schema-only')
+        create_tables(known,'schema-only',historical=True)
         for table,sql in {**P1_SQL,**OPS_SQL,**DISCOVERY_SQL}.items():
             if table in expected:known.execute(sql)
         if metadata.get('confluence-schema'):
@@ -311,7 +311,7 @@ def _validate_archive(db):
 def stage(project,snapshot,source,rows,work,txn):
     staged=work/'staged';staged.mkdir()
     with closing(sqlite3.connect(staged/'store.sqlite3')) as db:
-        db.execute('PRAGMA synchronous=FULL');create_tables(db,project.identity)
+        db.execute('PRAGMA synchronous=FULL');create_tables(db,project.identity,historical=True)
         for table in ('records','history'):
             db.executemany('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in CORE[table])+')',rows[table])
         if 'revisions' in rows:
@@ -339,8 +339,12 @@ def stage(project,snapshot,source,rows,work,txn):
         manifest={'version':1,'rule':RULE,'transaction':txn,'old_identity':source['old_identity'],
                   'new_identity':project.identity,'tables':source['tables'],'original_database':str(work/'source.sqlite3'),
                   'artifacts':snapshot['artifacts'],'workspace':str(work)}
-        db.execute('INSERT INTO metadata VALUES (?,?)',(KEY,canonical_json(manifest)));db.commit()
+        db.execute('INSERT INTO metadata VALUES (?,?)',(KEY,canonical_json(manifest)))
         require(rows_digest(db)==digest({t:sorted(rows[t],key=lambda r:(r[0],r[1]) if t=='revisions' else r[0]) for t in ('records','revisions','history') if t in rows}),'identity-active-preservation-failed')
+        if 'revisions' not in rows:
+            from .lifecycle import initialize_revisions
+            initialize_revisions(db)
+        db.commit()
     # Preserve the explicit discovery policy, not old machine/provider enrollment.
     config=project.base/'discovery.json'
     if config.exists():(staged/'discovery.json').write_bytes(config.read_bytes())

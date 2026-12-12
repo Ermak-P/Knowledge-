@@ -5,7 +5,7 @@ from unittest.mock import patch
 from knowledge.core import confluence as cf,discovery,lifecycle as life
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
-from fixtures import addition,upgraded
+from fixtures import addition,initialized
 
 
 from confluence_fixtures import document, proposal
@@ -14,7 +14,7 @@ from confluence_fixtures import document, proposal
 class ConfluenceSource(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
-        self.store=upgraded(self.root)
+        self.store=initialized(self.root)
 
     def register(self,**changes):return cf.register(self.store,document(**changes))['source']
 

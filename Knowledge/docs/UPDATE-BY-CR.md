@@ -132,8 +132,7 @@ SQLite database; no new DB/table or process-global trust cache is introduced.
 Supporting artifacts live under `.knowledge/update-cr/ID/HASH.json`. They are
 included in normal export and same-root backup/restore. Existing readers/writers
 ignore optional workflow metadata; ordinary code/artifact evidence hashes remain
-compatible. There is no read migration. New stores initialize P1 normally; existing
-P0 stores require the existing exact upgrade-preview/upgrade-apply path first.
+compatible. There is no read migration. New stores initialize revision tables directly; historical stores without revisions require the existing exact upgrade-preview/upgrade-apply migration first.
 
 Preparation intent is durable before queue submission; restart recovers its own
 candidate/plan without reasking the interview. If unrelated candidates are pending,

@@ -72,7 +72,7 @@ def snapshot(root):
     for q in queue:
         require(isinstance(q,dict) and set(q)=={'id','payload','status','history'}, 'unsupported-legacy-queue-item')
         require(isinstance(q['id'],str) and q['id'] and q['status'] in ('pending','imported') and isinstance(q['history'],list), 'unsupported-legacy-queue-item')
-        candidate(q['payload'])
+        candidate(q['payload'], historical=True)
         if q['status']=='imported':
             for g,items in q['payload']['records'].items():
                 require(all(item in records[g] for item in items), 'legacy-imported-candidate-not-canonical')
@@ -116,7 +116,7 @@ def _apply(root, approval):
         db = sqlite3.connect(staged)
         try:
             db.execute('PRAGMA synchronous=FULL')
-            create_tables(db,project.identity)
+            create_tables(db,project.identity,historical=True)
             for group,items in plan['manifest']['records'].items():
                 for item in items:
                     db.execute('INSERT INTO records VALUES (?,?,?)',(item['id'],group,canonical_json(item)))
@@ -139,6 +139,8 @@ def _apply(root, approval):
                            (cid,canonical_json(payload),item['status'],binding))
             db.execute('INSERT INTO metadata VALUES (?,?)',('migration',canonical_json(plan['manifest'])))
             db.execute('INSERT INTO history(payload) VALUES (?)',(canonical_json({'event':'migration','fingerprint':approval,'legacy_queue':plan['manifest']['legacy_queue']}),))
+            from .lifecycle import initialize_revisions
+            initialize_revisions(db)
             db.commit()
         finally:
             db.close()

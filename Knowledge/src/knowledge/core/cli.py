@@ -65,7 +65,7 @@ def execute(a):
     if a.command=='reconcile':return discovery.reconcile(store,a.scan_id)
     if a.command=='scan':return discovery.scan(store,a.scan_id,a.max_files,a.base,a.head,a.restart,a.incremental,a.retry_blocked)
     if a.command=='version':
-        return {'ok':True,'version':__version__,'candidate_version':1,'store_format':'knowledge-sqlite-v1','operations':['add'],'v2_operations':['add','update','retire','supersede','reactivate','relationship-change'],'candidate_versions':[1,2],'discovery':True}
+        return {'ok':True,'version':__version__,'candidate_version':2,'store_format':'knowledge-sqlite-v1','operations':['add','update','retire','supersede','reactivate'],'discovery':True}
     if a.command=='submit':
         if not a.input:
             raise KnowledgeError('input-required')

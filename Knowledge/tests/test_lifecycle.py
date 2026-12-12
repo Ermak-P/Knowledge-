@@ -12,13 +12,13 @@ import unittest
 from unittest.mock import patch
 from knowledge.core.store import Store, checkpoint
 from knowledge.core import lifecycle as life, discovery as disc
-from knowledge.core.util import KnowledgeError, canonical_json, loads
-from fixtures import addition, fixture, upgraded, approve, git
+from knowledge.core.util import KnowledgeError, canonical_json, loads, digest
+from fixtures import addition, fixture, initialized, approve, git
 
 
 class LifecyclePipelineTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=upgraded(self.root)
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=initialized(self.root)
     def tearDown(self):self.tmp.cleanup()
     def scan(self,**kwargs):return disc.scan(self.s,max_files=10000,**kwargs)
 
@@ -96,14 +96,42 @@ class LifecyclePipelineTests(unittest.TestCase):
         r=self.scan();row=next(x for x in disc.reconcile(self.s,r['id'])['claims'] if x['id']=='external.em')
         self.assertEqual(row['classification'],'not-verifiable');self.assertFalse(row['retirement_proposed'])
 
-    def test_nonempty_upgrade_preserves_pending_and_old_receipts(self):
+    def test_historical_database_migration_preserves_receipts_and_requires_new_approval(self):
+        from fixtures import legacy_addition
+        from knowledge.core.store import create_tables
+        from knowledge.core.util import fingerprint
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);s=Store(root);s.init();s.submit(addition());p=s.prepare()['fingerprint'];s.apply(p,p)
-            s.submit(addition('other','Other pending claim.'));before=s.export();preview=life.upgrade_preview(s)
-            result=life.upgrade(s,preview['fingerprint']);self.assertTrue(Path(result['backup']).is_file());self.assertEqual({k:s.export()[k] for k in before},before)
-            s.acknowledge(p);self.assertEqual(life.upgrade(s,life.upgrade_preview(s)['fingerprint'])['result'],'already-upgraded')
-            with s.connection(True) as db:db.execute("UPDATE metadata SET value='unknown' WHERE key='p1'")
-            with self.assertRaises(KnowledgeError):s.status()
+            s=Store(tmp);s.base.mkdir()
+            imported=legacy_addition();pending=legacy_addition('other','Other pending claim.')
+            with closing(sqlite3.connect(s.path)) as db:
+                create_tables(db,s.project.identity,historical=True)
+                for kind,rows in imported['records'].items():
+                    db.executemany('INSERT INTO records VALUES (?,?,?)',
+                                   [(r['id'],kind,canonical_json(r)) for r in rows])
+                old={}
+                for item,status in ((imported,'COMMITTED'),(pending,'PREPARED')):
+                    cid=digest(item)
+                    plan=dict(version=1,project=s.project.identity,base=fingerprint(imported['records']),
+                              candidates={cid:item},included=[cid],skipped=[],blocked=[])
+                    pid=fingerprint(plan);old[status]=pid
+                    db.execute('INSERT INTO plans VALUES (?,?,?)',(pid,canonical_json(plan),status))
+                    db.execute('INSERT INTO queue VALUES (?,?,?,NULL)',(cid,canonical_json(item),'pending'))
+                db.commit()
+            before=s.export()
+            with self.assertRaisesRegex(KnowledgeError,'upgrade-required'):s.prepare()
+            p=life.upgrade_preview(s)
+            code="from knowledge.core import store,lifecycle;import os;s=store.Store("+repr(tmp)+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;lifecycle.upgrade(s,"+repr(p['fingerprint'])+")"
+            self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
+            self.assertEqual(s.export(),before)
+            result=life.upgrade(s,p['fingerprint']);self.assertTrue(Path(result['backup']).is_file())
+            self.assertEqual({k:s.export()[k] for k in before},before)
+            s.recover()
+            with self.assertRaisesRegex(KnowledgeError,'stale-plan'):s.apply(old['PREPARED'],old['PREPARED'])
+            plan=s.prepare();self.assertTrue(plan['ok'],plan['blocked'])
+            self.assertEqual(plan['resolved'][digest(pending)]['version'],2)
+            s.apply(plan['fingerprint'],plan['fingerprint']);s.recover()
+            self.assertEqual(s.lookup('claims','other')['record'],pending['records']['claims'][0])
+            self.assertEqual(life.upgrade(s,life.upgrade_preview(s)['fingerprint'])['result'],'already-upgraded')
 
     def test_graph_dependent_retirement_requires_reviewed_closure(self):
         self.scan();approve(self.s);records=self.s.export()['records'];a,b=records['claims'][:2]
@@ -135,20 +163,9 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.assertTrue(any(o['subject']=='NewThing' for o in r['observations']));self.assertTrue(r['snapshot']['dirty'])
         with self.assertRaises(KnowledgeError):self.scan(base='missing',head='HEAD')
 
-    def test_lock_contention_and_upgrade_crash(self):
+    def test_review_lock_contention(self):
         with self.s.connection(True):
             with self.assertRaisesRegex(KnowledgeError,'store-busy'):life.dispose(self.s,'none','rejected','test')
-        with tempfile.TemporaryDirectory() as tmp:
-            s=Store(tmp);s.init();s.submit(addition());before=s.export();p=life.upgrade_preview(s)['fingerprint']
-            code="from knowledge.core import store,lifecycle;import os;s=store.Store("+repr(tmp)+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;lifecycle.upgrade(s,"+repr(p)+")"
-            self.assertEqual(subprocess.run([sys.executable,'-c',code]).returncode,73)
-            self.assertEqual({k:s.export()[k] for k in before},before);life.upgrade(s,p);self.assertEqual({k:s.export()[k] for k in before},before)
-
-    def test_prepared_p0_approval_survives_upgrade(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            s=Store(tmp);s.init();s.submit(addition());p=s.prepare()['fingerprint']
-            life.upgrade(s,life.upgrade_preview(s)['fingerprint']);s.apply(p,p);s.acknowledge(p)
-            self.assertEqual(s.lookup('claims','synthetic.rule')['record']['statement'],addition()['records']['claims'][0]['statement'])
 
     def test_scan_interruption_preserves_completed_checkpoint(self):
         first=disc.scan(self.s,max_files=1)
@@ -192,7 +209,7 @@ class LifecyclePipelineTests(unittest.TestCase):
 class HistoricalGraphTests(unittest.TestCase):
     def test_retired_edge_does_not_constrain_new_current_payload(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);disc.scan(s,max_files=100);approve(s)
+            root=Path(tmp);fixture(root);s=initialized(root);disc.scan(s,max_files=100);approve(s)
             a,b=s.export()['records']['claims'][:2];linked=dict(b,depends_on=[a['id']]);rel=dict(id='synthetic.relation',type='depends_on',**{'from':b['id'],'to':a['id']},provenance={'actor':'synthetic','method':'fixture'})
             s.submit(life.batch([life.op('update','claims',b['id'],1,linked),life.op('add','relationships',rel['id'],0,rel)],'synthetic link'));approve(s)
             s.submit(life.batch([life.op('update','claims',b['id'],2,b),life.op('retire','relationships',rel['id'],1),life.op('retire','claims',a['id'],1)],'retain independent dependent with reviewed edge removal'));approve(s)
@@ -202,22 +219,21 @@ class HistoricalGraphTests(unittest.TestCase):
 
 
 class UpgradeLegacyTests(unittest.TestCase):
-    def test_upgraded_migrated_p0_keeps_original_queue_and_migration_history(self):
+    def test_migration_creates_revision_history_directly(self):
         from fixtures import legacy_fixture
         from knowledge.core import migration
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);legacy_fixture(root);p=migration.preview(root);migration.apply(root,p['fingerprint']);s=Store(root);before=s.export()
-            life.upgrade(s,life.upgrade_preview(s)['fingerprint']);after=s.export()
-            self.assertEqual({k:after[k] for k in before},before)
-            self.assertTrue(any(q['id']=='legacy-pending' for q in after['queue']))
-            self.assertEqual(len(after['revisions']),sum(len(rs) for rs in before['records'].values()))
-
+            root=Path(tmp);records,queue=legacy_fixture(root);p=migration.preview(root)
+            migration.apply(root,p['fingerprint']);s=Store(root);after=s.export()
+            self.assertTrue(s.has_revisions())
+            self.assertEqual(len(after['revisions']),sum(len(rs) for rs in records.values()))
+            self.assertEqual(after['history'][0]['legacy_queue'],queue)
 
 class ConcurrentSourceTests(unittest.TestCase):
     def test_source_drift_during_apply_rolls_back_knowledge_only(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);disc.scan(s,max_files=100);p=s.prepare()['fingerprint']
+            root=Path(tmp);fixture(root);s=initialized(root);disc.scan(s,max_files=100);p=s.prepare()['fingerprint']
             source=root/'Tests/Independent.cs'
             def mutate(phase):
                 if phase=='canonical-record-written':source.write_text('public class ConcurrentEdit {}\n')
@@ -231,7 +247,7 @@ class ConcurrentSourceTests(unittest.TestCase):
 class SuccessorIntegrityTests(unittest.TestCase):
     def test_successor_requires_claim_and_historical_chains_remain_valid(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);disc.scan(s,max_files=100);approve(s)
+            root=Path(tmp);fixture(root);s=initialized(root);disc.scan(s,max_files=100);approve(s)
             a,b,c=s.export()['records']['claims'][:3]
             rejected=s.submit(life.batch([life.op('supersede','claims',a['id'],1,successor=a['evidence'][0])],'invalid evidence successor'))
             self.assertFalse(s.prepare()['ok']);life.dispose(s,rejected['candidate'],'rejected','successor must be a claim')
@@ -245,7 +261,7 @@ class SuccessorIntegrityTests(unittest.TestCase):
 
 class ReactivationModelTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=upgraded(self.root)
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=initialized(self.root)
         disc.scan(self.s,max_files=100);approve(self.s)
         records=self.s.export()['records']
         self.a=next(c for c in records['claims'] if 'Independent' in c['statement'])
@@ -342,14 +358,14 @@ class ReactivationModelTests(unittest.TestCase):
         self.assertIn('inactive-successor-terminal',[b['code'] for b in preview['blocked']])
         self.assertEqual(life.history(self.s,self.a['id'])['revisions'][-1]['lifecycle'],'retired')
 
-    def test_mixed_v1_v2_same_target_is_not_order_dependent(self):
+    def test_conflicting_operations_are_not_order_dependent(self):
         from fixtures import addition
         value=addition('synthetic.shared','Synthetic shared target.')
         self.s.submit(value)
-        candidate=self.s.submit(life.batch([life.op('update','claims','synthetic.shared',0,dict(value['records']['claims'][0],statement='Changed shared target.'))],'ambiguous same target'))
+        candidate=self.s.submit(life.batch([life.op('update','claims','synthetic.shared',0,dict(value['operations'][0]['payload'],statement='Changed shared target.'))],'ambiguous same target'))
         self.assertFalse(self.s.prepare()['ok'])
         with self.s.connection() as db:
-            for items in ({'v1':value,'v2':life.batch([life.op('update','claims','synthetic.shared',0,value['records']['claims'][0])],'test')},
-                          {'v2':life.batch([life.op('update','claims','synthetic.shared',0,value['records']['claims'][0])],'test'),'v1':value}):
+            for items in ({'add':value,'update':life.batch([life.op('update','claims','synthetic.shared',0,value['operations'][0]['payload'])],'test')},
+                          {'update':life.batch([life.op('update','claims','synthetic.shared',0,value['operations'][0]['payload'])],'test'),'add':value}):
                 with self.assertRaises(KnowledgeError):life.simulate(self.s,db,items)
         self.assertEqual(self.s.lookup('claims','synthetic.shared')['result'],'no-match')

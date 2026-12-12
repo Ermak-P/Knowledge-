@@ -225,7 +225,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
 
     @server.tool()
     async def knowledge_submit_candidates(proposals:list[dict],ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
-        """Submit supported source-bound reviewed v2 candidates; never apply them."""
+        """Submit supported source-bound reviewed candidates; never apply them."""
         from ...core.project_commands import execute
         return await invoke(ctx,lambda r:execute('knowledge-candidates-update',runtime,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
 

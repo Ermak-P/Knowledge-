@@ -111,13 +111,12 @@ def run(root, output, scan_id=None, max_files=100, max_calls=10000,
     previous = None
     from .util import KnowledgeError
     if session is None:
-        from . import lifecycle
         from .discovery import ScanSession
         from .store import Store
 
         store = Store(root)
         if not store.path.exists():
-            lifecycle.initialize_new(store)
+            store.init()
         session = ScanSession(store)
     for number in range(1, max_calls + 1):
         if cancel_path and Path(cancel_path).exists() and read_json(cancel_path).get('job') == cancel_job:

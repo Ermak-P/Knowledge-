@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from knowledge.core import lifecycle as life, discovery as disc
 from knowledge.core.util import KnowledgeError, canonical_json, digest
-from fixtures import addition, fixture, upgraded, approve, git
+from fixtures import addition, fixture, initialized, approve, git
 
 
 class DiscoveryIdentityTests(unittest.TestCase):
@@ -14,7 +14,7 @@ class DiscoveryIdentityTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)
         (self.root/'Tests/Independent.cs').write_text('public class UniqueDeclared {}\n')
         git(self.root,'add','-A');git(self.root,'commit','-m','synthetic committed unique declaration')
-        self.s=upgraded(self.root)
+        self.s=initialized(self.root)
     def tearDown(self):self.tmp.cleanup()
     def initial(self):
         scan=disc.scan(self.s,max_files=100);approve(self.s)
@@ -93,14 +93,14 @@ class DiscoveryIdentityTests(unittest.TestCase):
         scan=disc.scan(self.s,max_files=100)
         nested=[o for o in scan['observations'] if o['subject']=='Inner'];self.assertEqual(len(nested),2);self.assertEqual(len({o['id'] for o in nested}),2)
         approve(self.s)
-        # Existing v2 payload/history is retained, not reassigned to a v3 entity.
+        # Existing historical payload/history is retained, not reassigned to a v3 entity.
         from fixtures import addition
         import hashlib
         identifier='scan.'+digest(['Tests','declaration','LegacyOnly'])[:32]
         path=self.root/'Tests/Legacy.cs';path.write_text('public class LegacyOnly {}\n')
         old=addition(identifier,'Tests declares class LegacyOnly.')
-        old['records']['claims'][0]['provenance']={'actor':'deterministic-discovery','method':'dotnet-lexical-v2'}
-        old['records']['evidence'][0].update(source='Tests/Legacy.cs',location='Tests/Legacy.cs#L1',description='public class LegacyOnly {}',content_hash='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest(),provenance={'actor':'deterministic-discovery','method':'dotnet-lexical-v2'})
+        old['operations'][0]['payload']['provenance']={'actor':'deterministic-discovery','method':'dotnet-lexical-v2'}
+        old['operations'][1]['payload'].update(source='Tests/Legacy.cs',location='Tests/Legacy.cs#L1',description='public class LegacyOnly {}',content_hash='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest(),provenance={'actor':'deterministic-discovery','method':'dotnet-lexical-v2'})
         self.s.submit(old);approve(self.s);before=life.history(self.s,identifier)
         scan=disc.scan(self.s,max_files=100)
         self.assertEqual(life.history(self.s,identifier),before);self.assertFalse(self.s.lookup('claims',identifier)['freshness']['trusted'])
@@ -192,7 +192,7 @@ class DiscoveryIdentityTests(unittest.TestCase):
 class SourceReverificationTests(unittest.TestCase):
     def test_automatic_same_id_revision_rename_and_config_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);r=disc.scan(s,max_files=100);approve(s)
+            root=Path(tmp);fixture(root);s=initialized(root);r=disc.scan(s,max_files=100);approve(s)
             c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
             (root/'Tests/Independent.cs').write_text('public class Independent : System.Object {}\n')
             disc.scan(s,max_files=100);approve(s)
@@ -211,10 +211,10 @@ class SourceReverificationTests(unittest.TestCase):
             root=Path(tmp);fixture(root)
             independent=root/'Tests/Independent.cs';independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
             git(root,'add','-A');git(root,'commit','-m','synthetic independent EM label')
-            s=upgraded(root);disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
+            s=initialized(root);disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
             # A separately reviewed statement mentioning EM is grounded in a stable independent source.
             a=addition('synthetic.em.history','Independent formatter labels historical EM logs.')
-            e=a['records']['evidence'][0];e.update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+__import__('hashlib').sha256(independent.read_bytes()).hexdigest())
+            e=a['operations'][1]['payload'];e.update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+__import__('hashlib').sha256(independent.read_bytes()).hexdigest())
             s.submit(a);approve(s)
             (root/'Core/ExternalManagement.cs').unlink();(root/'Api/appsettings.json').write_text('{}\n');(root/'Api/Program.cs').write_text('services.AddDbContext<AppContext>();\n')
             git(root,'add','-A');git(root,'commit','-m','synthetic component removal')
@@ -226,7 +226,7 @@ class SourceReverificationTests(unittest.TestCase):
 class BoundedExtractionTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)
-        self.s=upgraded(self.root)
+        self.s=initialized(self.root)
     def tearDown(self):self.tmp.cleanup()
 
     def test_initial_resume_and_completion_reuse_real_bounded_extraction(self):
@@ -241,7 +241,7 @@ class BoundedExtractionTests(unittest.TestCase):
         self.assertEqual(again['observations'],result['observations'])
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
-            other=upgraded(root);full=disc.scan(other,max_files=100)
+            other=initialized(root);full=disc.scan(other,max_files=100)
             self.assertEqual(result['observations'],full['observations'])
             def records(s):return sorted([v['payload']['operations'] for v in s.export()['queue']],key=canonical_json)
             def semantic(operations):

@@ -88,7 +88,7 @@ def check_schema(schema):
 
 
 def validate_graph(records, all_ids=None, *, active=None):
-    """Common graph checks. V1 aggregates errors; V2 checks the active graph."""
+    """Validate the active graph; aggregate errors for historical migration."""
     claims, evidence, relationships = (records[kind] for kind in ('claim', 'evidence', 'relationship'))
     errors = []
     legacy = active is None
@@ -118,7 +118,7 @@ def validate_graph(records, all_ids=None, *, active=None):
                     issue(identifier, 'asymmetric conflict with ' + target, 'asymmetric-current-conflict')
         if identifier in active and claim['status'] == 'CONFIRMED':
             allowed = ('direct-authoritative',) if claim['type'] == 'business_rule' else ('direct-authoritative', 'direct-technical')
-            # V2 retains historical evidence and evaluates current freshness separately.
+            # Retain historical evidence and evaluate current freshness separately.
             sufficient = any(item['type'] in allowed and item.get('location') and identifier in item['substantiates']
                              and (not legacy or item['status'] == 'active')
                              for key in claim['evidence'] if (item := evidence.get(key)))

@@ -98,9 +98,8 @@ def _selection(store, db, policy):
         current = {canonical}
         if used:
             current.add(fingerprint({'canonical': canonical, 'semantic_bindings': used}))
-        if plan['version'] == 1 and all(item['version'] == 1 for item in plan['candidates'].values()):
-            current.add(canonical_v0)
-        reason = ('obsolete-canonical-base' if plan['base'] not in current else
+        reason = ('historical-plan-requires-preparation' if upgraded and plan['version']==1 else
+                  'obsolete-canonical-base' if plan['base'] not in current else
                   'superseded-preparation' if pid in timestamps and pid not in latest else None)
         if reason:
             eligible.append({'fingerprint': pid, 'reason': reason,

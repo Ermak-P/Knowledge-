@@ -6,14 +6,14 @@ from knowledge.core import confluence as cf,confluence_sync as sync,discovery,li
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError,canonical_json,digest
 from confluence_fixtures import document, analyze_page
-from fixtures import upgraded
+from fixtures import initialized
 
 RULE='Synthetic checkout requires a shipping address.'
 def finding(statement=RULE,quote=RULE,role='requirement',**extra):return dict(statement=statement,quote=quote,role=role,**extra)
 
 class ConfluenceSync(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name);self.s=upgraded(self.root)
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name);self.s=initialized(self.root)
     def register(self,**kw):return cf.register(self.s,document(**kw))['source']
     def apply(self):
         p=self.s.prepare();self.assertTrue(p['ok'],p['blocked']);self.s.apply(p['fingerprint'],p['fingerprint']);self.s.acknowledge(p['fingerprint']);return p
@@ -119,7 +119,7 @@ class ConfluenceSync(unittest.TestCase):
         statement=next(o['payload']['statement'] for o in batch['operations'] if o['kind']=='claims')
         # Apply documentation first in a separate otherwise identical project.
         with tempfile.TemporaryDirectory() as tmp:
-            s=Store(tmp);s.init();life.upgrade(s,life.upgrade_preview(s)['fingerprint'])
+            s=Store(tmp);s.init()
             a=cf.register(s,document(content=statement))['source'];analyze_page(s,a,[finding(statement,statement,'implementation')]);p=s.prepare();s.apply(p['fingerprint'],p['fingerprint']);s.acknowledge(p['fingerprint'])
             cid=s.export()['records']['claims'][0]['id'];Path(tmp,'A.cs').write_text('class A {}');discovery.scan(s,max_files=100)
             p=s.prepare();self.assertTrue(p['ok'],p['blocked']);s.apply(p['fingerprint'],p['fingerprint']);s.acknowledge(p['fingerprint'])

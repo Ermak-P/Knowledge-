@@ -41,7 +41,7 @@ calculated over those UTF-8 bytes. Supported representations are `text`, `markdo
 and `storage`; use a consistent MCP representation. Different content for an
 already registered native version is an explicit error; snapshots are not overwritten.
 
-The returned v2 candidate source binding is:
+The returned candidate source binding is:
 
 ```json
 {"kind":"confluence","identity":"<stable SHA-256>","revision":1,"snapshot":"<revision SHA-256>"}

@@ -1,5 +1,6 @@
 from datetime import timedelta
 import asyncio
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from mcp import ClientSession, StdioServerParameters, stdio_client
 from knowledge.core.store import Store
 from knowledge.core.util import loads
 
-from fixtures import addition,legacy_fixture,fixture,upgraded,approve
+from fixtures import addition,legacy_fixture,fixture,initialized,approve
 from confluence_fixtures import document, proposal
 from cr_fixtures import project, decisions
 from knowledge.core import migration, discovery as disc, lifecycle as life
@@ -19,7 +20,11 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             roots=[Path(tmp)/'project один',Path(tmp)/'project один2']
             for i,root in enumerate(roots):
-                root.mkdir();s=Store(root);s.init();s.submit(addition(f'synthetic.root{i}',f'Synthetic unique root{i} rule.'))
+                root.mkdir();s=Store(root);s.init()
+                value=addition(f'synthetic.root{i}',f'Synthetic unique root{i} rule.')
+                source=root/'Fixture.cs';source.write_bytes(value['operations'][0]['payload']['statement'].encode())
+                value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+                s.submit(value)
                 p=s.prepare()['fingerprint'];s.apply(p,p);s.acknowledge(p)
             for i,root in enumerate(roots):
                 params=StdioServerParameters(command=sys.executable,args=['-B','-m','knowledge.adapters.dsh.mcp','--root',str(root)])
@@ -34,6 +39,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         r=await session.call_tool('knowledge_context',{'task':f'synthetic.root{i}'})
                         expected=Store(root).context(f'synthetic.root{i}')
                         self.assertEqual(loads(r.content[0].text),expected)
+                        self.assertEqual([c['id'] for c in expected['claims']],[f'synthetic.root{i}'])
                         r=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{1-i}'})
                         self.assertEqual(loads(r.content[0].text)['result'],'no-match')
 
@@ -148,7 +154,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
 class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_active_history_unicode_budgets_and_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=upgraded(root);scan=disc.scan(s,max_files=10000);approve(s)
+            root=Path(tmp);fixture(root);s=initialized(root);scan=disc.scan(s,max_files=10000);approve(s)
             c=next(c for c in s.export()['records']['claims'] if 'Independent' in c['statement'])
             update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
             s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)

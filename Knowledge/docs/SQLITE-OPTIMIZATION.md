@@ -1,6 +1,6 @@
 # SQLite performance and compatible maintenance
 
-This revision retains knowledge-sqlite-v1, optional P1/operations v1, journal v1,
+This revision retains the existing SQLite format, revision tables, optional operations, journal format,
 product 0.5.0rc1, and all authority/approval formats. Identify its distribution by
 the exact Git revision and installed source, not just the version.
 

@@ -1,5 +1,6 @@
 from contextlib import closing
 from copy import deepcopy
+import hashlib
 import json
 import multiprocessing
 import os
@@ -10,12 +11,12 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from knowledge.core.store import Store, validate_records
+from knowledge.core.store import Store
 from knowledge.core.project import Project
 from knowledge.core.util import KnowledgeError, canonical_json, loads
 from knowledge.core import migration
 
-from fixtures import addition,legacy_fixture
+from fixtures import addition,legacy_addition,legacy_fixture
 
 
 def competing(root,barrier,results,automatic):
@@ -54,13 +55,18 @@ class CoreTests(unittest.TestCase):
     def test_init_and_version_cli(self):
         self.assertEqual(self.s.validate()['counts'],{'claims':0,'evidence':0,'relationships':0})
         p=subprocess.run([sys.executable,'-m','knowledge.core.cli','version','--root',str(self.root)],capture_output=True,text=True)
-        self.assertEqual(p.returncode,0,p.stderr); self.assertEqual(loads(p.stdout)['operations'],['add'])
+        self.assertEqual(p.returncode,0,p.stderr); self.assertEqual(loads(p.stdout)['operations'],['add','update','retire','supersede','reactivate'])
+        self.assertTrue(self.s.has_revisions())
+        self.assertNotIn('v2_operations',loads(p.stdout))
+        self.assertNotIn('candidate_versions',loads(p.stdout))
         self.assertFalse((self.root/'.knowledge/tools').exists())
 
     def test_end_to_end_identity_provenance(self):
-        item=addition(); f=self.commit(item)
-        self.assertEqual(self.s.lookup('claims','synthetic.rule')['record'],item['records']['claims'][0])
-        q=self.s.context('synthetic.rule'); self.assertEqual(q['claims'][0]['provenance'],item['records']['claims'][0]['provenance'])
+        item=addition()
+        item['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256((self.root/'Fixture.cs').read_bytes()).hexdigest()
+        f=self.commit(item)
+        self.assertEqual(self.s.lookup('claims','synthetic.rule')['record'],item['operations'][0]['payload'])
+        q=self.s.context('synthetic.rule'); self.assertEqual(q['claims'][0]['provenance'],item['operations'][0]['payload']['provenance'])
         self.assertEqual(q['evidence'][0]['id'],'evidence.synthetic.rule')
         self.assertEqual(self.s.status()['queue'][0]['binding'],f)
 
@@ -68,7 +74,9 @@ class CoreTests(unittest.TestCase):
         f=self.commit(); self.assertEqual(self.s.submit(addition())['result'],'duplicate')
         self.assertEqual(self.s.apply(f,f)['result'],'already-committed'); self.s.acknowledge(f)
         self.assertEqual(self.s.validate()['counts']['claims'],1)
-        self.assertEqual(self.s.submit(addition('other','Synthetic basket preserves quantities.'))['result'],'duplicate-statement')
+        self.assertEqual(self.s.submit(addition('other','Synthetic basket preserves quantities.'))['result'],'submitted')
+        p=self.s.prepare();self.assertTrue(p['ok'],p['blocked']);self.s.apply(p['fingerprint'],p['fingerprint']);self.s.acknowledge(p['fingerprint'])
+        self.assertEqual(self.s.validate()['counts']['claims'],1)
         self.assertEqual(self.s.submit(addition('case-sensitive-other','  SYNTHETIC   basket preserves quantities. '))['result'],'submitted')
 
     def test_busy_all_mutations(self):
@@ -86,16 +94,18 @@ class CoreTests(unittest.TestCase):
         barrier.wait()
         for p in workers:p.join(20); self.assertEqual(p.exitcode,0)
         values=[results.get(timeout=2) for _ in workers]
-        self.assertEqual(values.count('submitted'),1,values)
-        self.assertIn(next(v for v in values if v!='submitted'),('duplicate-statement','store-busy-retry'))
-        self.assertEqual(len(self.s.status()['queue']),1)
+        self.assertIn('submitted',values)
+        self.assertTrue(all(v in ('submitted','store-busy-retry') for v in values),values)
+        self.assertEqual(len(self.s.status()['queue']),values.count('submitted'))
+        p=self.s.prepare();self.assertTrue(p['ok'],p['blocked']);self.s.apply(p['fingerprint'],p['fingerprint']);self.s.acknowledge(p['fingerprint'])
+        self.assertEqual(self.s.validate()['counts']['claims'],1)
 
     def test_bad_candidates(self):
         originals=self.s.export()
         mutations=[lambda x:x.update(operation='retire'),lambda x:x.update(version=True),
-                   lambda x:x.update(lifecycle='retired'),lambda x:x['records']['claims'][0].update(id='../escape'),
-                   lambda x:x['records']['claims'][0].update(statement=' '),
-                   lambda x:x['records']['claims'][0].update(statement=chr(0xD800)),lambda x:x['records']['claims'][0].update(evidence=[])]
+                   lambda x:x.update(lifecycle='retired'),lambda x:x['operations'][0]['payload'].update(id='../escape'),
+                   lambda x:x['operations'][0]['payload'].update(statement=' '),
+                   lambda x:x['operations'][0]['payload'].update(statement=chr(0xD800)),lambda x:x['operations'][0]['payload'].update(evidence=[])]
         for mutate in mutations:
             item=addition(); mutate(item)
             with self.assertRaises(KnowledgeError):self.s.submit(item)
@@ -110,13 +120,14 @@ class CoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.s.path)) as db, db:db.execute("UPDATE plans SET payload='{}'")
         with self.assertRaisesRegex(KnowledgeError,'corrupt-plan'):self.s.recover()
 
-    def test_conflicting_ids_and_partial_duplicate(self):
+    def test_conflicting_ids_are_blocked_without_mutating_canonical(self):
         self.s.submit(addition())
-        with self.assertRaisesRegex(KnowledgeError,'record-id-conflict'):
-            self.s.submit(addition(statement='Changed payload with reused identity.'))
-        a=addition('new','Synthetic basket preserves quantities.');b=addition('another','Different statement.')
-        for g in a['records']:a['records'][g].extend(b['records'][g])
-        with self.assertRaisesRegex(KnowledgeError,'partial-duplicate'):self.s.submit(a)
+        self.s.submit(addition(statement='Changed payload with reused identity.'))
+        plan=self.s.prepare()
+        self.assertFalse(plan['ok'])
+        self.assertEqual(self.s.validate()['counts']['claims'],0)
+        with self.assertRaisesRegex(KnowledgeError,'blocked-plan'):
+            self.s.apply(plan['fingerprint'],plan['fingerprint'])
 
     def test_stale_and_wrong_approval(self):
         self.s.submit(addition()); p=self.s.prepare()['fingerprint']
@@ -127,7 +138,7 @@ class CoreTests(unittest.TestCase):
         p=self.s.prepare()['fingerprint']; self.s.apply(p,p)
 
     def test_invalid_graph_is_blocked(self):
-        item=addition();item['records']['evidence'][0]['substantiates']=['missing']
+        item=addition();item['operations'][1]['payload']['substantiates']=['missing']
         self.s.submit(item);p=self.s.prepare();self.assertFalse(p['ok']);self.assertTrue(p['blocked'])
         with self.assertRaisesRegex(KnowledgeError,'blocked-plan'):self.s.apply(p['fingerprint'],p['fingerprint'])
 
@@ -164,18 +175,20 @@ class CoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.s.path)) as db, db:
             row=db.execute("SELECT payload FROM records WHERE kind='claims'").fetchone();item=loads(row[0]);item['statement']='Unrelated edit.'
             db.execute("UPDATE records SET payload=? WHERE kind='claims'",(canonical_json(item),))
-        with self.assertRaisesRegex(KnowledgeError,'committed-payload-changed'):self.s.recover()
-        self.assertEqual(self.s.lookup('claims','synthetic.rule')['record']['statement'],'Unrelated edit.')
-        self.assertEqual(self.s.status()['queue'][0]['status'],'pending')
+        with self.assertRaisesRegex(KnowledgeError,'canonical-revision-mismatch'):self.s.recover()
+        with closing(sqlite3.connect(self.s.path)) as db:
+            self.assertEqual(loads(db.execute("SELECT payload FROM records WHERE kind='claims'").fetchone()[0])['statement'],'Unrelated edit.')
+            self.assertEqual(db.execute('SELECT status FROM queue').fetchone()[0],'pending')
 
     def test_ack_payload_not_just_id(self):
         self.s.submit(addition());pid=self.s.prepare()['fingerprint'];self.s.apply(pid,pid)
         with closing(sqlite3.connect(self.s.path)) as db, db:
-            item=addition();item['records']['claims'][0]['statement']='Replaced same claim ID.'
+            item=addition();item['operations'][0]['payload']['statement']='Replaced same claim ID.'
             from knowledge.core.util import digest
             db.execute('UPDATE queue SET id=?,payload=?',(digest(item),canonical_json(item)))
         with self.assertRaisesRegex(KnowledgeError,'ownership-mismatch'):self.s.acknowledge(pid)
-        self.assertEqual(self.s.validate()['counts']['claims'],1)
+        with closing(sqlite3.connect(self.s.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM records WHERE kind='claims'").fetchone()[0],1)
 
     def test_project_roots_and_isolation(self):
         other=self.root.parent/'проект with spaces2';other.mkdir();Store(other).init()
@@ -190,7 +203,9 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'identity-mismatch'):Store(other).validate()
 
     def test_budget_no_answer_and_unconfirmed(self):
-        self.commit(addition(status='INFERRED'))
+        item=addition(status='INFERRED')
+        item['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256((self.root/'Fixture.cs').read_bytes()).hexdigest()
+        self.commit(item)
         self.assertEqual(self.s.context('synthetic.rule')['claims'],[])
         q=self.s.context('synthetic.rule',include_unconfirmed=True)
         self.assertEqual(q['claims'][0]['status'],'INFERRED'); self.assertFalse(q['claims'][0]['confirmed'])
@@ -218,17 +233,18 @@ class CoreTests(unittest.TestCase):
                 source.write_text('updated source with new length', encoding='utf-8')
                 self.assertNotEqual(project_commands.runtime_release(), first)
 
-    def test_business_rule_requires_authoritative_evidence_in_both_formats(self):
-        item=addition();item['records']['claims'][0]['type']='business_rule'
-        with self.assertRaisesRegex(KnowledgeError,'invalid-dataset'):
-            validate_records(item['records'])
-        from knowledge.core import lifecycle
-        lifecycle.upgrade(self.s,lifecycle.upgrade_preview(self.s)['fingerprint'])
+    def test_business_rule_requires_authoritative_evidence(self):
+        item=addition();item['operations'][0]['payload']['type']='business_rule'
         self.s.submit(item)
         plan=self.s.prepare()
         self.assertFalse(plan['ok'])
         self.assertEqual(plan['blocked'][0]['code'],'confirmed-requires-support')
         self.assertFalse(self.s.export()['records']['claims'])
+
+    def test_legacy_candidate_is_not_admitted(self):
+        with self.assertRaisesRegex(KnowledgeError,'unsupported-candidate-version'):
+            self.s.submit(legacy_addition())
+        self.assertFalse(self.s.status()['queue'])
 
 
 class MigrationTests(unittest.TestCase):
@@ -250,8 +266,11 @@ class MigrationTests(unittest.TestCase):
         for g,items in self.records.items():self.assertEqual(sorted(exported['records'][g],key=lambda r:r['id']),sorted(items,key=lambda r:r['id']))
         self.assertEqual(exported['history'][0]['legacy_queue'],self.queue)
         self.assertEqual({q['id']:q['status'] for q in exported['queue']},{q['id']:q['status'] for q in self.queue})
+        self.assertTrue(Store(self.root).has_revisions())
         for q in self.queue:
-            result=Store(self.root).submit(q['payload']);self.assertEqual(result['candidate'],q['id']);self.assertEqual(result['status'],q['status'])
+            self.assertEqual(next(row['payload'] for row in exported['queue'] if row['id']==q['id']),q['payload'])
+            with self.assertRaisesRegex(KnowledgeError,'unsupported-candidate-version'):
+                Store(self.root).submit(q['payload'])
         self.assertEqual(migration.snapshot(self.root),before)
         self.assertEqual(migration.apply(self.root,preview['fingerprint'])['result'],'already-migrated')
         dest=self.root.parent/'restored';migration.restore_legacy(self.root,dest)
@@ -259,7 +278,10 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual({p.relative_to(original).as_posix():p.read_bytes() for p in original.rglob('*') if p.is_file()},
                          {p.relative_to(dest).as_posix():p.read_bytes() for p in dest.rglob('*') if p.is_file()})
         with self.assertRaises(KnowledgeError):migration.restore_legacy(self.root,dest)
-        p=Store(self.root).prepare();self.assertTrue(p['ok']);Store(self.root).apply(p['fingerprint'],p['fingerprint']);Store(self.root).recover()
+        s=Store(self.root);p=s.prepare();self.assertTrue(p['ok'],p['blocked'])
+        self.assertEqual(p['resolved']['legacy-pending']['version'],2)
+        s.apply(p['fingerprint'],p['fingerprint']);s.recover()
+        self.assertEqual(s.lookup('claims','synthetic.pending')['revision']['revision'],1)
 
     def test_incomplete_and_dual_store(self):
         next((self.root/'.ai/state/population/plans').glob('*.json')).unlink()

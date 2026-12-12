@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 from knowledge.core import lifecycle as life
 from knowledge.core.util import KnowledgeError
-from fixtures import addition,upgraded
+from fixtures import addition,initialized
 from unittest.mock import patch
 import json
 from knowledge.core import discovery
@@ -12,13 +12,13 @@ from knowledge.core import discovery
 
 def batch(name,statement='Synthetic exact statement.'):
     value=addition(name,statement)
-    value['records']['evidence'][0]['source']=name+'.cs'
-    return life.batch([life.op('add',kind,row['id'],0,row) for kind,rows in value['records'].items() for row in rows],'Synthetic review')
+    value['operations'][1]['payload']['source']=name+'.cs'
+    return value
 
 class Deduplication(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.store=upgraded(Path(self.temp.name))
+        self.store=initialized(Path(self.temp.name))
     def test_identical_different_ids_merge_and_preserve_evidence(self):
         value=batch('a');first=self.store.submit(value);retry=self.store.submit(value)
         self.assertEqual(retry['result'],'duplicate');self.assertEqual(retry['candidate'],first['candidate'])
@@ -99,7 +99,7 @@ class Deduplication(unittest.TestCase):
 
     def test_completed_and_gapped_scan_artifacts_reuse_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for gapped,store in ((False,self.store),(True,upgraded(Path(tmp)))):
+            for gapped,store in ((False,self.store),(True,initialized(Path(tmp)))):
                 with self.subTest(gapped=gapped):
                     root=store.project.root
                     (root/'A.cs').write_text('public class A {}')
@@ -122,7 +122,7 @@ class Deduplication(unittest.TestCase):
                     self.assertEqual(saved,discovery.status(store,state['id']))
                     self.assertEqual(queue,store.status()['queue'])
 
-    def test_schema_integrity_shared_by_v1_and_v2_and_rechecked_after_transaction(self):
+    def test_schema_integrity_rechecked_after_transaction(self):
         import knowledge.core.store as module
         from shutil import copytree
         with tempfile.TemporaryDirectory() as temp:
@@ -164,7 +164,7 @@ class Deduplication(unittest.TestCase):
     def test_confidence_and_trust_conflicts_are_blocked(self):
         for field,value in [('status','INFERRED'),('type','architecture')]:
             with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
-                store=upgraded(Path(tmp));a=batch('a');b=batch('b')
+                store=initialized(Path(tmp));a=batch('a');b=batch('b')
                 claim=next(o for o in b['operations'] if o['kind']=='claims')['payload'];claim[field]=value
                 if field=='status':claim['last_verified']=None
                 store.submit(a);store.submit(b)

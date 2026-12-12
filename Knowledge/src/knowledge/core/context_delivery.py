@@ -1,4 +1,4 @@
-"""Bounded architectural view v2: graph references and honest exclusions.
+"""Bounded architectural view: graph references and honest exclusions.
 
 Never promotes facts or executes guards. All budgets include actually returned
 records, dependency closure, evidence and diagnostics. No historical statements

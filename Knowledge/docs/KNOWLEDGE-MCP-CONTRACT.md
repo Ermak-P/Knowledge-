@@ -117,3 +117,7 @@ The active context representation is compact. `knowledge_instructions` returns p
 Passive instruction lookup omits historical execution bindings and event signals; operator inspection/history preserves the original sealed records. Unfinished historical transfers must be resolved using the archived runtime; current Knowledge validates and reports them but never executes or completes them.
 
 Schema integrity is checked for both legacy and revision-aware stores. Candidate and native evidence checks are reused only within the same validated database snapshot. Historical procedure instructions may be read as text but are not resolved as executable bindings.
+
+## Candidate submission
+
+There is one writable candidate contract: `{"version":2,"operation":"batch","operations":[...],"reason":"...","source":null}` (or the required source binding for MCP submission). `version` is a persisted serialization marker, not a selectable runtime mode. The former add-only envelope is accepted only when validating stored history or importing historical data. Previously prepared compact plans must be prepared again and explicitly approved; committed receipts retain their original identities.

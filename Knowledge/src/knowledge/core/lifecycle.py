@@ -1,5 +1,5 @@
 from contextlib import closing
-"""P1 revisions share P0's database, lock, queue, plans and commit boundaries."""
+"""Revision-aware knowledge operations and historical store migration."""
 from copy import deepcopy
 from datetime import datetime, timezone
 import sqlite3
@@ -16,7 +16,7 @@ def enabled(db):
 
 def envelope(value):
     from .store import shape, empty
-    require(isinstance(value,dict) and set(value)=={'version','operation','operations','reason','source'}, 'invalid-v2-envelope')
+    require(isinstance(value,dict) and set(value)=={'version','operation','operations','reason','source'}, 'invalid-candidate-envelope')
     require(type(value['version']) is int and value['version']==2 and value['operation']=='batch','unsupported-operation')
     require(isinstance(value['reason'],str) and bool(value['reason'].strip()),'reason-required')
     require(value['source'] is None or isinstance(value['source'],dict),'invalid-source-binding')
@@ -89,13 +89,6 @@ def simulate(store,db,items,check_source=True,*,records=None,revisions=None):
     versions={i:s['revision'] for i,s in states.items()};touched=set()
     if check_source:verify_source_bindings(store,items.values(),db)
     for value in items.values():
-        if value['version']==1:
-            for kind,rs in value['records'].items():
-                for r in rs:
-                    require(r['id'] not in touched,'conflicting-batch-target');touched.add(r['id'])
-                    require(r['id'] not in current,'record-id-conflict');current[r['id']]=(kind,r)
-                    states[r['id']]={'lifecycle':'active'}
-            continue
         for change in value['operations']:
             i=change['id']; require(i not in touched,'conflicting-batch-target');touched.add(i)
             require(versions.get(i,0)==change['expected'],'stale-expected-revision',i)
@@ -128,11 +121,22 @@ def upgrade_snapshot(db):
     return {table:list(db.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in ('metadata','records','queue','plans','history')}
 
 
-def initialize_new(store):
-    new = not store.path.exists()
-    store.init()
-    if new:
-        upgrade(store, upgrade_preview(store)['fingerprint'])
+def initialize_revisions(db):
+    db.execute('CREATE TABLE revisions(id TEXT, revision INTEGER, payload TEXT NOT NULL, PRIMARY KEY(id,revision))')
+    db.execute('CREATE TABLE scans(id TEXT PRIMARY KEY,payload TEXT NOT NULL)')
+    db.execute('CREATE TABLE reviews(sequence INTEGER PRIMARY KEY,payload TEXT NOT NULL)')
+    from .store import empty
+    records=empty()
+    for identifier,kind,payload in db.execute('SELECT id,kind,payload FROM records'):
+        record=loads(payload)
+        records[kind].append(record)
+        append(db,identifier,kind,record,'active','upgrade','preserved historical payload; verification time unknown',None)
+    validate_model(records,latest(db))
+    # Seal old ownership to historical receipts without altering historical queue/plans/history.
+    db.execute('CREATE TABLE receipts(plan TEXT PRIMARY KEY,payload TEXT NOT NULL)')
+    for pid,p,state in db.execute("SELECT id,payload,status FROM plans WHERE status!='PREPARED'"):
+        db.execute('INSERT INTO receipts VALUES (?,?)',(pid,p))
+    db.execute("INSERT INTO metadata VALUES ('p1','1')")
 
 
 def upgrade_preview(store):
@@ -157,16 +161,8 @@ def upgrade(store,approval):
     with store.connection(True) as db:
         require(fingerprint(upgrade_snapshot(db))==preview['base'],'stale-upgrade-preview')
         require(not enabled(db),'upgrade-already-completed-repreview')
-        db.execute('CREATE TABLE revisions(id TEXT, revision INTEGER, payload TEXT NOT NULL, PRIMARY KEY(id,revision))')
-        db.execute('CREATE TABLE scans(id TEXT PRIMARY KEY,payload TEXT NOT NULL)')
-        db.execute('CREATE TABLE reviews(sequence INTEGER PRIMARY KEY,payload TEXT NOT NULL)')
-        for kind,rs in store._records(db).items():
-            for r in rs:append(db,r['id'],kind,r,'active','upgrade','preserved P0 payload; verification time unknown',None)
-        # Seal old ownership to historical receipts without altering P0 queue/plans/history.
-        db.execute('CREATE TABLE receipts(plan TEXT PRIMARY KEY,payload TEXT NOT NULL)')
-        for pid,p,state in db.execute("SELECT id,payload,status FROM plans WHERE status!='PREPARED'"):
-            db.execute('INSERT INTO receipts VALUES (?,?)',(pid,p))
-        db.execute("INSERT INTO metadata VALUES ('p1','1')")
+        store._records(db)
+        initialize_revisions(db)
     return {'ok':True,'result':'upgraded','backup':str(backup)}
 
 
@@ -191,7 +187,7 @@ def history(store,identifier):
 
 
 def active(store,db,records,diagnostics=False):
-    if not enabled(db):return records
+    require(enabled(db),'upgrade-required')
     states=latest(db)
     from .discovery import freshness,analysis_scope,DISCOVERY_METHODS
     evidence={e['id']:e for e in records['evidence']}

@@ -40,6 +40,26 @@ class UpdateByCR(unittest.TestCase):
         continued=self.w.start(session=draft['session'],arguments=self.snapshot['cr']['url']+' '+self.snapshot['pr']['url'])
         self.assertEqual(continued['session'],saved['session']);self.assertEqual(continued['receipt'],saved['receipt'])
         self.assertEqual(self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url'])['session'],saved['session'])
+    def test_historical_prepared_plan_requires_new_approval_without_losing_answers(self):
+        from knowledge.core.util import fingerprint
+        state=self.ready();prepared=self.w.prepare(state['session'],state['revision'])
+        sid=state['session'];pid=prepared['proposal']['plan']
+        with self.w.store.connection(True) as db:
+            plan,_=self.w.store._plan(db,pid)
+            historical={k:v for k,v in plan.items() if k not in ('resolved','deduplication')}
+            historical['version']=1;old=fingerprint(historical)
+            db.execute('INSERT INTO plans VALUES (?,?,?)',(old,canonical_json(historical),'PREPARED'))
+        state=self.w._change(sid,prepared['revision'],lambda s:s.update(proposal={**s['proposal'],'plan':old}))
+        answers=state['answers']
+        with self.assertRaisesRegex(KnowledgeError,'stale-plan'):
+            self.w.apply(sid,old,state['revision'])
+        renewed=self.w.prepare(sid,state['revision'])
+        self.assertNotEqual(renewed['proposal']['plan'],old)
+        self.assertEqual(self.w.get(sid)['answers'],answers)
+        self.assertFalse(self.w.store.export()['records']['claims'])
+        result=self.w.apply(sid,renewed['proposal']['plan'],renewed['revision'])
+        self.assertIn(result['state'],('saved','partial_saved'))
+
     def test_answer_dedup_and_correction_history(self):
         s=self.ready();q=self.w.get(s['session'])['questions'][0]
         old=self.w.get(s['session'])['answers'][q['id']]

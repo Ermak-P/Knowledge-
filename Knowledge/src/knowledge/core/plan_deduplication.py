@@ -18,7 +18,7 @@ def operations(item,copy=True):
             for kind,rows in item['records'].items() for r in rows]
 
 
-def reconcile(current,pending,revisions,bindings=None,p1=True,preferred=None,project=None,progress=None):
+def reconcile(current,pending,revisions,bindings=None,preferred=None,project=None,progress=None):
     tick=progress or (lambda *args,**kwargs:None)
     preferred=preferred or {}
     bindings=bindings or {};ops={cid:operations(item,False) for cid,item in pending.items()};copied=False
@@ -128,8 +128,6 @@ def reconcile(current,pending,revisions,bindings=None,p1=True,preferred=None,pro
         if not old and not incompatible_dates and not native:merged['last_verified']=min(dates) if all(d is not None for d in dates) else None
         if old:
             if merged!=reference:
-                if not p1:
-                    entry.update(resolution='blocked',reason='canonical evidence update requires P1 lifecycle support');continue
                 updates[leader[0]].append(dict(action='update',kind='claims',id=reference['id'],expected=revisions[reference['id']]['revision'],payload=merged,successor=None))
         else:
             mutable();ops[leader[0]][leader[1]]['payload']=merged;ops[leader[0]][leader[1]]['id']=target
@@ -167,7 +165,7 @@ def reconcile(current,pending,revisions,bindings=None,p1=True,preferred=None,pro
                 if signature in signatures:proof_repeat=True
                 signatures.add(signature)
     if not aliases and not remove and not updates and not proof_repeat:
-        resolved=dict(pending)
+        resolved={cid:item if item['version']==2 else {'version':2,'operation':'batch','operations':ops[cid],'source':None,'reason':'Historical candidate migration'} for cid,item in pending.items()}
     else:
         mutable()
         # Rewrite only typed graph/evidence references, never arbitrary text.
@@ -202,14 +200,8 @@ def reconcile(current,pending,revisions,bindings=None,p1=True,preferred=None,pro
             for op in selected:
                 if op['payload'] and op['kind']=='claims':op['payload']['evidence']=list(dict.fromkeys(ealiases.get(i,i) for i in op['payload']['evidence']))
             if not selected:resolved[cid]=None;continue
-            if selected==operations(item,False):resolved[cid]=item
-            elif item['version']==2:resolved[cid]={**deepcopy(item),'operations':selected}
-            elif p1:resolved[cid]={'version':2,'operation':'batch','operations':selected,'source':None,'reason':'Exact statement/evidence reconciliation; original payload retained in plan'}
-            elif all(op['action']=='add' for op in selected):
-                records={kind:[] for kind in current}
-                for op in selected:records[op['kind']].append(op['payload'])
-                resolved[cid]={'version':1,'operation':'add','records':records}
-            else:resolved[cid]=None  # explicit conflict above prevents publication
+            if item['version']==2:resolved[cid]=item if selected==operations(item,False) else {**deepcopy(item),'operations':selected}
+            else:resolved[cid]={'version':2,'operation':'batch','operations':selected,'source':None,'reason':'Historical candidate migration'}
     blocked=[{'code':'duplicate-statement' if g['actions']!=['add'] else 'duplicate-conflict','details':{'group':g['group'],'reason':g['reason']}} for g in report if g['resolution']=='blocked']
     result_ops=[op for v in resolved.values() if v for op in operations(v,False)]
     counts={'proposed_operations':total,'unique_statements':len(set(groups)|set(existing)),'duplicate_groups':sum(len(rows)>1 for rows in groups.values()),

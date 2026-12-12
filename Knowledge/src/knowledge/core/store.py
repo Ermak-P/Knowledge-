@@ -92,22 +92,23 @@ def validate_records(records):
     return warnings
 
 
-def candidate(value):
+def candidate(value, *, historical=False):
     if isinstance(value,dict) and value.get('version')==2:
         return life.envelope(value)
+    require(historical, 'unsupported-candidate-version')
     require(isinstance(value, dict) and set(value) == {'version', 'operation', 'records'}, 'invalid-candidate-envelope')
     require(type(value['version']) is int and value['version'] == 1, 'unsupported-candidate-version')
     require(value['operation'] == 'add', 'unsupported-operation')
     shape(value['records'])
     from .confluence import is_binding
-    require(not any(is_binding(e.get('source')) for e in value['records']['evidence']),'confluence-requires-v2-source-binding')
+    require(not any(is_binding(e.get('source')) for e in value['records']['evidence']),'confluence-requires-source-binding')
     require(bool(value['records']['claims']), 'candidate-requires-claims')
     for claim in value['records']['claims']:
         require(bool(claim['evidence']), 'candidate-requires-evidence')
     return deepcopy(value)
 
 
-def create_tables(db, identity):
+def create_tables(db, identity, *, historical=False):
     db.executescript("""
         BEGIN IMMEDIATE;
         CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -117,6 +118,7 @@ def create_tables(db, identity):
         CREATE TABLE history(sequence INTEGER PRIMARY KEY, payload TEXT NOT NULL);
     """)
     db.executemany('INSERT INTO metadata VALUES (?,?)', [('format','knowledge-sqlite-v1'),('project',identity)])
+    if not historical:life.initialize_revisions(db)
 
 
 def publish_directory(staged, project):
@@ -164,7 +166,7 @@ class Store:
         with self._telemetry_connection(set(tables)) as db:
             return {table: db.execute('SELECT count(*) FROM ' + table).fetchone()[0] for table in tables}
 
-    def upgraded(self):
+    def has_revisions(self):
         with self._telemetry_connection(set()) as db:
             return life.enabled(db)
 
@@ -328,7 +330,7 @@ class Store:
         def validated(item):
             key = canonical_json(item)
             if key not in checked:
-                checked[key] = candidate(item)
+                checked[key] = candidate(item, historical=True)
             return checked[key]
 
         def validate_native(item):
@@ -408,9 +410,9 @@ class Store:
         with gate(self.project.root, exclusive=True):return self._init()
 
     def _init(self):
-        require(not (self.project.root/'.ai').exists(), 'legacy-store-present-use-migration')
         if self.path.exists():
             return self.validate()
+        require(not (self.project.root/'.ai').exists(), 'legacy-store-present-use-migration')
         safe_tree(self.base)
         from .runtime_paths import ignore_runtime
         ignore_runtime(self.project.runtime)
@@ -458,11 +460,11 @@ class Store:
         item = candidate(value)
         if semantic_binding is not None:
             from .providers import validate_semantic_binding
-            validate_semantic_binding(semantic_binding);require(item['version']==2,'semantic-binding-requires-v2')
+            validate_semantic_binding(semantic_binding)
         cid = digest(item)
         with self.connection(True) as db:
-            current = self._records(db)
-            if item['version']==2:require(life.enabled(db),'upgrade-required')
+            require(life.enabled(db),'upgrade-required')
+            self._records(db)
             from .confluence import is_binding,validate_candidate
             if is_binding(item.get('source')):validate_candidate(db,item)
             # _check_control has checked every row in this same snapshot. Keep
@@ -477,54 +479,24 @@ class Store:
                     from .providers import semantic_bindings
                     require(semantic_bindings(db).get(row[0])==semantic_binding,'candidate-semantic-binding-conflict')
                 return {'ok':True,'candidate':row[0],'result':'duplicate','status':row[1]}
-            if item['version']==2:
-                db.execute('INSERT INTO queue VALUES (?,?,?,NULL)', (cid,canonical_json(item),'pending'))
-                from .confluence_sync import note_candidate
-                note_candidate(db,cid,item)
-                if semantic_binding is not None:
-                    from .providers import SEMANTIC_PREFIX
-                    db.execute('INSERT INTO metadata VALUES (?,?)',(SEMANTIC_PREFIX+cid,canonical_json(semantic_binding)))
-                    checkpoint('semantic-candidate-written')
-                if item['source'] is not None and not is_binding(item['source']):
-                    from .discovery import inventory,proposal_identity,refresh_pending
-                    signature=proposal_identity(item)
-                    if any(status=='pending' and prior['version']==2 and prior['source'] is not None
-                           and prior['source']['identity']!=item['source']['identity'] and proposal_identity(prior)==signature
-                           for _,status,_,prior in queued):
-                        if inventory(self.project.root)['identity']==item['source']['identity']:
-                            refresh_pending(db,cid,item)
-                return {'ok':True,'candidate':cid,'result':'submitted','status':'pending'}
-            known_ids = {r['id'] for v in current.values() for r in v}
-            statements = {statement_key(c['statement']) for c in current['claims']}
-            for _,_,_,queued_item in queued:
-                if queued_item['version']!=1:continue
-                queued = queued_item['records']
-                known_ids.update(r['id'] for v in queued.values() for r in v)
-                statements.update(statement_key(c['statement']) for c in queued['claims'])
-            if life.enabled(db):
-                # P1 can retain additional evidence and reconcile in an exact
-                # reviewed plan. P0's add-only admission contract is unchanged.
-                existing={r['id']:(g,r) for g,rs in current.items() for r in rs}
-                for g,rs in item['records'].items():
-                    for r in rs:
-                        old=existing.get(r['id'])
-                        if old and old[1]!=r:
-                            require(g=='claims' and old[0]==g and
-                                    {k:v for k,v in r.items() if k!='evidence'}=={k:v for k,v in old[1].items() if k!='evidence'},'record-id-conflict')
-                db.execute('INSERT INTO queue VALUES (?,?,?,NULL)',(cid,canonical_json(item),'pending'))
-                checkpoint('queue-written')
-                return {'ok':True,'candidate':cid,'result':'submitted','status':'pending'}
-            proposed_ids = {r['id'] for v in item['records'].values() for r in v}
-            proposed_statements = [statement_key(c['statement']) for c in item['records']['claims']]
-            require(len(set(proposed_statements)) == len(proposed_statements), 'duplicate-statements-in-candidate')
-            if all(s in statements for s in proposed_statements):
-                return {'ok':True, 'result':'duplicate-statement', 'candidate':None}
-            require(not proposed_ids & known_ids, 'record-id-conflict')
-            require(not any(s in statements for s in proposed_statements), 'partial-duplicate-candidate')
-            # Full graph checks occur at prepare so a coordinated batch can reference another candidate.
             db.execute('INSERT INTO queue VALUES (?,?,?,NULL)', (cid,canonical_json(item),'pending'))
+            from .confluence_sync import note_candidate
+            note_candidate(db,cid,item)
+            if semantic_binding is not None:
+                from .providers import SEMANTIC_PREFIX
+                db.execute('INSERT INTO metadata VALUES (?,?)',(SEMANTIC_PREFIX+cid,canonical_json(semantic_binding)))
+                checkpoint('semantic-candidate-written')
+            if item['source'] is not None and not is_binding(item['source']):
+                from .discovery import inventory,proposal_identity,refresh_pending
+                signature=proposal_identity(item)
+                if any(status=='pending' and prior.get('source') is not None
+                       and prior['source']['identity']!=item['source']['identity'] and proposal_identity(prior)==signature
+                       for _,status,_,prior in queued):
+                    if inventory(self.project.root)['identity']==item['source']['identity']:
+                        refresh_pending(db,cid,item)
             checkpoint('queue-written')
-        return {'ok':True,'candidate':cid,'result':'submitted','status':'pending'}
+            return {'ok':True,'candidate':cid,'result':'submitted','status':'pending'}
+
 
     def submit_git_batch(self, values):
         """Atomically admit bounded Git observations for one source snapshot.
@@ -542,7 +514,7 @@ class Store:
             try:
                 item = candidate(value)
                 source = item.get('source')
-                require(item['version']==2 and source is not None and not is_binding(source),
+                require(source is not None and not is_binding(source),
                         'incompatible-git-candidate-batch')
                 if identity is None:
                     identity = source['identity']
@@ -597,76 +569,61 @@ class Store:
         queued=view(db,'validated-queue',lambda:self._check_control(db))
         pending = {cid:item for cid,status,raw,item in sorted(queued) if status=='pending'}
         tick('candidate-loading-complete', processed_candidates=len(pending), total_candidates=len(pending))
-        if life.enabled(db):
-            from .discovery import candidate_refreshes
-            refreshed=candidate_refreshes(db)
-            skipped=[dict(candidate=cid,reason='source-refreshed',replacement=refreshed[cid]['replacement']) for cid in pending if cid in refreshed]
-            pending={cid:item for cid,item in pending.items() if cid not in refreshed}
-            from .confluence import pending_partition
-            pending,source_skipped,blocked=pending_partition(db,pending)
-            skipped.extend(source_skipped)
-            if reconcile_git:
-                from . import discovery, git_reconciliation
-                if source_snapshot is None and any(git_reconciliation.local(item) for item in pending.values()):
-                    tick('verifying-current-source-inventory')
-                    source_snapshot = discovery.inventory(self.project.root)
-                if source_snapshot is not None:
-                    if observe_source:
-                        observe_source(source_snapshot)
-                    tick('reconciling-git-sources', discovered_files=len(source_snapshot['files']),
-                         total_candidates=len(pending))
-                    pending, deferred = git_reconciliation.partition(
-                        db, self.project.root, pending, source_snapshot, tick)
-                    skipped.extend(deferred)
-                    if deferred and not pending:
-                        from collections import Counter
-                        blocked.append({'code': 'source-drift-before-commit-rescan-required',
-                                        'details': {'dispositions': dict(Counter(row['reason'] for row in deferred)),
-                                                    'next_action': 'Inspect plan dispositions to identify the required source refresh or review.'}})
-            if db.execute("SELECT 1 FROM plans WHERE status='COMMITTED' LIMIT 1").fetchone():
-                blocked=[{'code':'pending-acknowledgment-recover-first','details':None}]
-            revisions = life.latest(db)
-            try:
-                if not blocked:
-                    from .providers import verify_semantic_bindings
-                    bindings=verify_semantic_bindings(db,pending)
-                    tick('validating-source-bindings', total_candidates=len(pending))
-                    verified = pending.values()
-                    if reconcile_git:
-                        verified = (item for item in verified if not git_reconciliation.local(item))
-                    life.verify_source_bindings(self,verified,db,git_identity=source_identity)
-                    from .plan_deduplication import reconcile
-                    from .persistence_identity import recovery_projection
-                    tick('loading-scan-artifacts')
-                    derived,preferred=recovery_projection(db,pending)
-                    resolved,diagnostic,conflicts=reconcile(current,derived,revisions,bindings,preferred=preferred,project=self.project.identity,progress=tick)
-                    blocked.extend(conflicts)
-                    if not blocked:
-                        tick('validating-operations',total_operations=diagnostic['counts']['proposed_operations'])
-                        life.simulate(self,db,{cid:v for cid,v in resolved.items() if v is not None},
-                                      check_source=False,records=current,revisions=revisions)
-            except KnowledgeError as e:blocked=[{'code':e.code,'details':e.details}]
-            base=fingerprint({'records':current, 'revisions':revisions})
-            if not blocked and bindings:base=fingerprint({'canonical':base,'semantic_bindings':bindings})
-            result={'version':1,'project':self.project.identity,'base':base,
-                    'candidates':pending,'included':list(pending) if not blocked else [],'skipped':skipped, 'blocked':blocked}
-            if 'resolved' in locals() and (resolved!=pending or diagnostic['groups']):
-                result.update(version=2,resolved=resolved,deduplication=diagnostic)
-            return result
-        combined = deepcopy(current)
-        for item in pending.values():
-            for g in GROUPS:
-                combined[g].extend(item['records'][g])
-        blocked = []
+        require(life.enabled(db),'upgrade-required')
+        from .discovery import candidate_refreshes
+        refreshed=candidate_refreshes(db)
+        skipped=[dict(candidate=cid,reason='source-refreshed',replacement=refreshed[cid]['replacement']) for cid in pending if cid in refreshed]
+        pending={cid:item for cid,item in pending.items() if cid not in refreshed}
+        from .confluence import pending_partition
+        pending,source_skipped,blocked=pending_partition(db,pending)
+        skipped.extend(source_skipped)
+        if reconcile_git:
+            from . import discovery, git_reconciliation
+            if source_snapshot is None and any(git_reconciliation.local(item) for item in pending.values()):
+                tick('verifying-current-source-inventory')
+                source_snapshot = discovery.inventory(self.project.root)
+            if source_snapshot is not None:
+                if observe_source:
+                    observe_source(source_snapshot)
+                tick('reconciling-git-sources', discovered_files=len(source_snapshot['files']),
+                     total_candidates=len(pending))
+                pending, deferred = git_reconciliation.partition(
+                    db, self.project.root, pending, source_snapshot, tick)
+                skipped.extend(deferred)
+                if deferred and not pending:
+                    from collections import Counter
+                    blocked.append({'code': 'source-drift-before-commit-rescan-required',
+                                    'details': {'dispositions': dict(Counter(row['reason'] for row in deferred)),
+                                                'next_action': 'Inspect plan dispositions to identify the required source refresh or review.'}})
+        if db.execute("SELECT 1 FROM plans WHERE status='COMMITTED' LIMIT 1").fetchone():
+            blocked=[{'code':'pending-acknowledgment-recover-first','details':None}]
+        revisions = life.latest(db)
+        resolved,diagnostic=dict.fromkeys(pending),{'counts':{},'groups':[]}
         try:
-            validate_records(combined)
-            statements = [statement_key(c['statement']) for c in combined['claims']]
-            require(len(statements) == len(set(statements)), 'duplicate-statement')
-        except KnowledgeError as e:
-            blocked = [{'code':e.code,'details':e.details}]
-        return {'version':1,'project':self.project.identity,'base':fingerprint(current),
-                'candidates':pending,'included':list(pending) if not blocked else [],
-                'skipped':[], 'blocked':blocked}
+            if not blocked:
+                from .providers import verify_semantic_bindings
+                bindings=verify_semantic_bindings(db,pending)
+                tick('validating-source-bindings', total_candidates=len(pending))
+                verified = pending.values()
+                if reconcile_git:
+                    verified = (item for item in verified if not git_reconciliation.local(item))
+                life.verify_source_bindings(self,verified,db,git_identity=source_identity)
+                from .plan_deduplication import reconcile
+                from .persistence_identity import recovery_projection
+                tick('loading-scan-artifacts')
+                derived,preferred=recovery_projection(db,pending)
+                resolved,diagnostic,conflicts=reconcile(current,derived,revisions,bindings,preferred=preferred,project=self.project.identity,progress=tick)
+                blocked.extend(conflicts)
+                if not blocked:
+                    tick('validating-operations',total_operations=diagnostic['counts']['proposed_operations'])
+                    life.simulate(self,db,{cid:v for cid,v in resolved.items() if v is not None},
+                                  check_source=False,records=current,revisions=revisions)
+        except KnowledgeError as e:blocked=[{'code':e.code,'details':e.details}]
+        base=fingerprint({'records':current, 'revisions':revisions})
+        if not blocked and bindings:base=fingerprint({'canonical':base,'semantic_bindings':bindings})
+        return {'version':2,'project':self.project.identity,'base':base,
+                'candidates':pending,'included':list(pending) if not blocked else [],'skipped':skipped,'blocked':blocked,
+                'resolved':resolved,'deduplication':diagnostic}
 
     def prepare(self, _source_identity=None, progress=None, *, source_snapshot=None,
                 reconcile_git=False, observe_source=None):
@@ -701,11 +658,12 @@ class Store:
         from .discovery import candidate_refreshes
         with self.connection() as db:
             pending={cid:item for cid,status,raw,item in sorted(view(db,'validated-queue',lambda:self._check_control(db))) if status=='pending'}
-            refreshed=candidate_refreshes(db) if life.enabled(db) else {}
+            require(life.enabled(db),'upgrade-required')
+            refreshed=candidate_refreshes(db)
             pending={cid:v for cid,v in pending.items() if cid not in refreshed}
             from .persistence_identity import recovery_projection
             derived,preferred=recovery_projection(db,pending)
-            _,report,_=reconcile(self._records(db),derived,life.latest(db) if life.enabled(db) else {},semantic_bindings(db),life.enabled(db),preferred,self.project.identity)
+            _,report,_=reconcile(self._records(db),derived,life.latest(db),semantic_bindings(db),preferred,self.project.identity)
             if group is None:return report['counts'],report['groups']
             found=next((g for g in report['groups'] if g['group']==group),None);require(found is not None,'unknown-duplicate-group')
             rows=[]
@@ -758,43 +716,33 @@ class Store:
     def apply(self, pid, approval, *, source_snapshot=None, reconcile_git=False):
         require(approval == pid, 'exact-approval-required')
         with self.connection(True) as db:
+            require(life.enabled(db),'upgrade-required')
             plan,state = self._plan(db,pid)
             if state != 'PREPARED':
                 self._verify_committed(db,pid,plan)
                 return {'ok':True,'state':state,'fingerprint':pid,'result':'already-committed'}
             require(not plan['blocked'], 'blocked-plan')
+            require(plan['version']==2,'stale-plan-prepare-again')
             preview=self._preview(db,source_snapshot=source_snapshot,reconcile_git=reconcile_git)
-            if plan['version']==1 and life.enabled(db) and all(v['version']==1 for v in plan['candidates'].values()) and plan['base']==fingerprint(self._records(db)):
-                # A P0 prepared approval survives a metadata-only upgrade, never a source/canonical edit.
-                preview=dict(preview,base=plan['base'])
             require(preview == plan, 'stale-plan-prepare-again')
             for cid in plan['included']:
-                value=plan.get('resolved',plan['candidates'])[cid]
-                if value is None:continue
-                if value['version']==2:
-                    life.apply_item(self,db,value,pid)
-                    continue
-                for group,items in value['records'].items():
-                    for record in items:
-                        db.execute('INSERT INTO records VALUES (?,?,?)',(record['id'],group,canonical_json(record)))
-                        if life.enabled(db):life.append(db,record['id'],group,record,'active',pid,'P0 compatible add',None)
-                        checkpoint('canonical-record-written')
+                value=plan['resolved'][cid]
+                if value is not None:life.apply_item(self,db,value,pid)
             self._records(db)
-            if life.enabled(db):
-                from .providers import verify_semantic_bindings
-                verify_semantic_bindings(db,plan['candidates'])
-                sources = plan['candidates'].values()
-                if reconcile_git:
-                    from . import discovery, git_reconciliation
-                    sources = [item for item in sources if not git_reconciliation.local(item)]
-                    require(source_snapshot is not None or len(sources) == len(plan['candidates']),
-                            'source-snapshot-required')
-                    if source_snapshot is not None:
-                        require(discovery.inventory(self.project.root)['identity'] == source_snapshot['identity'],
-                                'source-drift-before-commit-rescan-required',
-                                {'next_action': 'Prepare against the current source and review a new fingerprint.'})
-                life.verify_source_bindings(self,sources,db)
-                db.execute('INSERT INTO receipts VALUES (?,?)',(pid,plan_receipts.reference(pid)))
+            from .providers import verify_semantic_bindings
+            verify_semantic_bindings(db,plan['candidates'])
+            sources = plan['candidates'].values()
+            if reconcile_git:
+                from . import discovery, git_reconciliation
+                sources = [item for item in sources if not git_reconciliation.local(item)]
+                require(source_snapshot is not None or len(sources) == len(plan['candidates']),
+                        'source-snapshot-required')
+                if source_snapshot is not None:
+                    require(discovery.inventory(self.project.root)['identity'] == source_snapshot['identity'],
+                            'source-drift-before-commit-rescan-required',
+                            {'next_action': 'Prepare against the current source and review a new fingerprint.'})
+            life.verify_source_bindings(self,sources,db)
+            db.execute('INSERT INTO receipts VALUES (?,?)',(pid,plan_receipts.reference(pid)))
             db.execute("UPDATE plans SET status='COMMITTED' WHERE id=?",(pid,))
             from .plan_storage import APPROVAL_PREFIX, PREPARED_PREFIX
             db.executemany('DELETE FROM metadata WHERE key=?', ((prefix + pid,) for prefix in (PREPARED_PREFIX, APPROVAL_PREFIX)))
@@ -842,6 +790,7 @@ class Store:
     def acknowledge(self, pid):
         with self.connection(True) as db:
             plan,state = self._plan(db,pid)
+            require(life.enabled(db),'upgrade-required')
             require(state in ('COMMITTED','ACKNOWLEDGED'), 'plan-not-committed')
             self._verify_committed(db,pid,plan)
             for cid in plan['included']:

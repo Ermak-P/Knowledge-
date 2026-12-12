@@ -285,7 +285,7 @@ def build_proposals(store,db,source,findings,complete,reviews=None,coverage_chec
         if canonical.get(cid)==claim or (cid not in canonical and known.get(cid)==claim):continue
         cops.append(life.op('update' if cid in canonical else 'add','claims',cid,states[cid]['revision'] if cid in states else 0,claim))
     ops=list(eops.values())+cops
-    # Existing v2 batches allow 10k operations. Split the projection, never facts;
+    # Batches allow 10k operations. Split the projection, never facts;
     # the ordinary plan validates/applies the complete pending graph atomically.
     batches=[life.batch(ops[i:i+1000],'Reviewed Confluence '+source['identity']+' revision '+str(source['revision']),{**source,'revalidation':review_token} if review_token else source) for i in range(0,len(ops),1000)]
     questions=[f.get('question') or 'Clarify '+f['role']+' contradiction against '+', '.join(f['conflicts_with']) for f in findings if f.get('conflicts_with')]
