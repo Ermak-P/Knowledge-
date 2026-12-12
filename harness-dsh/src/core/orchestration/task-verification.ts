@@ -80,6 +80,9 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(!initialGate&&advisorySnapshot?.available&&advisorySnapshot.tree&&host.check){
       await book.drain()
       const provisional=await book.evaluateAt(s,advisorySnapshot)
+      // The mandatory live group gate (and prefix gate before repair)
+      // qualifies this scheduling-only pass in the final sweep.
+      if(deferPassToBatch&&provisional.status==='pass')return {...provisional,provisional:true}
       if(provisional.status==='blocked'&&provisional.details.length&&provisional.details.every(d=>d.recheck||d.reason==='missing or stale independent semantic review'))gate=provisional
     }
     const advisory=!!gate

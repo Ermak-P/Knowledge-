@@ -87,7 +87,7 @@ export function describeInputChanges(before,after,limit=5){
   }
   return differences.length?differences.length+' path(s): '+differences.slice(0,limit).join('; ')+(differences.length>limit?'; more omitted':''):'digest changed (path detail unavailable)'
 }
-function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy,previous=undefined){
+function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=undefined){
   const checkBudget=()=>{
     const remaining=budgetMs-(performance.now()-started)
     if(remaining<1)throw budgetError()
@@ -138,33 +138,43 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
     }
   }
   try{
-  const paths=new Map()
-  const indexEntries=new Map()
-  const indexHash=createIndexSeal()
-  const excluded=pathIgnorer(ignore)
-  for(const entry of git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])){
-    if(entry.startsWith('? ')){
-      const path=entry.slice(2)
-      if(!excluded(path))paths.set(path,'?')
-      continue
+  const indexRows=git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])
+  // Independently enumerate twice; share parsing only for identical ordered
+  // records within this computation, never file metadata or hidden scans.
+  let indexEntries,indexDigest,inventory
+  if(previous?.indexRows?.length===indexRows.length&&indexRows.every((row,i)=>row===previous.indexRows[i])){
+    indexEntries=previous.indexEntries;indexDigest=previous.indexDigest
+    inventory={paths:previous.paths,membership:previous.membership,reused:true}
+    metrics.sealIndexParseReuses++
+  }else{
+    const paths=new Map()
+    indexEntries=new Map()
+    const indexHash=createIndexSeal()
+    for(const entry of indexRows){
+      if(entry.startsWith('? ')){
+        const path=entry.slice(2)
+        if(!excluded(path))paths.set(path,'?')
+        continue
+      }
+      const separator=entry.indexOf('\t')
+      const path=entry.slice(separator+1)
+      const index=entry.slice(0,separator)
+      if(separator<0||!/^H [0-7]{6} [a-f0-9]{40}(?:[a-f0-9]{24})? 0$/.test(index))throw Error('unsupported Git index state: '+path)
+      // Keep staging independent from worktree content. A dirty worktree can
+      // mask a staged change in Stalegreen's content digest.
+      indexEntries.set(path,index)
+      indexHash.append(entry)
+      if(!excluded(path))paths.set(path,'H')
     }
-    const separator=entry.indexOf('\t')
-    const path=entry.slice(separator+1)
-    const index=entry.slice(0,separator)
-    if(separator<0||!/^H [0-7]{6} [a-f0-9]{40}(?:[a-f0-9]{24})? 0$/.test(index))throw Error('unsupported Git index state: '+path)
-    // Keep staging independent from worktree content. A dirty worktree can
-    // mask a staged change in Stalegreen's content digest.
-    indexEntries.set(path,index)
-    indexHash.append(entry)
-    if(!excluded(path))paths.set(path,'H')
+    indexDigest=indexHash.digest()
+    metrics.sealIndexHashBatches+=indexHash.batches()
+    inventory=sealInventory(paths,previous)
   }
-  const indexDigest=indexHash.digest()
-  metrics.sealIndexHashBatches+=indexHash.batches()
   if(!parallel){
     const hidden=git(hiddenArgs)
     if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
   }
-  const inventory=sealInventory(paths,previous),sorted=inventory.paths,membership=inventory.membership
+  const sorted=inventory.paths,membership=inventory.membership
   if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
   const explicitNative=['native','combined','parallel','directory'].includes(strategy)
   const useNative=hasNative&&(explicitNative||sorted.length>=1000)
@@ -186,7 +196,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
       metrics.sealPathsInspected+=sorted.length
       finishHidden()
       checkBudget()
-      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,encodedPaths:input}
+      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,indexRows,indexDigest,encodedPaths:input}
     }
     if(result.status!==3||explicitNative)throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
@@ -214,7 +224,7 @@ function workspaceSeal(root,ignore,budgetMs,pathIgnorer,started,metrics,strategy
   finishHidden()
   checkBudget()
   if(records.length%512)hash.update(records.slice(-(records.length%512)).join(''))
-  return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries}
+  return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries,indexRows,indexDigest}
   }finally{
     if(hiddenWorker){
       // An early failure in the native seal can race the worker's Git
@@ -232,7 +242,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
   // Cache only sorted path names, membership and encoding, never a seal or metadata.
   const inventories=new Map()
   return (ignore=[],budgetMs=defaultBudgetMs)=>{
-    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealIndexHashBatches:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
+    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealIndexHashBatches:0,sealIndexParseReuses:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
       if(!Number.isFinite(budgetMs)||budgetMs<=0)throw budgetError('invalid fingerprint budget')
@@ -240,8 +250,8 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       // Resolve the root before comparing native real paths of its descendants.
       const canonicalRoot=realpathSync.native(root)
       metrics.stage='seal-before'
-      const inventoryKey=JSON.stringify(ignore),previousInventory=inventories.get(inventoryKey)
-      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,previousInventory))
+      const inventoryKey=JSON.stringify(ignore),previousInventory=inventories.get(inventoryKey),excluded=stalegreen.pathIgnorer(ignore)
+      const seal=timed('sealBeforeMs',()=>workspaceSeal(canonicalRoot,excluded,budgetMs,started,metrics,strategy,previousInventory))
       metrics.stage='content';metrics.operation='stalegreen'
       const remaining=Math.floor(budgetMs-(performance.now()-started))
       if(remaining<1)throw budgetError()
@@ -252,7 +262,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
         return {...fp,available:false,tree:null,reason:metrics.reason,retryableTimeout:metrics.retryableTimeout}
       }
       metrics.stage='seal-after'
-      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,ignore,budgetMs,stalegreen.pathIgnorer,started,metrics,strategy,seal))
+      const after=timed('sealAfterMs',()=>workspaceSeal(canonicalRoot,excluded,budgetMs,started,metrics,strategy,seal))
       metrics.stage='compare';metrics.operation='compare-seals'
       if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
       if(performance.now()-started>=budgetMs)throw budgetError()
@@ -261,6 +271,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       inventories.delete(inventoryKey)
       inventories.set(inventoryKey,{paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths})
       if(inventories.size>4)inventories.delete(inventories.keys().next().value)
+      delete after.indexRows;delete after.indexDigest
       sealDetails.set(result,{content:fp.tree,seal:after,root:canonicalRoot,full:ignore.length===0})
       return result
     }catch(error){

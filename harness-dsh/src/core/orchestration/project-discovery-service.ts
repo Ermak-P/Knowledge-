@@ -56,7 +56,12 @@ export async function initializeProjectFacts({run,approved,pending,config,reques
       if(result.cleanupIncomplete||run.teardownFailed||result.workspaceChanged||signal.aborted||result.outcome!=='pass'&&result.advisoryFallbackSafe!==true)throw Error(result.summary)
       if(result.outcome==='pass'){
         run.discoveredFacts=run.discoveredFacts.filter(f=>f.project!==target);run.discoveredFacts.push(result.facts)
-        if(verifiedTestIdentity(result.facts)&&!run.testProjects.includes(target))run.testProjects.push(target)
+        if(verifiedTestIdentity(result.facts)){
+          if(!run.testProjects.includes(target))run.testProjects.push(target)
+          // Identity is already true in every framework, so selected
+          // qualification would not restore. Require the fresh seal.
+          if(!qualifyTestIdentity&&result.fingerprint?.available&&result.fingerprint.tree)qualifiedProjectFacts.set(target,result)
+        }
       }
       return result
   }

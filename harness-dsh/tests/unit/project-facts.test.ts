@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process'
 import {mkdtempSync,mkdirSync,writeFileSync,realpathSync,rmSync,symlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createExecutionContractQualification} from '../../src/core/orchestration/project-discovery-service.ts'
+import {createExecutionContractQualification,initializeProjectFacts} from '../../src/core/orchestration/project-discovery-service.ts'
 import {createProjectFactPathNormalizer} from '../../src/dotnet/discovery/project-fact-paths.ts'
 import {selectProjectFactPaths,projectFactsFromEvaluation,applyKnownProjectFacts,nearestProjectControls,existingTestFactTargets,verifiedTestIdentity,needsTestIdentityRestore,testIdentityDiagnostic} from '../../src/dotnet/discovery/project-facts.ts'
 
@@ -75,6 +75,27 @@ test('execution qualification validates new projects once but still strictly qua
  assert.equal((await qualify(existingRaw,snapshot,true)).valid,true)
  assert.deepEqual(evaluations,[[existing,true]])
  assert.deepEqual(validations,[true,true,false,true,false])
+})
+
+test('verified discovery avoids repeated MSBuild qualification only while its fingerprint is current',async()=>{
+ const target='Tests/Checks.csproj',evaluations=[]
+ let snapshot={available:true,tree:'one'}
+ const fact={project:target,source:'msbuild-evaluation',variants:[{isTestProject:true,testFrameworks:['nunit']}]}
+ const run={projectPaths:[target],testProjects:[target],validateExecutionContracts(raw){return {valid:true,plan:raw.tasks}}}
+ const signal=new AbortController().signal
+ const s={compareFingerprints:(a,b)=>a.tree===b.tree?'same':'different'}
+ const fresh=()=>snapshot,assertUnchanged=(_run,a,b)=>assert.equal(a.tree,b.tree)
+ const {qualifiedProjectFacts,evaluateProjectFact}=await initializeProjectFacts({run,approved:false,config:{discoveredFacts:true},request:'Fix Checks',root:'/repo',parent:{},runtime:{async runCheck(_agent,_root,criterion,readSnapshot){
+   evaluations.push(criterion.qualifyTestIdentity);return {outcome:'pass',fingerprint:readSnapshot(),facts:fact}
+ }},signal,s,timeoutMs:30000,fresh,assertUnchanged,log(){}})
+ assert.deepEqual(evaluations,[false])
+ const qualify=createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})
+ const raw={tasks:[{testFiles:['Tests/A.cs'],criteria:[{kind:'test',target}],testFramework:'nunit'}]}
+ assert.equal((await qualify(raw,snapshot,true)).valid,true)
+ assert.deepEqual(evaluations,[false])
+ snapshot={available:true,tree:'two'}
+ assert.equal((await qualify(raw,snapshot,true)).valid,true)
+ assert.deepEqual(evaluations,[false,true])
 })
 
 test('pre-restore test SDK evidence permits a single qualification restore, not acceptance',()=>{

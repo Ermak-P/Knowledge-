@@ -13,6 +13,7 @@ import {createDiscoveryService,initializeProjectFacts,createExecutionContractQua
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
 import {createControlledCheckService} from './controlled-check-service.ts'
+import {createCheckReceipt} from '../../contracts/execution-contract.ts'
 import {resolveEngineeringConfig} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
@@ -163,7 +164,17 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       return value
     }
     const checkRaw=(state,c,checkSignal)=>observedHostCheck(state,c,checkSignal)
-    const checkCurrent=(state,c,checkSignal)=>observedHostCheck(state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
+    const checkCurrent=async(state,c,checkSignal)=>{
+      const value=await observedHostCheck(state,c,checkSignal,run.checkReceipts.get(state)?.get(c.id))
+      // Reuse only successful private SDK receipts, never raw RED.
+      const receipt=value.outcome==='pass'&&['build','test'].includes(c.kind)?createCheckReceipt(c,value):undefined
+      if(receipt){
+        let cache=run.checkReceipts.get(state)
+        if(!cache){cache=new Map();run.checkReceipts.set(state,cache)}
+        cache.set(c.id,receipt)
+      }else run.checkReceipts.get(state)?.delete(c.id)
+      return value
+    }
     const {qualifiedProjectFacts,evaluateProjectFact}=await initializeProjectFacts({run,approved,pending,config,request,root,parent,runtime,signal,s,xml,timeoutMs,fresh,assertUnchanged,log,failProcessCleanup})
     const captureTrusted=async(state,c,value)=>{
       await run.book.capture({taskId:state.task.id,role:'host',agentId:'harness:'+run.id,sessionId:sessionId(parent)},{callId:randomUUID(),name:commandTool,arguments:{criterion_id:c.id},isError:false,value:resultForCapture(value)})

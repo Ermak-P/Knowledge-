@@ -125,6 +125,8 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(ignored.outcome,'unverified')
   assert.match(ignored.summary,/outside the fingerprint scope/)
   assert.ok(metrics.sealGitCommands>0&&metrics.sealGitCommands<=4,'Git command budget: '+metrics.sealGitCommands)
+  assert.equal(metrics.sealIndexParseReuses,1,'identical fresh Git records parsed only once per computation')
+  assert.equal(metrics.sealIndexHashBatches,1)
   const warm=fresh([],6000)
   assert.equal(warm.available,true,warm.reason)
   assert.equal(metrics.budgetMs,6000)

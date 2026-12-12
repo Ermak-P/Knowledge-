@@ -650,7 +650,7 @@ async function lifecycleCases(core,check){
     check.deepEqual(fast.calls,x.calls)
     // Three deterministic refresh passes are qualified together by the
     // mandatory fresh group gate; no individual pair is needed.
-    check.equal(fast.fingerprintCalls(),16)
+    check.equal(fast.fingerprintCalls(),14)
     let bChecks=0,drift
     drift=scenario({tasks,checkSnapshot:true,checkOutcome:s=>{if(s.task.id==='b'&&++bChecks===2)drift.f.edit();return 'pass'}})
     const blocked=await drift.execute()
