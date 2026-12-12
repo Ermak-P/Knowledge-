@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 from knowledge.core import lifecycle as life
 from knowledge.core.util import KnowledgeError
-from fixtures import addition,initialized
+from fixtures import addition,initialized,approve
 from unittest.mock import patch
 import json
 
@@ -30,7 +30,7 @@ class Deduplication(unittest.TestCase):
         self.assertEqual(len(result['claims'][0]['evidence']),2)
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.assertEqual(result,self.store.export()['records'])
     def test_canonical_additional_evidence_updates_same_id(self):
-        self.store.submit(batch('a'));first=self.store.prepare();self.store.apply(first['fingerprint'],first['fingerprint']);self.store.acknowledge(first['fingerprint'])
+        self.store.submit(batch('a'));approve(self.store)
         self.store.submit(batch('b'));plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.store.acknowledge(plan['fingerprint'])
         result=self.store.export()['records'];self.assertEqual([c['id'] for c in result['claims']],['a']);self.assertEqual(len(result['claims'][0]['evidence']),2)
@@ -91,7 +91,7 @@ class Deduplication(unittest.TestCase):
         self.assertEqual(first['candidate'],second['candidate']);self.assertEqual(second['result'],'duplicate')
 
     def test_verification_date_never_promoted_when_merging_canonical(self):
-        self.store.submit(batch('a'));first=self.store.prepare();self.store.apply(first['fingerprint'],first['fingerprint']);self.store.acknowledge(first['fingerprint'])
+        self.store.submit(batch('a'));approve(self.store)
         value=batch('b');next(op for op in value['operations'] if op['kind']=='claims')['payload']['last_verified']='2026-11-25'
         self.store.submit(value);plan=self.store.prepare();self.assertTrue(plan['ok'],plan['blocked'])
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.assertEqual(self.store.lookup('claims','a')['record']['last_verified'],'2026-11-14')

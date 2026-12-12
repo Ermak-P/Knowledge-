@@ -33,7 +33,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
             if op['action'] in ('add','update','reactivate') and op['kind']=='claims':
                 claim=op['payload'];row=(cid,index,claim)
                 groups[claim['statement']].append(row);by_id[claim['id']].append(row)
-    def meta(c):return {k:v for k,v in c.items() if k not in ('id','evidence','last_verified')}
+    def meta(c,ignored=()):return {k:v for k,v in c.items() if k not in ('id','evidence','last_verified',*ignored)}
     def scope(cid):return {'source':pending[cid].get('source'),'provider':bindings.get(cid)}
     proofs={r['id']:r for r in current['evidence']}
     candidate_proofs={cid:{o['id']:o['payload'] for o in items if o['kind']=='evidence' and o['payload']} for cid,items in ops.items()}
@@ -69,9 +69,8 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
             reference=max((c for _,_,c in rows),key=lambda c:(rank[c['status']],c['id']))
         ignored=('provenance','status') if native else ()
         reference_meta=meta(reference)
-        comparison_meta={k:v for k,v in reference_meta.items() if k not in ignored}
-        def compatible_meta(c):
-            return {k:v for k,v in meta(c).items() if k not in ignored}==comparison_meta
+        comparison_meta=meta(reference,ignored)
+        update_meta=meta(reference,('status',))
         claim_ids={c['id'] for _,_,c in rows}
         targets={preferred[identifier] for identifier in claim_ids if identifier in preferred}
         producer=any(c['provenance']=={'actor':'deterministic-discovery','method':'dotnet-lexical-v3'} for _,_,c in rows)
@@ -89,7 +88,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         def controlled_update(cid,index,c):
             if ops[cid][index]['action']=='add':return True
             if c['id']!=reference['id'] or ops[cid][index]['expected']!=revisions[reference['id']]['revision']:return False
-            if {k:v for k,v in meta(c).items() if k!='status'}!={k:v for k,v in reference_meta.items() if k!='status'}:return False
+            if meta(c,('status',))!=update_meta:return False
             if c['status'] not in (reference['status'],'NEEDS_HUMAN_CONFIRMATION') or c['last_verified'] not in (None,reference['last_verified']):return False
             removed=set(reference['evidence'])-set(c['evidence']);source=pending[cid].get('source')
             for eid in removed:
@@ -103,17 +102,18 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
             try:
                 for value in dates:date.fromisoformat(value)
             except (ValueError,TypeError):incompatible_dates=True
-        trusts=[trust(None,c) for c in old]+[trust(cid,c) for cid,_,c in rows]
         mixed_native=native and False in source_types
         reasons=[]
         if actions!={'add'} and not additive_native:reasons.append('explicit-update-or-reactivation-target')
         if len(old)>1:reasons.append('multiple-canonical-identities')
-        if any(not compatible_meta(c) for _,_,c in rows):reasons.append('incompatible-claim-metadata-or-confidence')
+        if any(meta(c,ignored)!=comparison_meta for _,_,c in rows):reasons.append('incompatible-claim-metadata-or-confidence')
         if incompatible_dates:reasons.append('incompatible-verification-dates')
         if not native and any(scope(cid)!=leader_scope for cid,_,_ in rows):reasons.append('source-or-provider-scope-differs')
         if len(targets)>1:reasons.append('producer-identities-disagree')
         if not native and not old and producer and (len(targets)!=1 or any(c['id'] not in preferred for _,_,c in rows)):reasons.append('missing-verified-producer-identity')
-        if not mixed_native and any(value!=trusts[0] for value in trusts[1:]):reasons.append('incompatible-evidence-trust')
+        if not mixed_native:
+            trusts=[trust(None,c) for c in old]+[trust(cid,c) for cid,_,c in rows]
+            if any(value!=trusts[0] for value in trusts[1:]):reasons.append('incompatible-evidence-trust')
         conflict=bool(reasons)
         entry={'group':digest([VERSION,statement]),'statement_hash':digest(statement),'preview':statement[:240],
                'candidates':sorted({cid for cid,_,_ in rows}),'claims':sorted(claim_ids),
@@ -127,10 +127,10 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         for cid,index,c in ordered:
             aliases[c['id']]=target;evidence.extend(c['evidence'])
             if old or (cid,index)!=(leader[0],leader[1]):remove.add((cid,index))
-        duplicate_refs+=len(evidence)-len(set(evidence));evidence=list(dict.fromkeys(evidence))
-        merged=deepcopy(reference);merged['id']=target;merged['evidence']=evidence
+        unique_evidence=list(dict.fromkeys(evidence));duplicate_refs+=len(evidence)-len(unique_evidence)
+        merged=deepcopy(reference);merged['id']=target;merged['evidence']=unique_evidence
         if additive_native:
-            merged['evidence']=[i for i in evidence if i not in removed_native]
+            merged['evidence']=[i for i in unique_evidence if i not in removed_native]
             if not merged['evidence'] or any(c['status']=='NEEDS_HUMAN_CONFIRMATION' for _,_,c in rows):
                 merged.update(status='NEEDS_HUMAN_CONFIRMATION',last_verified=None)
             if not merged['evidence']:merged['evidence']=list(reference['evidence'])
@@ -180,7 +180,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
                 if op['kind']=='evidence':p['substantiates']=list(dict.fromkeys(aliases.get(i,i) for i in p['substantiates']))
                 if op['kind']=='claims':
                     for field in ('depends_on','conflicts_with'):p[field]=list(dict.fromkeys(aliases.get(i,i) for i in p[field]))
-                    duplicate_refs+=len(p['evidence'])-len(set(p['evidence']));p['evidence']=list(dict.fromkeys(p['evidence']))
+                    unique_evidence=list(dict.fromkeys(p['evidence']));duplicate_refs+=len(p['evidence'])-len(unique_evidence);p['evidence']=unique_evidence
                 if op['kind']=='relationships':
                     for field in ('from','to'):p[field]=aliases.get(p[field],p[field])
         for kind in ('evidence','relationships'):

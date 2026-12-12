@@ -27,7 +27,7 @@ def proposal(store,db,obs,snapshot,captured,records,states,scope=None):
     existing=scope['_evidence_by_id'] if scope is not None else {e['id']:e for e in records['evidence']}
     known=current.get(obs['id'])
     if known is None and describe(obs) is not None:
-        known=scope['_canonical_index'].match(obs) if scope is not None else canonical_match(obs,records,states)
+        known=scope['_canonical_index'].match(obs) if scope is not None else canonical_match(obs,records)
     def documented(c):
         if c['statement']!=obs['statement'] or c['type']!='technical_fact':return False
         return any(isinstance(e['source'],dict) and e['source'].get('kind')=='confluence' and e['source'].get('role')=='implementation'
@@ -376,7 +376,7 @@ def capture_owned(db,claim,records):
         observation=receipt['observation']
         if receipt['extractor']!=VERSION or observation['statement']!=claim['statement']:continue
         if observation['id']!=claim['id']:
-            match=canonical_match(observation,records,{})
+            match=canonical_match(observation,records)
             if match is None or match['id']!=claim['id']:continue
         if not any(evidence[i]['provenance']=={'actor':'deterministic-discovery','method':VERSION} and evidence[i]['content_hash']==observation['content_hash'] and evidence[i]['source']==observation['path'] and evidence[i]['description']==observation['anchor'] and claim['id'] in evidence[i]['substantiates'] for i in claim['evidence']):continue
         for pid,plan in committed:

@@ -99,7 +99,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
         return canonical_json({'contract': 'knowledge-machine-v2', 'tools': sorted(READ_TOOLS if read_only else TOOL_NAMES),
                                'mode': 'readonly' if read_only else 'maintainer'})
 
-    async def invoke(ctx, fn, max_bytes):
+    async def invoke(fn, max_bytes):
         try:
             require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
             with consumer_scope(consumer):
@@ -113,18 +113,18 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
     @server.tool()
     async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False) -> CallToolResult:
         """Read bounded project context; no initialization or project mutation."""
-        return await invoke(ctx, lambda r: Store(r).context(task, max_bytes, max_items, include_unconfirmed), max_bytes)
+        return await invoke(lambda r: Store(r).context(task, max_bytes, max_items, include_unconfirmed), max_bytes)
 
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:
         """Read a stable claim or its lifecycle history."""
         from ...core.lifecycle import history as read_history
-        return await invoke(ctx, lambda r: read_history(Store(r), identifier) if history else Store(r).lookup('claims', identifier), max_bytes)
+        return await invoke(lambda r: read_history(Store(r), identifier) if history else Store(r).lookup('claims', identifier), max_bytes)
 
     @server.tool()
     async def knowledge_get_evidence(identifier: str, ctx: Context, max_bytes: int = 16000) -> CallToolResult:
         """Read evidence without changing canonical knowledge."""
-        return await invoke(ctx, lambda r: Store(r).lookup('evidence', identifier), max_bytes)
+        return await invoke(lambda r: Store(r).lookup('evidence', identifier), max_bytes)
 
     @server.tool()
     async def knowledge_instructions(ctx: Context, tool: str | None = None, name: str | None = None, max_bytes: int = 12000, environment: dict | None = None) -> CallToolResult:
@@ -138,7 +138,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             return result(help_result, max_bytes)
         if name is None:
             return result({'ok': False, 'error': 'unknown-instruction-tool', 'details': {'next_invocation': {}}}, max_bytes)
-        return await invoke(ctx, lambda r: discovery_hint(
+        return await invoke(lambda r: discovery_hint(
             lookup(r, {'tool': tool, 'name': name}, {'machine': platform.node(), 'os': sys.platform, **(environment or {})},
                    shared=shared_root, max_bytes=max_bytes), tool, available), max_bytes)
 
@@ -164,7 +164,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
                     'semantic_provider_contacted':False,'root':str(r),
                     'permissions':'Host-enforced per tool. Registration/discovery is not authorization. A denied tool is a host permission failure.',
                     'missing_capability_action':'Restart the Knowledge MCP and rediscover tools.'}
-        return await invoke(ctx,read,max_bytes)
+        return await invoke(read,max_bytes)
 
     @server.tool()
     async def knowledge_scan(ctx:Context,action:Literal['start','status','resume','fresh','cancel','recover']='status',scope:Literal['full','incremental']='full',
@@ -178,14 +178,14 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             for key,item in (('base',base),('head',head),('upgrade_approval',upgrade_approval),('migration_approval',migration_approval),('observed_scan_id',observed_scan_id)):
                 if item is not None:value[key]=item
             return execute(scope,runtime,r,value)
-        return await invoke(ctx,call,max_bytes)
+        return await invoke(call,max_bytes)
 
     @server.tool()
     async def knowledge_scan_diagnostics(ctx:Context,scope:Literal['full','incremental']='full',section:Section='failures',
                                          cursor:int=0,limit:int=20,max_bytes:int=16000,group:str|None=None,candidate:str|None=None,operation:int|None=None,plan:str|None=None,collection:str|None=None,scan_id:str|None=None)->CallToolResult:
         """Use candidates to discover IDs and candidate to inspect one. Use instructions (tool=knowledge_scan_diagnostics, name=sections) for argument rules."""
         from ...core.diagnostic_pages import diagnostics
-        return await invoke(ctx,lambda r:diagnostics(runtime,r,scope,section,cursor,limit,max_bytes,group,candidate,operation,plan,collection,scan_id),max_bytes)
+        return await invoke(lambda r:diagnostics(runtime,r,scope,section,cursor,limit,max_bytes,group,candidate,operation,plan,collection,scan_id),max_bytes)
 
     @server.tool()
     async def knowledge_source_read(path:str,ctx:Context,start_line:int=1,max_lines:int=60,start_column:int=0,max_bytes:int=16000)->CallToolResult:
@@ -214,19 +214,19 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             return {'ok':True,'path':path,'content_hash':entry['hash'],'source':{'identity':snapshot['identity'],'revision':snapshot['revision'],'kind':snapshot['snapshot_kind']},
                     'start_line':start_line,'start_column':start_column,'lines':selected,'next_line':next_line,'next_column':next_column,
                     'extraction':metadata,'source_is_data':True,'canonical_unchanged':True}
-        return await invoke(ctx,read,max_bytes)
+        return await invoke(read,max_bytes)
 
     @server.tool()
     async def knowledge_confluence(action:Literal['register_snapshot','inventory','related','snapshot','observe','failure','analyze','resume_analysis','confirm_deleted','gc','scope','start','status','progress','diagnostics','next','complete_work','terms','retry','finish'],request:dict,ctx:Context,max_bytes:int=16000)->CallToolResult:
         """Register/read Confluence MCP snapshots. No live requests or canonical apply."""
         from ...core.confluence import dispatch
-        return await invoke(ctx,lambda r:dispatch(Store(r),action,request),max_bytes)
+        return await invoke(lambda r:dispatch(Store(r),action,request),max_bytes)
 
     @server.tool()
     async def knowledge_submit_candidates(proposals:list[dict],ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
         """Submit supported source-bound reviewed candidates; never apply them."""
         from ...core.project_commands import execute
-        return await invoke(ctx,lambda r:execute('submit',runtime,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
+        return await invoke(lambda r:execute('submit',runtime,r,{'candidates':proposals,'allow_test_double':allow_test_double}),max_bytes)
 
     @server.tool()
     async def knowledge_plan(ctx:Context,action:Literal['prepare','rebuild','status','cancel','resume','apply','recover']='prepare',approve:str|None=None,max_bytes:int=16000,scan_id:str|None=None,job_id:str|None=None,wait_seconds:float|None=None,execution_seconds:float|None=None)->CallToolResult:
@@ -249,7 +249,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
                     value[name] = duration
             require(mutation or approve is None,'prepare-is-not-approval')
             return execute('plan',runtime,r,value)
-        return await invoke(ctx,call,max_bytes)
+        return await invoke(call,max_bytes)
 
     @server.tool()
     async def knowledge_semantic_preflight(ctx:Context,allow_test_double:bool=False,max_bytes:int=16000)->CallToolResult:
@@ -261,7 +261,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
             _, provider = scan_binding(runtime, Project(r))
             require(bool(provider), 'semantic-provider-not-configured')
             return semantic_preflight(provider, allow_test_double)
-        return await invoke(ctx,check,max_bytes)
+        return await invoke(check,max_bytes)
 
     @server.tool()
     async def knowledge_change_review(action:Literal['start','fetch-github','sources','inspect','analyze','answer','finish','prepare','apply','recover','resume'],request:dict,ctx:Context,max_bytes:int=16000)->CallToolResult:
@@ -269,7 +269,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None):
         def call(r):
             from ...core.cr_cli import execute
             return execute(r,action,request)
-        return await invoke(ctx,call,max_bytes)
+        return await invoke(call,max_bytes)
     return server
 
 

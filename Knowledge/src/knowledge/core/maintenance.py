@@ -189,12 +189,12 @@ def read_backup(archive,project):
             require(len(files)==manifest['file_count'],'backup-count-mismatch')
             for name,data in files.items():
                 if name == '.knowledge/store.sqlite3':
-                    actual=validate_database_bytes(data,name,project)
+                    actual=validate_database_bytes(data,project)
                     require(actual==manifest['counts'].get(name.split('/')[0]),'backup-semantic-count-mismatch')
             return manifest,files
     except (zipfile.BadZipFile,KeyError,UnicodeError) as e:raise KnowledgeError('invalid-backup') from e
 
-def validate_database_bytes(data,name,project):
+def validate_database_bytes(data,project):
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/'state.sqlite3';path.write_bytes(data)
         db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)

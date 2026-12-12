@@ -5,7 +5,7 @@ from knowledge.core.cr_sources import COVERAGE
 
 from fixtures import git
 
-def project(base,language='en',scenario='retry'):
+def project(base,scenario='retry'):
     root=Path(base)/'project';root.mkdir()
     git(root,'init');git(root,'config','user.email','fixture@example.invalid');git(root,'config','user.name','Synthetic');git(root,'config','core.autocrlf','false')
     git(root,'remote','add','origin','https://github.com/synthetic/project')

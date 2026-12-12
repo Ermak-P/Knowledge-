@@ -51,7 +51,7 @@ class CanonicalIndex:
         return matches[0] if matches else None
 
 
-def canonical_match(observation,records,states):
+def canonical_match(observation,records):
     if describe(observation) is not None:
         return CanonicalIndex(records).match(observation)
 
