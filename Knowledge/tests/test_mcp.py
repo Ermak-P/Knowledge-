@@ -49,7 +49,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                             hinted=await session.call_tool('knowledge_context',args)
                             self.assertFalse(hinted.isError)
                             self.assertEqual([c['id'] for c in loads(hinted.content[0].text)['claims']],['synthetic.root0'])
-                            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak'):
+                            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak','file:///Fixture.cs','other\\Fixture.cs'):
                                 response=await session.call_tool('knowledge_context',{**args,'source_paths':[path]})
                                 if path=='other/Fixture.cs':
                                     self.assertFalse(response.isError)

@@ -37,3 +37,14 @@ Old reports, handoffs, architecture proposals, and measured baselines remain in 
 ## Coverage entry point
 
 Use `npm run test:coverage -- <profile>` for `unit` (default), `native`, `library`, `acceptance`, `critical`, `critical:per-file` or `systematic-critical`. The existing named commands delegate to the same runner and retain their thresholds and test membership. `npm run test:vendor` verifies offline archive closure and integrity.
+
+The opt-in native P1 C# LSP qualification also accepts
+`DSH_KNOWLEDGE_PYTHON` (absolute path to the Python 3.12 environment with
+the current Knowledge package installed). With `DSH_CSHARP_LS` configured,
+the existing native C# scenario resolves real cross-file references, then
+passes their paths to the actual readonly Knowledge stdio MCP. It checks
+selection of reviewed local claims, exclusion of an unrelated claim and
+withholding stale evidence after a source edit. Without the Python setting,
+only this cross-component subtest is skipped; the native LSP checks still run.
+This does not replace full Desktop/agent acceptance or prove complete
+semantic Discovery coverage.

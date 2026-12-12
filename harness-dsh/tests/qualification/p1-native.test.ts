@@ -4,9 +4,9 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join,isAbsolute} from 'node:path'
+import {join,isAbsolute,relative} from 'node:path'
 import {execFileSync} from 'node:child_process'
-import {pathToFileURL} from 'node:url'
+import {pathToFileURL,fileURLToPath} from 'node:url'
 import {setTimeout as delay} from 'node:timers/promises'
 import {Context} from '@deepseek-ai/cordis'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
@@ -14,7 +14,7 @@ import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import {mountRuntime,Script} from '../fixtures/native-runtime.ts'
 import {defineTool} from '@deepseek-ai/dsh-tools'
 
-test('native C# server resolves definitions, references, implementations and hover', {timeout:150000},async t=>{
+test('native C# server resolves definitions, references, implementations and hover', {timeout:210000},async t=>{
   const command=process.env.DSH_CSHARP_LS
   assert.ok(command&&isAbsolute(command),'DSH_CSHARP_LS must identify the locally installed C# language server')
   const [{default:Lsp},stdio]=await Promise.all([import('@deepseek-ai/dsh-lsp'),import('@deepseek-ai/dsh-lsp-stdio')])
@@ -24,20 +24,66 @@ test('native C# server resolves definitions, references, implementations and hov
   writeFileSync(join(root,'NuGet.Config'),'<configuration><packageSources><clear/></packageSources></configuration>')
   const lines=['public interface IShape { int Area(); }','public class Shape : IShape { public int Area() => 7; }','public class Caller { public int Run(IShape shape) => shape.Area(); }']
   writeFileSync(join(root,'Shape.cs'),lines.join('\n'))
+  writeFileSync(join(root,'Consumer.cs'),'public class Consumer { public int Run(IShape shape) => shape.Area(); }')
   execFileSync('dotnet',['restore','--configfile',join(root,'NuGet.Config')],{cwd:root,timeout:60000,stdio:'pipe'})
   await ctx.plugin(Lsp);await ctx.plugin(LocalSubprocess);await ctx.plugin(LocalFileSystem,{cwd:root})
   await ctx.plugin(stdio,{servers:{csharp:{command,extensionToLanguage:{'.cs':'csharp'},args:[]}}})
-  const uri=pathToFileURL(join(root,'Shape.cs')).href
+  const uri=pathToFileURL(join(root,'Shape.cs')).href,consumer=pathToFileURL(join(root,'Consumer.cs')).href
+  let referencePaths=[]
   for(const [operation,line,symbol,minimum] of [['goToDefinition',2,'Area',1],['findReferences',0,'Area',2],['goToImplementation',0,'IShape',1],['hover',2,'Area',1]]){
     const deadline=Date.now()+20000
     let accepted=false
     do{
       const result=await ctx.lsp.query({operation,filePath:'Shape.cs',position:{line,character:lines[line].indexOf(symbol)+1},workspaceRoot:root},AbortSignal.timeout(20000))
       accepted=result.kind==='hover'?!!result.hover?.contents?.includes('Area'):result.locations.filter(x=>x.uri===uri).length>=minimum
+      if(operation==='findReferences'&&accepted){
+        accepted=result.locations.some(x=>x.uri===consumer)
+        if(accepted)referencePaths=[...new Set(result.locations.filter(x=>[uri,consumer].includes(x.uri)).map(x=>relative(root,fileURLToPath(x.uri)).replaceAll('\\','/')))]
+      }
       if(!accepted)await delay(300)
     }while(!accepted&&Date.now()<deadline)
     assert.ok(accepted,'C# server did not resolve '+operation)
   }
+  await t.test('real reference locations select source-backed claims through Knowledge MCP',{skip:!process.env.DSH_KNOWLEDGE_PYTHON},()=>{
+    const python=process.env.DSH_KNOWLEDGE_PYTHON
+    assert.ok(isAbsolute(python),'DSH_KNOWLEDGE_PYTHON must be the installed Knowledge Python interpreter')
+    assert.deepEqual(referencePaths.sort(),['Consumer.cs','Shape.cs'])
+    execFileSync(python,['-c',`
+import asyncio, hashlib, json, sys
+from pathlib import Path
+from mcp import ClientSession, StdioServerParameters, stdio_client
+sys.path.insert(0, sys.argv[2])
+from fixtures import addition, approve, initialized
+root=Path(sys.argv[1])
+paths=json.loads(sys.argv[3])
+(root/'Unrelated.cs').write_text('public class Unrelated {}')
+store=initialized(root)
+for path in [*paths,'Unrelated.cs']:
+    source=root/path
+    proposal=addition('synthetic.'+source.stem, 'Reviewed architecture of '+source.stem)
+    evidence=proposal['operations'][1]['payload']
+    evidence.update(source=path, location=path+'#L1', description=source.read_text().splitlines()[0],
+                    content_hash='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest())
+    store.submit(proposal)
+approve(store)
+async def verify():
+    params=StdioServerParameters(command=sys.executable,args=['-B','-m','knowledge.adapters.dsh.mcp','--root',str(root)])
+    async with stdio_client(params) as (reader,writer):
+        async with ClientSession(reader,writer) as session:
+            await session.initialize()
+            args={'task':'unrelatedxyz','source_paths':paths}
+            response=await session.call_tool('knowledge_context',args)
+            assert not response.isError, response
+            value=json.loads(response.content[0].text)
+            assert {c['id'] for c in value['claims']}=={'synthetic.Consumer','synthetic.Shape'},value
+            (root/'Consumer.cs').write_text('public class Changed {}')
+            response=await session.call_tool('knowledge_context',args)
+            value=json.loads(response.content[0].text)
+            assert {c['id'] for c in value['claims']}=={'synthetic.Shape'},value
+            assert 'synthetic.Consumer' in {c['id'] for c in value['diagnostics']['filtered']},value
+asyncio.run(verify())
+`,root,fileURLToPath(new URL('../../../Knowledge/tests/',import.meta.url)),JSON.stringify(referencePaths)],{cwd:root,timeout:60000,stdio:'pipe'})
+  })
 })
 
 test('named native PTC registry preserves nested guards without exposing private bindings directly',{timeout:60000},async t=>{
