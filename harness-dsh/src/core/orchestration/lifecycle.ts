@@ -224,7 +224,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // Fast path: all tasks already have fresh independent acceptance evidence.
       // If any task needs work, refresh each affected task and recheck the whole
       // group afterward. Never retain a pass across a check or repair.
-      let repaired=false,refreshed=false
+      let repaired=false,refreshed=false,lastRefreshSnapshot
       // A queued repair of the first task immediately invalidates the batch.
       // No previous dependency needs refreshing, so scanning here cannot
       // contribute to any verdict. The repair and final gate still qualify
@@ -250,8 +250,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           const advisory=await book.evaluateAt(s,s.lastAcceptedSnapshot)
           if(advisory.status==='pass')continue
         }
-        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined)
+        // A preceding trusted gate may schedule missing work for the next
+        // task, not authorize its acceptance or repair. verify() still checks
+        // live evidence before any verdict, and the whole group is rechecked.
+        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined,lastRefreshSnapshot)
         refreshed=true
+        lastRefreshSnapshot=gate.status==='pass'?gate.fingerprint:undefined
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
         if(gate.status==='fail'){await execute(s,JSON.stringify(gate.details));repaired=true;break}
       }

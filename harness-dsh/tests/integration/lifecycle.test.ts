@@ -634,6 +634,23 @@ async function lifecycleCases(core,check){
     check.equal(slow.fingerprintCalls()-fast.fingerprintCalls(),2)
     check.equal(fast.calls.filter(c=>c==='check:a').length,1)
   })
+  await run('ordered final refresh avoids redundant scheduling scans and still blocks drift',async()=>{
+    const f=fixture(core),tasks=['a','b','c','d'].map(id=>f.task(id))
+    const x=scenario({tasks})
+    const result=await x.execute()
+    check.equal(result.status,'completed',result.reason)
+    check.deepEqual(x.calls.filter(c=>c.startsWith('check:')),['check:a','check:b','check:c','check:d','check:a','check:b','check:c'])
+    // 4 initial pairs, initial batch pair, 3 refreshed pairs, live last
+    // task pair, refreshed group pair and post-review pair. No additional
+    // scheduling pair is needed for b or c.
+    check.equal(x.fingerprintCalls(),22)
+    let bChecks=0,drift
+    drift=scenario({tasks,checkOutcome:s=>{if(s.task.id==='b'&&++bChecks===2)drift.f.edit();return 'pass'}})
+    const blocked=await drift.execute()
+    check.equal(blocked.status,'blocked')
+    check.match(blocked.reason,/final verification evidence changed during refresh/)
+    check.equal(drift.counts.get('reviewing:root'),undefined)
+  })
   await run('changed frozen TDD inputs block final acceptance',async()=>{
     const f=fixture(core),x=scenario({tasks:[f.task('a','test',true)],tddCurrent:false});check.equal((await x.execute()).status,'blocked');check.equal(x.counts.get('reviewing:root'),undefined)
   })

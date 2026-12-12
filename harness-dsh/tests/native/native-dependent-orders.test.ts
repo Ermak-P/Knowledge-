@@ -76,7 +76,7 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
   })
   await ctx.plugin(Loader)
   await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{
-    workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',concludeRootTurn:false,
+    workspace:root,checkEvidenceDirectory:evidence,fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',fingerprintMetrics:true,concludeRootTurn:false,
     presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}
   }})
   await ctx.loader.await()
