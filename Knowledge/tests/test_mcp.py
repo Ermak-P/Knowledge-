@@ -42,28 +42,39 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual([c['id'] for c in expected['claims']],[f'synthetic.root{i}'])
                         r=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{1-i}'})
                         self.assertEqual(loads(r.content[0].text)['result'],'no-match')
-
-    async def test_conflicts_and_unconfirmed_stdio(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);s=initialized(root)
-            source=root/'Fixture.cs';source.write_bytes(b'Synthetic fixture source.\n')
-            proof='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
-            a=addition('synthetic.confirmed','Synthetic confirmed assertion.')
-            b=addition('synthetic.inferred','Synthetic alternative assertion.','INFERRED')
-            a['operations'][0]['payload']['conflicts_with']=['synthetic.inferred']
-            b['operations'][0]['payload']['conflicts_with']=['synthetic.confirmed']
-            b['operations'][0]['payload']['depends_on']=['synthetic.confirmed']
-            for item in (a,b):item['operations'][1]['payload']['content_hash']=proof
-            s.submit(life.batch(a['operations']+b['operations'],'reviewed conflicting assertions'));approve(s)
-            params=StdioServerParameters(command=sys.executable,args=['-B','-m','knowledge.adapters.dsh.mcp','--root',str(root)])
-            async with stdio_client(params) as (reader,writer):
-                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
-                    await session.initialize()
-                    r=await session.call_tool('knowledge_context',{'task':'synthetic.confirmed synthetic.inferred','include_unconfirmed':True})
-                    value=loads(r.content[0].text)
-                    self.assertEqual(value,Store(root).context('synthetic.confirmed synthetic.inferred',include_unconfirmed=True))
-                    self.assertEqual({c['status'] for c in value['claims']},{'CONFIRMED','INFERRED'})
-                    self.assertTrue(value['conflicts']);self.assertTrue(all(c['provenance'] for c in value['claims']))
+                        if i==0:
+                            s=Store(root)
+                            proof='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
+                            a=addition('synthetic.confirmed','Synthetic confirmed assertion.')
+                            b=addition('synthetic.inferred','Synthetic alternative assertion.','INFERRED')
+                            a['operations'][0]['payload']['conflicts_with']=['synthetic.inferred']
+                            b['operations'][0]['payload']['conflicts_with']=['synthetic.confirmed']
+                            b['operations'][0]['payload']['depends_on']=['synthetic.confirmed']
+                            for item in (a,b):item['operations'][1]['payload']['content_hash']=proof
+                            s.submit(life.batch(a['operations']+b['operations'],'reviewed conflicting assertions'));approve(s)
+                            r=await session.call_tool('knowledge_context',{'task':'synthetic.confirmed synthetic.inferred','include_unconfirmed':True})
+                            value=loads(r.content[0].text)
+                            self.assertEqual(value,Store(root).context('synthetic.confirmed synthetic.inferred',include_unconfirmed=True))
+                            self.assertEqual({c['status'] for c in value['claims']},{'CONFIRMED','INFERRED'})
+                            self.assertTrue(value['conflicts']);self.assertTrue(all(c['provenance'] for c in value['claims']))
+                            c=s.lookup('claims','synthetic.root0')['record']
+                            update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
+                            s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
+                            for budget in (256,600,16000):
+                                response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':budget})
+                                self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
+                                self.assertEqual(loads(response.content[0].text),s.context('Independent',budget))
+                                response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True,'max_bytes':budget})
+                                self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
+                            response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
+                            self.assertEqual(loads(response.content[0].text),life.history(s,c['id']))
+                            response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':-1})
+                            self.assertFalse(loads(response.content[0].text)['ok'])
+                            s.submit(life.batch([life.op('retire','claims',c['id'],2)],'synthetic retire'));approve(s)
+                            response=await session.call_tool('knowledge_context',{'task':'Independent'})
+                            self.assertNotIn(c['id'],[r['id'] for r in loads(response.content[0].text)['claims']])
+                            response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
+                            self.assertEqual(loads(response.content[0].text)['revisions'][-1]['lifecycle'],'retired')
 
     async def test_maintainer_scan_rebuild_and_apply_without_provider(self):
         from knowledge.core.tool_help import TOOL_NAMES
@@ -159,35 +170,3 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(response.isError)
                     self.assertEqual(loads(response.content[0].text)['error'], 'knowledge-readonly')
                     self.assertFalse((root / '.knowledge').exists())
-
-
-class McpLifecycleTests(unittest.IsolatedAsyncioTestCase):
-    async def test_active_history_unicode_budgets_and_isolation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);s=initialized(root)
-            source=root/'Fixture.cs';source.write_bytes(b'Independent synthetic evidence.\n')
-            value=addition('synthetic.independent','Independent synthetic fact.')
-            value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
-            s.submit(value);approve(s);c=value['operations'][0]['payload']
-            update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
-            s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
-            params=StdioServerParameters(command=sys.executable,args=['-m','knowledge.adapters.dsh.mcp','--root',str(root)])
-
-            async with stdio_client(params) as (reader,writer):
-                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
-                    await session.initialize()
-                    for budget in (256,600,16000):
-                        response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':budget})
-                        self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
-                        self.assertEqual(loads(response.content[0].text),s.context('Independent',budget))
-                        response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True,'max_bytes':budget})
-                        self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
-                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
-                    self.assertEqual(loads(response.content[0].text),life.history(s,c['id']))
-                    response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':-1})
-                    self.assertFalse(loads(response.content[0].text)['ok'])
-                    s.submit(life.batch([life.op('retire','claims',c['id'],2)],'synthetic retire'));approve(s)
-                    response=await session.call_tool('knowledge_context',{'task':'Independent'})
-                    self.assertNotIn(c['id'],[r['id'] for r in loads(response.content[0].text)['claims']])
-                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
-                    self.assertEqual(loads(response.content[0].text)['revisions'][-1]['lifecycle'],'retired')

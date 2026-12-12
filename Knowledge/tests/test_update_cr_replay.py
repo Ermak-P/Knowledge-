@@ -9,6 +9,12 @@ HERE=Path(__file__).parent
 
 
 class UpdateCRReplay(unittest.TestCase):
+    def test_missing_links_reused_inputs_and_russian(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w=Workflow(tmp);s=w.start(language='ru');self.assertEqual(s['missing'],['cr','pr']);self.assertIn('CR',s['question'])
+            s=w.start(session=s['session'],pr='https://github.com/synthetic/project/pull/8');self.assertEqual(s['missing'],['cr'])
+            s=w.start(session=s['session'],cr='https://github.com/synthetic/project/issues/7');self.assertEqual(s['state'],'awaiting_sources');self.assertIsNone(s['question'])
+
     def test_two_domains_retrieve_reasons_and_critical_nonchanges_in_fresh_process(self):
         oracle=json.loads((HERE/'data/update-cr-oracle.json').read_text(encoding='utf-8'))
         for scenario,query in [('retry','Bound transient operation failures with independent transport retries and caller deadline'),('cache','Кэш справочника: ёмкость память интерфейс ILookup Find совместимость')]:

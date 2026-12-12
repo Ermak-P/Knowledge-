@@ -210,23 +210,6 @@ class SourceReverificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(KnowledgeError,'stale-scan'):disc.scan(s,r['id'])
             finally:disc.LIMIT=old
 
-    def test_still_valid_independent_em_mention_survives_removal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root)
-            independent=root/'Tests/Independent.cs';independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
-            git(root,'add','-A');git(root,'commit','-m','synthetic independent EM label')
-            s=initialized(root);disc.scan(s,max_files=100);approve(s);base=git(root,'rev-parse','HEAD')
-            # A separately reviewed statement mentioning EM is grounded in a stable independent source.
-            a=addition('synthetic.em.history','Independent formatter labels historical EM logs.')
-            e=a['operations'][1]['payload'];e.update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+__import__('hashlib').sha256(independent.read_bytes()).hexdigest())
-            s.submit(a);approve(s)
-            (root/'Core/ExternalManagement.cs').unlink();(root/'Api/appsettings.json').write_text('{}\n');(root/'Api/Program.cs').write_text('services.AddDbContext<AppContext>();\n')
-            git(root,'add','-A');git(root,'commit','-m','synthetic component removal')
-            after=disc.scan(s,max_files=100,base=base,head='HEAD');rec=disc.reconcile(s,after['id']);self.assertTrue(rec['proposal'])
-            self.assertNotIn('synthetic.em.history',[o['id'] for o in rec['proposal']['operations']]);s.submit(rec['proposal']);approve(s)
-            self.assertIn('synthetic.em.history',[c['id'] for c in s.context('historical EM logs')['claims']])
-
-
 class BoundedExtractionTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root)

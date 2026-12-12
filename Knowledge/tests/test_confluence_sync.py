@@ -83,7 +83,7 @@ class ConfluenceSync(unittest.TestCase):
         rows=self.records();self.assertEqual(rows['claims'][0]['id'],cid);self.assertEqual(len(rows['evidence']),2)
         self.assertEqual(sorted(e['status'] for e in rows['evidence']),['active','superseded'])
         self.assertTrue(self.s.lookup('claims',cid)['freshness']['trusted']);self.s.validate()
-    def test_multiple_pages_merge_pending_and_canonical_claims(self):
+    def test_multiple_pages_merge_update_and_delete_own_proofs(self):
         a=self.register();b=self.register(page='102');analyze_page(self.s,a,[finding()]);analyze_page(self.s,b,[finding()]);self.apply()
         rows=self.records();self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),2)
         for pid in ('103','104'):
@@ -91,15 +91,14 @@ class ConfluenceSync(unittest.TestCase):
         self.apply();rows=self.records()
         self.assertEqual(len(rows['claims']),1);self.assertEqual(len(rows['claims'][0]['evidence']),4)
 
-    def test_multiple_changed_pages_and_deletions_reconcile_only_own_proofs(self):
-        for pid in ('101','102'):
-            source=self.register(page=pid);analyze_page(self.s,source,[finding()])
-        self.apply()
+        cid=rows['claims'][0]['id']
         for pid in ('101','102'):
             source=self.register(page=pid,version=2,content=RULE+' Changed context.');analyze_page(self.s,source,[finding()])
-        self.apply();self.assertEqual(len(self.records()['claims'][0]['evidence']),2)
-        for pid in ('101','102'):sync.confirm_deleted(self.s,cf.identity('synthetic-cloud-id',pid),'native-page-status-deleted')
+        self.apply();rows=self.records()
+        self.assertEqual([c['id'] for c in rows['claims']],[cid]);self.assertEqual(len(rows['claims'][0]['evidence']),4)
+        for pid in ('101','102','103','104'):sync.confirm_deleted(self.s,cf.identity('synthetic-cloud-id',pid),'native-page-status-deleted')
         self.apply();self.assertEqual(self.records()['claims'][0]['status'],'NEEDS_HUMAN_CONFIRMATION');self.s.validate()
+
     def test_git_and_documentation_pending_share_fact_without_promotion(self):
         (self.root/'A.cs').write_text('class A {}')
         discovery.scan(self.s,max_files=100)

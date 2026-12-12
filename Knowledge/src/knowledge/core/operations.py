@@ -129,7 +129,8 @@ def _validated_view(db):
         value = loads(payload); validate_record(value)
         require(value['id'] == identifier and value['revision'] == revision, 'operational-identity-mismatch')
         history = histories.pop(identifier,[])
-        require([r for r,p in history] == list(range(1,revision+1)) and history[-1][1] == payload, 'operational-history-mismatch')
+        require(len(history)==revision and all(r==index for index,(r,_) in enumerate(history,1))
+                and history[-1][1]==payload, 'operational-history-mismatch')
         for r,p in history[:-1]:
             old = loads(p);validate_record(old)
             require(old['id'] == identifier and old['revision'] == r, 'operational-history-mismatch')

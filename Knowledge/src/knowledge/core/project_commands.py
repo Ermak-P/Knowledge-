@@ -437,14 +437,8 @@ def process_plan(store, root, state_dir, binding, value, observe_progress=None):
         return {'ok': validation['ok'], 'state': 'ACKNOWLEDGED', 'fingerprint': approval, 'canonical_plan': pid,
                 'validation': validation, 'queue': dict(Counter(row['status'] for row in status['queue']))}
     require(action=='prepare' and 'approve' not in value, 'invalid-plan-action')
-    import time
-    started=time.monotonic();progress_state={}
-    def progress(stage,**counts):
-        if observe_progress:
-            observe_progress(stage, **counts)
-        else:
-            progress_state.update(stage=stage,elapsed_seconds=round(time.monotonic()-started,3),**counts)
-            write_json(state_dir/'plan-progress.json',progress_state)
+    require(callable(observe_progress),'plan-preparation-requires-worker')
+    progress=observe_progress
     source_identity = None
 
     def observe_source(snapshot):

@@ -67,7 +67,7 @@ class KnowledgeLoadTests(unittest.TestCase):
                 first=project_commands.runtime_release()
                 with patch.object(Path,'read_bytes',side_effect=AssertionError('unchanged source reread')):
                     self.assertEqual(project_commands.runtime_release(),first)
-                source.write_text('changed source',encoding='utf-8')
+                source.write_text('updated source with new length',encoding='utf-8')
                 self.assertNotEqual(project_commands.runtime_release(),first)
 
     def test_context_avoids_source_walk_when_no_active_discovery_claim_exists(self):

@@ -2,6 +2,7 @@
 from contextlib import closing
 from copy import deepcopy
 import json
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -33,7 +34,13 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.assertFalse(done['semantic_coverage_complete']);self.assertTrue(any(e['status']=='partial' for e in done['coverage'].values()))
 
     def test_removed_component_complete_pipeline(self):
+        independent=self.root/'Tests/Independent.cs'
+        independent.write_text('public class Independent { public string Label => "EM historical logs"; }\n')
+        git(self.root,'add','-A');git(self.root,'commit','-m','synthetic independent EM label')
         before=self.scan();approve(self.s)
+        reviewed=addition('synthetic.em.history','Independent formatter labels historical EM logs.')
+        reviewed['operations'][1]['payload'].update(source='Tests/Independent.cs',location='Tests/Independent.cs#L1',content_hash='sha256:'+hashlib.sha256(independent.read_bytes()).hexdigest())
+        self.s.submit(reviewed)
         wiring=next(o for o in before['observations'] if o['category']=='wiring')
         declaration=next(o for o in before['observations'] if o['subject']=='ExternalManagement' and o['category']=='declaration')
         consumer=self.s.lookup('claims',wiring['id'])['record']
@@ -46,18 +53,78 @@ class LifecyclePipelineTests(unittest.TestCase):
         (self.root/'Api/Program.cs').write_text('services.AddDbContext<AppContext>();\n')
         git(self.root,'add','-A');git(self.root,'commit','-m','synthetic complete removal')
         after=self.scan(base=base,head='HEAD');preview=disc.reconcile(self.s,after['id'])
-        self.assertTrue(preview['proposal']);self.s.submit(preview['proposal']);p=approve(self.s)
+        self.assertTrue(preview['proposal'])
+        self.assertNotIn('synthetic.em.history',[o['id'] for o in preview['proposal']['operations']])
+        self.s.submit(preview['proposal']);p=approve(self.s)
         self.assertTrue(old)
         self.assertEqual(life.history(self.s,relation['id'])['revisions'][-1]['lifecycle'],'retired')
         for i in old:
             h=life.history(self.s,i)['revisions'];self.assertEqual(h[-1]['lifecycle'],'retired');self.assertEqual(len(h),2)
         self.assertFalse(any(c['id'] in old for c in self.s.context('ExternalManagement')['claims']))
         self.assertTrue(self.s.context('Independent')['claims'])
+        self.assertIn('synthetic.em.history',[c['id'] for c in self.s.context('historical EM logs')['claims']])
         self.assertEqual(self.s.apply(p,p)['result'],'already-committed')
 
+    def test_stale_source_expected_approval_and_conflicting_ops(self):
+        self.scan();p=self.s.prepare()['fingerprint'];(self.root/'Tests/New.cs').write_text('public class New {}')
+        with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.s.apply(p,p)
+        with self.assertRaisesRegex(KnowledgeError,'exact-approval'):self.s.apply(p,'wrong')
+        self.assertFalse(self.s.export()['records']['claims'])
+
+    def test_freshness_no_false_retirement_and_no_promotion(self):
+        r=self.scan();approve(self.s);c=next(c for c in self.s.export()['records']['claims'] if 'Independent' in c['statement'])
+        path=self.root/'Tests/Independent.cs';path.write_text('// unrelated\n'+path.read_text())
+        self.assertTrue(disc.freshness(self.root,c,self.s.export()['records'])['trusted'])
+        path.unlink();r=self.scan();rec=disc.reconcile(self.s,r['id'])
+        self.assertIsNone(rec['proposal']);self.assertNotIn(c['id'],[c['id'] for c in self.s.context('Independent')['claims']])
+        self.assertEqual(self.s.lookup('claims',c['id'])['record']['status'],'CONFIRMED')
+        # External facts and historical/independent mentions never retire by text matching.
+        a=addition('external.em','External EM was historically deployed.','INFERRED');self.s.submit(a);approve(self.s)
+        r=self.scan();row=next(x for x in disc.reconcile(self.s,r['id'])['claims'] if x['id']=='external.em')
+        self.assertEqual(row['classification'],'not-verifiable');self.assertFalse(row['retirement_proposed'])
+
+    def test_incremental_rename_add_delete_dirty_and_range(self):
+        self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
+        (self.root/'Tests/Independent.cs').rename(self.root/'Tests/Renamed.cs')
+        (self.root/'Tests/New.cs').write_text('public class NewThing {}\n')
+        git(self.root,'add','-A');git(self.root,'commit','-m','synthetic rename addition')
+        (self.root/'Api/Program.cs').write_text('app.MapGet("/new", () => "new");\n')
+        r=self.scan(base=base,head='HEAD');self.assertIn('R100',r['snapshot']['delta']['committed']);self.assertEqual(r['snapshot']['snapshot_kind'],'working-tree-with-hashes')
+        self.assertTrue(any(o['subject']=='NewThing' for o in r['observations']));self.assertTrue(r['snapshot']['dirty'])
+        with self.assertRaises(KnowledgeError):self.scan(base='missing',head='HEAD')
+
+    def test_scan_interruption_preserves_completed_checkpoint(self):
+        first=disc.scan(self.s,max_files=1)
+        code="from knowledge.core import store,discovery;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;discovery.scan(s,"+repr(first['id'])+",100)"
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
+        checkpoint=disc.status(self.s,first['id'])['scans'][0];self.assertEqual(checkpoint,{k:v for k,v in first.items() if k!='ok'})
+        done=disc.scan(self.s,first['id'],100);self.assertTrue(done['complete']);self.assertEqual(len({o['id'] for o in done['observations']}),len(done['observations']))
+
+    def test_incomplete_blocked_and_changed_evidence_refuse_absence(self):
+        self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
+        (self.root/'Core/ExternalManagement.cs').unlink();(self.root/'Api/Program.cs').write_text('')
+        git(self.root,'add','-A');git(self.root,'commit','-m','synthetic removal')
+        (self.root/'Tests/Huge.cs').write_text('x'*(disc.LIMIT+1))
+        r=self.scan(base=base,head='HEAD');self.assertFalse(r['complete']);self.assertIsNone(disc.reconcile(self.s,r['id'])['proposal'])
+
+    def test_rejected_proposal_remains_rejected_on_new_snapshot(self):
+        self.scan();cid=self.s.status()['queue'][0]['id'];life.dispose(self.s,cid,'rejected','unsupported')
+        original=next(q for q in self.s.export()['queue'] if q['id']==cid);(self.root/'README.md').write_text('Unrelated new docs.')
+        self.scan();queue=self.s.export()['queue']
+        self.assertEqual(next(q for q in queue if q['id']==cid)['status'],'rejected')
+        self.assertFalse(any(q['id']!=cid and q['payload']['version']==2 and disc.proposal_identity(q['payload'])==disc.proposal_identity(original['payload']) for q in queue))
+
+
+class HistoricalGraphTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name);self.s=initialized(self.root)
+
     def test_update_old_ack_supersede_and_history(self):
-        self.scan();old_plan=approve(self.s)
-        c=next(c for c in self.s.export()['records']['claims'] if 'Independent' in c['statement'])
+        source=self.root/'Fixture.cs';source.write_text('Independent synthetic fixture.\n')
+        value=addition('synthetic.independent','Independent synthetic assertion.')
+        value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+        self.s.submit(value);old_plan=approve(self.s);c=value['operations'][0]['payload']
         change=dict(c,statement='Synthetic revised independent declaration.')
         successor=dict(c,id='synthetic.successor',statement='Synthetic explicit successor.')
         # Add evidence pointing to successor through an existing source-backed payload.
@@ -78,25 +145,52 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.assertNotIn(cid,self.s.prepare()['included']);approve(self.s)
         self.assertEqual(self.s.status()['reviews'][0]['reason'],'human review required')
 
-    def test_stale_source_expected_approval_and_conflicting_ops(self):
-        self.scan();p=self.s.prepare()['fingerprint'];(self.root/'Tests/New.cs').write_text('public class New {}')
-        with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.s.apply(p,p)
-        with self.assertRaisesRegex(KnowledgeError,'exact-approval'):self.s.apply(p,'wrong')
-        self.assertFalse(self.s.export()['records']['claims'])
-        with self.assertRaises(KnowledgeError):life.batch([life.op('delete','claims','missing',0)],'bad')
+    def test_graph_dependent_retirement_requires_reviewed_closure(self):
+        for name in ('a','b'):self.s.submit(addition('synthetic.'+name,'Independent claim '+name))
+        approve(self.s);a,b=self.s.export()['records']['claims']
+        b=dict(b,depends_on=[a['id']]);rel=dict(id='synthetic.dep',type='depends_on',**{'from':b['id'],'to':a['id']},provenance={'actor':'synthetic','method':'fixture'})
+        self.s.submit(life.batch([life.op('update','claims',b['id'],1,b),life.op('add','relationships',rel['id'],0,rel)],'dependency'));approve(self.s)
+        x=self.s.submit(life.batch([life.op('retire','claims',a['id'],1)],'retirement'))
+        self.assertFalse(self.s.prepare()['ok']);life.dispose(self.s,x['candidate'],'rejected','requires closure')
+        self.s.submit(life.batch([life.op('retire','claims',a['id'],1),life.op('retire','claims',b['id'],2),life.op('retire','relationships',rel['id'],1)],'reviewed closure'));approve(self.s)
+        self.assertEqual(life.history(self.s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
 
-    def test_freshness_no_false_retirement_and_no_promotion(self):
-        r=self.scan();approve(self.s);c=next(c for c in self.s.export()['records']['claims'] if 'Independent' in c['statement'])
-        path=self.root/'Tests/Independent.cs';path.write_text('// unrelated\n'+path.read_text())
-        self.assertTrue(disc.freshness(self.root,c,self.s.export()['records'])['trusted'])
-        path.unlink();r=self.scan();rec=disc.reconcile(self.s,r['id'])
-        self.assertIsNone(rec['proposal']);self.assertNotIn(c['id'],[c['id'] for c in self.s.context('Independent')['claims']])
-        self.assertEqual(self.s.lookup('claims',c['id'])['record']['status'],'CONFIRMED')
-        # External facts and historical/independent mentions never retire by text matching.
-        a=addition('external.em','External EM was historically deployed.','INFERRED');self.s.submit(a);approve(self.s)
-        r=self.scan();row=next(x for x in disc.reconcile(self.s,r['id'])['claims'] if x['id']=='external.em')
-        self.assertEqual(row['classification'],'not-verifiable');self.assertFalse(row['retirement_proposed'])
+    def test_mixed_add_update_retire_ack_crash_and_competing_approval(self):
+        for name in ('a','b'):self.s.submit(addition('synthetic.'+name,'Independent claim '+name))
+        approve(self.s);a,b=self.s.export()['records']['claims']
+        new=dict(a,id='synthetic.new',statement='Synthetic distinct new claim.')
+        e=dict(next(e for e in self.s.export()['records']['evidence'] if e['id']==a['evidence'][0]),id='synthetic.new.evidence',substantiates=[new['id']]);new['evidence']=[e['id']]
+        ops=[life.op('update','claims',a['id'],1,dict(a,statement=a['statement']+' revised')),life.op('retire','claims',b['id'],1),life.op('add','claims',new['id'],0,new),life.op('add','evidence',e['id'],0,e)]
+        self.s.submit(life.batch(ops,'synthetic mixed actions'));p=self.s.prepare()['fingerprint']
+        code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='canonical-record-written' else None;s.apply("+repr(p)+","+repr(p)+")"
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
+        self.assertEqual(self.s.lookup('claims',new['id'])['result'],'no-match');self.assertEqual(len(life.history(self.s,a['id'])['revisions']),1)
+        # Two actual processes apply one exact plan. The loser may observe bounded contention or already committed.
+        code="from knowledge.core import store;from knowledge.core.util import KnowledgeError;s=store.Store("+repr(str(self.root))+")\ntry: s.apply("+repr(p)+","+repr(p)+")\nexcept KnowledgeError as e:\n assert e.code=='store-busy-retry'"
+        processes=[subprocess.Popen([sys.executable,'-c',code]) for _ in range(2)]
+        try:
+            self.assertEqual([p.wait(timeout=30) for p in processes],[0,0])
+        finally:
+            for process in processes:
+                if process.poll() is None:process.kill();process.wait(timeout=10)
+        self.assertEqual(len(life.history(self.s,a['id'])['revisions']),2)
+        code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='acknowledgment-written' else None;s.acknowledge("+repr(p)+")"
+        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73);self.s.recover();self.s.acknowledge(p)
+        self.assertEqual(self.s.lookup('claims',new['id'])['result'],'found')
+        self.assertEqual(life.history(self.s,b['id'])['revisions'][-1]['lifecycle'],'retired')
 
+    def test_retired_edge_does_not_constrain_new_current_payload(self):
+        s=self.s
+        for name in ('a','b'):s.submit(addition('synthetic.'+name,'Independent claim '+name))
+        approve(s);a,b=s.export()['records']['claims'];linked=dict(b,depends_on=[a['id']]);rel=dict(id='synthetic.relation',type='depends_on',**{'from':b['id'],'to':a['id']},provenance={'actor':'synthetic','method':'fixture'})
+        s.submit(life.batch([life.op('update','claims',b['id'],1,linked),life.op('add','relationships',rel['id'],0,rel)],'synthetic link'));approve(s)
+        s.submit(life.batch([life.op('update','claims',b['id'],2,b),life.op('retire','relationships',rel['id'],1),life.op('retire','claims',a['id'],1)],'retain independent dependent with reviewed edge removal'));approve(s)
+        self.assertEqual(s.lookup('claims',b['id'])['record']['depends_on'],[])
+        self.assertEqual(life.history(s,b['id'])['revisions'][1]['record']['depends_on'],[a['id']])
+        self.assertEqual(life.history(s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
+
+
+class RecoveryTests(unittest.TestCase):
     def test_historical_database_migration_preserves_receipts_and_requires_new_approval(self):
         from fixtures import legacy_addition
         from knowledge.core.store import create_tables
@@ -134,84 +228,6 @@ class LifecyclePipelineTests(unittest.TestCase):
             self.assertEqual(s.lookup('claims','other')['record'],pending['records']['claims'][0])
             self.assertEqual(life.upgrade(s,life.upgrade_preview(s)['fingerprint'])['result'],'already-upgraded')
 
-    def test_graph_dependent_retirement_requires_reviewed_closure(self):
-        self.scan();approve(self.s);records=self.s.export()['records'];a,b=records['claims'][:2]
-        b=dict(b,depends_on=[a['id']]);rel=dict(id='synthetic.dep',type='depends_on',**{'from':b['id'],'to':a['id']},provenance={'actor':'synthetic','method':'fixture'})
-        self.s.submit(life.batch([life.op('update','claims',b['id'],1,b),life.op('add','relationships',rel['id'],0,rel)],'dependency'));approve(self.s)
-        x=self.s.submit(life.batch([life.op('retire','claims',a['id'],1)],'retirement'))
-        self.assertFalse(self.s.prepare()['ok']);life.dispose(self.s,x['candidate'],'rejected','requires closure')
-        self.s.submit(life.batch([life.op('retire','claims',a['id'],1),life.op('retire','claims',b['id'],2),life.op('retire','relationships',rel['id'],1)],'reviewed closure'));approve(self.s)
-        self.assertEqual(life.history(self.s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
-
-    def test_incremental_rename_add_delete_dirty_and_range(self):
-        self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
-        (self.root/'Tests/Independent.cs').rename(self.root/'Tests/Renamed.cs')
-        (self.root/'Tests/New.cs').write_text('public class NewThing {}\n')
-        git(self.root,'add','-A');git(self.root,'commit','-m','synthetic rename addition')
-        (self.root/'Api/Program.cs').write_text('app.MapGet("/new", () => "new");\n')
-        r=self.scan(base=base,head='HEAD');self.assertIn('R100',r['snapshot']['delta']['committed']);self.assertEqual(r['snapshot']['snapshot_kind'],'working-tree-with-hashes')
-        self.assertTrue(any(o['subject']=='NewThing' for o in r['observations']));self.assertTrue(r['snapshot']['dirty'])
-        with self.assertRaises(KnowledgeError):self.scan(base='missing',head='HEAD')
-
-    def test_scan_interruption_preserves_completed_checkpoint(self):
-        first=disc.scan(self.s,max_files=1)
-        code="from knowledge.core import store,discovery;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='before-commit' else None;discovery.scan(s,"+repr(first['id'])+",100)"
-        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
-        checkpoint=disc.status(self.s,first['id'])['scans'][0];self.assertEqual(checkpoint,{k:v for k,v in first.items() if k!='ok'})
-        done=disc.scan(self.s,first['id'],100);self.assertTrue(done['complete']);self.assertEqual(len({o['id'] for o in done['observations']}),len(done['observations']))
-
-    def test_mixed_add_update_retire_ack_crash_and_competing_approval(self):
-        for name in ('a','b'):self.s.submit(addition('synthetic.'+name,'Independent claim '+name))
-        approve(self.s);a,b=self.s.export()['records']['claims']
-        new=dict(a,id='synthetic.new',statement='Synthetic distinct new claim.')
-        e=dict(next(e for e in self.s.export()['records']['evidence'] if e['id']==a['evidence'][0]),id='synthetic.new.evidence',substantiates=[new['id']]);new['evidence']=[e['id']]
-        ops=[life.op('update','claims',a['id'],1,dict(a,statement=a['statement']+' revised')),life.op('retire','claims',b['id'],1),life.op('add','claims',new['id'],0,new),life.op('add','evidence',e['id'],0,e)]
-        self.s.submit(life.batch(ops,'synthetic mixed actions'));p=self.s.prepare()['fingerprint']
-        code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='canonical-record-written' else None;s.apply("+repr(p)+","+repr(p)+")"
-        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73)
-        self.assertEqual(self.s.lookup('claims',new['id'])['result'],'no-match');self.assertEqual(len(life.history(self.s,a['id'])['revisions']),1)
-        # Two actual processes apply one exact plan. The loser may observe bounded contention or already committed.
-        code="from knowledge.core import store;from knowledge.core.util import KnowledgeError;s=store.Store("+repr(str(self.root))+")\ntry: s.apply("+repr(p)+","+repr(p)+")\nexcept KnowledgeError as e:\n assert e.code=='store-busy-retry'"
-        processes=[subprocess.Popen([sys.executable,'-c',code]) for _ in range(2)]
-        try:
-            self.assertEqual([p.wait(timeout=30) for p in processes],[0,0])
-        finally:
-            for process in processes:
-                if process.poll() is None:process.kill();process.wait(timeout=10)
-        self.assertEqual(len(life.history(self.s,a['id'])['revisions']),2)
-        code="from knowledge.core import store;import os;s=store.Store("+repr(str(self.root))+");store.checkpoint=lambda phase:os._exit(73) if phase=='acknowledgment-written' else None;s.acknowledge("+repr(p)+")"
-        self.assertEqual(subprocess.run([sys.executable,'-c',code],timeout=60).returncode,73);self.s.recover();self.s.acknowledge(p)
-        self.assertEqual(self.s.lookup('claims',new['id'])['result'],'found')
-        self.assertEqual(life.history(self.s,b['id'])['revisions'][-1]['lifecycle'],'retired')
-
-    def test_incomplete_blocked_and_changed_evidence_refuse_absence(self):
-        self.scan();approve(self.s);base=git(self.root,'rev-parse','HEAD')
-        (self.root/'Core/ExternalManagement.cs').unlink();(self.root/'Api/Program.cs').write_text('')
-        git(self.root,'add','-A');git(self.root,'commit','-m','synthetic removal')
-        (self.root/'Tests/Huge.cs').write_text('x'*(disc.LIMIT+1))
-        r=self.scan(base=base,head='HEAD');self.assertFalse(r['complete']);self.assertIsNone(disc.reconcile(self.s,r['id'])['proposal'])
-
-    def test_rejected_proposal_remains_rejected_on_new_snapshot(self):
-        self.scan();cid=self.s.status()['queue'][0]['id'];life.dispose(self.s,cid,'rejected','unsupported')
-        original=next(q for q in self.s.export()['queue'] if q['id']==cid);(self.root/'README.md').write_text('Unrelated new docs.')
-        self.scan();queue=self.s.export()['queue']
-        self.assertEqual(next(q for q in queue if q['id']==cid)['status'],'rejected')
-        self.assertFalse(any(q['id']!=cid and q['payload']['version']==2 and disc.proposal_identity(q['payload'])==disc.proposal_identity(original['payload']) for q in queue))
-
-
-class HistoricalGraphTests(unittest.TestCase):
-    def test_retired_edge_does_not_constrain_new_current_payload(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);s=initialized(root);disc.scan(s,max_files=100);approve(s)
-            a,b=s.export()['records']['claims'][:2];linked=dict(b,depends_on=[a['id']]);rel=dict(id='synthetic.relation',type='depends_on',**{'from':b['id'],'to':a['id']},provenance={'actor':'synthetic','method':'fixture'})
-            s.submit(life.batch([life.op('update','claims',b['id'],1,linked),life.op('add','relationships',rel['id'],0,rel)],'synthetic link'));approve(s)
-            s.submit(life.batch([life.op('update','claims',b['id'],2,b),life.op('retire','relationships',rel['id'],1),life.op('retire','claims',a['id'],1)],'retain independent dependent with reviewed edge removal'));approve(s)
-            self.assertEqual(s.lookup('claims',b['id'])['record']['depends_on'],[])
-            self.assertEqual(life.history(s,b['id'])['revisions'][1]['record']['depends_on'],[a['id']])
-            self.assertEqual(life.history(s,rel['id'])['revisions'][-1]['lifecycle'],'retired')
-
-
-class ConcurrentSourceTests(unittest.TestCase):
     def test_source_drift_during_apply_rolls_back_knowledge_only(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

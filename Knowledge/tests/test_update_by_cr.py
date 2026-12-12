@@ -19,10 +19,6 @@ class UpdateByCR(unittest.TestCase):
     def ready(self):return ready(self.w,self.snapshot,decisions(self.snapshot))
     def save(self):
         s=self.ready();p=self.w.prepare(s['session'],s['revision']);return self.w.apply(p['session'],p['proposal']['plan'],p['revision'])
-    def test_missing_links_reused_inputs_and_russian(self):
-        s=self.w.start(language='ru');self.assertEqual(s['missing'],['cr','pr']);self.assertIn('CR',s['question'])
-        s=self.w.start(session=s['session'],pr=self.snapshot['pr']['url']);self.assertEqual(s['missing'],['cr'])
-        s=self.w.start(session=s['session'],cr=self.snapshot['cr']['url']);self.assertEqual(s['state'],'awaiting_sources');self.assertIsNone(s['question'])
     def test_real_code_inspection_and_anchored_nonchange_questions(self):
         s=self.w.start(cr=self.snapshot['cr']['url'],pr=self.snapshot['pr']['url']);s=self.w.sources(s['session'],self.snapshot,s['revision'])
         inspected=self.w.inspect(s['session'],['Transport.cs','Caller.cs']);self.assertEqual(inspected['inspection']['actual_changed'],['Retry.cs'])
@@ -83,7 +79,11 @@ class UpdateByCR(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'ucr-analysis-stale'):self.w.apply(s['session'],p['proposal']['plan'],p['revision'])
     def test_partial_coverage_truthfully_saves_independent_facts(self):
         self.snapshot['coverage']['pr_discussion']='partial';s=self.save();self.assertEqual(s['state'],'partial_saved');self.assertEqual(s['coverage']['pr_discussion'],'partial');self.assertTrue(s['receipt']['records'])
-        self.assertTrue(self.w.store.export()['records']['claims'])
+        records=self.w.store.export()['records'];claims={c['id']:c for c in records['claims']};evidence={e['id']:e for e in records['evidence']}
+        saved=[claims[r['id']] for r in s['receipt']['records']];self.assertEqual(len(saved),3)
+        for expected,path in [('four total','Retry.cs'),('Transport unchanged','Transport.cs'),('120 ms','Caller.cs')]:
+            claim=next(c for c in saved if expected in c['statement'])
+            self.assertTrue(any(evidence[i]['source']==path and claim['id'] in evidence[i]['substantiates'] for i in claim['evidence']))
     def test_unmerged_and_closed_are_scoped_not_target_facts(self):
         self.snapshot['pr'].update(status='closed',merge=None);s=self.save()
         self.assertEqual(s['state'],'partial_saved');self.assertTrue(s['receipt']['records']);self.assertTrue(all(r['confidence']=='NEEDS_HUMAN_CONFIRMATION' for r in s['receipt']['records']))
