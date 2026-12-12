@@ -373,8 +373,9 @@ def positive_scope_complete(scope,identifiers):
                for p,e in scope['snapshot']['files'].items() if p.endswith(('.cs','.csproj')) and e['partition'] in projects)
 
 
-def freshness(root,claim,records,scope=None,db=None):
-    evidence=scope['_evidence_by_id'] if scope is not None and scope.get('_identity_records') is records else {e['id']:e for e in records['evidence']}
+def freshness(root,claim,records,scope=None,db=None,*,evidence=None):
+    if evidence is None:
+        evidence=scope['_evidence_by_id'] if scope is not None and scope.get('_identity_records') is records else {e['id']:e for e in records['evidence']}
     if any(evidence[i]['provenance']['method'] in DISCOVERY_METHODS for i in claim['evidence'] if i in evidence):
         scope=scope if scope is not None else analysis_scope(root)
         scope=identity_scope(scope,records)

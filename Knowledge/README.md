@@ -43,7 +43,7 @@ The [SQLite identity migration guide](src/knowledge/docs/SQLITE-IDENTITY-MIGRATI
 
 Knowledge backups, restores and identity migration operate only on `.knowledge/`. They never migrate or archive `.harness/`. Legacy combined backups and unfinished combined maintenance/identity transactions require the original archived runtime; finish them before upgrading. Old Harness journal index commands are no longer supported.
 
-Legacy automatic capture and external Harness candidate queues are not supported. Before migrating an old `.ai` store, use the archived runtime to convert any external queue losslessly into `.ai/state/candidates.json`. Historical receipts already stored in Knowledge remain valid; no new capture receipts are generated.
+Legacy automatic capture and external Harness candidate queues are not supported. Before migrating an old `.ai` store, use the archived runtime to convert any external queue losslessly into `.ai/state/candidates.json`. Historical receipts already stored in Knowledge remain valid. Current Discovery still seals positive observation receipts during incomplete scans; these do not authorize negative coverage or automatic retirement.
 
 ## Current feature boundary
 

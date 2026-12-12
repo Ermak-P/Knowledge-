@@ -405,13 +405,15 @@ def worker(folder):
             state['resume_verified'] = True
             state.pop('phase')
             write_json(folder / 'job.json', state)
-        before = {row['id'] for row in store.status()['queue']}
+        with store._telemetry_connection({'queue'}) as db:
+            before={cid for cid, in db.execute('SELECT id FROM queue')}
         state['chunk_started'] = True
         write_json(folder / 'job.json', state)
         run(state['root'], folder, scan_id=resume_id, max_files=state['max_files'], fresh=state['fresh'],
             base=base, head=head, incremental=incremental, retry_blocked=state['resume'],
             cancel_path=safe_path(folder / 'cancel.json'), cancel_job=state['job'], session=session)
-        after = {row['id'] for row in store.status()['queue']}
+        with store._telemetry_connection({'queue'}) as db:
+            after={cid for cid, in db.execute('SELECT id FROM queue')}
         observed = read_json(folder / 'last-result.json')
         reconciliation = observed['reconciliation']
         state.update(state='COMPLETED' if observed['complete'] else 'COMPLETED_WITH_GAPS', queued_added=len(after - before),

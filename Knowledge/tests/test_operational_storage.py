@@ -82,6 +82,20 @@ class OperationalStorageTests(unittest.TestCase):
             sqlite3.Connection.execute(db,'BEGIN IMMEDIATE')
             self.assertEqual(op.current(db)[0]['status'],'active')
 
+        from knowledge.core import lifecycle as life
+        from knowledge.core.store import Store
+        from fixtures import addition,approve
+        store=Store(self.root);store.submit(addition());approve(store)
+        claim=store.lookup('claims','synthetic.rule')['record']
+        with store.connection(True) as db:
+            latest=life.latest(db);latest[claim['id']]['record']['statement']='detached mutation'
+            self.assertEqual(life.latest(db)[claim['id']]['record'],claim)
+            latest=life.latest(db)[claim['id']];latest['record']['statement']='transaction mutation'
+            db.execute('UPDATE revisions SET payload=? WHERE id=? AND revision=1',(canonical_json(latest),claim['id']))
+            self.assertEqual(life.latest(db)[claim['id']],latest)
+            db.rollback()
+        self.assertEqual(store.lookup('claims',claim['id'])['record'],claim)
+
         with closing(sqlite3.connect(self.store.path)) as db, db:
             op.current(db);db.execute('UPDATE operational_current SET payload=?',('{}',))
             with self.assertRaises(KnowledgeError):op.current(db)

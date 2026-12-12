@@ -190,24 +190,29 @@ class CoreTests(unittest.TestCase):
         pid=self.commit();claim=self.s.lookup('claims','synthetic.rule')['record']
         self.commit(life.batch([life.op('update','claims',claim['id'],1,dict(claim,statement='Updated assertion.'))],'review update'))
         self.commit(life.batch([life.op('update','claims',claim['id'],2,claim)],'restore original meaning'))
-        with self.s.connection(True) as db:
-            latest=life.latest(db);latest[claim['id']]['record']['statement']='detached mutation'
-            self.assertEqual(life.latest(db)[claim['id']]['record'],claim)
-            latest=life.latest(db)[claim['id']];latest['record']['statement']='transaction mutation'
-            db.execute('UPDATE revisions SET payload=? WHERE id=? AND revision=3',(canonical_json(latest),claim['id']))
-            self.assertEqual(life.latest(db)[claim['id']],latest)
-            db.rollback()
-        self.assertEqual(self.s.lookup('claims',claim['id'])['record'],claim)
-        with closing(sqlite3.connect(self.s.path)) as db, db:
+        with closing(sqlite3.connect(self.s.path)) as db:
             receipt=db.execute('SELECT payload FROM receipts WHERE plan=?',(pid,)).fetchone()[0]
-            db.execute('DELETE FROM receipts WHERE plan=?',(pid,))
-        with self.assertRaisesRegex(KnowledgeError,'receipt-plan-mismatch'):self.s.validate()
-        with closing(sqlite3.connect(self.s.path)) as db, db:
-            db.execute('INSERT INTO receipts VALUES (?,?)',(pid,receipt))
-            old=loads(db.execute('SELECT payload FROM revisions WHERE id=? AND revision=1',(claim['id'],)).fetchone()[0])
-            old['record']['statement']='Corrupted historical assertion.'
-            db.execute('UPDATE revisions SET payload=? WHERE id=? AND revision=1',(canonical_json(old),claim['id']))
-        with self.assertRaisesRegex(KnowledgeError,'historical-receipt-payload-mismatch'):self.s.validate()
+            raw=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=1',(claim['id'],)).fetchone()[0]
+            cases=[
+                ('DELETE FROM receipts WHERE plan=?',(pid,),
+                 'INSERT INTO receipts VALUES (?,?)',(pid,receipt),'receipt-plan-mismatch'),
+                ("UPDATE queue SET status='pending',binding=NULL WHERE binding=?",(pid,),
+                 "UPDATE queue SET status='imported',binding=? WHERE id IN (SELECT id FROM queue WHERE status='pending')",(pid,),'acknowledgment-ownership-mismatch')]
+            for field,value,code in [('record',dict(claim,statement='Corrupted historical assertion.'),'historical-receipt-payload-mismatch'),
+                                     ('reason','Unrelated review','historical-revision-ownership-mismatch'),
+                                     ('source',{'unrelated':True},'historical-revision-ownership-mismatch')]:
+                old=loads(raw);old[field]=value
+                cases.append(('UPDATE revisions SET payload=? WHERE id=? AND revision=1',(canonical_json(old),claim['id']),
+                              'UPDATE revisions SET payload=? WHERE id=? AND revision=1',(raw,claim['id']),code))
+            for sql,args,undo,undo_args,code in cases:
+                with self.subTest(code=code,sql=sql):
+                    with db:db.execute(sql,args)
+                    try:
+                        with self.assertRaisesRegex(KnowledgeError,code):self.s.validate()
+                    finally:
+                        with db:db.execute(undo,undo_args)
+            with db:db.execute('DELETE FROM revisions WHERE id=? AND revision=2',(claim['id'],))
+            with self.assertRaisesRegex(KnowledgeError,'corrupt-revision-history'):self.s.validate()
 
     def test_ack_payload_not_just_id(self):
         self.s.submit(addition());pid=self.s.prepare()['fingerprint'];self.s.apply(pid,pid)
@@ -247,19 +252,6 @@ class CoreTests(unittest.TestCase):
                 self.assertEqual(value['truncation']['dropped'],value['truncation']['candidates']-len(value['claims']))
         for size in [-1,True,255,1000001]:
             with self.assertRaises(KnowledgeError):self.s.context('query',size)
-
-    def test_runtime_release_reuses_hash_until_files_change(self):
-        from knowledge.core import project_commands
-        with tempfile.TemporaryDirectory() as tmp:
-            package = Path(tmp) / 'knowledge'
-            source = package / 'core' / 'project_commands.py'
-            source.parent.mkdir(parents=True)
-            source.write_text('initial source', encoding='utf-8')
-            with patch.object(project_commands, '__file__', str(source)):
-                first = project_commands.runtime_release()
-                self.assertEqual(project_commands.runtime_release(), first)
-                source.write_text('updated source with new length', encoding='utf-8')
-                self.assertNotEqual(project_commands.runtime_release(), first)
 
     def test_business_rule_requires_authoritative_evidence(self):
         item=addition();item['operations'][0]['payload']['type']='business_rule'

@@ -195,7 +195,7 @@ def active(store,db,records,diagnostics=False):
     needs_scope=any(evidence[i].get('provenance',{}).get('method') in DISCOVERY_METHODS
         for c in records['claims'] if states[c['id']]['lifecycle']=='active' for i in c['evidence'] if i in evidence)
     scope=analysis_scope(store.project.root) if needs_scope else None
-    checks={c['id']:freshness(store.project.root,c,records,scope,db=db) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
+    checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
     allowed={i for i,check in checks.items() if check['trusted']}
     dependents={}
     for claim in records['claims']:

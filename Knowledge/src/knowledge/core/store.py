@@ -315,7 +315,7 @@ class Store:
         from .confluence import validate_control,validate_candidate
         validate_control(db)
         from .identity_migration import validate_archive
-        validate_archive(db)
+        archive=validate_archive(db)
         from .cr_workflow import validate_workflows
         validate_workflows(db,self.project.identity)
         from .operations import validated_view
@@ -391,17 +391,42 @@ class Store:
             view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db)
             from .providers import semantic_bindings
             semantic_bindings(db)
-            states=life.latest(db)
+            revisions={};states={}
+            for identifier,number,payload in db.execute('SELECT id,revision,payload FROM revisions ORDER BY id,revision'):
+                row=loads(payload);prior=states.get(identifier)
+                require(isinstance(row,dict) and row.get('id')==identifier and row.get('revision')==number
+                        and type(number) is int and number==(prior['revision']+1 if prior else 1)
+                        and row.get('kind') in GROUPS and (prior is None or prior['kind']==row['kind'])
+                        and isinstance(row.get('record'),dict) and row['record'].get('id')==identifier
+                        and row.get('lifecycle') in ('active','retired','superseded')
+                        and isinstance(row.get('reason'),str) and bool(row['reason'].strip())
+                        and (row.get('source') is None or isinstance(row['source'],dict))
+                        and isinstance(row.get('plan'),str), 'corrupt-revision-history')
+                revisions[identifier,number]=row;states[identifier]=row
+            view(db,'latest-revisions',lambda:states)
             rows=view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')])
             require(set(states)=={r[0] for r in rows},'revision-identity-mismatch')
             for identifier,kind,payload in rows:
                 require(states[identifier]['record']==payload and states[identifier]['kind']==kind,'canonical-revision-mismatch')
             receipts=dict(db.execute('SELECT plan,payload FROM receipts'))
             require(set(receipts)=={pid for pid,(_,state) in plans.items() if state!='PREPARED'},'receipt-plan-mismatch')
+            self._records(db)
+            unowned=set(revisions)
+            if archive is not None:
+                for payload, in db.execute("SELECT payload FROM identity_archive WHERE source_table='revisions'"):
+                    identifier,number,raw=loads(payload);key=(identifier,number)
+                    require(revisions.get(key)==loads(raw),'identity-archived-revision-mismatch')
+                    unowned.discard(key)
             for pid,payload in receipts.items():
-                plan,_=plans[pid]
+                plan,state=plans[pid]
                 require(plan_receipts.matches(pid,payload,plan),'receipt-plan-mismatch')
-                self._verify_committed(db,pid,plan,queued)
+                self._verify_committed(pid,plan,state,queued,revisions,unowned)
+            for key in unowned:
+                row=revisions[key]
+                require(key[1]==1 and row['plan']=='upgrade' and row['lifecycle']=='active'
+                        and row.get('successor') is None and row['source'] is None
+                        and row['reason']=='preserved historical payload; verification time unknown',
+                        'unowned-historical-revision')
         view(db,'validated-queue',lambda:queue)
         from .confluence_sync import validate_relations
         validate_relations(db,queue)
@@ -436,17 +461,19 @@ class Store:
         return self.validate()
 
     def _records(self, db):
-        records = empty()
-        for identifier,kind,item in view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')]):
-            require(kind in GROUPS, 'corrupt-record-kind')
-            require(isinstance(item, dict) and item.get('id') == identifier, 'corrupt-record-identity')
-            records[kind].append(deepcopy(item))
-        if life.enabled(db):life.validate_model(records,life.latest(db))
-        else:validate_records(records)
-        from .confluence import is_binding,verify_evidence
-        for evidence in records['evidence']:
-            if is_binding(evidence['source']):verify_evidence(db,evidence,fresh=False)
-        return records
+        def build():
+            records=empty()
+            for identifier,kind,item in view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')]):
+                require(kind in GROUPS,'corrupt-record-kind')
+                require(isinstance(item,dict) and item.get('id')==identifier,'corrupt-record-identity')
+                records[kind].append(item)
+            if life.enabled(db):life.validate_model(records,life.latest(db))
+            else:validate_records(records)
+            from .confluence import is_binding,verify_evidence
+            for evidence in records['evidence']:
+                if is_binding(evidence['source']):verify_evidence(db,evidence,fresh=False)
+            return records
+        return deepcopy(view(db,'validated-records',build))
 
     def validate(self):
         with self.connection() as db:
@@ -756,32 +783,34 @@ class Store:
         checkpoint('after-canonical-commit')
         return {'ok':True,'state':'COMMITTED','fingerprint':pid,'acknowledgment_required':True}
 
-    def _verify_committed(self, db, pid, plan, queued):
+    def _verify_committed(self, pid, plan, state, queued, revisions, unowned):
+        expected=('pending',None) if state=='COMMITTED' else ('imported',pid)
         for cid in plan['included']:
             row=queued.get(cid)
             require(row is not None and row[1]==plan['candidates'][cid] and
-                    (row[0],row[2]) in (('pending',None),('imported',pid)), 'acknowledgment-ownership-mismatch')
+                    (row[0],row[2])==expected, 'acknowledgment-ownership-mismatch')
             effective=plan.get('resolved',plan['candidates'])[cid]
             if effective is None:continue
             if effective['version']==1:
                 for kind,records in effective['records'].items():
                     for record in records:
-                        versions=(loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=?',(record['id'],)))
+                        versions=(v for (identifier,_),v in revisions.items() if identifier==record['id'])
                         require(any(v['record']==record and v['kind']==kind for v in versions),'historical-receipt-payload-mismatch')
                 continue
             for op in effective['operations']:
-                owned=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected']+1)).fetchone()
+                key=(op['id'],op['expected']+1)
+                owned=revisions.get(key)
                 require(owned is not None,'missing-committed-revision')
-                owned=loads(owned[0])
-                previous=None
-                if op['payload'] is None:
-                    row=db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',(op['id'],op['expected'])).fetchone()
-                    require(row is not None,'missing-committed-revision')
-                    previous=loads(row[0])['record']
-                record,state,successor=life.resulting_record(op,previous)
-                require(owned['id']==op['id'] and owned['revision']==op['expected']+1 and owned['plan']==pid and
-                        owned['lifecycle']==state and owned['successor']==successor,'historical-revision-ownership-mismatch')
+                previous=revisions.get((op['id'],op['expected']))
+                require((op['action']=='add' and op['expected']==0) or
+                        (op['action']!='add' and previous is not None and previous['lifecycle']==
+                         ('retired' if op['action']=='reactivate' else 'active')),'historical-revision-ownership-mismatch')
+                record,lifecycle,successor=life.resulting_record(op,previous['record'] if previous else None)
+                require(key in unowned and owned['plan']==pid and owned['lifecycle']==lifecycle
+                        and owned.get('successor')==successor and owned['reason']==effective['reason']
+                        and owned.get('source')==effective['source'],'historical-revision-ownership-mismatch')
                 require(owned['record']==record and owned['kind']==op['kind'],'historical-receipt-payload-mismatch')
+                unowned.remove(key)
 
     def acknowledge(self, pid):
         with self.connection(True) as db:
