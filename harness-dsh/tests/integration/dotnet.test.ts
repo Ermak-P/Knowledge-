@@ -98,6 +98,16 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(gitContainsPath(root,'tracked.cs'),true)
   assert.equal(gitContainsPath(root,'untracked.cs'),true)
   assert.equal(gitContainsPath(root,'missing.cs'),false)
+  const literal='[literal].txt'
+  writeFileSync(join(root,literal),'literal');writeFileSync(join(root,'l.txt'),'not a match')
+  writeFileSync(join(root,'deleted.cs'),'tracked then deleted')
+  execFileSync('git',['add','deleted.cs'],{cwd:root});rmSync(join(root,'deleted.cs'))
+  const requested=['tracked.cs','untracked.cs','missing.cs','ignored.txt',literal,'deleted.cs']
+  const expected=['tracked.cs','untracked.cs',literal,'deleted.cs'].sort()
+  assert.deepEqual(gitFiles(root,requested).sort(),expected)
+  assert.deepEqual(gitFiles(root,[...requested,...Array.from({length:129},(_,i)=>'absent-'+i+'.txt')]).sort(),expected)
+  assert.deepEqual(gitFiles(root,[]),[])
+  assert.deepEqual(gitFiles(root,[literal]),[literal])
   let metrics
   const stub={pathIgnorer:ignore=>p=>ignore.includes(p),computeFingerprint:()=>({available:true,tree:'stub'})}
   const fresh=createWorkspaceFingerprint(root,stub,5000,m=>{metrics=m})

@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {createCheckReceipt} from '../../contracts/execution-contract.ts'
 import {createScaffoldTransaction} from '../workspace/scaffold-transaction.ts'
-import {hashFiles,gitContainsPath,isControlFile,isTestPath,scopedCompileRepair} from '../../dotnet/index.ts'
+import {hashFiles,gitFiles,gitContainsPath,isControlFile,isTestPath,scopedCompileRepair} from '../../dotnet/index.ts'
 import {newPublicClassIssues,publicApiFacts} from '../../dotnet/compiler/compile-routing.ts'
 import {missingSolutionProjects} from '../../dotnet/discovery/shared-solution.ts'
 import {missingScaffoldPaths,missingScaffoldTypeRoute,plannedScaffoldClassIssue} from './pre-red-coordination.ts'
@@ -60,7 +60,8 @@ export function createScaffoldHost({root,lock,run,tdd,readReviewSource,sharedTex
     scaffoldPaths(state){
       const task=state.task
       if(!task.tdd)return []
-      const missing=missingScaffoldPaths(task,p=>existsSync(resolve(root,p)),p=>gitContainsPath(root,p))
+      let indexed
+      const missing=missingScaffoldPaths(task,p=>existsSync(resolve(root,p)),p=>(indexed??=new Set(gitFiles(root,task.codingFiles))).has(p))
       const registrations=[...new Set(missingSolutionProjects(task,'coding',sharedText).map(row=>row.solution))]
       state.newScaffoldPaths=missing
       return [...new Set([...task.codingFiles.filter(p=>isControlFile(p)),...missing,...registrations])]

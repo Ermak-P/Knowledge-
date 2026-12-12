@@ -16,12 +16,19 @@ export function safePath(root: string, value: string, purpose: 'command'|'hash'=
   for(const part of parts){cur=join(cur,part);try{if(lstatSync(cur).isSymbolicLink())throw Error('symlink/junction path denied')}catch(e){if(e.code!=='ENOENT')throw e}}
   return rel.split(sep).join('/')
 }
-export function gitFiles(root: string): string[] {
-  return [...new Set(execFileSync('git',['ls-files','-z','--cached','--others','--exclude-standard'],{cwd:root,maxBuffer:64*1024*1024,timeout:30000}).toString('utf8').split('\0').filter(Boolean))]
+// One fresh inventory for either the entire workspace or exact requested
+// paths. Bound literal pathspecs on Windows; a large selection uses the full
+// enumeration with the same exact membership filter.
+export function gitFiles(root: string, paths?: readonly string[]): string[] {
+  const selected=paths===undefined?undefined:new Set(paths)
+  if(selected?.size===0)return []
+  const targeted=paths!==undefined&&selected.size<=128&&paths.join(' ').length<=12000
+  const args=['ls-files','-z','--cached','--others','--exclude-standard']
+  const files=execFileSync('git',targeted?['--literal-pathspecs',...args,'--',...selected]:args,{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0')
+  return [...new Set(files.filter(p=>p&&(!selected||selected.has(p))))]
 }
-// A single criterion never needs a complete worktree listing.
 export function gitContainsPath(root: string, path: string) {
-  return execFileSync('git',['--literal-pathspecs','ls-files','-z','--cached','--others','--exclude-standard','--',path],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0').includes(path)
+  return gitFiles(root,[path]).length!==0
 }
 export function projectRoot(path: string) {
   const root=realpathSync.native(path)
@@ -141,10 +148,8 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   // validation. Never reuse membership across validations or acceptance gates.
   const missingProjects=paths.filter(p=>/\.(csproj|sln|slnx)$/i.test(p)&&!existsSync(resolve(root,p)))
   const missingSet=new Set(missingProjects)
-  const indexed=missingProjects.length>0&&missingProjects.length<=128&&missingProjects.join(' ').length<=12000
-    ?new Set(execFileSync('git',['--literal-pathspecs','ls-files','-z','--cached','--others','--exclude-standard','--',...missingProjects],{cwd:root,maxBuffer:64*1024*1024,timeout:30000,windowsHide:true}).toString('utf8').split('\0'))
-    :null
-  const isIndexed=p=>indexed&&missingSet.has(p)?indexed.has(p):gitContainsPath(root,p)
+  const indexed=new Set(gitFiles(root,missingProjects))
+  const isIndexed=p=>missingSet.has(p)?indexed.has(p):gitContainsPath(root,p)
   for(const detail of newTestLayoutIssues(plan,p=>!existsSync(resolve(root,p))&&!isIndexed(p),knownProjects))add('PLAN_TEST_PROJECT_LAYOUT','tasks.*.testFiles','invalid new test project layout: '+detail)
   for(const detail of testOwnershipIssues(plan))add('PLAN_TEST_FILE_OWNERSHIP','tasks.*.testFiles','PLAN_TEST_FILE_OWNERSHIP at tasks.testFiles: '+detail)
   const key=p=>process.platform==='win32'?p.toLowerCase():p
