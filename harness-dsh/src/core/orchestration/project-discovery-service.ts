@@ -131,11 +131,11 @@ export function knowledgeLearningPayload(basis,suggestions,observedPaths,root){
   const addUser=(eventRef,quote)=>{
     if(user.length>=8||typeof quote!=='string')return
     const text=quote.trim(),original=direct.get(eventRef)
-    if(!original||text.length<5||text.length>1000||!original.includes(text)||seen.has(text))return
+    if(!original||text.length<5||text.length>1000||original.trim()!==text||seen.has(text))return
     seen.add(text);user.push({id:eventRef+':'+createHash('sha256').update(text).digest('hex'),text})
   }
-  for(const [ref,message] of direct)for(const line of message.split(/\r?\n/)){
-    const quote=line.trim()
+  for(const [ref,message] of direct){
+    const quote=message.trim()
     if(/^(?:запомни(?:те)?|учти(?:те)? на будущее|в дальнейшем|впредь|remember|from now on|always|never)(?:[\s:,.!]|$)/iu.test(quote))addUser(ref,quote)
   }
   if(Array.isArray(suggestions?.user))for(const suggestion of suggestions.user.slice(0,8)){

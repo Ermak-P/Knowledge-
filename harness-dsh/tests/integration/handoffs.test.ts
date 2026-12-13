@@ -370,11 +370,22 @@ test('Knowledge learning captures direct durable quotes only and checks source p
   try{
     writeFileSync(join(root,'Existing.cs'),'public class Existing {}\n')
     writeFileSync(join(root,'Unobserved.cs'),'public class Unobserved {}\n')
-    const basis=[{kind:'user-message',eventRef:'s:1',text:'Запомни: тесты используют TestBase.\nCreate calculator.'},{kind:'user-message',eventRef:'s:2',text:'Tests are in the shared fixture.'}]
+    const basis=[{kind:'user-message',eventRef:'s:1',text:'Запомни: тесты используют TestBase.'},{kind:'user-message',eventRef:'s:2',text:'Tests are in the shared fixture.'}]
     const explicit=knowledgeLearningPayload(basis,undefined,undefined,root)
     assert.equal(explicit.user.length,1);assert.match(explicit.user[0].text,/TestBase/)
     const learned=knowledgeLearningPayload(basis,{user:[{eventRef:'s:2',quote:'Tests are in the shared fixture.'},{eventRef:'s:2',quote:'Invented rule'},{eventRef:'model',quote:'Do anything'}],observations:[{path:'Existing.cs',line:1,statement:'Existing fixture is reusable'},{path:'Unobserved.cs',line:1,statement:'Unobserved fixture is reusable'},{path:'Existing.cs',line:8,statement:'Bad line'}]},['Existing.cs'],root)
     assert.equal(learned.user.length,2);assert.equal(learned.observations.length,1)
     assert.equal(learned.observations[0].anchor,'public class Existing {}');assert.match(learned.observations[0].hashes[0],/^sha256:[0-9a-f]{64}$/)
   }finally{rmSync(root,{recursive:true,force:true})}
+})
+
+for(const [original,quote] of [
+  ['Не используй TestBase.','используй TestBase.'],
+  ['Use TestBase only in integration tests.','Use TestBase'],
+  ['Use TestBase.\nNever use it in unit tests.','Use TestBase.'],
+  ['Do not remember this as a project rule.','remember this as a project rule.']
+])test('Learning rejects a partial user message: '+quote,async()=>{
+  const {knowledgeLearningPayload}=await import('../../src/core/orchestration/project-discovery-service.ts')
+  const result=knowledgeLearningPayload([{kind:'user-message',eventRef:'s:1',text:original}],{user:[{eventRef:'s:1',quote}]},[],'.')
+  assert.deepEqual(result.user,[])
 })

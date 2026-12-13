@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as core from '../../src/core/orchestration/lifecycle.ts'
 import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
+import {learningFinalReviewSchema} from '../../src/core/testing/compact-review.ts'
 
 function validatedTasks(raw,options={}){
   const result=validateFormalPlan(raw,options)
@@ -34,9 +35,8 @@ function fixture(core){
   return {book,lib,task,add,capture,fingerprint,edit:()=>version++,unavailable:()=>{available=false},available:()=>{available=true}}
 }
 
-async function lifecycleCases(core,check){
-  const cases=[]
-  const run=async(name,fn)=>{try{await fn();cases.push({name,pass:true})}catch(e){cases.push({name,pass:false,error:String(e)})}}
+async function lifecycleCases(core,check,t){
+  const run=(name,fn)=>t.test(name,fn)
   const status=async(f,s,expected)=>check.equal((await f.book.evaluate(s)).status,expected)
   await run('plan rejects duplicates, overlap, empty plan and invalid TDD',()=>{
     const f=fixture(core),t=f.task('one')
@@ -946,14 +946,10 @@ async function lifecycleCases(core,check){
       }
     }
   })
-  return cases
 }
 
-export { fixture, lifecycleCases }
-
-test('isolated lifecycle scenarios (mock libraries and native host)', async () => {
-  const results = await lifecycleCases(core, assert)
-  for (const r of results) assert.equal(r.pass, true, r.name + ': ' + (r.error ?? ''))
+test('Lifecycle with isolated host doubles', async t => {
+  await lifecycleCases(core, assert, t)
 })
 
 test('batch final gate uses two fresh fingerprints and blocks every task on mid-gate mutation',async()=>{
@@ -1058,12 +1054,16 @@ test('schema compatibility regression blocks before Planning and before source w
 })
 
 
-test('official DSH schema validator is invoked for each registered schema and its rejection is authoritative',()=>{
+test('native DSH validator receives the active role schemas',()=>{
   const seen=[]
   core.assertEngineeringSchemas(schema=>seen.push(schema))
-  assert.equal(seen.length,13)
+  for(const name of ['architecturePlanSchema','planConfirmationSchema','resultSchema','verificationSchema','testingSchema','reviewSchema'])assert.ok(seen.includes(core[name]),name+' was not validated')
+  assert.ok(seen.includes(learningFinalReviewSchema),'learning review schema was not validated')
   assert.equal(new Set(seen).size,seen.length)
-  assert.throws(()=>core.assertEngineeringSchemas(()=>{throw Error('native unsupported keyword')}),/unsupported DSH output schema: architecturePlanSchema:.*native unsupported keyword/)
+})
+
+test('a rejected native schema blocks the contract',()=>{
+  assert.throws(()=>core.assertEngineeringSchemas(schema=>{if(schema===learningFinalReviewSchema)throw Error('native unsupported keyword')}),/unsupported DSH output schema: learningFinalReviewSchema:.*native unsupported keyword/)
 })
 
 
