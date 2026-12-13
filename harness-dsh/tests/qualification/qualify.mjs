@@ -79,7 +79,7 @@ try{
     if(report.upstream.schema.status!=='passed-public-export')throw Error('Native schema validator parity is unverified')
   },['node'])
   stage('native',()=>suite('native','test:native',line=>
-    !env.DSH_KNOWLEDGE_PYTHON&&/ - native Harness lifecycle with read-only Knowledge MCP # SKIP(?: |$)/.test(line)),['node','sdk'])
+    !env.DSH_KNOWLEDGE_PYTHON&&/ - (?:native Harness lifecycle with read-only Knowledge MCP|native Harness learns a durable user instruction in feature and delivers it on the next task) # SKIP(?: |$)/.test(line)),['node','sdk'])
   stage('sdk-acceptance',()=>suite('sdk-acceptance','test:acceptance',()=>false),['node','sdk'])
   stage('sdk-probe',()=>{
     const sdkProbe=join(dir,'sdk-probe')

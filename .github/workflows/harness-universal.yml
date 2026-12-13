@@ -83,6 +83,14 @@ jobs:
         if: ${{ matrix.suite == 'main' }}
         with:
           python-version: '3.12'
+      - name: Use a canonical Windows temporary directory for Knowledge
+        if: ${{ matrix.suite == 'main' }}
+        run: |
+          $tempPath = Join-Path $env:RUNNER_TEMP 'knowledge-native-tests'
+          New-Item -ItemType Directory -Force -Path $tempPath | Out-Null
+          foreach ($name in 'TEMP', 'TMP', 'TMPDIR') {
+            "$name=$tempPath" >> $env:GITHUB_ENV
+          }
       - name: Install real Knowledge for native DSH tests
         if: ${{ matrix.suite == 'main' }}
         working-directory: Knowledge

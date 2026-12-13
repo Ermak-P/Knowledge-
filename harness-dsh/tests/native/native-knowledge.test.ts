@@ -15,12 +15,12 @@ test('native Harness learns a durable user instruction in feature and delivers i
   {timeout:180000,skip:!process.env.DSH_KNOWLEDGE_PYTHON},async t=>{
   const python=process.env.DSH_KNOWLEDGE_PYTHON
   assert.ok(isAbsolute(python))
-  const tmp=realpathSync(mkdtempSync(join(tmpdir(),'dsh-knowledge-'))),root=join(tmp,'workspace')
+  const tmp=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-knowledge-'))),root=join(tmp,'workspace')
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
   mkdirSync(root)
   const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim()
-  git('init','-q','-b','development');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid')
+  git('init','-q','-b','development');git('config','core.autocrlf','false');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid')
   writeFileSync(join(root,'.gitignore'),'.knowledge/\n')
   writeFileSync(join(root,'Existing.cs'),'public class Existing {}\n')
   git('add','.');git('commit','-qm','primary');git('init','--bare',join(tmp,'remote'))
