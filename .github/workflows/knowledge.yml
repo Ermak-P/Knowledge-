@@ -44,3 +44,7 @@ jobs:
       - name: Separate performance regressions
         timeout-minutes: 15
         run: python -m unittest discover -s tests -p "load_*.py" -v
+      - name: Critical Knowledge mutation regressions
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: python tests/mutate_safety.py

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from contextlib import asynccontextmanager
 import asyncio
 import hashlib
 from pathlib import Path
@@ -16,97 +17,131 @@ from knowledge.core import lifecycle as life
 
 
 class McpTests(unittest.IsolatedAsyncioTestCase):
-    async def test_stdio_matches_backend_and_isolates_roots(self):
+    @asynccontextmanager
+    async def readonly_session(self,index=0):
         with tempfile.TemporaryDirectory() as tmp:
-            roots=[Path(tmp)/'project один',Path(tmp)/'project один2']
-            for i,root in enumerate(roots):
-                root.mkdir();s=Store(root);s.init()
-                value=addition(f'synthetic.root{i}',f'Synthetic unique root{i} rule.')
-                source=root/'Fixture.cs';source.write_bytes(value['operations'][0]['payload']['statement'].encode())
-                value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
-                s.submit(value)
-                p=s.prepare()['fingerprint'];s.apply(p,p);s.acknowledge(p)
-            for i,root in enumerate(roots):
-                params=StdioServerParameters(command=sys.executable,args=['-B','-m','knowledge.adapters.dsh.mcp','--root',str(root)])
-                async with stdio_client(params) as (reader,writer):
-                    async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
-                        await session.initialize()
-                        tools=await session.list_tools()
-                        self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions','knowledge_capabilities'})
-                        for tool,kind,identifier in [('knowledge_get_claim','claims',f'synthetic.root{i}'),('knowledge_get_evidence','evidence',f'evidence.synthetic.root{i}')]:
-                            r=await session.call_tool(tool,{'identifier':identifier})
-                            self.assertFalse(r.isError);self.assertEqual(loads(r.content[0].text),Store(root).lookup(kind,identifier))
-                        r=await session.call_tool('knowledge_context',{'task':f'synthetic.root{i}'})
-                        expected=Store(root).context(f'synthetic.root{i}')
-                        self.assertEqual(loads(r.content[0].text),expected)
-                        self.assertEqual([c['id'] for c in expected['claims']],[f'synthetic.root{i}'])
-                        r=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{1-i}'})
-                        self.assertEqual(loads(r.content[0].text)['result'],'no-match')
-                        if i==0:
-                            # A navigation path is an exact evidence hint, not a
-                            # filename-token search or permission to read files.
-                            args={'task':'unrelatedxyz','source_paths':['Fixture.cs']}
-                            hinted=await session.call_tool('knowledge_context',args)
-                            self.assertFalse(hinted.isError)
-                            self.assertEqual([c['id'] for c in loads(hinted.content[0].text)['claims']],['synthetic.root0'])
-                            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak','file:///Fixture.cs','other\\Fixture.cs','Fixture.cs#L0','Fixture.cs#L../1'):
-                                response=await session.call_tool('knowledge_context',{**args,'source_paths':[path]})
-                                if path=='other/Fixture.cs':
-                                    self.assertFalse(response.isError)
-                                    self.assertFalse(loads(response.content[0].text)['claims'])
-                                else:
-                                    self.assertTrue(response.isError)
-                            for line,expected_ids in ((1,['synthetic.root0']),(2,[])):
-                                response=await session.call_tool('knowledge_context',{**args,'source_paths':[f'Fixture.cs#L{line}']})
-                                self.assertFalse(response.isError)
-                                self.assertEqual([c['id'] for c in loads(response.content[0].text)['claims']],expected_ids)
-                            # Reuse the same stdio process: source edits must invalidate
-                            # context even when the lexical index is already warm.
-                            source=root/'Fixture.cs'; original=source.read_bytes()
-                            source.write_bytes(b'changed source')
-                            stale=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
-                            self.assertFalse(loads(stale.content[0].text)['claims'])
-                            stale=await session.call_tool('knowledge_context',args)
-                            value=loads(stale.content[0].text)
-                            self.assertFalse(value['claims'])
-                            self.assertIn('synthetic.root0',[c['id'] for c in value['diagnostics']['filtered']])
-                            source.write_bytes(original)
-                            restored=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
-                            self.assertEqual(loads(restored.content[0].text),expected)
-                            restored=await session.call_tool('knowledge_context',args)
-                            self.assertEqual(loads(restored.content[0].text),Store(root).context('unrelatedxyz',source_paths=['Fixture.cs']))
-                            s=Store(root)
-                            proof='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
-                            a=addition('synthetic.confirmed','Synthetic confirmed assertion.')
-                            b=addition('synthetic.inferred','Synthetic alternative assertion.','INFERRED')
-                            a['operations'][0]['payload']['conflicts_with']=['synthetic.inferred']
-                            b['operations'][0]['payload']['conflicts_with']=['synthetic.confirmed']
-                            b['operations'][0]['payload']['depends_on']=['synthetic.confirmed']
-                            for item in (a,b):item['operations'][1]['payload']['content_hash']=proof
-                            s.submit(life.batch(a['operations']+b['operations'],'reviewed conflicting assertions'));approve(s)
-                            r=await session.call_tool('knowledge_context',{'task':'synthetic.confirmed synthetic.inferred','include_unconfirmed':True})
-                            value=loads(r.content[0].text)
-                            self.assertEqual(value,Store(root).context('synthetic.confirmed synthetic.inferred',include_unconfirmed=True))
-                            self.assertEqual({c['status'] for c in value['claims']},{'CONFIRMED','INFERRED'})
-                            self.assertTrue(value['conflicts']);self.assertTrue(all(c['provenance'] for c in value['claims']))
-                            c=s.lookup('claims','synthetic.root0')['record']
-                            update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
-                            s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
-                            for budget in (256,600,16000):
-                                response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':budget})
-                                self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
-                                self.assertEqual(loads(response.content[0].text),s.context('Independent',budget))
-                                response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True,'max_bytes':budget})
-                                self.assertFalse(response.structuredContent);self.assertLessEqual(len(response.content[0].text.encode()),budget)
-                            response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
-                            self.assertEqual(loads(response.content[0].text),life.history(s,c['id']))
-                            response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':-1})
-                            self.assertFalse(loads(response.content[0].text)['ok'])
-                            s.submit(life.batch([life.op('retire','claims',c['id'],2)],'synthetic retire'));approve(s)
-                            response=await session.call_tool('knowledge_context',{'task':'Independent'})
-                            self.assertNotIn(c['id'],[r['id'] for r in loads(response.content[0].text)['claims']])
-                            response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
-                            self.assertEqual(loads(response.content[0].text)['revisions'][-1]['lifecycle'],'retired')
+            root=Path(tmp)/('project один'+str(index));root.mkdir()
+            s=Store(root);s.init()
+            value=addition(f'synthetic.root{index}',f'Synthetic unique root{index} rule.')
+            source=root/'Fixture.cs';source.write_bytes(value['operations'][0]['payload']['statement'].encode())
+            value['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+            s.submit(value);approve(s)
+            params=StdioServerParameters(command=sys.executable,args=['-B','-m','knowledge.adapters.dsh.mcp','--root',str(root)])
+            async with stdio_client(params) as (reader,writer):
+                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=120)) as session:
+                    await session.initialize()
+                    yield s,root,session
+
+    async def test_readonly_mcp_exposes_only_consumer_tools(self):
+        async with self.readonly_session() as (_,_,session):
+            tools=await session.list_tools()
+            self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions','knowledge_capabilities'})
+
+    async def test_stdio_matches_backend(self):
+        async with self.readonly_session() as (s,_,session):
+            for tool,kind,identifier in [('knowledge_get_claim','claims','synthetic.root0'),('knowledge_get_evidence','evidence','evidence.synthetic.root0')]:
+                with self.subTest(tool=tool):
+                    r=await session.call_tool(tool,{'identifier':identifier})
+                    self.assertFalse(r.isError)
+                    self.assertEqual(loads(r.content[0].text),s.lookup(kind,identifier))
+            r=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
+            expected=s.context('synthetic.root0')
+            self.assertEqual(loads(r.content[0].text),expected)
+            self.assertEqual([c['id'] for c in expected['claims']],['synthetic.root0'])
+
+    async def test_stdio_isolates_projects(self):
+        async with self.readonly_session(0) as (_,_,first):
+            async with self.readonly_session(1) as (_,_,second):
+                for session,own,other in ((first,0,1),(second,1,0)):
+                    with self.subTest(project=own):
+                        response=await session.call_tool('knowledge_context',{'task':f'synthetic.root{own}'})
+                        self.assertEqual([c['id'] for c in loads(response.content[0].text)['claims']],[f'synthetic.root{own}'])
+                        response=await session.call_tool('knowledge_get_claim',{'identifier':f'synthetic.root{other}'})
+                        self.assertEqual(loads(response.content[0].text)['result'],'no-match')
+
+    async def test_stdio_source_hints_require_exact_paths_and_lines(self):
+        async with self.readonly_session() as (_,_,session):
+            args={'task':'unrelatedxyz','source_paths':['Fixture.cs']}
+            hinted=await session.call_tool('knowledge_context',args)
+            self.assertFalse(hinted.isError)
+            self.assertEqual([c['id'] for c in loads(hinted.content[0].text)['claims']],['synthetic.root0'])
+            for path in ('../Fixture.cs','C:/Fixture.cs','other/Fixture.cs','Fixture.cs.bak','file:///Fixture.cs','other\\Fixture.cs','Fixture.cs#L0','Fixture.cs#L../1'):
+                with self.subTest(path=path):
+                    response=await session.call_tool('knowledge_context',{**args,'source_paths':[path]})
+                    if path=='other/Fixture.cs':
+                        self.assertFalse(response.isError)
+                        self.assertFalse(loads(response.content[0].text)['claims'])
+                    else:self.assertTrue(response.isError)
+            for line,expected_ids in ((1,['synthetic.root0']),(2,[])):
+                with self.subTest(line=line):
+                    response=await session.call_tool('knowledge_context',{**args,'source_paths':[f'Fixture.cs#L{line}']})
+                    self.assertFalse(response.isError)
+                    self.assertEqual([c['id'] for c in loads(response.content[0].text)['claims']],expected_ids)
+
+    async def test_warm_stdio_retrieval_invalidates_changed_evidence(self):
+        async with self.readonly_session() as (s,root,session):
+            args={'task':'unrelatedxyz','source_paths':['Fixture.cs']}
+            expected=s.context('synthetic.root0')
+            await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
+            await session.call_tool('knowledge_context',args)
+            source=root/'Fixture.cs';original=source.read_bytes()
+            source.write_bytes(b'changed source')
+            stale=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
+            self.assertFalse(loads(stale.content[0].text)['claims'])
+            stale=await session.call_tool('knowledge_context',args)
+            value=loads(stale.content[0].text)
+            self.assertFalse(value['claims'])
+            self.assertIn('synthetic.root0',[c['id'] for c in value['diagnostics']['filtered']])
+            source.write_bytes(original)
+            restored=await session.call_tool('knowledge_context',{'task':'synthetic.root0'})
+            self.assertEqual(loads(restored.content[0].text),expected)
+            restored=await session.call_tool('knowledge_context',args)
+            self.assertEqual(loads(restored.content[0].text),s.context('unrelatedxyz',source_paths=['Fixture.cs']))
+
+    async def test_stdio_preserves_conflicts_and_unconfirmed_provenance(self):
+        async with self.readonly_session() as (s,root,session):
+            proof='sha256:'+hashlib.sha256((root/'Fixture.cs').read_bytes()).hexdigest()
+            a=addition('synthetic.confirmed','Synthetic confirmed assertion.')
+            b=addition('synthetic.inferred','Synthetic alternative assertion.','INFERRED')
+            a['operations'][0]['payload']['conflicts_with']=['synthetic.inferred']
+            b['operations'][0]['payload']['conflicts_with']=['synthetic.confirmed']
+            b['operations'][0]['payload']['depends_on']=['synthetic.confirmed']
+            for item in (a,b):item['operations'][1]['payload']['content_hash']=proof
+            s.submit(life.batch(a['operations']+b['operations'],'reviewed conflicting assertions'));approve(s)
+            args={'task':'synthetic.confirmed synthetic.inferred','include_unconfirmed':True}
+            response=await session.call_tool('knowledge_context',args)
+            value=loads(response.content[0].text)
+            self.assertEqual(value,s.context(args['task'],include_unconfirmed=True))
+            self.assertEqual({c['status'] for c in value['claims']},{'CONFIRMED','INFERRED'})
+            self.assertTrue(value['conflicts']);self.assertTrue(all(c['provenance'] for c in value['claims']))
+
+    async def test_stdio_context_and_history_obey_utf8_byte_budget(self):
+        async with self.readonly_session() as (s,_,session):
+            c=s.lookup('claims','synthetic.root0')['record']
+            update=dict(c,statement='Independent синтетический Unicode факт '+('Я'*400))
+            s.submit(life.batch([life.op('update','claims',c['id'],1,update)],'synthetic Unicode'));approve(s)
+            for budget in (256,600,16000):
+                with self.subTest(budget=budget):
+                    response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':budget})
+                    self.assertFalse(response.structuredContent)
+                    self.assertLessEqual(len(response.content[0].text.encode()),budget)
+                    self.assertEqual(loads(response.content[0].text),s.context('Independent',budget))
+                    response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True,'max_bytes':budget})
+                    self.assertFalse(response.structuredContent)
+                    self.assertLessEqual(len(response.content[0].text.encode()),budget)
+            response=await session.call_tool('knowledge_get_claim',{'identifier':c['id'],'history':True})
+            self.assertEqual(loads(response.content[0].text),life.history(s,c['id']))
+            response=await session.call_tool('knowledge_context',{'task':'Independent','max_bytes':-1})
+            self.assertFalse(loads(response.content[0].text)['ok'])
+
+    async def test_stdio_retired_claim_remains_in_history_not_context(self):
+        async with self.readonly_session() as (s,_,session):
+            identifier='synthetic.root0'
+            s.submit(life.batch([life.op('retire','claims',identifier,1)],'synthetic retire'));approve(s)
+            response=await session.call_tool('knowledge_context',{'task':identifier})
+            self.assertNotIn(identifier,[r['id'] for r in loads(response.content[0].text)['claims']])
+            response=await session.call_tool('knowledge_get_claim',{'identifier':identifier,'history':True})
+            self.assertEqual(loads(response.content[0].text)['revisions'][-1]['lifecycle'],'retired')
 
     async def test_maintainer_scan_rebuild_and_apply_without_provider(self):
         from knowledge.core.tool_help import TOOL_NAMES

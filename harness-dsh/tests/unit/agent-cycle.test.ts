@@ -5,7 +5,7 @@ import {createAgentProgress,compactDiscoveryContext,toolFailureObservation} from
 test('periodic tool sequences stop before identical-observation limits, while exploration proceeds',()=>{
   const stops=[],monitor=createAgentProgress('verification',reason=>stops.push(reason))
   for(let i=0;i<3;i++){
-    monitor.tool('read',true,'file A');monitor.tool('grep',true,'symbol B')
+    monitor.tool('read',true,'file A',{file_path:'File.cs'});monitor.tool('grep',true,'symbol B',{pattern:'variant '+i})
   }
   assert.match(stops[0],/tool-call cycle.*read.*grep/)
   const useful=[],distinct=createAgentProgress('verification',reason=>useful.push(reason))
@@ -150,4 +150,15 @@ test('compact discovery retains whole observations under budget without mutating
   const before=JSON.stringify(ordered)
   assert.deepEqual(compactDiscoveryContext(ordered,20000).observations.map(row=>row.args),[ordered[2].args,ordered[1].args,ordered[0].args])
   assert.equal(JSON.stringify(ordered),before)
+})
+
+test('changing query arguments cannot disguise identical read observations',()=>{
+  const stops=[],monitor=createAgentProgress('testing',r=>stops.push(r))
+  for(let i=0;i<4;i++)monitor.tool('grep',true,'same observation',{pattern:'different '+i})
+  assert.deepEqual(stops,['repeated identical read observation'])
+})
+test('actual edits reset repeated-read detection',()=>{
+  const stops=[],monitor=createAgentProgress('testing',r=>stops.push(r))
+  for(let i=0;i<8;i++){monitor.tool('read',true,'same');monitor.tool('edit',true)}
+  assert.deepEqual(stops,[])
 })

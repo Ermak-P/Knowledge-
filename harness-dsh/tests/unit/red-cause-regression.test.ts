@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {redFailureCause} from '../../src/core/testing/red-cause-policy.ts'
-import {createAgentProgress} from '../../src/core/recovery/agent-progress.ts'
 import {inspectTestSource} from '../../src/core/testing/test-quality.ts'
 
 const task={codingFiles:['src/Service.cs'],testFiles:['tests/ServiceTests.cs'],objective:'Report invalid input as a console error message',criteria:[]}
@@ -19,25 +18,6 @@ test('MSTest runner envelope and reflection inner failure preserve production pr
   assert.notEqual(redFailureCause({...reflected,message:header+'System.InvalidOperationException: wrapper ---> System.NotImplementedException: stub'},task),'not-implemented')
   assert.notEqual(redFailureCause({...row,message:'random message\nSystem.NotImplementedException: stub'},task),'not-implemented')
   assert.notEqual(redFailureCause({...row,diagnosticTruncated:true},task),'not-implemented')
-})
-test('repeated evidence across changing query arguments halts; new evidence and edits reset no-progress',()=>{
-  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
-  // Different query text is not progress when the settled observation is identical.
-  for(let i=0;i<4;i++)m.tool('grep',true,'same observation',{pattern:'different '+i})
-  assert.deepEqual(stops,['repeated identical read observation'])
-  const repeated=[],cycle=createAgentProgress('testing',r=>repeated.push(r))
-  for(let i=0;i<3;i++){
-    cycle.tool('read',true,'same observation',{file_path:'File.cs'})
-    cycle.tool('grep',true,'same symbol',{pattern:'variant '+i})
-  }
-  assert.match(repeated[0],/tool-call cycle.*read.*grep/)
-  // Actual distinct results are exploration, not merely changed arguments.
-  const useful=[],explore=createAgentProgress('testing',r=>useful.push(r))
-  for(let i=0;i<8;i++){explore.tool('read',true,'same observation');explore.tool('grep',true,'new evidence '+i)}
-  assert.deepEqual(useful,[])
-  const safe=[],n=createAgentProgress('testing',r=>safe.push(r))
-  for(let i=0;i<8;i++){n.tool('read',true,'same');n.tool('edit',true)}
-  assert.deepEqual(safe,[])
 })
 test('nested discarded console capture and weak helper-based error assertions are detected',()=>{
   const source='using Microsoft.VisualStudio.TestTools.UnitTesting;\n'+

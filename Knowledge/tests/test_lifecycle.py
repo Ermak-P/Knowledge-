@@ -66,10 +66,9 @@ class LifecyclePipelineTests(unittest.TestCase):
         self.assertIn('synthetic.em.history',[c['id'] for c in self.s.context('historical EM logs')['claims']])
         self.assertEqual(self.s.apply(p,p)['result'],'already-committed')
 
-    def test_stale_source_expected_approval_and_conflicting_ops(self):
+    def test_source_change_invalidates_discovery_approval(self):
         self.scan();p=self.s.prepare()['fingerprint'];(self.root/'Tests/New.cs').write_text('public class New {}')
         with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.s.apply(p,p)
-        with self.assertRaisesRegex(KnowledgeError,'exact-approval'):self.s.apply(p,'wrong')
         self.assertFalse(self.s.export()['records']['claims'])
 
     def test_freshness_no_false_retirement_and_no_promotion(self):

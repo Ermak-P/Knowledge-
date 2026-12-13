@@ -11,15 +11,19 @@ from knowledge.core.util import KnowledgeError, canonical_json
 
 
 class PrimaryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp=tempfile.TemporaryDirectory();cls.addClassCleanup(tmp.cleanup)
+        cls.seed=Path(tmp.name);fixture(cls.seed)
+        git(cls.seed,'branch','-M','development')
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
-        self.root=Path(tmp.name)/'project';self.root.mkdir();fixture(self.root)
+        self.root=Path(tmp.name)/'project'
         self.remote=Path(tmp.name)/'origin'
-        git(self.root,'branch','-M','development')
-        git(tmp.name,'init','--bare',str(self.remote))
-        git(self.root,'remote','add','origin',str(self.remote))
-        git(self.root,'push','origin','development')
-        git(self.root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/development')
+        git(tmp.name,'clone','--bare','--no-hardlinks',str(self.seed),str(self.remote))
+        git(tmp.name,'clone','--no-hardlinks','-c','core.autocrlf=false','-c','core.fsmonitor=false',str(self.remote),str(self.root))
+        git(self.root,'config','user.name','Synthetic');git(self.root,'config','user.email','synthetic@example.invalid')
         self.store=initialized(self.root)
         git(self.root,'checkout','-b','feature')
 

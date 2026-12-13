@@ -97,7 +97,9 @@ class RetrievalEvalTests(unittest.TestCase):
         def context(task):
             return engine.assemble(records, task, max_tokens=16000)
         report = evaluate(context, cases)
-        self.assertEqual(report['cases'], 30)
+        self.assertEqual(report['cases'], len(cases))
+        for row in report['results']:
+            with self.subTest(query=row['task']):self.assertEqual(row['recall@5'],1)
         self.assertEqual(report['recall@5'], 1)
         self.assertEqual(report['missing_required_count'], 0)
         # Repeated queries must not change ranking or output.
@@ -112,6 +114,24 @@ class RetrievalEvalTests(unittest.TestCase):
         else:
             self.assertEqual(comparison['fts5']['recall@5'], 1)
             self.assertEqual(comparison['lexical']['recall@5'], 1)
+
+
+    def test_specific_test_query_ranks_above_generic_project_claims(self):
+        records={'claims':[],'evidence':[],'relationships':[]}
+        for identifier,statement in [
+            ('synthetic.shared_fixture','Integration tests reuse SharedFixture for database initialization.'),
+            ('synthetic.unit_fixture','Unit tests use isolated in-memory test doubles.'),
+            ('synthetic.database','Database initialization validates configuration.'),
+            ('synthetic.coding','Coding reuses shared database methods.'),
+            ('synthetic.architecture','Project boundaries identify test dependencies.'),
+        ]:
+            for kind,items in legacy_addition(identifier,statement)['records'].items():records[kind].extend(items)
+        engine=ContextEngine()
+        for query in ('integration tests SharedFixture','SharedFixture database initialization'):
+            with self.subTest(query=query):
+                result=engine.assemble(records,query,max_tokens=16000)
+                self.assertEqual(result['claims'][0]['id'],'synthetic.shared_fixture')
+        self.assertFalse(engine.assemble(records,'unrelatedxyz')['claims'])
 
 
 if __name__ == '__main__':

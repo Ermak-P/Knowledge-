@@ -130,9 +130,13 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'blocked-plan'):
             self.s.apply(plan['fingerprint'],plan['fingerprint'])
 
-    def test_stale_and_wrong_approval(self):
+    def test_wrong_approval_never_applies(self):
         self.s.submit(addition()); p=self.s.prepare()['fingerprint']
         with self.assertRaisesRegex(KnowledgeError,'exact-approval'):self.s.apply(p,'wrong')
+        self.assertEqual(self.s.validate()['counts']['claims'],0)
+
+    def test_queue_change_invalidates_approval(self):
+        self.s.submit(addition()); p=self.s.prepare()['fingerprint']
         self.s.submit(addition('another','Synthetic separate item.'))
         with self.assertRaisesRegex(KnowledgeError,'stale-plan'):self.s.apply(p,p)
         self.assertEqual(self.s.validate()['counts']['claims'],0)

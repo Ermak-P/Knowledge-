@@ -78,7 +78,7 @@ test('new model attempt resets text but not repeated settled tool failures',()=>
 test('token statistics ignore untrusted event types and malformed usage fields',()=>{
   assert.deepEqual(agentUsage(undefined),{inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0,settledAttempts:0,unmeasuredAttempts:0,logicalInputTokens:0})
   assert.deepEqual(agentUsage([
-    null,{type:'assistant/message'},{type:'tool/result',data:{usage:{inputTokens:999}}},
+    null,{type:'assistant/message'},{type:'tool/result',data:{usage:{inputTokens:999}}},{type:'user/message',data:{usage:{outputTokens:100}}},
     {type:'assistant/attempt',data:{usage:{inputTokens:12,outputTokens:-1,cacheReadTokens:Infinity,cacheWriteTokens:'100'}}},
     {type:'assistant/message',data:{usage:{inputTokens:5,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2}}}
   ]),{inputTokens:17,outputTokens:7,cacheReadTokens:3,cacheWriteTokens:2,settledAttempts:2,unmeasuredAttempts:2,logicalInputTokens:22})
@@ -98,16 +98,17 @@ test('one settled provider call is counted once even if it has embedded usage, a
 
 test('project convention hints are source-attributed, bounded and do not disclose unrelated package configuration',()=>{
   assert.equal(projectConventionFacts('README.md','<TargetFramework>net10.0</TargetFramework>'),null)
+  assert.equal(projectConventionFacts('NuGet.Config','<secret/>'),null)
   assert.equal(projectConventionFacts('X.csproj',null),null)
   assert.equal(projectConventionFacts('X.csproj','x'.repeat(65537)),null)
   assert.equal(projectConventionFacts('X.csproj','<!-- <TargetFramework>net10.0</TargetFramework> -->'),null)
-  const xml='<Project><TargetFramework Condition="false">net8.0</TargetFramework><PackageReference Include="xunit" Version="2.9.0" /><PackageReference Include="PrivatePackage" Version="secret" /><RestoreSources>private-feed</RestoreSources></Project>'
+  const xml='<Project><!-- <TargetFramework>net1.0</TargetFramework> --><TargetFramework Condition="false">net8.0</TargetFramework><PackageReference Include="xunit" Version="2.9.0" /><PackageReference Include="PrivatePackage" Version="secret" /><RestoreSources>private-feed</RestoreSources></Project>'
   const result=projectConventionFacts('X.csproj',xml)
   assert.equal(result.path,'X.csproj')
   assert.deepEqual(result.properties,[{property:'TargetFramework',literal:'net8.0'}])
   assert.deepEqual(result.packages,[{kind:'PackageReference',name:'xunit',versionLiteral:'2.9.0'}])
   assert.match(result.qualification,/Literal source facts/)
-  assert.doesNotMatch(JSON.stringify(result),/PrivatePackage|secret|private-feed/)
+  assert.doesNotMatch(JSON.stringify(result),/PrivatePackage|secret|private-feed|net1\.0/)
   const many='<Project>'+ '<Nullable>enable</Nullable>'.repeat(20)+'<PackageVersion Include="NUnit" />'.repeat(20)+'</Project>'
   const bounded=projectConventionFacts('Directory.Build.props',many)
   assert.equal(bounded.properties.length,12);assert.equal(bounded.packages.length,12)
@@ -148,14 +149,4 @@ test('agent progress distinguishes tool arguments from text, resets on tool sett
   frame('text-delta','x'.repeat(8192))
   assert.equal(stops.length,1)
   assert.equal(m.stats().writes,1);assert.equal(m.stats().toolArgumentChars,20000)
-})
-
-test('agent token telemetry reports only settled provider usage and bounded project facts',()=>{
-  const u=agentUsage([{type:'assistant/message',data:{usage:{inputTokens:10,outputTokens:20,cacheReadTokens:5}}},{type:'assistant/attempt',data:{usage:{inputTokens:15,outputTokens:4}}},{type:'user/message',data:{usage:{outputTokens:100}}}])
-  assert.deepEqual(u,{inputTokens:25,outputTokens:24,cacheReadTokens:5,cacheWriteTokens:0,settledAttempts:2,unmeasuredAttempts:0,logicalInputTokens:30})
-  const f=projectConventionFacts('Tests/Example.csproj','<Project><!-- <TargetFramework>net1.0</TargetFramework> --><TargetFramework>net10.0</TargetFramework><PackageReference Include="NUnit" Version="4.0"/><PackageReference Include="Secret" Version="1"/><RestoreSources>secret-url</RestoreSources></Project>')
-  assert.deepEqual(f.properties,[{property:'TargetFramework',literal:'net10.0'}])
-  assert.deepEqual(f.packages,[{kind:'PackageReference',name:'NUnit',versionLiteral:'4.0'}])
-  assert.doesNotMatch(JSON.stringify(f),/secret-url|net1\.0|Secret/)
-  assert.equal(projectConventionFacts('NuGet.Config','<secret/>'),null)
 })
