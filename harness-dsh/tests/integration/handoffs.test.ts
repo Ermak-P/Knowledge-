@@ -358,4 +358,5 @@ test('Knowledge host steps retain chronological UI placement, timing, skipped an
   assert.equal(finished.steps[0].endedAt-finished.steps[0].startedAt,69000)
   assert.equal(finished.steps.at(-1).status,'blocked')
   assert.equal(finished.status,'completed')
+  assert.match(view.groupState(groups[1],finished).text,/Задача принята/)
 })

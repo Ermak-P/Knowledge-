@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError, msbuildEvaluationArgs } from '../../src/dotnet/process/windows-job.ts'
+import { executeWindowsJob, windowsDotnetCommand, WindowsJobCleanupError, msbuildEvaluationArgs, shellPathArgument } from '../../src/dotnet/process/windows-job.ts'
 
 function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'dsh-job-protocol-'));t.after(()=>rmSync(dir,{recursive:true,force:true}))
@@ -122,4 +122,10 @@ test('MSBuild project discovery uses fixed evaluation-only args and no build tar
  const command=windowsDotnetCommand(quote,'C:/Plugin/job.exe','C:/temp/job','restore','C:/Repo name/A.Tests.csproj','C:/temp')
  assert.match(command,/\$dshDotnet restore "C:\/Repo name\/A\.Tests\.csproj" --disable-build-servers/)
  assert.doesNotMatch(command,/--logger trx|--no-build|-getProperty:/)
+})
+
+test('shared shell argument quotes ordinary paths and rejects actual shell metacharacters',()=>{
+  assert.equal(shellPathArgument('C:\\Program Files\\python.exe'),'"C:/Program Files/python.exe"')
+  assert.equal(shellPathArgument('/tmp/Repo space/Test.csproj'),'"/tmp/Repo space/Test.csproj"')
+  for(const path of ['x$y','x&y','x;y','x"y','x\ny','x\0y'])assert.throws(()=>shellPathArgument(path),/unsafe shell argument/)
 })

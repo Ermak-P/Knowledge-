@@ -1,5 +1,5 @@
 import {realpathSync,statSync} from 'node:fs'
-import {isAbsolute,relative,sep} from 'node:path'
+import {isAbsolute,relative,resolve,sep} from 'node:path'
 import {projectRoot} from '../../dotnet/index.ts'
 import {evidenceBase} from '../evidence/check-evidence.ts'
 import {validateAnalyzerPath} from '../../dotnet/compiler/semantic-build.ts'
@@ -47,10 +47,13 @@ export function resolveEngineeringConfig(config){
   let knowledgeDiscoveryPython
   if(config.knowledgeDiscoveryPython!==undefined){
     const value=config.knowledgeDiscoveryPython
-    if(typeof value!=='string'||!isAbsolute(value)||/[\r\n"\x00  const outputLimits={...roleOutputLimits,;!%^\x60]/.test(value))throw Error('knowledgeDiscoveryPython requires an absolute trusted Python interpreter')
-    knowledgeDiscoveryPython=realpathSync.native(value)
-    const rel=relative(root,knowledgeDiscoveryPython)
-    if(!statSync(knowledgeDiscoveryPython).isFile()||!(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)))throw Error('knowledgeDiscoveryPython must be an installed interpreter outside the workspace')
+    if(typeof value!=='string'||!isAbsolute(value)||/[\r\n"\x00$&;!%^\x60]/.test(value))throw Error('knowledgeDiscoveryPython requires an absolute trusted Python interpreter')
+    // Invoke the configured venv path rather than its symlink target.
+    knowledgeDiscoveryPython=resolve(value)
+    const resolved=realpathSync.native(knowledgeDiscoveryPython)
+    if(!statSync(resolved).isFile()||[knowledgeDiscoveryPython,resolved].some(path=>{
+      const rel=relative(root,path);return !(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))
+    }))throw Error('knowledgeDiscoveryPython must be an installed interpreter outside the workspace')
   }
   const outputLimits={...roleOutputLimits,...(config.roleOutputLimits??{})}
   if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>32768))throw Error('invalid roleOutputLimits')

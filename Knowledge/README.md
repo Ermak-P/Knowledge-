@@ -113,6 +113,9 @@ The installed Python package supports `knowledge scan --root PROJECT --automatic
 It acquires the normal project writer lock, checks the exact source inventory
 against the latest verified scan on the current branch (or the latest scanned
 main baseline for a new branch), and reuses the normal durable scan checkpoints.
+For a non-main checkout it also reports bounded current C# path differences
+against local `refs/heads/main`, including untracked eligible sources, even
+when the branch snapshot itself has not changed.
 The first scan or an incompatible extraction configuration uses full coverage;
 subsequent scans extract changed files and missing exact identity-cache inputs.
 An identical snapshot is reported as skipped. An interrupted compatible

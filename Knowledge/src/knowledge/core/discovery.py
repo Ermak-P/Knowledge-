@@ -520,6 +520,15 @@ def automatic_scan(store, max_files=100):
         snap = discovery_source.inventory(root)
         branch = _branch(root, snap)
         preview = branch != 'refs/heads/main'
+        branch_context = {}
+        if preview and snap['revision'] and discovery_source.git(root, 'rev-parse', '--verify', 'refs/heads/main'):
+            delta = discovery_source.git_process(root, 'diff', '--name-only', '-z', '--no-renames', 'refs/heads/main', '--')
+            require(delta.returncode == 0, 'main-comparison-unavailable')
+            paths = set(delta.stdout.decode('utf-8').split('\0'))
+            paths.update(row['path'] for row in snap['dirty'] if row['status'] in ('??', '!!'))
+            paths = {p for p in paths if file_cache.code_file(p)}
+            branch_context = {'main_difference_count': len(paths),
+                              'branch_source_paths': sorted(paths & snap['files'].keys())[:32]}
         previous = None
         with store.connection() as db:
             require(life.enabled(db), 'upgrade-required')
@@ -543,7 +552,7 @@ def automatic_scan(store, max_files=100):
                       'baseline': baseline, 'preview_only': preview,
                       'changed_count': len(changed),
                       'changed_paths': sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32],
-                      'semantic_coverage_complete': False}
+                      'semantic_coverage_complete': False, **branch_context}
             if previous and baseline == snap['identity']:
                 return {**result, 'state': 'SKIPPED', 'reason': 'unchanged-source',
                         'scan_id': previous['id'], 'coverage_complete': previous['complete'],

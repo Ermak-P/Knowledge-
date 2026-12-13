@@ -16,7 +16,7 @@ export function windowsJobSupervisor(){
   if(createHash('sha256').update(readFileSync(helper)).digest('hex')!=='62030ba65b359192515f835469667b4e5c8960a5ab0137aa05749de65fad95e3')throw Error('Windows .NET job supervisor checksum mismatch')
   return helper
 }
-export function shellPathArgument(p: string){if(/[\r\n"\x00export const WINDOWS_JOB_CLEANUP_MS=12000;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
+export function shellPathArgument(p: string){if(/[\r\n"\x00$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 
 export class WindowsJobCleanupError extends Error {
   constructor(controlDir,detail){

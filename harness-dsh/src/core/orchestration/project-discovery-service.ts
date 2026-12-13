@@ -141,6 +141,7 @@ export async function runKnowledgeDiscovery({run,runtime,parent,root,python,time
     if(result.state==='SKIPPED'){
       status='skipped';detail=result.reason==='unchanged-source'?'Исходники не изменились; повторное сканирование не нужно':'База Knowledge не инициализирована'
       if(result.coverage_complete===false){status='partial';detail+='; прежнее покрытие неполное'}
+      if(result.preview_only)detail+='; только контекст ветки'
     }else{
       status=result.state==='COMPLETED_WITH_GAPS'||result.identity_complete===false?'partial':'pass'
       detail=[result.mode==='full'?'Полное сканирование':'Инкрементальное сканирование',
@@ -150,6 +151,7 @@ export async function runKnowledgeDiscovery({run,runtime,parent,root,python,time
         result.failed_files?'Ошибок файлов: '+result.failed_files:'',result.partial_files?'Неполных файлов: '+result.partial_files:'',
         result.identity_complete===false?'Глобальная идентичность не подтверждена':''].filter(Boolean).join(' · ')
     }
+    if(Number.isInteger(result.main_difference_count))detail+=' · Отличия C# от main: '+result.main_difference_count
   }catch(error){
     detail=String(error).slice(0,1800)
     if(error?.name==='WindowsJobCleanupError')failProcessCleanup(run,error)
@@ -162,7 +164,8 @@ export async function runKnowledgeDiscovery({run,runtime,parent,root,python,time
   run.signal.throwIfAborted()
   return {status,detail,...(result?{branch:result.branch,scanId:result.scan_id,mode:result.mode,previewOnly:result.preview_only,
     changedCount:result.changed_count,processedFiles:result.processed_files,candidateCount:result.candidate_count,
-    sourcePaths:(Array.isArray(result.changed_paths)?result.changed_paths:[]).slice(0,32).filter(p=>{
+    mainDifferenceCount:result.main_difference_count,
+    sourcePaths:[...new Set([...(Array.isArray(result.changed_paths)?result.changed_paths:[]),...(Array.isArray(result.branch_source_paths)?result.branch_source_paths:[])])].slice(0,32).filter(p=>{
       try{return typeof p==='string'&&/\.(cs|csproj)$/i.test(p)&&safePath(root,p,'hash')===p}catch{return false}
     })}: {})}
 }

@@ -90,7 +90,7 @@ export async function nativeKnowledgeDiscovery(ctx,agent,root,python,signal,time
   signal.throwIfAborted()
   const base=join(root,'.knowledge')
   if(!existsSync(join(base,'store.sqlite3')))return {ok:true,state:'SKIPPED',reason:'knowledge-store-absent'}
-  const policy=(ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy)?.resolve({session:agent.session})
+  const policy=ctx.shell.sandboxMode===undefined?undefined:(ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy)?.resolve({session:agent.session})
   if(ctx.shell.sandboxMode!==undefined&&!policy)throw Error('native sandbox policy missing for Knowledge Discovery')
   const args=' -I -B -X utf8 -m knowledge.core.cli scan --root '+quote(root)+' --automatic --max-files 100'
   let command=quote(python)+args,controlDir,retain=false

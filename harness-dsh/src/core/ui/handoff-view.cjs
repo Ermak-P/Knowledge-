@@ -81,6 +81,7 @@ function createHandoffView(){
     if(group.taskId&&(run.status==='completed'||run.acceptedTaskIds?.includes(group.taskId)))return {tone:'good',text:'Задача принята'}
     if(group.taskId&&!group.steps.length)return {tone:'pending',text:'Ожидает выполнения'}
     const last=group.steps.at(-1)
+    if(last?.role==='knowledge'&&last.status==='blocked'&&run.status==='completed')return {tone:'bad',text:'Задача принята; обновление знаний не выполнено'}
     if(['blocked','cancelled','rework','rejected'].includes(last?.status))return {tone:'bad',text:states[last.status]}
     if(!group.taskId&&run.status==='completed')return {tone:'good',text:'Завершено'}
     return {tone:'pending',text:'Этапы выполнены'}
