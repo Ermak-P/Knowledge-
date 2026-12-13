@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto'
+import {randomUUID,createHash} from 'node:crypto'
 import {existsSync,statSync,lstatSync,readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {safePath,gitFiles} from '../../dotnet/discovery/workspace-paths.ts'
@@ -124,48 +124,75 @@ export function createExecutionContractQualification({run,fresh,assertUnchanged,
 }
 
 
-// Same journal as agent handoffs, with no synthetic agent, prompt or LLM call.
-// An ordinary Discovery failure is advisory; cancellation and an unconfirmed
-// Windows process tree still use the authoritative Harness teardown route.
-export async function runKnowledgeDiscovery({run,runtime,parent,root,python,timeoutMs,journal,when,log,failProcessCleanup}){
-  const phase=when==='before'?'knowledge-before':'knowledge-after',id='host:'+randomUUID()
-  const start='Проверка изменений исходников и снимка Knowledge'
+// Learning is advisory and separate from authoritative acceptance.
+export function knowledgeLearningPayload(basis,suggestions,observedPaths,root){
+  const user=[],observations=[],seen=new Set()
+  const direct=new Map(basis.filter(b=>b.kind==='user-message'&&typeof b.eventRef==='string'&&typeof b.text==='string').map(b=>[b.eventRef,b.text]))
+  const addUser=(eventRef,quote)=>{
+    if(user.length>=8||typeof quote!=='string')return
+    const text=quote.trim(),original=direct.get(eventRef)
+    if(!original||text.length<5||text.length>1000||!original.includes(text)||seen.has(text))return
+    seen.add(text);user.push({id:eventRef+':'+createHash('sha256').update(text).digest('hex'),text})
+  }
+  for(const [ref,message] of direct)for(const line of message.split(/\r?\n/)){
+    const quote=line.trim()
+    if(/^(?:запомни(?:те)?|учти(?:те)? на будущее|в дальнейшем|впредь|remember|from now on|always|never)(?:[\s:,.!]|$)/iu.test(quote))addUser(ref,quote)
+  }
+  if(Array.isArray(suggestions?.user))for(const suggestion of suggestions.user.slice(0,8)){
+    if(suggestion&&typeof suggestion.eventRef==='string')addUser(suggestion.eventRef,suggestion.quote)
+  }
+  const seenPaths=new Set()
+  if(Array.isArray(suggestions?.observations))for(const item of suggestions.observations.slice(0,8)){
+    try{
+      if(!item||typeof item.path!=='string'||!observedPaths?.includes(item.path)||!/\.(cs|csproj|props|targets)$/i.test(item.path)||!Number.isInteger(item.line)||item.line<1||typeof item.statement!=='string'||item.statement.length>500||item.statement.trim().length<5||safePath(root,item.path,'hash')!==item.path)continue
+      const path=resolve(root,item.path),stat=lstatSync(path)
+      if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>512000)continue
+      const raw=readFileSync(path),text=new TextDecoder('utf-8',{fatal:true}).decode(raw)
+      const anchor=text.split(/\r?\n/)[item.line-1]?.trim()
+      if(!anchor||anchor.length>1000)continue
+      const key=item.path+':'+item.line+':'+item.statement
+      if(seenPaths.has(key))continue
+      seenPaths.add(key)
+      const hash=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex')
+      const hashes=[...new Set([hash(raw),hash(Buffer.from(text.replace(/\r\n/g,'\n'),'utf8'))])]
+      observations.push({path:item.path,line:item.line,anchor,statement:item.statement.trim(),hashes})
+    }catch{}
+  }
+  return {user,observations}
+}
+
+export async function runKnowledgeDiscovery({run,runtime,parent,root,python,timeoutMs,journal,when,payload,log,failProcessCleanup}){
+  const before=when==='before',phase=before?'knowledge-before':'knowledge-after',id='host:'+randomUUID()
+  const start=before?'Проверка новых коммитов основной ветки':'Сохранение долговременных правил и подтверждённых наблюдений'
   run.phase=phase;journal.phase(run.id,{phase,detail:start})
   journal.enter(run.id,{agentId:id,role:'knowledge',stage:phase,objective:start})
   let status='blocked',detail,result
   try{
     run.signal.throwIfAborted()
-    if(typeof runtime.knowledgeDiscovery!=='function')throw Error('Native Knowledge Discovery unavailable')
-    result=await runtime.knowledgeDiscovery(parent,root,python,run.signal,timeoutMs)
+    if(!before&&payload&&payload.user.length===0&&payload.observations.length===0)result={ok:true,state:'SKIPPED',reason:'no-durable-learning'}
+    else{
+      if(typeof runtime.knowledgeDiscovery!=='function')throw Error('Native Knowledge stage unavailable')
+      result=await runtime.knowledgeDiscovery(parent,root,python,run.signal,timeoutMs,{when,payload})
+    }
     run.signal.throwIfAborted()
     if(result.state==='SKIPPED'){
-      status='skipped';detail=result.reason==='unchanged-source'?'Исходники не изменились; повторное сканирование не нужно':'База Knowledge не инициализирована'
+      status='skipped'
+      detail=({'unchanged-source':'Основная ревизия не изменилась; сканирование не нужно','primary-branch-unavailable':'Основная ветка не определена через origin/HEAD','no-durable-learning':'Новых долговременных знаний нет','knowledge-store-absent':'База Knowledge не инициализирована'})[result.reason]??'Этап пропущен'
       if(result.coverage_complete===false){status='partial';detail+='; прежнее покрытие неполное'}
-      if(result.preview_only)detail+='; только контекст ветки'
     }else{
       status=result.state==='COMPLETED_WITH_GAPS'||result.identity_complete===false?'partial':'pass'
-      detail=[result.mode==='full'?'Полное сканирование':'Инкрементальное сканирование',
-        'Ветка: '+(result.branch?.replace(/^refs\/heads\//,'')??'detached HEAD'),
-        'Изменено: '+result.changed_count,'Обработано: '+result.processed_files,
-        'Кандидатов: '+result.candidate_count,result.preview_only?'Только контекст ветки; очередь не изменена':'Требуется отдельное согласование',
-        result.failed_files?'Ошибок файлов: '+result.failed_files:'',result.partial_files?'Неполных файлов: '+result.partial_files:'',
-        result.identity_complete===false?'Глобальная идентичность не подтверждена':''].filter(Boolean).join(' · ')
+      detail=before?[result.mode==='full'?'Полное сканирование':'Инкрементальное сканирование','Ветка: '+(result.branch?.replace(/^refs\/remotes\//,'')??'не определена'),result.revision?'Ревизия: '+result.revision.slice(0,12):'','Изменено: '+result.changed_count,'Обработано: '+result.processed_files,'Кандидатов: '+result.candidate_count,'Требуется отдельное согласование',result.failed_files?'Ошибок файлов: '+result.failed_files:'',result.partial_files?'Неполных файлов: '+result.partial_files:'',result.identity_complete===false?'Глобальная идентичность не подтверждена':''].filter(Boolean).join(' · ')
+      :['Сохранено правил: '+result.saved_rules,'Уже известно: '+result.duplicate_rules,'Кандидатов: '+result.candidate_count,result.rejected?'Отклонено: '+result.rejected+' ('+(result.reasons??[]).join(', ')+')':''].filter(Boolean).join(' · ')
     }
-    if(Number.isInteger(result.main_difference_count))detail+=' · Отличия C# от main: '+result.main_difference_count
+    if(before&&result.remote==='cached')detail+=' · Fetch не подтверждён; использована локальная ссылка'
   }catch(error){
     detail=String(error).slice(0,1800)
     if(error?.name==='WindowsJobCleanupError')failProcessCleanup(run,error)
     if(run.signal.aborted)status='cancelled'
   }finally{
-    journal.leave(run.id,id,{status,detail})
-    log(run,{phase,detail})
+    journal.leave(run.id,id,{status,detail});log(run,{phase,detail})
     if(status==='blocked'||status==='partial')journal.diagnostic(run.id,{kind:'host-phase',agentId:id,phase,status,detail})
   }
   run.signal.throwIfAborted()
-  return {status,detail,...(result?{branch:result.branch,scanId:result.scan_id,mode:result.mode,previewOnly:result.preview_only,
-    changedCount:result.changed_count,processedFiles:result.processed_files,candidateCount:result.candidate_count,
-    mainDifferenceCount:result.main_difference_count,
-    sourcePaths:[...new Set([...(Array.isArray(result.changed_paths)?result.changed_paths:[]),...(Array.isArray(result.branch_source_paths)?result.branch_source_paths:[])])].slice(0,32).filter(p=>{
-      try{return typeof p==='string'&&/\.(cs|csproj)$/i.test(p)&&safePath(root,p,'hash')===p}catch{return false}
-    })}: {})}
+  return {status,detail,...(result?{branch:result.branch,revision:result.revision,remote:result.remote,scanId:result.scan_id,mode:result.mode,changedCount:result.changed_count,processedFiles:result.processed_files,candidateCount:result.candidate_count,savedRules:result.saved_rules,duplicateRules:result.duplicate_rules,rejected:result.rejected,instructions:result.project_rules}: {})}
 }

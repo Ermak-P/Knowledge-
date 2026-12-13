@@ -4,7 +4,7 @@
 function createHandoffView(){
   const labels={main:'Координатор',knowledge:'Служебный этап',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',refactoring:'Специалист по рефакторингу',verification:'Проверяющий',reviewing:'Рецензент'}
   const stageLabels={
-    'knowledge-before':'Актуализация Knowledge','knowledge-after':'Обновление Knowledge',
+    'knowledge-before':'Актуализация Knowledge','knowledge-after':'Обучение Knowledge',
     planning:'Планирование','plan-correction':'Исправление плана','plan-coverage-review':'Проверка плана',
     scaffold:'Подготовка каркаса','scaffold-repair':'Исправление каркаса',implementation:'Реализация','coding-repair':'Исправление реализации',
     'test-authoring':'Написание тестов и проверка ожидаемых падений','quality-repair':'Исправление качества тестов','red-compile-repair':'Исправление компиляции новых тестов','baseline-compile-repair':'Исправление компиляции исходных тестов',
@@ -81,7 +81,7 @@ function createHandoffView(){
     if(group.taskId&&(run.status==='completed'||run.acceptedTaskIds?.includes(group.taskId)))return {tone:'good',text:'Задача принята'}
     if(group.taskId&&!group.steps.length)return {tone:'pending',text:'Ожидает выполнения'}
     const last=group.steps.at(-1)
-    if(last?.role==='knowledge'&&last.status==='blocked'&&run.status==='completed')return {tone:'bad',text:'Задача принята; обновление знаний не выполнено'}
+    if(last?.role==='knowledge'&&last.status==='blocked'&&run.status==='completed')return {tone:'bad',text:'Задача принята; обучение Knowledge не выполнено'}
     if(['blocked','cancelled','rework','rejected'].includes(last?.status))return {tone:'bad',text:states[last.status]}
     if(!group.taskId&&run.status==='completed')return {tone:'good',text:'Завершено'}
     return {tone:'pending',text:'Этапы выполнены'}

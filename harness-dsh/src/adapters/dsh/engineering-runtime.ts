@@ -1,4 +1,4 @@
-import {existsSync,lstatSync,realpathSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs'
+import {existsSync,lstatSync,realpathSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {join,relative} from 'node:path'
 import {executeWindowsJob,windowsJobSupervisor,shellPathArgument as quote,WindowsJobCleanupError} from '../../dotnet/process/windows-job.ts'
 import type {EngineeringRuntime} from '../../contracts/engineering-runtime.ts'
@@ -86,27 +86,42 @@ function sessionId(agent){return String(agent?.session?.id??'')}
 
 // Trusted fixed invocation, not an agent tool. Reuse the native shell policy
 // and on Windows the same process-tree supervisor as SDK checks.
-export async function nativeKnowledgeDiscovery(ctx,agent,root,python,signal,timeoutMs){
+export async function nativeKnowledgeDiscovery(ctx,agent,root,python,signal,timeoutMs,options:{when:'before'|'after',payload?:unknown}={when:'before'}){
   signal.throwIfAborted()
   const base=join(root,'.knowledge')
   if(!existsSync(join(base,'store.sqlite3')))return {ok:true,state:'SKIPPED',reason:'knowledge-store-absent'}
   const policy=ctx.shell.sandboxMode===undefined?undefined:(ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy)?.resolve({session:agent.session})
   if(ctx.shell.sandboxMode!==undefined&&!policy)throw Error('native sandbox policy missing for Knowledge Discovery')
-  const args=' -I -B -X utf8 -m knowledge.core.cli scan --root '+quote(root)+' --automatic --max-files 100'
-  let command=quote(python)+args,controlDir,retain=false
+  const when=options.when??'before'
+  if(!['before','after'].includes(when))throw Error('invalid Knowledge stage')
+  if(when==='after'&&options.payload===undefined)throw Error('Knowledge learning input missing')
+  let args=' -I -B -X utf8 -m knowledge.core.cli '+(when==='before'?'scan':'memory-learn')+' --root '+quote(root)+(when==='before'?' --automatic --max-files 100':'')
+  const windows=process.platform==='win32'
+  let command,controlDir,retain=false
   try{
-    if(process.platform==='win32'){
-      const helper=windowsJobSupervisor(),tmp=join(base,'tmp')
+    if(windows||options.payload!==undefined){
+      const tmp=join(base,'tmp')
       for(const path of [base,tmp]){
         if(path===tmp)try{mkdirSync(tmp)}catch(error){if(error.code!=='EEXIST')throw error}
         const stat=lstatSync(path)
         if(!stat.isDirectory()||stat.isSymbolicLink()||relative(path,realpathSync.native(path))!=='')throw Error('unsafe Knowledge scratch directory')
       }
-      controlDir=mkdtempSync(join(tmp,'discovery-job-'))
+      controlDir=mkdtempSync(join(tmp,'knowledge-job-'))
+      if(options.payload!==undefined){
+        const body=JSON.stringify(options.payload)
+        if(Buffer.byteLength(body,'utf8')>65536)throw Error('Knowledge input exceeds bound')
+        const input=join(controlDir,'input.json')
+        writeFileSync(input,body,{encoding:'utf8',flag:'wx',mode:0o600})
+        args+=' --input '+quote(input)
+      }
+    }
+    command=quote(python)+args
+    if(windows){
+      const helper=windowsJobSupervisor()
       command='[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & '+quote(helper)+' '+quote(controlDir)+' $PID '+quote(python)+args+'; exit $LASTEXITCODE'
     }
     const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:64*1024,...(policy?{sandboxPolicy:policy}:{})}
-    const result=controlDir?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
+    const result=windows?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
     signal.throwIfAborted()
     if(result.timedOut)throw Error('Knowledge Discovery timeout ('+timeoutMs+' ms)')
     if(result.aborted||result.signal||result.jobFailure||result.sandbox?.denied||result.sandbox?.runnerFailed||result.stdout?.truncated)throw Error('Knowledge Discovery did not confirm normal completion')

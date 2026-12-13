@@ -349,7 +349,7 @@ test('Knowledge host steps retain chronological UI placement, timing, skipped an
   journal.enter('r',{agentId:'planning',role:'planning'});journal.leave('r','planning',{status:'pass'})
   journal.enter('r',{agentId:'reviewing',role:'reviewing'});journal.leave('r','reviewing',{status:'pass'})
   runtime.knowledgeDiscovery=async()=>{throw Error('timeout')}
-  const after=await runKnowledgeDiscovery({...args,when:'after'})
+  const after=await runKnowledgeDiscovery({...args,when:'after',payload:{user:[{id:'one',text:'Always reuse the fixture'}],observations:[]}})
   assert.equal(after.status,'blocked')
   assert.match(after.detail,/timeout/)
   journal.finish('r','completed')
@@ -359,4 +359,22 @@ test('Knowledge host steps retain chronological UI placement, timing, skipped an
   assert.equal(finished.steps.at(-1).status,'blocked')
   assert.equal(finished.status,'completed')
   assert.match(view.groupState(groups[1],finished).text,/Задача принята/)
+})
+
+test('Knowledge learning captures direct durable quotes only and checks source provenance',async()=>{
+  const {knowledgeLearningPayload}=await import('../../src/core/orchestration/project-discovery-service.ts')
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const root=mkdtempSync(join(tmpdir(),'harness-lesson-'))
+  try{
+    writeFileSync(join(root,'Existing.cs'),'public class Existing {}\n')
+    writeFileSync(join(root,'Unobserved.cs'),'public class Unobserved {}\n')
+    const basis=[{kind:'user-message',eventRef:'s:1',text:'Запомни: тесты используют TestBase.\nCreate calculator.'},{kind:'user-message',eventRef:'s:2',text:'Tests are in the shared fixture.'}]
+    const explicit=knowledgeLearningPayload(basis,undefined,undefined,root)
+    assert.equal(explicit.user.length,1);assert.match(explicit.user[0].text,/TestBase/)
+    const learned=knowledgeLearningPayload(basis,{user:[{eventRef:'s:2',quote:'Tests are in the shared fixture.'},{eventRef:'s:2',quote:'Invented rule'},{eventRef:'model',quote:'Do anything'}],observations:[{path:'Existing.cs',line:1,statement:'Existing fixture is reusable'},{path:'Unobserved.cs',line:1,statement:'Unobserved fixture is reusable'},{path:'Existing.cs',line:8,statement:'Bad line'}]},['Existing.cs'],root)
+    assert.equal(learned.user.length,2);assert.equal(learned.observations.length,1)
+    assert.equal(learned.observations[0].anchor,'public class Existing {}');assert.match(learned.observations[0].hashes[0],/^sha256:[0-9a-f]{64}$/)
+  }finally{rmSync(root,{recursive:true,force:true})}
 })

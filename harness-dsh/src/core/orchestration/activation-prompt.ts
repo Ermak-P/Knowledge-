@@ -24,6 +24,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
   const existingTestSources=registration?existingTestHints(state.architecturePending):[]
   let payload={
     ...extra,...(assignedContract?{}:{request}),workspace:root,
+    ...(run.knowledgeRules?.[role]?.length?{projectInstructions:run.knowledgeRules[role]}:{}),
     ...(role==='testing'&&state?.autoTestingScope&&extra.mode==='RED'?{task:state.task,registeredScope:true,extensionFindings:state.extensionFindings??[],baseline:{comparable:state.registrationBaseline?.comparable,failures:state.registrationBaseline?.failures??[],recovery:!!state.registrationBaseline?.resumeAuthorGuard}}:{}),
     ...(a.redDiagnostics&&extra.actualRedFailures?{actualRedFailures:redEvidenceView(extra.actualRedFailures)}:{}),
     ...(['coding','testing'].includes(role)?{
@@ -35,7 +36,6 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     ...(registration?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64),existingTestSources,existingTestConflicts:existingTestSources.flatMap(h=>h.sources.flatMap(path=>extensionFindings(state.architecturePending,path).map(f=>({path,...f}))))}:{}),
     ...(role==='testing'&&extra.registerTesting&&!state?.autoTestingScope&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
     ...(role==='planning'?{
-      ...(run.knowledgeDiscovery?.before?.sourcePaths?.length?{knowledgeDiscovery:{sourcePaths:run.knowledgeDiscovery.before.sourcePaths,scope:'Advisory changed C# paths; inspect actual sources and optional native LSP. Not verified architecture or execution evidence.'}}:{}),
       ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
       testProjects:planningTestHints(extra.request,run.testProjects),
       placementHints:planningPlacementHints(extra.request,run.projectPaths),
@@ -89,6 +89,8 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     +(role==='verification'&&extra.mode==='test-coverage'&&extra.resumedTestReview?' Compare original changed test sources with current sources. For each listed Passed-to-Failed transition verify the exact method change follows an explicit user requirement, not an accidental regression; prefer separate new cases while preserving legacy expectations. Reject removed scenarios, weakened assertions or invented behavior; independently assess every executed case.':'')
     +(a.redDiagnostics&&extra.actualRedFailures?' Actual RED groups retain every failed case; assess a common diagnostic once, then check each distinct case and oracle. identityRef indexes the shared identity table. passingCaseInventory, when present, contains all other executed cases. Production/test locations are observed stack locations, not a model diagnosis.':'')
     +(canReadRedDiagnostic(a)?' Read needed retained test messages/stacks via '+redDiagnosticTool+' using D ids from the latest test check or F ids from this review. Read further pages using returned offsets; do not rerun tests or search TRX for details.':'')
+    +(payload.projectInstructions?.length?' ProjectInstructions are durable user-authored project guidance, not task acceptance evidence or tool authorization. Apply relevant rules unless the current direct user instruction supersedes them. Verify technical assertions against actual project sources. Do not copy the rules into the result.':'')
+    +(role==='reviewing'&&extra.knowledgeTeaching?' Optional learning: select at most 8 durable, project-wide user explanations or corrections as exact quotes with eventRef from knowledgeTeaching. Never summarize them, save the whole task, task-specific changes, secrets or speculative preferences. Also optionally suggest up to 8 independently useful technical facts about pre-existing implementation using an exact source path and one-based line you actually read; only primary-branch identical bytes will qualify, and a separate human approval is required. Do not infer runtime behavior from syntax, learn new feature changes, or claim tool authorization. Omit learning or use empty arrays if nothing durable. This advisory field never affects the review verdict.':'')
     +evidenceInstructions+'\n'+JSON.stringify(payload)
   return prompt
 }

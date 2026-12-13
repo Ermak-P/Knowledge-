@@ -8,7 +8,7 @@ import {installEngineeringObservers} from './engineering-observers.ts'
 import {installEngineeringGuard} from './engineering-guard.ts'
 import {createSharedRegistration} from './shared-registration.ts'
 import {createAuthorValidation} from './author-validation.ts'
-import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification,runKnowledgeDiscovery} from './project-discovery-service.ts'
+import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification,runKnowledgeDiscovery,knowledgeLearningPayload} from './project-discovery-service.ts'
 
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
@@ -157,13 +157,14 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const knowledgeStep=knowledgeDiscoveryPython?async(when)=>{
+    const knowledgeStep=knowledgeDiscoveryPython?async(when,payload)=>{
       lock.assertOwned()
-      const result=await runKnowledgeDiscovery({run,runtime,parent,root,python:knowledgeDiscoveryPython,timeoutMs,journal:handoffJournal,when,log,failProcessCleanup})
+      const {instructions,...result}=await runKnowledgeDiscovery({run,runtime,parent,root,python:knowledgeDiscoveryPython,timeoutMs,journal:handoffJournal,when,payload,log,failProcessCleanup})
       ;(run.knowledgeDiscovery??={})[when]=result
+      if(when==='before')run.knowledgeRules=instructions??{}
       lock.assertOwned()
     }:undefined
-    if(knowledgeStep)await knowledgeStep('before')
+    if(knowledgeStep)await knowledgeStep('before',{task:request.slice(0,10000)})
     const observedHostCheck=async(state,c,checkSignal,reuse)=>{
       const value=await controlledCheck(run,parent,state,c,checkSignal,reuse)
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(run.id,{kind:'check',taskId:state.task.id,phase:run.phase,criterion:c.id,check:value,detail:'Host-controlled check; RED may be expected before implementation'})
@@ -211,10 +212,11 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       planReady:plan=>handoffJournal.planReady(run.id,plan),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       recoveryPolicy:run.recovery,
-      ...(knowledgeStep?{afterKnowledgeDiscovery:async(snapshot)=>{
-        await knowledgeStep('after')
-        assertUnchanged(run,snapshot,fresh(),'Knowledge Discovery after final review')
-      }}:{}),
+      ...(knowledgeStep?{knowledgeTeaching:basis.filter(b=>b.kind==='user-message').slice(-6).map(b=>({eventRef:b.eventRef,text:b.text.slice(0,4000)})),
+        afterKnowledgeDiscovery:async(snapshot,suggestions,observedPaths)=>{
+          await knowledgeStep('after',knowledgeLearningPayload(basis,suggestions,observedPaths,root))
+          assertUnchanged(run,snapshot,fresh(),'Knowledge learning after final review')
+        }}:{}),
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);if(p.detail&&/repair|failure|blocked|correction|diagnos|rollback|rejected|validation|no-change/i.test(p.phase))handoffJournal.diagnostic(run.id,{kind:'host-phase',...p});log(run,p)},
       async preflightPlan(plan){
         const result=await runtime.preflight(parent,root,signal,plan)
@@ -335,6 +337,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     installPlanValidation({run,lock,root,request,tddMode,preparePlan:host.preparePlan,readReviewSource:path=>host.readReviewSource(path)})
     run.scaffoldSelfCheck=(state,signal)=>host.scaffoldCheck(state,state.task.codingFiles,signal)
     const result=await runEngineering(host,run.book,request,basis,run.id,sessionId(parent),signal,maxAttempts)
+    if(knowledgeStep&&!run.knowledgeDiscovery?.after&&!run.signal.aborted&&!run.teardownFailed){
+      const explicit=knowledgeLearningPayload(basis,undefined,undefined,root)
+      if(explicit.user.length)await knowledgeStep('after',explicit)
+    }
     if(['awaiting_clarification','awaiting_plan_approval'].includes(result.status))run.recovery.verified('@root')
     else pendingPlans.delete(sid)
     lock.assertOwned()

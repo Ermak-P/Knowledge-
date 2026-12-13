@@ -42,3 +42,5 @@ previews do not modify the main queue. Canonical approval remains explicit.
 Automatic extraction is lexical; Planning can use existing native LSP with
 the bounded changed-file hints. Update the installed Knowledge package
 before enabling this setting, and rebuild the UI from this checkout.
+
+Automatic Knowledge has two host stages: **Актуализация Knowledge** before Planning reads only the remote-default committed sources, while **Обучение Knowledge** after final Reviewing collects exact durable user quotations and primary-backed technical observations. Explicit remember/from-now-on instructions are also retained on blocked runs when cleanup is safe. Existing passive memory is delivered by role. Technical observations remain candidates subject to normal approval; learning cannot authorize execution or change acceptance.

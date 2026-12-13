@@ -6,7 +6,7 @@ import {compactDiscoveryContext,createAgentProgress,agentUsage,interruptedAgentE
 import {planningReadKey,rememberPlanningSessionReads} from '../planning/planning-boundary.ts'
 import {createPlanSelfCheck,createAuthorOutputGuard} from './author-self-check.ts'
 import {createScopeRejectionTracker} from './resume-contract.ts'
-import {compactReviewKind,compactReviewSchema,compactFinalReviewSchema,compactReviewHandoff} from '../testing/compact-review.ts'
+import {compactReviewKind,compactReviewSchema,compactFinalReviewSchema,learningFinalReviewSchema,compactReviewHandoff} from '../testing/compact-review.ts'
 import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
 import {authorTestingSchema} from './role-schemas.ts'
 import {createTestingCheckProgress} from '../testing/testing-author-policy.ts'
@@ -97,7 +97,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     try{
       const prompt=buildActivationPrompt({role,state,extra,run,root,request,a,writablePaths,correcting,focusedRepair,reusable,compactDiscovery,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings})
       promptChars=prompt.length
-      const outputSchema=a.reviewKind==='final'?compactFinalReviewSchema:a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
+      const outputSchema=a.reviewKind==='final'?(extra.knowledgeTeaching?learningFinalReviewSchema:compactFinalReviewSchema):a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
       schemaChars=JSON.stringify(outputSchema??null).length
       activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
       if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
@@ -152,7 +152,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       if(handoffOutcome.status==='validating')handoffOutcome.detail='Agent response received; host acceptance pending. '+handoffOutcome.detail
       if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
       const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
-      return {structured,...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
+      return {structured,...(a.reviewKind==='final'&&extra.knowledgeTeaching?{knowledgeSuggestions:result.structured.learning}:{}),...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
     }catch(error){
       if(error?.cleanupUnconfirmed){run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000);run.abort.abort(error)}
       retainPlanningEvidence()

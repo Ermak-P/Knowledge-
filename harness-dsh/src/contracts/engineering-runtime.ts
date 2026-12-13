@@ -60,7 +60,7 @@ export interface EngineeringRuntime<A extends AgentHandle=AgentHandle>{
   onDispose(fn:()=>void):unknown
   runCheck(agent:A,root:string,criterion:CheckCriterion,fresh:()=>WorkspaceFingerprint,compare:FingerprintComparison,xml:unknown,signal:AbortSignal,timeoutMs?:number,onCleanupFailure?:(error:unknown)=>void,reuse?:CheckReceipt,retainEvidence?:(record:unknown)=>void,recoveryScope?:(elapsedMs:number)=>{signal:AbortSignal;timeoutMs:number}):Promise<CheckResult>
   preflight(agent:A,root:string,signal:AbortSignal,plan?:ExecutionTask[]):Promise<unknown>
-  knowledgeDiscovery?(agent:A,root:string,python:string,signal:AbortSignal,timeoutMs:number):Promise<any>
+  knowledgeDiscovery?(agent:A,root:string,python:string,signal:AbortSignal,timeoutMs:number,options?:{when:'before'|'after',payload?:unknown}):Promise<any>
   startAgent(request:AgentRequest):Promise<AgentActivation>
   reasoningEffort(agent:A,mode:string,signal:AbortSignal):Promise<string|undefined>
   canConcludeTurn(call:ToolCall<A>):boolean

@@ -273,7 +273,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const invalid=refreshedGates.flatMap((g,i)=>g.status==='pass'?[]:[{taskId:states[i].task.id,status:g.status,details:g.details}])
         if(invalid.length)throw Error('final verification evidence changed during refresh: '+JSON.stringify(invalid).slice(0,4000))
       }
-      const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)
+      const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.knowledgeTeaching?{knowledgeTeaching:host.knowledgeTeaching}:{}),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)
       const r=reviewed.structured
       progress('review-outcome',null,r.verdict)
       if(r.verdict==='pass'&&Array.isArray(r.issues)&&!r.issues.length){
@@ -282,7 +282,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
         settleReview(reviewed,'pass',r.detail)
-        if(host.afterKnowledgeDiscovery){progress('knowledge-after',null);await host.afterKnowledgeDiscovery(reviewed.fingerprint);check()}
+        if(host.afterKnowledgeDiscovery){progress('knowledge-after',null);await host.afterKnowledgeDiscovery(reviewed.fingerprint,reviewed.knowledgeSuggestions,reviewed.observedPaths);check()}
         progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}

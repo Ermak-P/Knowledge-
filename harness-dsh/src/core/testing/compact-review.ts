@@ -5,6 +5,11 @@ export const compactReviewSchema={
   required:['verdict','detail'],additionalProperties:false
 }
 export const compactFinalReviewSchema={...compactReviewSchema,properties:{...compactReviewSchema.properties,issues:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},regressionTestPath:{type:'string'}},required:['taskId','detail'],additionalProperties:false}}}}
+export const learningFinalReviewSchema={...compactFinalReviewSchema,properties:{...compactFinalReviewSchema.properties,
+  learning:{type:'object',properties:{
+    user:{type:'array',items:{type:'object',properties:{eventRef:{type:'string'},quote:{type:'string'}},required:['eventRef','quote'],additionalProperties:false}},
+    observations:{type:'array',items:{type:'object',properties:{path:{type:'string'},line:{type:'integer'},statement:{type:'string'}},required:['path','line','statement'],additionalProperties:false}}
+  },required:['user','observations'],additionalProperties:false}}}
 export function compactReviewKind(role,mode){
   if(role==='reviewing')return 'final'
   if(role!=='verification')return null
@@ -12,7 +17,7 @@ export function compactReviewKind(role,mode){
 }
 const bounded=(v,n=4000)=>typeof v==='string'&&v.trim().length>0&&v.length<=n
 export function compactReviewIssue(kind,extra,output,observedPaths){
-  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!bounded(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues']:[])].includes(k)))return 'Return only verdict and a short nonempty detail (issues only for final multi-task repair).'
+  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!bounded(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a short nonempty detail (issues only for final multi-task repair).'
   if(kind==='final'){
     const issues=output.issues??[]
     if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail','regressionTestPath'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!bounded(i.detail,2000)))return 'Final review issues must name an existing task and a concrete defect.'
@@ -36,6 +41,9 @@ export function compactReviewHandoff(kind,extra,output,observedPaths){
     // per-criterion source excerpt, execution witness or test result.
     return {structured:{...output,criteria:extra.task.criteria.filter(c=>c.kind==='review').map(c=>({id:c.id,verdict:output.verdict,detail:output.detail,paths:[c.target]}))}}
   }
-  if(kind==='final')return {structured:{...output,issues:output.issues?.length?output.issues:output.verdict==='rework'?[{taskId:extra.plan[0].id,detail:output.detail}]:[]}}
+  if(kind==='final'){
+    const {learning,...verdict}=output
+    return {structured:{...verdict,issues:output.issues?.length?output.issues:output.verdict==='rework'?[{taskId:extra.plan[0].id,detail:output.detail}]:[]}}
+  }
   return {structured:output}
 }
