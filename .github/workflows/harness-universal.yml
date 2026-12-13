@@ -9,10 +9,10 @@ on:
         default: ''
   pull_request:
     branches: [main]
-    paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
+    paths: ['harness-dsh/**', 'Knowledge/**', '.github/workflows/harness-universal.yml']
   push:
     branches: [main]
-    paths: ['harness-dsh/**', '.github/workflows/harness-universal.yml']
+    paths: ['harness-dsh/**', 'Knowledge/**', '.github/workflows/harness-universal.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
@@ -79,6 +79,17 @@ jobs:
       - name: Install offline
         id: install
         run: npm ci --offline --no-audit --no-fund
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.suite == 'main' }}
+        with:
+          python-version: '3.12'
+      - name: Install real Knowledge for native DSH tests
+        if: ${{ matrix.suite == 'main' }}
+        working-directory: Knowledge
+        run: |
+          python -m pip install -r requirements-dev.lock
+          python -m pip install --no-build-isolation .
+          "DSH_KNOWLEDGE_PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV
       - name: Real SDK and DSH shell acceptance
         if: ${{ matrix.suite == 'sdk' }}
         run: npm run test:acceptance

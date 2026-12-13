@@ -84,11 +84,11 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   if(knowledge){
     const python=process.env.DSH_KNOWLEDGE_PYTHON
     mkdirSync(knowledgeRoot)
-    const cli=command=>execFileSync(python,['-m','knowledge.cli',command,'--root',knowledgeRoot],{encoding:'utf8'})
+    const cli=command=>execFileSync(python,['-m','knowledge.core.cli',command,'--root',knowledgeRoot],{encoding:'utf8'})
     cli('init')
     databaseStatus=()=>JSON.parse(cli('status'))
     await ctx.plugin(mcp,{transport:'stdio',serverName:'knowledge',command:python,
-      args:['-m','knowledge.mcp','--root',knowledgeRoot],cwd:tmp,failOnStartupError:true,
+      args:['-m','knowledge.adapters.dsh.mcp','--root',knowledgeRoot],cwd:tmp,failOnStartupError:true,
       toolCallTimeoutMs:2000,reconnect:{enabled:false}})
     const discovered=ctx.tools.getAll().map(tool=>tool.name).filter(name=>name.startsWith('mcp__knowledge__'))
     assert.ok(discovered.includes(knowledgeTool),discovered.join(', '))

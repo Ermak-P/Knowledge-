@@ -68,6 +68,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: npm ci --offline --no-audit --no-fund
         id: install
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.suite == 'main' }}
+        with:
+          python-version: '3.12'
+      - name: Install real Knowledge for native DSH tests
+        if: ${{ matrix.suite == 'main' }}
+        working-directory: Knowledge
+        run: |
+          python -m pip install -r requirements-dev.lock
+          python -m pip install --no-build-isolation .
+          "DSH_KNOWLEDGE_PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV
       - run: npm run test:vendor
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.suite == 'sdk' }}
       - run: npm run probe:upstream
