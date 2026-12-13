@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--plan')
@@ -51,6 +51,9 @@ def execute(a):
         raw=read_text(a.input) if a.input else sys.stdin.buffer.read(65537).decode('utf-8')
         if len(raw)>65536:raise KnowledgeError('memory-input-too-large')
         value=loads(raw)
+        if a.command=='memory-learn':
+            from .learning import learn
+            return learn(Store(a.root),value)
         if a.command=='memory-teach':
             if not isinstance(value,dict) or set(value)-{'text','source','binding','applicability'}:
                 raise KnowledgeError('unsupported-memory-teaching-field')
@@ -67,7 +70,15 @@ def execute(a):
     if a.automatic:
         if a.command!='scan' or a.scan_id or a.base or a.head or a.restart or a.incremental or a.retry_blocked:
             raise KnowledgeError('automatic-scan-controls-conflict')
-        return discovery.automatic_scan(store,a.max_files)
+        result=discovery.automatic_scan(store,a.max_files)
+        if a.input:
+            from .learning import project_rules
+            raw=read_text(a.input)
+            if len(raw)>65536:raise KnowledgeError('memory-input-too-large')
+            value=loads(raw)
+            if not isinstance(value,dict) or set(value)!={'task'}:raise KnowledgeError('invalid-learning-task')
+            result['project_rules']=project_rules(a.root,value['task'])
+        return result
     if a.command=='scan':return discovery.scan(store,a.scan_id,a.max_files,a.base,a.head,a.restart,a.incremental,a.retry_blocked)
     if a.command=='version':
         return {'ok':True,'version':__version__,'candidate_version':2,'store_format':'knowledge-sqlite-v1','operations':['add','update','retire','supersede','reactivate'],'discovery':True}

@@ -128,3 +128,7 @@ negative evidence. An absent store or failed scan must be reported separately
 from a successful engineering task. The scanner remains lexical; native LSP
 navigation in Planning is advisory, not automatic semantic coverage.
 
+
+### Automatic learning from Harness
+
+The host can pass a bounded task JSON file to automatic scan to retrieve relevant passive user rules by role. `memory-learn` accepts direct user quotations and reviewed observations. Explicit user rules reuse `memory-teach` storage. Technical observations require an exact source line and byte hash in the verified remote-default snapshot and enter the normal candidate approval workflow. Feature-only observations are rejected. No additional database or agent is required.

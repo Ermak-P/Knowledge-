@@ -520,8 +520,11 @@ class Store:
                 if any(status=='pending' and prior.get('source') is not None
                        and prior['source']['identity']!=item['source']['identity'] and proposal_identity(prior)==signature
                        for _,status,_,prior in queued):
-                    if inventory(self.project.root)['identity']==item['source']['identity']:
-                        refresh_pending(db,cid,item)
+                    if item['source']['kind']=='primary-commit':
+                        from .discovery import current_primary_candidates
+                        current=cid in current_primary_candidates(self,db,{cid:item})
+                    else:current=inventory(self.project.root)['identity']==item['source']['identity']
+                    if current:refresh_pending(db,cid,item)
             checkpoint('queue-written')
             return {'ok':True,'candidate':cid,'result':'submitted','status':'pending'}
 

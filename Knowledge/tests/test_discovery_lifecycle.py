@@ -335,6 +335,36 @@ class AutomaticDiscoveryTests(unittest.TestCase):
             self.assertTrue(any('Independent' in c['statement'] for c in claims))
             self.assertFalse(any('FeatureOnly' in c['statement'] or 'DirtyOnly' in c['statement'] for c in claims))
 
+    def test_learning_keeps_user_rules_and_requires_primary_source(self):
+        import hashlib
+        from knowledge.core.learning import learn,project_rules
+        from knowledge.core.operations import OperationalStore
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'project';root.mkdir();fixture(root);git(root,'branch','-M','main')
+            remote=Path(tmp)/'origin';git(tmp,'init','--bare',str(remote))
+            git(root,'remote','add','origin',str(remote));git(root,'push','origin','main')
+            git(root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/main')
+            store=initialized(root);git(root,'checkout','-b','feature');disc.automatic_scan(store)
+            source=root/'Tests/Independent.cs'
+            primary_hash='sha256:'+hashlib.sha256(source.read_bytes()).hexdigest()
+            feature=root/'Tests/Experimental.cs';feature.write_text('public class Experimental {}\n')
+            user={'id':'session:12:quote','text':'Интеграционные тесты должны использовать TestBase.'}
+            observation={'path':'Tests/Independent.cs','line':1,'anchor':'public class Independent {}',
+                         'statement':'The existing independent test fixture is available for reuse.','hashes':[primary_hash]}
+            experimental={'path':'Tests/Experimental.cs','line':1,'anchor':'public class Experimental {}',
+                          'statement':'Experimental feature fixture.','hashes':['sha256:'+hashlib.sha256(feature.read_bytes()).hexdigest()]}
+            result=learn(store,{'user':[user],'observations':[observation,experimental]})
+            self.assertEqual((result['saved_rules'],result['candidate_count'],result['rejected']),(1,1,1),result)
+            repeated=learn(store,{'user':[user],'observations':[observation]})
+            self.assertEqual((repeated['duplicate_rules'],repeated['candidate_count']),(1,0))
+            self.assertEqual(len(OperationalStore(root).records()['records']),1)
+            self.assertEqual(project_rules(root,'Implement calculator')['testing'][0]['text'],user['text'])
+            self.assertFalse(store.export()['records']['claims'])
+            approve(store)
+            claims=store.export()['records']['claims']
+            self.assertTrue(any(c['statement']==observation['statement'] for c in claims))
+            self.assertFalse(any(c['statement']==experimental['statement'] for c in claims))
+
     def test_missing_remote_default_is_not_guessed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root);store=initialized(root)

@@ -584,8 +584,10 @@ def current_primary_candidates(store,db,pending):
         snap=state['snapshot']
         if not state.get('source_verified') or snap.get('primary_ref')!=ref or snap['policy']!=config:continue
         discovery_source._validate_snapshot(snap)
-        valid.update(cid for cid in groups[snap['identity']]&set(state['candidates'])
-                     if pending[cid]['source']['revision']==revision)
+        captured=set(state['candidates'])
+        from .learning import reviewed_proof
+        valid.update(cid for cid in groups[snap['identity']]
+                     if pending[cid]['source']['revision']==revision and (cid in captured or reviewed_proof(store.project.root,pending[cid],snap)))
     return valid
 
 

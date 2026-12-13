@@ -93,6 +93,7 @@ CROSS_LINGUAL = {
     'архитектур': 'architecture',
     'зависимост': 'dependency',
     'интерфейс': 'interface',
+    'тест': 'test',
 }
 
 
