@@ -23,3 +23,22 @@ Never remove a live workspace lock. If forced termination or failed teardown lea
 Native DSH Session Query is used on demand by the handoff panel for a recorded tool error. Only the session and matching call/result sequence numbers are returned. A missing service, expired log or concurrent trace is reported as unavailable; no history is read by the poll loop. Native Spill Storage may shorten ordinary tool results, but the successful `harness_run` transport preserves the canonical JSON necessary for Resume and SDK qualification. Do not grant workspace agents general access to spill paths outside their repository.
 
 The optional native `harness-dsh-ui` package registers a session-scoped `conversation.view` slot and owner-only DSH Connection RPC. It reuses the existing bounded Host journal and renderer. A watch waits for the journal to change (20-second heartbeat); elapsed durations refresh locally. It does not mount the legacy HTTP route, inject a page script, request model calls, or expose other sessions' journal entries. The legacy `harness-dsh-handoffs` row remains an explicit fallback during Desktop qualification; do not enable both.
+
+## Automatic Knowledge Discovery (opt-in)
+
+`knowledgeDiscoveryPython` is the absolute path to the trusted installed
+Knowledge Python interpreter outside the repository. Omit it to preserve the
+previous behavior. With it configured, the host runs the fixed
+`knowledge scan --root PROJECT --automatic` invocation before Planning and
+after a successful final review and trusted acceptance. Both steps use the
+same handoff journal, display elapsed time, and record skipped, partial,
+successful or failed results. They use the existing `checkTimeoutMs`,
+session cancellation, native shell policy and Windows job supervisor.
+No agent receives maintenance tools or shell permission. Failures with
+confirmed process cleanup are advisory; cancellation or unconfirmed cleanup
+uses the existing blocked/cancelled ownership contract. Post-review source
+freshness is checked again. Only main produces pending candidates; branch
+previews do not modify the main queue. Canonical approval remains explicit.
+Automatic extraction is lexical; Planning can use existing native LSP with
+the bounded changed-file hints. Update the installed Knowledge package
+before enabling this setting, and rebuild the UI from this checkout.

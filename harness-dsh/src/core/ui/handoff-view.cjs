@@ -2,8 +2,9 @@
 // Self-contained factory can be embedded in the DSH page and GUI distribution.
 // No filesystem, transport, model calls or acceptance authority.
 function createHandoffView(){
-  const labels={main:'Координатор',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',refactoring:'Специалист по рефакторингу',verification:'Проверяющий',reviewing:'Рецензент'}
+  const labels={main:'Координатор',knowledge:'Служебный этап',planning:'Планировщик',coding:'Разработчик',testing:'Тестировщик',refactoring:'Специалист по рефакторингу',verification:'Проверяющий',reviewing:'Рецензент'}
   const stageLabels={
+    'knowledge-before':'Актуализация Knowledge','knowledge-after':'Обновление Knowledge',
     planning:'Планирование','plan-correction':'Исправление плана','plan-coverage-review':'Проверка плана',
     scaffold:'Подготовка каркаса','scaffold-repair':'Исправление каркаса',implementation:'Реализация','coding-repair':'Исправление реализации',
     'test-authoring':'Написание тестов и проверка ожидаемых падений','quality-repair':'Исправление качества тестов','red-compile-repair':'Исправление компиляции новых тестов','baseline-compile-repair':'Исправление компиляции исходных тестов',
@@ -28,7 +29,7 @@ function createHandoffView(){
     completed:'Завершено',blocked:'Заблокировано',cancelled:'Остановлено',awaiting_clarification:'Ожидание уточнения',awaiting_plan_approval:'Ожидание подтверждения плана'
   }
   const phaseLabel=phase=>Object.hasOwn(phases,phase)?phases[phase]:Object.hasOwn(stageLabels,phase)?stageLabels[phase]:'Служебная проверка'
-  const states={running:'Работает',validating:'Harness проверяет ответ',completed:'Ответ принят',pass:'Проверка пройдена',rework:'Нужна доработка',rejected:'Ответ отклонён Harness',blocked:'Заблокировано',cancelled:'Остановлено',awaiting_clarification:'Ожидание уточнения',awaiting_plan_approval:'Ожидание подтверждения плана'}
+  const states={running:'Работает',skipped:'Пропущено',partial:'Неполное покрытие',validating:'Harness проверяет ответ',completed:'Ответ принят',pass:'Проверка пройдена',rework:'Нужна доработка',rejected:'Ответ отклонён Harness',blocked:'Заблокировано',cancelled:'Остановлено',awaiting_clarification:'Ожидание уточнения',awaiting_plan_approval:'Ожидание подтверждения плана'}
   const taskLabel=(id,run)=>{
     if(!id)return 'План целиком'
     const tasks=run?.plannedTasks??[],index=tasks.findIndex(t=>t.id===id)
@@ -45,7 +46,7 @@ function createHandoffView(){
   const runLabel=status=>'Harness: '+(status==='completed'?'Завершено':statusLabel(status))
   // Presentation only: retain global order numbers and original chronological
   // history. All activations of a task share one group, even after a revisit.
-  const groupKey=s=>s.role==='main'||s.role==='planning'||s.stage==='plan-coverage-review'?'common:plan':s.role==='reviewing'?'common:review':s.taskId?'task:'+s.taskId:'common:review'
+  const groupKey=s=>s.role==='main'||s.role==='planning'||s.stage==='knowledge-before'||s.stage==='plan-coverage-review'?'common:plan':s.role==='reviewing'?'common:review':s.taskId?'task:'+s.taskId:'common:review'
   function routeGroups(run){
     const groups=new Map()
     const add=(key,step)=>{

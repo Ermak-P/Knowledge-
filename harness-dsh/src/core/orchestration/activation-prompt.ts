@@ -35,6 +35,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     ...(registration?{affectedProductionProjects:productionProjectsForTask(state.task,run.projectPaths,run.testProjects),testRoots:state.architecturePending.testRoots,existingTestProjects:run.projectPaths.filter(p=>state.architecturePending.testRoots.some(dir=>p.toLowerCase().startsWith(dir.toLowerCase()+'/'))).slice(0,64),existingTestSources,existingTestConflicts:existingTestSources.flatMap(h=>h.sources.flatMap(path=>extensionFindings(state.architecturePending,path).map(f=>({path,...f}))))}:{}),
     ...(role==='testing'&&extra.registerTesting&&!state?.autoTestingScope&&!state?.architecturePending&&state?.registrationBaseline?{task:state.task,baseline:{comparable:state.registrationBaseline.comparable,newProject:state.registrationBaseline.newProject,failures:state.registrationBaseline.failures,recoveryFailures:state.registrationBaseline.recoveryFailures},baselineFailureRows:state.registrationBaseline.baselineFailureRows}:{}),
     ...(role==='planning'?{
+      ...(run.knowledgeDiscovery?.before?.sourcePaths?.length?{knowledgeDiscovery:{sourcePaths:run.knowledgeDiscovery.before.sourcePaths,scope:'Advisory changed C# paths; inspect actual sources and optional native LSP. Not verified architecture or execution evidence.'}}:{}),
       ...(run.discoveredFacts.length?{discoveredFacts:run.discoveredFacts}:{}),
       testProjects:planningTestHints(extra.request,run.testProjects),
       placementHints:planningPlacementHints(extra.request,run.projectPaths),

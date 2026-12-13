@@ -1,3 +1,5 @@
+import {realpathSync,statSync} from 'node:fs'
+import {isAbsolute,relative,sep} from 'node:path'
 import {projectRoot} from '../../dotnet/index.ts'
 import {evidenceBase} from '../evidence/check-evidence.ts'
 import {validateAnalyzerPath} from '../../dotnet/compiler/semantic-build.ts'
@@ -7,7 +9,7 @@ import {roleOutputLimits,defaultAgentTextLimit} from '../recovery/agent-progress
 import {roles} from './role-policy.ts'
 
 // Settings consumed by the shared runtime or its two platform adapters.
-const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
+const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","knowledgeDiscoveryPython","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
 export function assertKnownEngineeringSettings(config){
   if(!config||typeof config!=='object'||Array.isArray(config))throw Error('invalid engineering settings')
   const unknown=Object.keys(config).filter(key=>!supportedSettings.has(key)).sort()
@@ -42,6 +44,14 @@ export function resolveEngineeringConfig(config){
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>3600000)throw Error('invalid checkTimeoutMs')
   const knowledgeReadTimeoutMs=config.knowledgeReadTimeoutMs??8000
   if(!Number.isInteger(knowledgeReadTimeoutMs)||knowledgeReadTimeoutMs<1000||knowledgeReadTimeoutMs>60000)throw Error('invalid knowledgeReadTimeoutMs')
+  let knowledgeDiscoveryPython
+  if(config.knowledgeDiscoveryPython!==undefined){
+    const value=config.knowledgeDiscoveryPython
+    if(typeof value!=='string'||!isAbsolute(value)||/[\r\n"\x00  const outputLimits={...roleOutputLimits,;!%^\x60]/.test(value))throw Error('knowledgeDiscoveryPython requires an absolute trusted Python interpreter')
+    knowledgeDiscoveryPython=realpathSync.native(value)
+    const rel=relative(root,knowledgeDiscoveryPython)
+    if(!statSync(knowledgeDiscoveryPython).isFile()||!(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel)))throw Error('knowledgeDiscoveryPython must be an installed interpreter outside the workspace')
+  }
   const outputLimits={...roleOutputLimits,...(config.roleOutputLimits??{})}
   if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>32768))throw Error('invalid roleOutputLimits')
   const agentTextLimit=config.agentTextLimit??defaultAgentTextLimit
@@ -57,5 +67,5 @@ export function resolveEngineeringConfig(config){
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
   const tddMode=config.tddMode??'auto'
   if(!['auto','off'].includes(tddMode))throw Error('invalid tddMode')
-  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
+  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,...(knowledgeDiscoveryPython?{knowledgeDiscoveryPython}:{}),outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
 }

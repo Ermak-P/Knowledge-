@@ -329,3 +329,33 @@ test('native slot forwards only its session and disposes the shared renderer on 
   ])
   cleanup();assert.equal(cleaned,true)
 })
+
+
+test('Knowledge host steps retain chronological UI placement, timing, skipped and advisory failure',async()=>{
+  const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
+  const {runKnowledgeDiscovery}=await import('../../src/core/orchestration/project-discovery-service.ts')
+  let now=1000
+  const journal=createHandoffJournal({clock:()=>now});journal.start({runId:'r',sessionId:'lead',workspace:'repo'})
+  const run={id:'r',signal:new AbortController().signal}
+  let release
+  const runtime={knowledgeDiscovery:()=>new Promise(resolve=>{release=resolve})}
+  const args={run,runtime,parent:{},root:'repo',python:'python',timeoutMs:1000,journal,log(){},failProcessCleanup(){throw Error('unexpected cleanup failure')}}
+  const before=runKnowledgeDiscovery({...args,when:'before'})
+  const view=createHandoffView(),active=journal.snapshot().runs[0]
+  assert.equal(active.steps[0].status,'running')
+  assert.equal(view.routeGroups(active)[0].steps[1].stage,'knowledge-before')
+  now=70000;release({ok:true,state:'SKIPPED',reason:'unchanged-source',coverage_complete:true})
+  assert.equal((await before).status,'skipped')
+  journal.enter('r',{agentId:'planning',role:'planning'});journal.leave('r','planning',{status:'pass'})
+  journal.enter('r',{agentId:'reviewing',role:'reviewing'});journal.leave('r','reviewing',{status:'pass'})
+  runtime.knowledgeDiscovery=async()=>{throw Error('timeout')}
+  const after=await runKnowledgeDiscovery({...args,when:'after'})
+  assert.equal(after.status,'blocked')
+  assert.match(after.detail,/timeout/)
+  journal.finish('r','completed')
+  const finished=journal.snapshot().runs[0],groups=view.routeGroups(finished)
+  assert.deepEqual(groups.map(g=>g.steps.map(s=>s.role)),[['main','knowledge','planning'],['reviewing','knowledge']])
+  assert.equal(finished.steps[0].endedAt-finished.steps[0].startedAt,69000)
+  assert.equal(finished.steps.at(-1).status,'blocked')
+  assert.equal(finished.status,'completed')
+})

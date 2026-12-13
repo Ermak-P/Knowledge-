@@ -282,6 +282,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
         check()
         settleReview(reviewed,'pass',r.detail)
+        if(host.afterKnowledgeDiscovery){progress('knowledge-after',null);await host.afterKnowledgeDiscovery(reviewed.fingerprint);check()}
         progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}

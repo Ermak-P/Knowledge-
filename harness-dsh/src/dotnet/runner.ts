@@ -17,7 +17,7 @@ import {existsSync,lstatSync,readFileSync,realpathSync,readdirSync,mkdtempSync,m
 import { tmpdir } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
-import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError } from './process/windows-job.ts'
+import { executeWindowsJob, windowsDotnetCommand, msbuildEvaluationArgs, msbuildGraphArgs, compilerBinlogArgument, WindowsJobCleanupError, windowsJobSupervisor, shellPathArgument as quote } from './process/windows-job.ts'
 import { createWorkspaceCheckTemp } from './process/workspace-check-temp.ts'
 import {readCheckArtifact,observedSdkBuildFiles} from './compiler/check-artifacts.ts'
 import {sealCompiledOutputs,validatePreparedCompilation} from './compiler/compiled-output-seal.ts'
@@ -30,7 +30,6 @@ import {createProjectFactPathNormalizer} from './discovery/project-fact-paths.ts
 import { projectFactsFromEvaluation,needsTestIdentityRestore,testIdentityDiagnostic } from './discovery/project-facts.ts'
 import {resolve,relative,basename,isAbsolute,sep,join} from 'node:path'
 
-function quote(p: string){if(/[\r\n"$&;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
 function trxFiles(dir: string): string[]{return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isSymbolicLink()?[]:e.isDirectory()?trxFiles(join(dir,e.name)):/\.trx$/i.test(e.name)?[join(dir,e.name)]:[])}
 // The receipt is private, run-local and was created by a trusted SDK call.
 // A missing/stale seal, different criterion/policy or cancellation is a miss.
@@ -87,11 +86,7 @@ export async function runCheck(ctx,agent,root,criterion,fresh,compare,xml,signal
     const confined=ctx.shell.sandboxMode!==undefined&&policy?.mode!=='danger-full-access'
     const windows=process.platform==='win32'
     let command='dotnet '+criterion.kind+' '+quote(path)+' --disable-build-servers',controlDir,helper
-    if(windows){
-      helper=fileURLToPath(new URL('../native/dotnet-job-win-x64.exe',import.meta.url))
-      if(process.arch!=='x64'||!existsSync(helper))return unknown('Windows x64 .NET job supervisor unavailable; update the complete checkout')
-      if(createHash('sha256').update(readFileSync(helper)).digest('hex')!=='62030ba65b359192515f835469667b4e5c8960a5ab0137aa05749de65fad95e3')return unknown('Windows .NET job supervisor checksum mismatch')
-    }
+    if(windows)try{helper=windowsJobSupervisor()}catch(error){return unknown(error.message)}
     if(criterion.kind==='test'||semanticBuild||windows){
       // Native Windows Desktop workspace-write can deny writes to %TEMP% even
       // when a temporary writable root was registered. Use only an already

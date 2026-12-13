@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto'
 import {existsSync,statSync,lstatSync,readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {safePath,gitFiles} from '../../dotnet/discovery/workspace-paths.ts'
@@ -120,4 +121,48 @@ export function createExecutionContractQualification({run,fresh,assertUnchanged,
     }
     return run.validateExecutionContracts(raw,false)
   }
+}
+
+
+// Same journal as agent handoffs, with no synthetic agent, prompt or LLM call.
+// An ordinary Discovery failure is advisory; cancellation and an unconfirmed
+// Windows process tree still use the authoritative Harness teardown route.
+export async function runKnowledgeDiscovery({run,runtime,parent,root,python,timeoutMs,journal,when,log,failProcessCleanup}){
+  const phase=when==='before'?'knowledge-before':'knowledge-after',id='host:'+randomUUID()
+  const start='Проверка изменений исходников и снимка Knowledge'
+  run.phase=phase;journal.phase(run.id,{phase,detail:start})
+  journal.enter(run.id,{agentId:id,role:'knowledge',stage:phase,objective:start})
+  let status='blocked',detail,result
+  try{
+    run.signal.throwIfAborted()
+    if(typeof runtime.knowledgeDiscovery!=='function')throw Error('Native Knowledge Discovery unavailable')
+    result=await runtime.knowledgeDiscovery(parent,root,python,run.signal,timeoutMs)
+    run.signal.throwIfAborted()
+    if(result.state==='SKIPPED'){
+      status='skipped';detail=result.reason==='unchanged-source'?'Исходники не изменились; повторное сканирование не нужно':'База Knowledge не инициализирована'
+      if(result.coverage_complete===false){status='partial';detail+='; прежнее покрытие неполное'}
+    }else{
+      status=result.state==='COMPLETED_WITH_GAPS'||result.identity_complete===false?'partial':'pass'
+      detail=[result.mode==='full'?'Полное сканирование':'Инкрементальное сканирование',
+        'Ветка: '+(result.branch?.replace(/^refs\/heads\//,'')??'detached HEAD'),
+        'Изменено: '+result.changed_count,'Обработано: '+result.processed_files,
+        'Кандидатов: '+result.candidate_count,result.preview_only?'Только контекст ветки; очередь не изменена':'Требуется отдельное согласование',
+        result.failed_files?'Ошибок файлов: '+result.failed_files:'',result.partial_files?'Неполных файлов: '+result.partial_files:'',
+        result.identity_complete===false?'Глобальная идентичность не подтверждена':''].filter(Boolean).join(' · ')
+    }
+  }catch(error){
+    detail=String(error).slice(0,1800)
+    if(error?.name==='WindowsJobCleanupError')failProcessCleanup(run,error)
+    if(run.signal.aborted)status='cancelled'
+  }finally{
+    journal.leave(run.id,id,{status,detail})
+    log(run,{phase,detail})
+    if(status==='blocked'||status==='partial')journal.diagnostic(run.id,{kind:'host-phase',agentId:id,phase,status,detail})
+  }
+  run.signal.throwIfAborted()
+  return {status,detail,...(result?{branch:result.branch,scanId:result.scan_id,mode:result.mode,previewOnly:result.preview_only,
+    changedCount:result.changed_count,processedFiles:result.processed_files,candidateCount:result.candidate_count,
+    sourcePaths:(Array.isArray(result.changed_paths)?result.changed_paths:[]).slice(0,32).filter(p=>{
+      try{return typeof p==='string'&&/\.(cs|csproj)$/i.test(p)&&safePath(root,p,'hash')===p}catch{return false}
+    })}: {})}
 }

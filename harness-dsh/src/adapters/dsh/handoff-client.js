@@ -203,6 +203,7 @@ export function mountHandoffPanel(options,view){
             else if(s.role==='main')n.append(el('small','','Постановка задачи'))
             else{
               n.append(el('small','',[labels[s.role]??'Агент',...counters(s)].join(' · ')),el('small','',states[s.status]??'Неизвестное состояние'))
+              if(s.role==='knowledge'){const time=el('small','');time.dataset.start=s.startedAt;if(s.endedAt!==null)time.dataset.end=s.endedAt;n.append(time)}
               if(s.repairAttempt>1||s.diagnosticCodes?.length)n.append(el('small','',[s.repairAttempt>1?'Исправление '+s.repairAttempt:'',...(s.diagnosticCodes??[])].filter(Boolean).join(' · ')))
             }
             if(!s.host&&s.role!=='main'&&tone(s.status)==='bad'){
@@ -230,7 +231,7 @@ export function mountHandoffPanel(options,view){
           if(s.taskId)body.append(el('span','tag',taskLabel(s.taskId,r)));if(s.attempt>1)body.append(el('span','tag','Цикл задачи '+s.attempt));if(s.stageAttempt>1)body.append(el('span','tag','Попытка этапа '+s.stageAttempt));body.append(el('span','tag','Роль: '+(labels[s.role]??s.role)));if(s.repairAttempt>1)body.append(el('span','tag','Исправление '+s.repairAttempt));for(const code of s.diagnosticCodes??[])body.append(el('span','tag',code))
           if(s.objective)body.append(el('div','detail',s.objective))
           if(s.reason)body.append(el('div','detail','Передано: '+s.reason))
-          if(s.detail)body.append(el('div','detail','Ответ агента / решение Harness: '+s.detail))
+          if(s.detail)body.append(el('div','detail',(s.role==='knowledge'?'Результат Discovery: ':'Ответ агента / решение Harness: ')+s.detail))
           const events=(r.diagnostics??[]).filter(x=>x.event?.agentId===s.id)
           if(events.length||tone(s.status)==='bad'){
             const detail=section(body,r.id+':step:'+s.order,'Подробная диагностика этапа'+(events.length?' ('+events.length+')':''),tone(s.status)==='bad');detail.id='diagnostic-step-'+s.order
@@ -243,7 +244,7 @@ export function mountHandoffPanel(options,view){
         if(focused)[...shadow.querySelectorAll('[data-step-key]')].find(n=>n.dataset.stepKey===focused)?.focus({preventScroll:true})
       }
       const now=Date.now(),durations=new Map(displayedGroups.map(g=>[g.key,groupDuration(g,now)]))
-      shadow.querySelectorAll('[data-group-duration]').forEach(e=>{e.textContent='Работа агентов: '+formatDuration(durations.get(e.dataset.groupDuration)??0)})
+      shadow.querySelectorAll('[data-group-duration]').forEach(e=>{e.textContent='Время этапов: '+formatDuration(durations.get(e.dataset.groupDuration)??0)})
       shadow.querySelectorAll('[data-start]').forEach(e=>{e.textContent=formatDuration((e.dataset.end?Number(e.dataset.end):now)-Number(e.dataset.start))})
     }
     async function poll(){

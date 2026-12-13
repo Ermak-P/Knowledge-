@@ -1,6 +1,8 @@
 // Keep the actual .NET process inside the native DSH shell/sandbox. The
 // Windows helper owns its own Job Object; a shell result is not cleanup proof.
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { join, dirname, isAbsolute } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -8,6 +10,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import {semanticBuildArgument} from '../compiler/semantic-build.ts'
 
 export const WINDOWS_JOB_CLEANUP_MS=12000
+export function windowsJobSupervisor(){
+  const helper=fileURLToPath(new URL('../../native/dotnet-job-win-x64.exe',import.meta.url))
+  if(process.arch!=='x64'||!existsSync(helper))throw Error('Windows x64 .NET job supervisor unavailable; update the complete checkout')
+  if(createHash('sha256').update(readFileSync(helper)).digest('hex')!=='62030ba65b359192515f835469667b4e5c8960a5ab0137aa05749de65fad95e3')throw Error('Windows .NET job supervisor checksum mismatch')
+  return helper
+}
+export function shellPathArgument(p: string){if(/[\r\n"\x00export const WINDOWS_JOB_CLEANUP_MS=12000;!%^\x60]/.test(p))throw Error('unsafe shell argument');return '"'+p.replaceAll('\\','/')+'"'}
+
 export class WindowsJobCleanupError extends Error {
   constructor(controlDir,detail){
     super('Windows .NET process cleanup unconfirmed; workspace lock must be retained; control directory: '+controlDir+'; '+detail)

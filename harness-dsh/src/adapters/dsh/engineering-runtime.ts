@@ -1,3 +1,6 @@
+import {existsSync,lstatSync,realpathSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs'
+import {join,relative} from 'node:path'
+import {executeWindowsJob,windowsJobSupervisor,shellPathArgument as quote,WindowsJobCleanupError} from '../../dotnet/process/windows-job.ts'
 import type {EngineeringRuntime} from '../../contracts/engineering-runtime.ts'
 import {mountEngineeringCore} from '../../core/orchestration/mount-engineering.ts'
 import {createDshAgentHost} from './agent-host.ts'
@@ -81,6 +84,40 @@ export async function childReasoningOptions(ctx,parent,mode,signal){
 
 function sessionId(agent){return String(agent?.session?.id??'')}
 
+// Trusted fixed invocation, not an agent tool. Reuse the native shell policy
+// and on Windows the same process-tree supervisor as SDK checks.
+export async function nativeKnowledgeDiscovery(ctx,agent,root,python,signal,timeoutMs){
+  signal.throwIfAborted()
+  const base=join(root,'.knowledge')
+  if(!existsSync(join(base,'store.sqlite3')))return {ok:true,state:'SKIPPED',reason:'knowledge-store-absent'}
+  const policy=(ctx.get?ctx.get('sandboxPolicy'):ctx.sandboxPolicy)?.resolve({session:agent.session})
+  if(ctx.shell.sandboxMode!==undefined&&!policy)throw Error('native sandbox policy missing for Knowledge Discovery')
+  const args=' -I -B -X utf8 -m knowledge.core.cli scan --root '+quote(root)+' --automatic --max-files 100'
+  let command=quote(python)+args,controlDir,retain=false
+  try{
+    if(process.platform==='win32'){
+      const helper=windowsJobSupervisor(),tmp=join(base,'tmp')
+      for(const path of [base,tmp]){
+        if(path===tmp)try{mkdirSync(tmp)}catch(error){if(error.code!=='EEXIST')throw error}
+        const stat=lstatSync(path)
+        if(!stat.isDirectory()||stat.isSymbolicLink()||relative(path,realpathSync.native(path))!=='')throw Error('unsafe Knowledge scratch directory')
+      }
+      controlDir=mkdtempSync(join(tmp,'discovery-job-'))
+      command='[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & '+quote(helper)+' '+quote(controlDir)+' $PID '+quote(python)+args+'; exit $LASTEXITCODE'
+    }
+    const request={command,workdir:root,timeoutMs,signal,stdoutMaxBytes:64*1024,...(policy?{sandboxPolicy:policy}:{})}
+    const result=controlDir?await executeWindowsJob(ctx.shell,request,controlDir):await (await ctx.shell.execute(ctx.shell.resolve(request))).result()
+    signal.throwIfAborted()
+    if(result.timedOut)throw Error('Knowledge Discovery timeout ('+timeoutMs+' ms)')
+    if(result.aborted||result.signal||result.jobFailure||result.sandbox?.denied||result.sandbox?.runnerFailed||result.stdout?.truncated)throw Error('Knowledge Discovery did not confirm normal completion')
+    let value
+    try{value=JSON.parse(String(result.stdout?.text??'').replace(/^\uFEFF/,'').trim())}catch{}
+    if(result.exitCode!==0||value?.ok!==true||!['SKIPPED','COMPLETED','COMPLETED_WITH_GAPS'].includes(value.state))throw Error('Knowledge Discovery failed: '+String(value?.error??result.stderr?.text??'invalid result').slice(0,1200))
+    return value
+  }catch(error){retain=error instanceof WindowsJobCleanupError;throw error}
+  finally{if(controlDir&&!retain)rmSync(controlDir,{recursive:true,force:true})}
+}
+
 // DSH is the only layer aware of Cordis services, native tool renderers and
 // native activation identity. No TDD rules or run orchestration are duplicated.
 export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
@@ -120,6 +157,7 @@ export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
     onDispose:fn=>ctx.effect(()=>fn),
     runCheck:(...args)=>runCheck(ctx,...args),
     preflight:(...args)=>probeNativeSandbox(ctx,...args),
+    knowledgeDiscovery:(...args)=>nativeKnowledgeDiscovery(ctx,...args),
     startAgent:request=>agentHost.start(request),
     reasoningEffort:async(...args)=>(await childReasoningOptions(ctx,...args)).agentOptions?.reasoningEffort,
     canConcludeTurn:exec=>typeof exec.concludeTurn==='function',

@@ -62,7 +62,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
     leave(id,agentId,{status='completed',detail=''}={}){
       const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
       if(!s||s.endedAt!==null)return
-      s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled','validating','rejected'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
+      s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled','validating','rejected','skipped','partial'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
     },
     settleReview(id,agentId,{status,detail}){
       const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)

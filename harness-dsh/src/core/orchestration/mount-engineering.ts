@@ -8,7 +8,7 @@ import {installEngineeringObservers} from './engineering-observers.ts'
 import {installEngineeringGuard} from './engineering-guard.ts'
 import {createSharedRegistration} from './shared-registration.ts'
 import {createAuthorValidation} from './author-validation.ts'
-import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification} from './project-discovery-service.ts'
+import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification,runKnowledgeDiscovery} from './project-discovery-service.ts'
 
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
@@ -55,7 +55,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const sessionId=agent=>runtime.sessionId(agent)
   const basisFor=agent=>userBasis(runtime.sessionEvents(agent),sessionId(agent))
   for(const role of roles)rolePrompt(role)
-  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
+  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeDiscoveryPython,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
   const s=libs.s
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const fingerprints=createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config})
@@ -157,6 +157,13 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
+    const knowledgeStep=knowledgeDiscoveryPython?async(when)=>{
+      lock.assertOwned()
+      const result=await runKnowledgeDiscovery({run,runtime,parent,root,python:knowledgeDiscoveryPython,timeoutMs,journal:handoffJournal,when,log,failProcessCleanup})
+      ;(run.knowledgeDiscovery??={})[when]=result
+      lock.assertOwned()
+    }:undefined
+    if(knowledgeStep)await knowledgeStep('before')
     const observedHostCheck=async(state,c,checkSignal,reuse)=>{
       const value=await controlledCheck(run,parent,state,c,checkSignal,reuse)
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(run.id,{kind:'check',taskId:state.task.id,phase:run.phase,criterion:c.id,check:value,detail:'Host-controlled check; RED may be expected before implementation'})
@@ -204,6 +211,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       planReady:plan=>handoffJournal.planReady(run.id,plan),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       recoveryPolicy:run.recovery,
+      ...(knowledgeStep?{afterKnowledgeDiscovery:async(snapshot)=>{
+        await knowledgeStep('after')
+        assertUnchanged(run,snapshot,fresh(),'Knowledge Discovery after final review')
+      }}:{}),
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);if(p.detail&&/repair|failure|blocked|correction|diagnos|rollback|rejected|validation|no-change/i.test(p.phase))handoffJournal.diagnostic(run.id,{kind:'host-phase',...p});log(run,p)},
       async preflightPlan(plan){
         const result=await runtime.preflight(parent,root,signal,plan)
@@ -332,6 +343,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.rollback?{rollback:result.rollback}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
     displayResult={...displayResult,planningMetrics:{...result.planningMetrics,actualActivations:run.planningActivations??0,restarts:run.planningRestarts??0,selfChecks:run.planSelfChecks??0,rejectedSelfChecks:run.planSelfCheckRejected??0,reviewProtocolRejected:run.planReviewProtocolRejected??0,retainedDiscovery:run.planningReads?.length??0,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
+    if(run.knowledgeDiscovery)displayResult={...displayResult,knowledgeDiscovery:run.knowledgeDiscovery}
     const recoverySummary=run.recovery.snapshot()
     if(run.testingAudits?.size)displayResult={...displayResult,testingAuditMetrics:Object.fromEntries(run.testingAudits)}
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
