@@ -126,6 +126,23 @@ def _prepare_completion(store, db, state, by_file, records, states, scope):
                     added.add(cid);state['candidates'].append(cid)
 
 
+    # Reviewed lessons are not lexical extractor outputs. Rebind only positive
+    # pending observations whose exact primary source still proves the claim.
+    if snap.get('primary_ref'):
+        from .learning import reviewed_proof
+        for old,status,_,prior in store._queue_rows(db):
+            if status!='pending' or old in candidate_index.links or old in candidate_index.owned or old in candidate_index.semantic:continue
+            source=prior.get('source') or {}
+            if source.get('kind')!='primary-commit' or source['identity']==snap['identity']:continue
+            if not reviewed_proof(store.project.root,prior,snap):continue
+            value={**prior,'source':{'kind':'primary-commit','identity':snap['identity'],'revision':snap['revision']}}
+            if equivalent_candidate(db,value,candidate_index) is not None:continue
+            cid=digest(value)
+            if cid not in candidate_index.ids:new_queue.append((cid,canonical_json(value),'pending'))
+            candidate_index.add(cid,value,'pending')
+            refresh_pending(db,cid,value,candidate_index,staged=refreshes)
+            if cid not in added:added.add(cid);state['candidates'].append(cid)
+
     cacheable = {p: observations for p, observations in by_file.items()
                  if file_cache.code_file(p) and file_cache.verified(state['coverage'][p])}
     cacheable.update(scope.get('recovery_cache_sources', {}))

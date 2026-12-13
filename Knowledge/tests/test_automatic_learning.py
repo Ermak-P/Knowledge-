@@ -1,0 +1,199 @@
+"""Primary discovery and learning: independent public guarantees."""
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from fixtures import fixture, git, initialized, approve
+from knowledge.core import discovery as disc, discovery_source, operations
+from knowledge.core.learning import learn, project_rules
+from knowledge.core.util import KnowledgeError, canonical_json
+
+
+class PrimaryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)/'project';self.root.mkdir();fixture(self.root)
+        self.remote=Path(tmp.name)/'origin'
+        git(self.root,'branch','-M','development')
+        git(tmp.name,'init','--bare',str(self.remote))
+        git(self.root,'remote','add','origin',str(self.remote))
+        git(self.root,'push','origin','development')
+        git(self.root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/development')
+        self.store=initialized(self.root)
+        git(self.root,'checkout','-b','feature')
+
+    def advance(self,relative='Tests/Main.cs',text='public class MainOnly {}\n'):
+        git(self.root,'checkout','development')
+        (self.root/relative).write_text(text)
+        git(self.root,'add',relative);git(self.root,'commit','-m','advance primary')
+        git(self.root,'push','origin','development');git(self.root,'checkout','feature')
+
+    def lesson(self,**changes):
+        path='Tests/Independent.cs'
+        value={'path':path,'line':1,'anchor':'public class Independent {}',
+               'statement':'The existing independent test fixture is available for reuse.',
+               'hashes':['sha256:'+hashlib.sha256((self.root/path).read_bytes()).hexdigest()]}
+        return {**value,**changes}
+
+    def test_committed_and_dirty_feature_sources_are_not_discovered(self):
+        feature=self.root/'Tests/Feature.cs';feature.write_text('public class FeatureOnly {}\n')
+        git(self.root,'add','Tests/Feature.cs');git(self.root,'commit','-m','feature only')
+        feature.write_text('public class DirtyOnly {}\n')
+        first=disc.automatic_scan(self.store,2)
+        self.assertEqual(first['branch'],'refs/remotes/origin/development')
+        self.assertEqual(first['mode'],'full')
+        queue=self.store.export()['queue']
+        self.assertTrue(queue)
+        self.assertTrue(all(r['payload']['source']['kind']=='primary-commit' for r in queue))
+        self.assertNotIn('FeatureOnly',canonical_json(queue))
+        self.assertNotIn('DirtyOnly',canonical_json(queue))
+
+    def test_scan_leaves_dirty_feature_worktree_and_index_unchanged(self):
+        path=self.root/'Tests/Independent.cs';path.write_text('public class Dirty {}\n')
+        head=git(self.root,'rev-parse','HEAD');status=git(self.root,'status','--porcelain')
+        disc.automatic_scan(self.store)
+        self.assertEqual((git(self.root,'rev-parse','HEAD'),git(self.root,'status','--porcelain'),path.read_text()),(head,status,'public class Dirty {}\n'))
+
+    def test_unchanged_primary_does_not_extract_sources(self):
+        disc.automatic_scan(self.store)
+        with patch.object(discovery_source,'extract',side_effect=AssertionError('unexpected extraction')):
+            self.assertEqual(disc.automatic_scan(self.store)['state'],'SKIPPED')
+
+    def test_incremental_primary_commit_preserves_existing_candidates(self):
+        disc.automatic_scan(self.store)
+        self.advance()
+        newer=disc.automatic_scan(self.store,2)
+        self.assertEqual(newer['mode'],'incremental')
+        self.assertEqual(newer['changed_paths'],['Tests/Main.cs'])
+        approve(self.store)
+        claims=self.store.export()['records']['claims']
+        self.assertTrue(any('MainOnly' in c['statement'] for c in claims))
+        self.assertTrue(any('Independent' in c['statement'] for c in claims))
+
+    def test_primary_change_invalidates_exact_approval(self):
+        disc.automatic_scan(self.store)
+        plan=self.store.prepare()
+        self.assertTrue(plan['ok'],plan)
+        self.advance()
+        with self.assertRaisesRegex(KnowledgeError,'stale-plan'):
+            self.store.apply(plan['fingerprint'],plan['fingerprint'])
+        self.assertFalse(self.store.export()['records']['claims'])
+
+    def test_fetch_failure_uses_cached_primary_revision(self):
+        initial=disc.automatic_scan(self.store)
+        git(self.root,'remote','set-url','origin',str(self.remote.parent/'missing'))
+        cached=disc.automatic_scan(self.store)
+        self.assertEqual((cached['remote'],cached['revision'],cached['state']),('cached',initial['revision'],'SKIPPED'))
+
+    def test_interrupted_automatic_scan_resumes_checkpoint(self):
+        original=disc.ScanSession.scan
+        def interrupted(session,*args,**kwargs):
+            result=original(session,*args,**kwargs)
+            self.assertFalse(result['processing_complete'])
+            raise RuntimeError('interrupted after durable checkpoint')
+        with patch.object(disc.ScanSession,'scan',interrupted),self.assertRaisesRegex(RuntimeError,'interrupted'):
+            disc.automatic_scan(self.store,1)
+        self.assertFalse(self.store.export()['queue'])
+        resumed=disc.automatic_scan(self.store,1)
+        self.assertTrue(resumed['coverage_complete'],resumed)
+        self.assertGreater(resumed['candidate_count'],0)
+
+    def test_primary_drift_before_completion_does_not_publish_candidates(self):
+        with patch.object(discovery_source,'primary_current',return_value=False):
+            with self.assertRaisesRegex(KnowledgeError,'source-changed-during-scan-restart'):
+                disc.automatic_scan(self.store)
+        self.assertFalse(self.store.export()['queue'])
+
+    def test_reviewed_lesson_requires_explicit_approval(self):
+        disc.automatic_scan(self.store)
+        observation=self.lesson()
+        result=learn(self.store,{'user':[],'observations':[observation]})
+        self.assertEqual(result['candidate_count'],1,result)
+        self.assertFalse(self.store.export()['records']['claims'])
+        approve(self.store)
+        self.assertTrue(any(c['statement']==observation['statement'] for c in self.store.export()['records']['claims']))
+
+    def test_reviewed_lesson_survives_unrelated_primary_commit(self):
+        disc.automatic_scan(self.store)
+        observation=self.lesson()
+        self.assertEqual(learn(self.store,{'user':[],'observations':[observation]})['candidate_count'],1)
+        self.advance()
+        disc.automatic_scan(self.store)
+        approve(self.store)
+        self.assertTrue(any(c['statement']==observation['statement'] for c in self.store.export()['records']['claims']))
+
+    def test_reviewed_lesson_is_not_rebound_after_evidence_changes(self):
+        disc.automatic_scan(self.store)
+        observation=self.lesson()
+        self.assertEqual(learn(self.store,{'user':[],'observations':[observation]})['candidate_count'],1)
+        self.advance('Tests/Independent.cs','public class Changed {}\n')
+        disc.automatic_scan(self.store)
+        approve(self.store)
+        self.assertFalse(any(c['statement']==observation['statement'] for c in self.store.export()['records']['claims']))
+
+    def test_feature_only_observation_is_rejected(self):
+        disc.automatic_scan(self.store)
+        feature=self.root/'Tests/Experimental.cs';feature.write_text('public class Experimental {}\n')
+        observation=self.lesson(path='Tests/Experimental.cs',anchor='public class Experimental {}',
+                                hashes=['sha256:'+hashlib.sha256(feature.read_bytes()).hexdigest()])
+        result=learn(self.store,{'user':[],'observations':[observation]})
+        self.assertEqual((result['candidate_count'],result['reasons']),(0,['lesson-not-in-primary-source']))
+
+    def test_wrong_primary_hash_rejects_lesson(self):
+        disc.automatic_scan(self.store)
+        result=learn(self.store,{'user':[],'observations':[self.lesson(hashes=['sha256:'+'0'*64])]})
+        self.assertEqual((result['candidate_count'],result['reasons']),(0,['lesson-not-in-primary-source']))
+
+    def test_wrong_source_line_rejects_lesson(self):
+        disc.automatic_scan(self.store)
+        result=learn(self.store,{'user':[],'observations':[self.lesson(line=2)]})
+        self.assertEqual((result['candidate_count'],result['reasons']),(0,['lesson-evidence-unverified']))
+
+    def test_repeated_reviewed_lesson_is_not_queued_twice(self):
+        disc.automatic_scan(self.store)
+        value={'user':[],'observations':[self.lesson()]}
+        self.assertEqual(learn(self.store,value)['candidate_count'],1)
+        self.assertEqual(learn(self.store,value)['candidate_count'],0)
+
+
+class UserLearningTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name);self.store=initialized(self.root)
+        self.rule={'id':'session:12:quote','text':'Интеграционные тесты должны использовать TestBase.'}
+
+    def test_user_instruction_is_saved_without_git(self):
+        result=learn(self.store,{'user':[self.rule],'observations':[]})
+        self.assertEqual(result['saved_rules'],1)
+        self.assertEqual(project_rules(self.root,'Implement calculator')['testing'][0]['text'],self.rule['text'])
+
+    def test_repeated_user_instruction_is_not_duplicated(self):
+        value={'user':[self.rule],'observations':[]}
+        learn(self.store,value)
+        self.assertEqual(learn(self.store,value)['duplicate_rules'],1)
+        self.assertEqual(len(operations.OperationalStore(self.root).records()['records']),1)
+
+    def test_retired_rule_is_not_delivered(self):
+        saved=operations.teach(self.root,self.rule['text'],{'type':'user-message','id':self.rule['id']})
+        operations.retire(self.root,saved['id'],expected_revision=saved['revision'])
+        self.assertFalse(project_rules(self.root,'integration tests'))
+
+    def test_corrected_rule_replaces_old_revision(self):
+        saved=operations.teach(self.root,self.rule['text'],{'type':'user-message','id':self.rule['id']})
+        corrected='Integration tests must use SharedFixture.'
+        operations.teach(self.root,corrected,{'type':'user-message','id':'session:13'},identifier=saved['id'],expected_revision=saved['revision'])
+        self.assertEqual([r['text'] for r in project_rules(self.root,'integration tests')['testing']],[corrected])
+
+    def test_testing_ranks_test_guidance_above_competing_coding_guidance(self):
+        rules=[self.rule['text'],'Coding implementation classes must be public.','Architecture planning must identify project boundaries.',
+               'Integration test fixture uses SharedFixture.','Coding must reuse existing methods.','Database configuration uses a shared endpoint.']
+        for index,rule in enumerate(rules):
+            operations.teach(self.root,rule,{'type':'user-message','id':f'role:{index}'})
+        selected=project_rules(self.root,'integration tests')
+        self.assertIn(selected['testing'][0]['text'],[rules[0],rules[3]])
+        self.assertIn(selected['coding'][0]['text'],[rules[1],rules[4]])
+
+    def test_learning_does_not_store_credentials(self):
+        result=learn(self.store,{'user':[{'id':'secret:1','text':'Remember api_key=synthetic-secret'}],'observations':[]})
+        self.assertEqual((result['saved_rules'],result['reasons']),(0,['memory-secret-denied']))
