@@ -212,22 +212,24 @@ class ScanSession:
         self._open(None, base, head, False, incremental, parent=parent)
         return self.state['id']
 
-    def _open(self, scan_id, base, head, restart, incremental, verify_resume=False, parent=None):
+    def _open(self, scan_id, base, head, restart, incremental, verify_resume=False, parent=None,
+              automatic=False, snapshot=None, selected=None):
         from .access import require_maintainer
         from .persistence_identity import LEGACY, POLICY
         from uuid import uuid4
 
         require_maintainer()
         root = self.store.project.root
-        snap = discovery_source.inventory(root, base, head)
+        snap = snapshot if automatic else discovery_source.inventory(root, base, head)
         self.branch = _branch(root, snap)
-        chosen = _selected_paths(root, snap, incremental)
+        chosen = selected if automatic else _selected_paths(root, snap, incremental)
         provided = scan_id
         if parent:
             scan_id = digest(['gap-recovery-v1', self.store.project.identity, parent, snap['identity'], snap['delta']])
         elif scan_id is None or restart:
             scan_id = digest([self.store.project.identity, snap['identity'], snap['delta'], VERSION]
                              + (['incremental-v1', sorted(chosen)] if incremental else [])
+                             + (['automatic-v1', self.branch] if automatic else [])
                              + ([uuid4().hex] if restart else []))
         with self.store.connection() as db:
             require(life.enabled(db), 'upgrade-required')
@@ -252,6 +254,8 @@ class ScanSession:
                          observations=[], candidates=[], captured_at=life.now(), complete=False)
             if incremental:
                 state.update(incremental=True, scope_paths=sorted(chosen))
+            if automatic:
+                state.update(automatic=True, preview_only=self.branch != 'refs/heads/main')
         if verify_resume:
             saved = state['snapshot']
             require(state['id'] == scan_id, 'corrupt-scan-checkpoint')
@@ -277,7 +281,8 @@ class ScanSession:
         require(state['extractor'] == VERSION, 'stale-extractor-restart-required')
         if base or head:
             require(state['snapshot']['delta'] == snap['delta'], 'scan-range-mismatch-restart-required')
-        require(bool(state.get('incremental')) == incremental, 'scan-scope-mismatch-restart-required')
+        require(bool(state.get('incremental')) == incremental and bool(state.get('automatic')) == automatic,
+                'scan-scope-mismatch-restart-required')
         require(state.get('git_branch', self.branch) == self.branch, 'stale-scan-restart-required')
         state['git_branch'] = self.branch
         self.initial = None
@@ -474,7 +479,12 @@ class ScanSession:
             records = self.store._records(db)
             states = life.latest(db)
             scope = discovery_freshness.identity_scope(_scan_scope(db, state, self.by_file), records)
-            new_queue, receipts, refreshes, cache_rows = discovery_reconciliation._prepare_completion(self.store, db, state, self.by_file, records, states, scope)
+            if state.get('preview_only'):
+                state['impact'] = discovery_reconciliation._scan_impact(self.store, db, state, records, scope)
+                state['limits'] = ['Branch-local lexical observations; no candidate or canonical mutation']
+                new_queue, receipts, refreshes, cache_rows = [], [], [], None
+            else:
+                new_queue, receipts, refreshes, cache_rows = discovery_reconciliation._prepare_completion(self.store, db, state, self.by_file, records, states, scope)
             reconciliation = discovery_reconciliation._reconcile(self.store, db, state, records, states, scope) if reconcile_result else None
             state['source_verified'] = True
             payload, blocks = scan_history.prepare(db, state)
@@ -494,6 +504,77 @@ class ScanSession:
 def scan(store, scan_id=None, max_files=50, base=None, head=None, restart=False, incremental=False,
          retry_blocked=False):
     return ScanSession(store).scan(scan_id, max_files, base, head, restart, incremental, retry_blocked, details=True)
+
+
+def automatic_scan(store, max_files=100):
+    """Reuse durable Discovery with exact snapshot deltas; never prepare/apply a plan."""
+    from .access import require_maintainer
+    from .execution_lock import ProjectExecutionLock
+    require_maintainer()
+    require(type(max_files) is int and 1 <= max_files <= 10000, 'invalid-scan-bound')
+    if not store.path.exists():
+        return {'ok': True, 'state': 'SKIPPED', 'reason': 'knowledge-store-absent'}
+    root = store.project.root
+    lease = ProjectExecutionLock(root).acquire()
+    try:
+        snap = discovery_source.inventory(root)
+        branch = _branch(root, snap)
+        preview = branch != 'refs/heads/main'
+        previous = None
+        with store.connection() as db:
+            require(life.enabled(db), 'upgrade-required')
+            for _, old in scan_history.scan_rows(db, extractor=VERSION, newest=True):
+                if old.get('source_verified') and (old.get('git_branch') == branch or
+                        (preview and old.get('git_branch') == 'refs/heads/main')):
+                    previous = old
+                    break
+            if previous:
+                discovery_source._validate_snapshot(previous['snapshot'])
+            before = previous['snapshot']['files'] if previous else {}
+            changed = {path for path in before.keys() | snap['files'].keys()
+                       if before.get(path) != snap['files'].get(path)}
+            # Same bytes committed after a dirty capture still need a fresh
+            # source binding for affected proposals; never reuse old approval.
+            if previous and previous['snapshot']['identity'] != snap['identity']:
+                changed.update(row['path'] for row in previous['snapshot']['dirty'])
+                changed.update(row['path'] for row in snap['dirty'])
+            baseline = previous['snapshot']['identity'] if previous else None
+            result = {'ok': True, 'branch': branch, 'source_identity': snap['identity'],
+                      'baseline': baseline, 'preview_only': preview,
+                      'changed_count': len(changed),
+                      'changed_paths': sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32],
+                      'semantic_coverage_complete': False}
+            if previous and baseline == snap['identity']:
+                return {**result, 'state': 'SKIPPED', 'reason': 'unchanged-source',
+                        'scan_id': previous['id'], 'coverage_complete': previous['complete'],
+                        'candidate_count': 0, 'processed_files': 0, 'remaining_files': 0}
+            incremental = bool(previous and previous['complete'] and
+                               file_cache.configuration(previous['snapshot']) == file_cache.configuration(snap))
+            if incremental and not preview:
+                # A branch switch, project change or incomplete cache cannot
+                # establish global identity. Extract only missing exact inputs.
+                context = file_cache.configuration(snap)
+                outside = {p for p in snap['files'] if file_cache.code_file(p) and p not in changed}
+                cached = file_cache.compatible(db, store.project.identity, snap, outside, context,
+                                               lambda: _historical_baseline(db, snap, context))
+                changed.update(outside - cached.keys())
+        session = ScanSession(store)
+        session._open(None, None, None, False, incremental, automatic=True,
+                      snapshot=snap, selected=changed if incremental else None)
+        require(session.branch == branch, 'source-changed-during-scan-restart')
+        while True:
+            state = session.scan(session.state['id'], max_files, incremental=incremental)
+            if state['processing_complete']:
+                break
+        counters = state['counters']
+        return {**result, 'state': state['state'], 'mode': 'incremental' if incremental else 'full',
+                'scan_id': state['id'], 'coverage_complete': state['complete'],
+                'identity_complete': state.get('identity_verification', {}).get('complete', state['complete']),
+                'candidate_count': len(state['candidates']), 'processed_files': counters['processed_files'],
+                'failed_files': counters['failed_files'], 'partial_files': counters['partially_processed_files'],
+                'remaining_files': counters['remaining_files']}
+    finally:
+        lease.close()
 
 
 def _scan_scope(db, state, by_file=None):

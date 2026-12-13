@@ -106,3 +106,22 @@ New databases initialize the revision, scan, review and receipt tables atomicall
 For an existing database without revision metadata, run the explicitly approved `knowledge upgrade-preview --root PROJECT` / `knowledge upgrade-apply --root PROJECT --approve FINGERPRINT` migration. It retains a backup and original rows. Migration from `.ai` and identity migration initialize the current tables directly. Previously stored add-only candidates and receipts retain original IDs and payloads; pending candidates are projected into reviewed batch operations in a newly prepared plan. Old uncommitted compact plans must be prepared and approved again. Existing committed plans remain recoverable after migration. A CR awaiting approval can be prepared again without discarding its answers.
 
 Receipt validation checks the complete set of committed/acknowledged plans and the exact revision written by each current operation. Transaction-local revision reuse never bypasses write invalidation. Scan diagnostics use structured results and progress rather than synthetic stdout/stderr files.
+
+## Automatic Discovery from Harness (opt-in)
+
+The installed Python package supports `knowledge scan --root PROJECT --automatic`.
+It acquires the normal project writer lock, checks the exact source inventory
+against the latest verified scan on the current branch (or the latest scanned
+main baseline for a new branch), and reuses the normal durable scan checkpoints.
+The first scan or an incompatible extraction configuration uses full coverage;
+subsequent scans extract changed files and missing exact identity-cache inputs.
+An identical snapshot is reported as skipped. An interrupted compatible
+automatic pass can resume on the next invocation. No implicit initialization,
+semantic provider call, plan preparation, approval or application is performed.
+On `refs/heads/main` positive source-bound observations enter the existing
+candidate queue; all other branches and detached HEAD record preview observations
+only, without changing the queue or main observation cache. A preview is not
+negative evidence. An absent store or failed scan must be reported separately
+from a successful engineering task. The scanner remains lexical; native LSP
+navigation in Planning is advisory, not automatic semantic coverage.
+

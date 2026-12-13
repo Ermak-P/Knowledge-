@@ -26,6 +26,7 @@ def parser():
     p.add_argument('--head')
     p.add_argument('--retry-blocked',action='store_true')
     p.add_argument('--incremental',action='store_true')
+    p.add_argument('--automatic',action='store_true',help='Scan exact changes without preparing or applying knowledge')
     p.add_argument('--restart',action='store_true')
     p.add_argument('--disposition',choices=['pending','rejected','deferred'])
     p.add_argument('--reason')
@@ -63,6 +64,10 @@ def execute(a):
     if a.command=='history':return life.history(store,a.id)
     if a.command=='scan-status':return discovery.status(store,a.scan_id)
     if a.command=='reconcile':return discovery.reconcile(store,a.scan_id)
+    if a.automatic:
+        if a.command!='scan' or a.scan_id or a.base or a.head or a.restart or a.incremental or a.retry_blocked:
+            raise KnowledgeError('automatic-scan-controls-conflict')
+        return discovery.automatic_scan(store,a.max_files)
     if a.command=='scan':return discovery.scan(store,a.scan_id,a.max_files,a.base,a.head,a.restart,a.incremental,a.retry_blocked)
     if a.command=='version':
         return {'ok':True,'version':__version__,'candidate_version':2,'store_format':'knowledge-sqlite-v1','operations':['add','update','retire','supersede','reactivate'],'discovery':True}

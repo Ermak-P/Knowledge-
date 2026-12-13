@@ -290,3 +290,51 @@ class BoundedExtractionTests(unittest.TestCase):
         approve(self.s);self.assertFalse(self.s.context('Collision')['claims'])
         (self.root/'Tests/Another.cs').write_text('public class Another {}\n')
         with self.assertRaisesRegex(KnowledgeError,'stale-scan'):disc.scan(self.s,result['id'],1)
+
+
+class AutomaticDiscoveryTests(unittest.TestCase):
+    def test_exact_delta_branch_preview_and_no_automatic_canonical_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);git(root,'branch','-M','main')
+            store=initialized(root)
+            first=disc.automatic_scan(store,2)
+            self.assertEqual(first['mode'],'full')
+            self.assertFalse(first['preview_only'])
+            self.assertGreater(first['candidate_count'],0)
+            self.assertFalse(store.export()['records']['claims'])
+            queue=store.status()['queue']
+            unchanged=disc.automatic_scan(store,2)
+            self.assertEqual(unchanged['state'],'SKIPPED')
+            self.assertEqual(unchanged['scan_id'],first['scan_id'])
+            self.assertEqual(store.status()['queue'],queue)
+            path=root/'Tests/Automatic.cs'
+            git(root,'checkout','-b','feature')
+            path.write_text('public class AutomaticBranch {}\n')
+            feature=disc.automatic_scan(store,2)
+            self.assertTrue(feature['preview_only'])
+            self.assertEqual(feature['mode'],'incremental')
+            self.assertIn('Tests/Automatic.cs',feature['changed_paths'])
+            self.assertEqual(feature['candidate_count'],0)
+            self.assertEqual(store.status()['queue'],queue)
+            self.assertEqual(disc.automatic_scan(store)['state'],'SKIPPED')
+            path.unlink()
+            git(root,'checkout','main')
+            path.write_text('public class AutomaticMain {}\n')
+            main=disc.automatic_scan(store,2)
+            self.assertEqual(main['mode'],'incremental')
+            self.assertFalse(main['preview_only'])
+            self.assertGreater(main['candidate_count'],0)
+            self.assertFalse(store.export()['records']['claims'])
+            self.assertEqual(disc.automatic_scan(store)['state'],'SKIPPED')
+            git(root,'add','Tests/Automatic.cs');git(root,'commit','-m','synthetic accepted change')
+            rebound=disc.automatic_scan(store,2)
+            self.assertIn('Tests/Automatic.cs',rebound['changed_paths'])
+            self.assertNotEqual(main['source_identity'],rebound['source_identity'])
+            self.assertFalse(store.export()['records']['claims'])
+
+    def test_uninitialized_project_is_not_implicitly_created(self):
+        from knowledge.core.store import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);store=Store(root)
+            self.assertEqual(disc.automatic_scan(store)['reason'],'knowledge-store-absent')
+            self.assertFalse(store.path.exists())
