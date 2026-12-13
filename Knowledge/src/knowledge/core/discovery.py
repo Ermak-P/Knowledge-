@@ -221,7 +221,7 @@ class ScanSession:
         require_maintainer()
         root = self.store.project.root
         snap = snapshot if automatic else discovery_source.inventory(root, base, head)
-        self.branch = _branch(root, snap)
+        self.branch = snap['primary_ref'] if automatic else _branch(root, snap)
         chosen = selected if automatic else _selected_paths(root, snap, incremental)
         provided = scan_id
         if parent:
@@ -255,7 +255,7 @@ class ScanSession:
             if incremental:
                 state.update(incremental=True, scope_paths=sorted(chosen))
             if automatic:
-                state.update(automatic=True, preview_only=self.branch != 'refs/heads/main')
+                state.update(automatic=True)
         if verify_resume:
             saved = state['snapshot']
             require(state['id'] == scan_id, 'corrupt-scan-checkpoint')
@@ -429,9 +429,10 @@ class ScanSession:
             self.pending = iter(self._pending())
         paths = list(islice(self.pending, max_files))
         updates = []
-        for path in paths:
+        inputs=discovery_source.primary_blobs(root,{p:state['coverage'][p] for p in paths}) if snap.get('primary_ref') else ((p,None) for p in paths)
+        for path,raw in inputs:
             before = dict(state['coverage'][path])
-            observations = discovery_source._extract_path(root, state, path)
+            observations = discovery_source._extract_path(root, state, path,raw=raw) if raw is not None else discovery_source._extract_path(root, state, path)
             after = state['coverage'][path]
             _coverage_transition(state, before, after)
             updates.append((path, after, observations))
@@ -479,18 +480,16 @@ class ScanSession:
             records = self.store._records(db)
             states = life.latest(db)
             scope = discovery_freshness.identity_scope(_scan_scope(db, state, self.by_file), records)
-            if state.get('preview_only'):
-                state['impact'] = discovery_reconciliation._scan_impact(self.store, db, state, records, scope)
-                state['limits'] = ['Branch-local lexical observations; no candidate or canonical mutation']
-                new_queue, receipts, refreshes, cache_rows = [], [], [], None
-            else:
-                new_queue, receipts, refreshes, cache_rows = discovery_reconciliation._prepare_completion(self.store, db, state, self.by_file, records, states, scope)
+            new_queue, receipts, refreshes, cache_rows = discovery_reconciliation._prepare_completion(self.store, db, state, self.by_file, records, states, scope)
             reconciliation = discovery_reconciliation._reconcile(self.store, db, state, records, states, scope) if reconcile_result else None
             state['source_verified'] = True
             payload, blocks = scan_history.prepare(db, state)
-            current = discovery_source.inventory(root, base, head)
-            require(current['identity'] == snap['identity'] and (not (base or head) or current['delta'] == snap['delta'])
-                    and _branch(root, current) == self.branch, 'source-changed-during-scan-restart')
+            if snap.get('primary_ref'):
+                require(discovery_source.primary_current(root,snap),'source-changed-during-scan-restart')
+            else:
+                current = discovery_source.inventory(root, base, head)
+                require(current['identity'] == snap['identity'] and (not (base or head) or current['delta'] == snap['delta'])
+                        and _branch(root, current) == self.branch, 'source-changed-during-scan-restart')
             db.executemany('INSERT INTO queue VALUES (?,?,?,NULL)', new_queue)
             db.executemany('INSERT OR IGNORE INTO metadata VALUES (?,?)', receipts)
             discovery_reconciliation._write_refreshes(db, refreshes)
@@ -507,83 +506,87 @@ def scan(store, scan_id=None, max_files=50, base=None, head=None, restart=False,
 
 
 def automatic_scan(store, max_files=100):
-    """Reuse durable Discovery with exact snapshot deltas; never prepare/apply a plan."""
+    """Discover the remote default's committed objects without reading the feature tree."""
     from .access import require_maintainer
     from .execution_lock import ProjectExecutionLock
     require_maintainer()
     require(type(max_files) is int and 1 <= max_files <= 10000, 'invalid-scan-bound')
     if not store.path.exists():
         return {'ok': True, 'state': 'SKIPPED', 'reason': 'knowledge-store-absent'}
-    root = store.project.root
-    lease = ProjectExecutionLock(root).acquire()
+    root=store.project.root
+    lease=ProjectExecutionLock(root).acquire()
     try:
-        snap = discovery_source.inventory(root)
-        branch = _branch(root, snap)
-        preview = branch != 'refs/heads/main'
-        branch_context = {}
-        if preview and snap['revision'] and discovery_source.git(root, 'rev-parse', '--verify', 'refs/heads/main'):
-            delta = discovery_source.git_process(root, 'diff', '--name-only', '-z', '--no-renames', 'refs/heads/main', '--')
-            require(delta.returncode == 0, 'main-comparison-unavailable')
-            paths = set(delta.stdout.decode('utf-8').split('\0'))
-            paths.update(row['path'] for row in snap['dirty'] if row['status'] in ('??', '!!'))
-            paths = {p for p in paths if file_cache.code_file(p)}
-            branch_context = {'main_difference_count': len(paths),
-                              'branch_source_paths': sorted(paths & snap['files'].keys())[:32]}
-        previous = None
+        ref,revision,remote=discovery_source.primary_head(root,refresh=True)
+        if revision is None:
+            return {'ok':True,'state':'SKIPPED','reason':'primary-branch-unavailable'}
+        result={'ok':True,'branch':ref,'revision':revision,'remote':remote,'semantic_coverage_complete':False}
         with store.connection() as db:
-            require(life.enabled(db), 'upgrade-required')
-            for _, old in scan_history.scan_rows(db, extractor=VERSION, newest=True):
-                if old.get('source_verified') and (old.get('git_branch') == branch or
-                        (preview and old.get('git_branch') == 'refs/heads/main')):
-                    previous = old
-                    break
-            if previous:
-                discovery_source._validate_snapshot(previous['snapshot'])
-            before = previous['snapshot']['files'] if previous else {}
-            changed = {path for path in before.keys() | snap['files'].keys()
-                       if before.get(path) != snap['files'].get(path)}
-            # Same bytes committed after a dirty capture still need a fresh
-            # source binding for affected proposals; never reuse old approval.
-            if previous and previous['snapshot']['identity'] != snap['identity']:
-                changed.update(row['path'] for row in previous['snapshot']['dirty'])
-                changed.update(row['path'] for row in snap['dirty'])
-            baseline = previous['snapshot']['identity'] if previous else None
-            result = {'ok': True, 'branch': branch, 'source_identity': snap['identity'],
-                      'baseline': baseline, 'preview_only': preview,
-                      'changed_count': len(changed),
-                      'changed_paths': sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32],
-                      'semantic_coverage_complete': False, **branch_context}
-            if previous and baseline == snap['identity']:
-                return {**result, 'state': 'SKIPPED', 'reason': 'unchanged-source',
-                        'scan_id': previous['id'], 'coverage_complete': previous['complete'],
-                        'candidate_count': 0, 'processed_files': 0, 'remaining_files': 0}
-            incremental = bool(previous and previous['complete'] and
-                               file_cache.configuration(previous['snapshot']) == file_cache.configuration(snap))
-            if incremental and not preview:
-                # A branch switch, project change or incomplete cache cannot
-                # establish global identity. Extract only missing exact inputs.
-                context = file_cache.configuration(snap)
-                outside = {p for p in snap['files'] if file_cache.code_file(p) and p not in changed}
-                cached = file_cache.compatible(db, store.project.identity, snap, outside, context,
-                                               lambda: _historical_baseline(db, snap, context))
-                changed.update(outside - cached.keys())
-        session = ScanSession(store)
-        session._open(None, None, None, False, incremental, automatic=True,
-                      snapshot=snap, selected=changed if incremental else None)
-        require(session.branch == branch, 'source-changed-during-scan-restart')
+            require(life.enabled(db),'upgrade-required')
+            previous=next((old for _,old in scan_history.scan_rows(db,extractor=VERSION,newest=True)
+                           if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
+            before=previous['snapshot'] if previous else None
+            if before:discovery_source._validate_snapshot(before)
+            if before and before['revision']==revision and before['policy']==discovery_source.inventory_policy(root):
+                return {**result,'state':'SKIPPED','reason':'unchanged-source','scan_id':previous['id'],
+                        'coverage_complete':previous['complete'],'candidate_count':0,'processed_files':0,'remaining_files':0}
+            snap=discovery_source.primary_inventory(root,ref,revision,before)
+            old_files=before['files'] if before else {}
+            changed={p for p in old_files.keys()|snap['files'].keys() if old_files.get(p)!=snap['files'].get(p)}
+            result.update(source_identity=snap['identity'],baseline=before['identity'] if before else None,
+                          changed_count=len(changed),changed_paths=sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32])
+            incremental=bool(previous and previous['complete'] and file_cache.configuration(before)==file_cache.configuration(snap))
+            if incremental:
+                # A pending candidate needs a new exact source binding even if
+                # its evidence blob was unchanged by this commit.
+                links=discovery_reconciliation.candidate_refreshes(db)
+                evidence={e['id']:e for e in store._records(db)['evidence']}
+                for cid,status,_,item in store._queue_rows(db):
+                    if status!='pending' or cid in links or (item.get('source') or {}).get('kind')!='primary-commit':continue
+                    for op in item['operations']:
+                        payload=op['payload'] or {}
+                        if op['kind']=='evidence' and isinstance(payload.get('source'),str):changed.add(payload['source'])
+                        if op['kind']=='claims':
+                            changed.update(evidence[e]['source'] for e in payload.get('evidence',[])
+                                           if e in evidence and isinstance(evidence[e]['source'],str))
+                context=file_cache.configuration(snap)
+                outside={p for p in snap['files'] if file_cache.code_file(p) and p not in changed}
+                cached=file_cache.compatible(db,store.project.identity,snap,outside,context,
+                                             lambda:_historical_baseline(db,snap,context))
+                changed.update(outside-cached.keys())
+        session=ScanSession(store)
+        session._open(None,None,None,False,incremental,automatic=True,snapshot=snap,selected=changed if incremental else None)
         while True:
-            state = session.scan(session.state['id'], max_files, incremental=incremental)
-            if state['processing_complete']:
-                break
-        counters = state['counters']
-        return {**result, 'state': state['state'], 'mode': 'incremental' if incremental else 'full',
-                'scan_id': state['id'], 'coverage_complete': state['complete'],
-                'identity_complete': state.get('identity_verification', {}).get('complete', state['complete']),
-                'candidate_count': len(state['candidates']), 'processed_files': counters['processed_files'],
-                'failed_files': counters['failed_files'], 'partial_files': counters['partially_processed_files'],
-                'remaining_files': counters['remaining_files']}
+            state=session.scan(session.state['id'],max_files,incremental=incremental)
+            if state['processing_complete']:break
+        counters=state['counters']
+        return {**result,'state':state['state'],'mode':'incremental' if incremental else 'full',
+                'scan_id':state['id'],'coverage_complete':state['complete'],
+                'identity_complete':state.get('identity_verification',{}).get('complete',state['complete']),
+                'candidate_count':len(state['candidates']),'processed_files':counters['processed_files'],
+                'failed_files':counters['failed_files'],'partial_files':counters['partially_processed_files'],
+                'remaining_files':counters['remaining_files']}
     finally:
         lease.close()
+
+
+def current_primary_candidates(store,db,pending):
+    """Only candidates actually issued by a verified current primary scan qualify."""
+    groups={}
+    for cid,item in pending.items():
+        source=item.get('source') or {}
+        if source.get('kind')=='primary-commit':groups.setdefault(source['identity'],set()).add(cid)
+    valid=set()
+    if not groups:return valid
+    ref,revision,_=discovery_source.primary_head(store.project.root)
+    if revision is None:return valid
+    config=discovery_source.inventory_policy(store.project.root)
+    for _,state in scan_history.scan_rows(db,sources=set(groups),revision=revision,extractor=VERSION):
+        snap=state['snapshot']
+        if not state.get('source_verified') or snap.get('primary_ref')!=ref or snap['policy']!=config:continue
+        discovery_source._validate_snapshot(snap)
+        valid.update(cid for cid in groups[snap['identity']]&set(state['candidates'])
+                     if pending[cid]['source']['revision']==revision)
+    return valid
 
 
 def _scan_scope(db, state, by_file=None):
@@ -620,10 +623,13 @@ def reconcile(store,scan_id):
         payload=_stored_scan(db,scan_id) if pending is None else None
         require(pending is not None or payload is not None,'unknown-scan')
         scan=pending[0] if pending else scan_history.decode(db, scan_id, payload)
-        current=discovery_source.inventory(store.project.root)
-        require(current['identity']==scan['snapshot']['identity'] and
-                ('git_branch' not in scan or _branch(store.project.root,current)==scan['git_branch']),
-                'stale-scan-restart-required')
+        if scan['snapshot'].get('primary_ref'):
+            require(discovery_source.primary_current(store.project.root,scan['snapshot']),'stale-scan-restart-required')
+        else:
+            current=discovery_source.inventory(store.project.root)
+            require(current['identity']==scan['snapshot']['identity'] and
+                    ('git_branch' not in scan or _branch(store.project.root,current)==scan['git_branch']),
+                    'stale-scan-restart-required')
         records=store._records(db)
         return discovery_reconciliation._reconcile(store, db, scan, records, life.latest(db), discovery_freshness.identity_scope(_scan_scope(db,scan),records))
 
@@ -659,5 +665,5 @@ def completed_artifact(store,scan_id):
         queued={cid:loads(p) for cid,p in db.execute('SELECT id,payload FROM queue')}
         for cid in state['candidates']:
             require(cid in queued and (queued[cid].get('source') or {}).get('identity')==snap['identity'],'scan-candidate-binding-incompatible',{'candidate':cid})
-        return {'scan_id':scan_id,'source_identity':snap['identity'],'state':state.get('state','COMPLETED' if state['complete'] else 'COMPLETED_WITH_GAPS'),
+        return {'scan_id':scan_id,'source_identity':snap['identity'],**({'primary_revision':snap['revision']} if snap.get('primary_ref') else {}),'state':state.get('state','COMPLETED' if state['complete'] else 'COMPLETED_WITH_GAPS'),
                 'coverage_complete':state['complete'],'coverage':state.get('counters'),'extraction_reused':True,'fresh_scan_started':False}

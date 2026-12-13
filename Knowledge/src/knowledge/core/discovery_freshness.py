@@ -67,18 +67,21 @@ def fresh_evidence(root,e,scope=None,db=None):
 def _evidence_source(root, relative, scope, wanted):
     if any(part.casefold() == RUNTIME_DIR for part in Path(relative).parts):
         return 'not-analyzed'
-    path = safe_path(Path(root)/relative)
-    if not path.is_file() or path.is_symlink():
-        return 'missing'
-    if scope is None:
-        config = source_reader.policy(root,LIMIT)
-        entry = source_reader.fingerprint(path,config)
+    if scope is not None and scope['snapshot'].get('primary_ref'):
+        snapshot=scope['snapshot'];config=snapshot['policy']
+        entry=snapshot['files'].get(relative)
+        if entry is None:return 'missing'
     else:
-        snapshot = scope['snapshot']
-        config = snapshot['policy']
-        entry = snapshot['files'].get(relative)
-        if entry is None:
-            return 'not-analyzed'
+        path = safe_path(Path(root)/relative)
+        if not path.is_file() or path.is_symlink():return 'missing'
+        if scope is None:
+            config = source_reader.policy(root,LIMIT)
+            entry = source_reader.fingerprint(path,config)
+        else:
+            snapshot = scope['snapshot']
+            config = snapshot['policy']
+            entry = snapshot['files'].get(relative)
+            if entry is None:return 'not-analyzed'
     if entry['status']=='blocked':
         return 'not-verifiable'
     text, metadata = source_reader.read(root,relative,entry,config)

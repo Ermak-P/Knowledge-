@@ -605,6 +605,14 @@ class Store:
         from .confluence import pending_partition
         pending,source_skipped,blocked=pending_partition(db,pending)
         skipped.extend(source_skipped)
+        primary={cid:item for cid,item in pending.items() if (item.get('source') or {}).get('kind')=='primary-commit'}
+        if primary:
+            from .discovery import current_primary_candidates
+            valid=current_primary_candidates(self,db,primary)
+            stale=primary.keys()-valid
+            skipped.extend({'candidate':cid,'reason':'primary-source-drift','details':{'next_action':'Refresh automatic Discovery of the remote default.'}} for cid in sorted(stale))
+            pending={cid:item for cid,item in pending.items() if cid not in stale}
+            if stale and not pending:blocked.append({'code':'source-drift-before-commit-rescan-required','details':{'next_action':'Refresh automatic Discovery of the remote default.'}})
         if reconcile_git:
             from . import discovery_source, git_reconciliation
             if source_snapshot is None and any(git_reconciliation.local(item) for item in pending.values()):

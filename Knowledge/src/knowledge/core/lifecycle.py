@@ -26,7 +26,7 @@ def envelope(value):
         source=value['source']
         from .confluence import is_binding,binding_shape
         if is_binding(source):binding_shape(source)
-        else:require(set(source) in ({'identity','revision','kind'},{'identity','revision','kind','delta'}) and isinstance(source['identity'],str) and re.fullmatch('[a-f0-9]{64}',source['identity']) and (source['revision'] is None or isinstance(source['revision'],str)) and source['kind'] in ('committed','working-tree-with-hashes','filesystem-no-history'),'invalid-source-binding',{'expected_kinds':['committed','working-tree-with-hashes','filesystem-no-history','confluence']})
+        else:require(set(source) in ({'identity','revision','kind'},{'identity','revision','kind','delta'}) and isinstance(source['identity'],str) and re.fullmatch('[a-f0-9]{64}',source['identity']) and (source['revision'] is None or isinstance(source['revision'],str)) and source['kind'] in ('committed','working-tree-with-hashes','filesystem-no-history','primary-commit'),'invalid-source-binding',{'expected_kinds':['committed','working-tree-with-hashes','filesystem-no-history','primary-commit','confluence']})
     require(isinstance(value['operations'],list) and 0<len(value['operations'])<=10000,'invalid-operations')
     value=deepcopy(value)
     seen=set()
@@ -241,12 +241,17 @@ def validate_model(records,states):
 
 def verify_source_bindings(store,values,db=None,git_identity=None):
     from .confluence import is_binding,validate_candidate
+    from .util import digest
     values=list(values)
-    if db is None and any(is_binding(v.get('source')) for v in values):
+    primary={digest(v):v for v in values if (v.get('source') or {}).get('kind')=='primary-commit'}
+    if db is None and (primary or any(is_binding(v.get('source')) for v in values)):
         with store.connection() as connection:return verify_source_bindings(store,values,connection,git_identity)
     for value in values:
         if db is not None:validate_candidate(db,value)
-    identities={v['source']['identity'] for v in values if v.get('source') is not None and not is_binding(v['source'])}
+    if primary:
+        from .discovery import current_primary_candidates
+        require(current_primary_candidates(store,db,primary)==set(primary),'source-drift-before-commit-rescan-required')
+    identities={v['source']['identity'] for v in values if v.get('source') is not None and not is_binding(v['source']) and v['source']['kind']!='primary-commit'}
     if identities:
         from .discovery_source import inventory
         current=git_identity if git_identity is not None else inventory(store.project.root)['identity']

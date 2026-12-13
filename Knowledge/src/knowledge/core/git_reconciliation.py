@@ -8,7 +8,7 @@ from .persistence_identity import POLICY
 
 def local(item):
     source = item.get('source')
-    return source is not None and not is_binding(source)
+    return source is not None and not is_binding(source) and source.get('kind')!='primary-commit'
 
 
 def lexical_paths(item):

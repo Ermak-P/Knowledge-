@@ -1,7 +1,7 @@
 """Git inventory and bounded lexical .NET observations. Source is data."""
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tempfile
@@ -66,67 +66,7 @@ def base_source_matches(data,observation,snapshot):
     return b'\r' not in data and hashed(data.replace(b'\n',b'\r\n'))==observation['content_hash']
 
 
-def inventory(root,base=None,head=None):
-    root=Path(root); files={}; excluded=[];errors=[];repo=has_git(root);blobs={};lf_blobs={}
-    config=source_reader.policy(root,LIMIT)
-    def gap(error,phase='enumerate'):
-        path=Path(error.filename) if error.filename else root
-        try:relative=path.relative_to(root).as_posix()
-        except ValueError:relative='.'
-        value={'path':relative,'phase':phase,'stage':phase,'errno':error.errno,'scope':'.','reason':'included source unavailable; negative proof blocked',
-               'reason_code':'ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE','retry_eligible':False}
-        if value not in errors:errors.append(value)
-    object_format=git(root,'rev-parse','--show-object-format',required=True) if repo else None
-    require(not repo or object_format in ('sha1','sha256'),'unsupported-git-object-format')
-    for folder,dirs,names in os.walk(root,followlinks=False,onerror=gap):
-        parent=Path(folder)
-        for name in list(dirs):
-            p=parent/name
-            relative=p.relative_to(root).as_posix()
-            rule=source_reader.exclusion(relative+'/',config)
-            included=any(source_reader.matches(relative+'/',pattern) or pattern.startswith(relative+'/') for pattern in config['include'])
-            administrative=name.casefold() in {'.git',RUNTIME_DIR,'.ai','.venv','.local','.harness','.maintenance'}
-            try:excluded_dir=administrative or p.is_symlink() or p.is_junction() or ((name in EXCLUDED or name.startswith('.')) and not included)
-            except OSError as error:
-                gap(error,'inspect-directory');dirs.remove(name);continue
-            if excluded_dir or rule:
-                excluded.append({'path':relative,'status':'excluded','kind':'directory',
-                                 **(rule or {'reason':'EXCLUDED_GENERATED','rule':'default-directory-filter'})})
-                dirs.remove(name)
-        for name in names:
-            p=parent/name; rel=p.relative_to(root).as_posix();suffix=p.suffix.lower()
-            rule=source_reader.exclusion(rel,config)
-            if rule:
-                excluded.append({'path':rel,'status':'excluded','kind':'file',**rule});continue
-            if suffix not in SUFFIXES or re.search(r'(?i)(secret|credential|\.env|\.g\.cs|\.designer\.cs)',name):
-                excluded.append({'path':rel,'status':'excluded','kind':'file','reason':'EXCLUDED_GENERATED' if suffix in SUFFIXES else 'EXCLUDED_BINARY','rule':'default-extension/generated/credential-filter'});continue
-            try:
-                if p.is_symlink():
-                    excluded.append({'path':rel,'status':'excluded','reason':'linked file'});continue
-                item=source_reader.fingerprint(p,config,object_format,relative=rel,classify=True)
-                blobs[rel]=item.pop('working_blob',None);lf_blobs[rel]=item.pop('lf_blob',None)
-                files[rel]={**item,'partition':'.'}
-                if suffix in ('.csproj','.props','.targets'):
-                    try:
-                        text,_=source_reader.read(root,rel,files[rel],config)
-                        project_xml=ET.fromstring(text)
-                        custom=any(tag in ('Import','EnableDefaultCompileItems') or (tag=='Compile' and 'Include' in node.attrib)
-                                   for node in project_xml.iter() for tag in (node.tag.rsplit('}',1)[-1],))
-                        sdk=project_xml.attrib.get('Sdk','')
-                        if custom or (suffix=='.csproj' and not sdk.startswith('Microsoft.NET.Sdk')):
-                            files[rel]['negative_scope_reason']='custom source inclusion/import/SDK requires manual coverage validation'
-                    except (ET.ParseError,KnowledgeError,UnicodeError):files[rel]['negative_scope_reason']='unverifiable project/source-inclusion XML'
-            except (KnowledgeError,OSError) as error:
-                # Source-change/integrity failures still abort; unsafe paths and
-                # unreadable files remain explicit coverage gaps.
-                if isinstance(error,KnowledgeError):
-                    if error.code not in ('unsafe-filesystem-object','linked-path','unsupported-windows-path'):raise
-                    details={'reason':error.code,'reason_code':'UNSAFE_PATH'}
-                else:
-                    code='ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE'
-                    details={'reason':code,'reason_code':code,'errno':error.errno}
-                files[rel]={'hash':None,'status':'blocked','partition':'.',**details,'stage':'inventory',
-                            'retry_eligible':False,'exception':type(error).__name__}
+def _partition(files):
     # Resolve nearest projects by lexical directory ancestry. The old nested
     # scan compared every source with every project, repeatedly constructing
     # Paths, which becomes quadratic in large multi-project repositories.
@@ -147,6 +87,194 @@ def inventory(root,base=None,head=None):
             is_project=p.endswith('.csproj')
             item['partition']=p if is_project else nearest[0]
             item['partition_ambiguous']=not is_project and len(nearest)>1
+
+def _file_exclusion(relative,config):
+    path=PurePosixPath(relative);suffix=path.suffix.lower()
+    rule=source_reader.exclusion(relative,config)
+    if rule:return rule
+    if suffix not in SUFFIXES or re.search(r'(?i)(secret|credential|\.env|\.g\.cs|\.designer\.cs)',path.name):
+        return {'reason':'EXCLUDED_GENERATED' if suffix in SUFFIXES else 'EXCLUDED_BINARY','rule':'default-extension/generated/credential-filter'}
+    return None
+
+
+def _directory_exclusion(relative,config):
+    name=PurePosixPath(relative).name
+    rule=source_reader.exclusion(relative+'/',config)
+    included=any(source_reader.matches(relative+'/',pattern) or pattern.startswith(relative+'/') for pattern in config['include'])
+    administrative=name.casefold() in {'.git',RUNTIME_DIR,'.ai','.venv','.local','.harness','.maintenance'}
+    if administrative or ((name in EXCLUDED or name.startswith('.')) and not included):
+        return rule or {'reason':'EXCLUDED_GENERATED','rule':'default-directory-filter'}
+    return rule
+
+
+def _project_scope(root,relative,entry,config,raw=None):
+    if Path(relative).suffix.lower() not in ('.csproj','.props','.targets'):return
+    try:
+        text,_=source_reader.read(root,relative,entry,config,raw=raw)
+        project_xml=ET.fromstring(text)
+        custom=any(tag in ('Import','EnableDefaultCompileItems') or (tag=='Compile' and 'Include' in node.attrib)
+                   for node in project_xml.iter() for tag in (node.tag.rsplit('}',1)[-1],))
+        sdk=project_xml.attrib.get('Sdk','')
+        if custom or (relative.lower().endswith('.csproj') and not sdk.startswith('Microsoft.NET.Sdk')):
+            entry['negative_scope_reason']='custom source inclusion/import/SDK requires manual coverage validation'
+    except (ET.ParseError,KnowledgeError,UnicodeError):entry['negative_scope_reason']='unverifiable project/source-inclusion XML'
+
+
+def inventory_policy(root):
+    return {**source_reader.policy(root,LIMIT),'excluded_dirs':sorted(EXCLUDED),'suffixes':sorted(SUFFIXES)}
+
+
+def primary_head(root,refresh=False):
+    """Only the configured remote default; never guess a branch or checkout."""
+    ref=git(root,'symbolic-ref','--quiet','refs/remotes/origin/HEAD')
+    prefix='refs/remotes/origin/'
+    if not ref or not ref.startswith(prefix) or ref==prefix+'HEAD':
+        return None,None,'primary-branch-unavailable'
+    state='cached'
+    if refresh:
+        try:
+            result=git_process(root,'fetch','--no-tags','--no-recurse-submodules','--no-write-fetch-head','origin',
+                               '+refs/heads/'+ref[len(prefix):]+':'+ref)
+            if result.returncode==0:state='fetched'
+        except KnowledgeError as error:
+            if error.code!='git-operation-timeout':raise
+    revision=git(root,'rev-parse','--verify',ref+'^{commit}')
+    return ref,revision,state if revision else 'primary-branch-unavailable'
+
+
+# Bounded raw Git objects, never checkout filters, symlinks or a working tree.
+# The shared Git subprocess already enforces a 16 MiB output ceiling.
+PRIMARY_BLOB_LIMIT=12*1024*1024
+
+
+def primary_blobs(root,entries):
+    items=list(entries.items());offset=0
+    while offset<len(items):
+        end=offset;size=0
+        while end<len(items) and end-offset<512:
+            entry=items[end][1];length=entry['bytes']
+            require(type(length) is int and 0<=length<=PRIMARY_BLOB_LIMIT,'invalid-primary-blob-size')
+            if end>offset and size+length>PRIMARY_BLOB_LIMIT:break
+            size+=length;end+=1
+        batch=items[offset:end];offset=end
+        request=b''.join(entry['primary_blob'].encode('ascii')+b'\n' for _,entry in batch)
+        result=git_process(root,'cat-file','--batch',input=request)
+        require(result.returncode==0,'primary-blob-unavailable')
+        cursor=0
+        for path,entry in batch:
+            boundary=result.stdout.find(b'\n',cursor)
+            require(boundary>=cursor,'invalid-primary-blob-response')
+            header=result.stdout[cursor:boundary].decode('ascii').split()
+            oid=entry['primary_blob'];length=entry['bytes'];cursor=boundary+1
+            require(header==[oid,'blob',str(length)] and result.stdout[cursor+length:cursor+length+1]==b'\n','invalid-primary-blob-response')
+            raw=result.stdout[cursor:cursor+length];cursor+=length+1
+            require(git_blob(raw,'sha256' if len(oid)==64 else 'sha1')==oid,'corrupt-primary-blob')
+            yield path,raw
+        require(cursor==len(result.stdout),'invalid-primary-blob-response')
+
+
+def primary_inventory(root,ref,revision,previous=None):
+    root=Path(root);config=inventory_policy(root);files={};excluded={}
+    old=previous['files'] if previous and previous['policy']==config else {}
+    result=git_process(root,'ls-tree','-r','-z','-l',revision)
+    require(result.returncode==0,'primary-tree-unavailable')
+    needed={}
+    for row in result.stdout.decode('utf-8').split('\0'):
+        if not row:continue
+        meta,relative=row.split('\t',1);mode,kind,oid,length=meta.split()
+        path=PurePosixPath(relative)
+        require(not path.is_absolute() and '..' not in path.parts and '\\' not in relative,'invalid-primary-tree-path')
+        blocked_parent=False
+        for parent in reversed(path.parents):
+            if parent==PurePosixPath('.'):continue
+            directory=parent.as_posix()
+            if directory in excluded or (rule:=_directory_exclusion(directory,config)):
+                if directory not in excluded:excluded[directory]={'path':directory,'status':'excluded','kind':'directory',**rule}
+                blocked_parent=True;break
+        if blocked_parent:continue
+        rule=_file_exclusion(relative,config)
+        if mode not in ('100644','100755') or kind!='blob':
+            rule={'reason':'linked or non-regular Git object','rule':'non-regular-git-object'}
+        if rule:
+            excluded[relative]={'path':relative,'status':'excluded','kind':'file',**rule};continue
+        length=int(length)
+        require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',oid) is not None,'invalid-primary-blob')
+        entry={'primary_blob':oid,'head_blob':oid,'working_blob':oid,'git_blob':oid,'git_state':'committed',
+               'bytes':length,'partition':'.'}
+        if length>min(config['max_hash_bytes'],PRIMARY_BLOB_LIMIT):
+            entry.update(hash=None,status='blocked',reason='FILE_TOO_LARGE',reason_code='FILE_TOO_LARGE',stage='inventory',
+                         retry_eligible=False,limit_bytes=min(config['max_hash_bytes'],PRIMARY_BLOB_LIMIT))
+        elif relative in old and old[relative].get('primary_blob')==oid:
+            entry={**old[relative],**entry};entry.pop('partition_ambiguous',None)
+        else:
+            needed[relative]=entry
+        files[relative]=entry
+    for relative,raw in primary_blobs(root,needed):
+        entry=files[relative]
+        entry.update(hash='sha256:'+hashlib.sha256(raw).hexdigest(),status='not-analyzed')
+        source_reader._classify(entry,raw[:4096],relative,config)
+        _project_scope(root,relative,entry,config,raw)
+    _partition(files)
+    core={'index_blobs':{},'policy':config,'extractor':VERSION,'files':{p:{k:v for k,v in entry.items() if k!='status'} for p,entry in sorted(files.items())},
+          'exclusions':sorted(excluded.values(),key=lambda x:x['path']),'revision':revision,'dirty':[],'primary_ref':ref}
+    return {'identity':digest(core),**core,'files':files,'delta':None,'snapshot_kind':'primary-commit'}
+
+
+def primary_current(root,snapshot):
+    ref,revision,_=primary_head(root)
+    return (snapshot.get('snapshot_kind')=='primary-commit' and snapshot.get('primary_ref')==ref
+            and revision is not None and snapshot['revision']==revision and snapshot['policy']==inventory_policy(root))
+
+
+def inventory(root,base=None,head=None):
+    root=Path(root); files={}; excluded=[];errors=[];repo=has_git(root);blobs={};lf_blobs={}
+    config=source_reader.policy(root,LIMIT)
+    def gap(error,phase='enumerate'):
+        path=Path(error.filename) if error.filename else root
+        try:relative=path.relative_to(root).as_posix()
+        except ValueError:relative='.'
+        value={'path':relative,'phase':phase,'stage':phase,'errno':error.errno,'scope':'.','reason':'included source unavailable; negative proof blocked',
+               'reason_code':'ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE','retry_eligible':False}
+        if value not in errors:errors.append(value)
+    object_format=git(root,'rev-parse','--show-object-format',required=True) if repo else None
+    require(not repo or object_format in ('sha1','sha256'),'unsupported-git-object-format')
+    for folder,dirs,names in os.walk(root,followlinks=False,onerror=gap):
+        parent=Path(folder)
+        for name in list(dirs):
+            p=parent/name
+            relative=p.relative_to(root).as_posix()
+            rule=_directory_exclusion(relative,config)
+            try:excluded_dir=p.is_symlink() or p.is_junction()
+            except OSError as error:
+                gap(error,'inspect-directory');dirs.remove(name);continue
+            if excluded_dir or rule:
+                excluded.append({'path':relative,'status':'excluded','kind':'directory',
+                                 **(rule or {'reason':'EXCLUDED_GENERATED','rule':'default-directory-filter'})})
+                dirs.remove(name)
+        for name in names:
+            p=parent/name; rel=p.relative_to(root).as_posix();suffix=p.suffix.lower()
+            rule=_file_exclusion(rel,config)
+            if rule:
+                excluded.append({'path':rel,'status':'excluded','kind':'file',**rule});continue
+            try:
+                if p.is_symlink():
+                    excluded.append({'path':rel,'status':'excluded','reason':'linked file'});continue
+                item=source_reader.fingerprint(p,config,object_format,relative=rel,classify=True)
+                blobs[rel]=item.pop('working_blob',None);lf_blobs[rel]=item.pop('lf_blob',None)
+                files[rel]={**item,'partition':'.'}
+                _project_scope(root,rel,files[rel],config)
+            except (KnowledgeError,OSError) as error:
+                # Source-change/integrity failures still abort; unsafe paths and
+                # unreadable files remain explicit coverage gaps.
+                if isinstance(error,KnowledgeError):
+                    if error.code not in ('unsafe-filesystem-object','linked-path','unsupported-windows-path'):raise
+                    details={'reason':error.code,'reason_code':'UNSAFE_PATH'}
+                else:
+                    code='ACCESS_DENIED' if isinstance(error,PermissionError) else 'UNREADABLE'
+                    details={'reason':code,'reason_code':code,'errno':error.errno}
+                files[rel]={'hash':None,'status':'blocked','partition':'.',**details,'stage':'inventory',
+                            'retry_eligible':False,'exception':type(error).__name__}
+    _partition(files)
     revision=git(root,'rev-parse','--verify','HEAD')
     delta=None
     if base or head:
@@ -216,11 +344,11 @@ def inventory(root,base=None,head=None):
     return {'identity':digest(core),**core,'files':files,'delta':delta,'snapshot_kind':'working-tree-with-hashes' if dirty else 'committed' if revision else 'filesystem-no-history'}
 
 
-def extract(root,path,entry):
+def extract(root,path,entry,raw=None):
     from .persistence_identity import POLICY,LEGACY
     identity_policy=entry.pop('_identity_policy',POLICY)
     config=entry.pop('_source_policy',None)
-    text,metadata=source_reader.read(root,path,entry,config if config is not None else source_reader.policy(root,LIMIT))
+    text,metadata=source_reader.read(root,path,entry,config if config is not None else source_reader.policy(root,LIMIT),raw=raw)
     entry.update(metadata,processing_status='partial' if metadata['partial'] else 'processed')
     lines=text.splitlines(); project=entry['partition']
     project_name=(Path(project).stem+' ['+project+']') if project!='.' else 'root [.]'
@@ -294,11 +422,11 @@ def _group_observations(by_file):
     return observations, ambiguous
 
 
-def _extract_path(root, state, path):
+def _extract_path(root, state, path, raw=None):
     from .persistence_identity import LEGACY
     state['coverage'][path]['_identity_policy']=state.get('identity_policy',LEGACY)
     state['coverage'][path]['_source_policy']=state['snapshot']['policy']
-    try:observations,status,reason=extract(root,path,state['coverage'][path])
+    try:observations,status,reason=extract(root,path,state['coverage'][path],raw=raw) if raw is not None else extract(root,path,state['coverage'][path])
     except (OSError,UnicodeError) as error:
         reason='ACCESS_DENIED' if isinstance(error,PermissionError) else 'INVALID_ENCODING' if isinstance(error,UnicodeError) else 'UNREADABLE'
         observations,status=[],'blocked'

@@ -109,14 +109,18 @@ def fingerprint(path, config, object_format='sha1', relative=None, classify=Fals
     value={'hash': 'sha256:' + sha.hexdigest(), 'bytes': before.st_size, 'status': 'not-analyzed',
            'working_blob': raw_blob, 'lf_blob': lf_blob}
     if classify:
-        try:
-            selected=encoding(bytes(header),relative or path.name,config);value['encoding']=selected
-            codecs.getincrementaldecoder(selected)(errors='strict').decode(header,final=before.st_size<=len(header))
-        except UnicodeError:
-            value.update(status='blocked',reason='INVALID_ENCODING',reason_code='INVALID_ENCODING',stage='inventory-decode',retry_eligible=False)
-        except KnowledgeError as error:
-            value.update(error.details or {},status='excluded' if error.code=='EXCLUDED_BINARY' else 'blocked',reason=error.code,reason_code=error.code)
+        _classify(value, bytes(header), relative or path.name, config)
     return value
+
+
+def _classify(value, header, relative, config):
+    try:
+        selected=encoding(header,relative,config);value['encoding']=selected
+        codecs.getincrementaldecoder(selected)(errors='strict').decode(header,final=value['bytes']<=len(header))
+    except UnicodeError:
+        value.update(status='blocked',reason='INVALID_ENCODING',reason_code='INVALID_ENCODING',stage='inventory-decode',retry_eligible=False)
+    except KnowledgeError as error:
+        value.update(error.details or {},status='excluded' if error.code=='EXCLUDED_BINARY' else 'blocked',reason=error.code,reason_code=error.code)
 
 
 def encoding(data, path, config):
@@ -140,19 +144,30 @@ def encoding(data, path, config):
     return 'utf-8'
 
 
-def read(root, relative, entry, config):
-    path = safe_path(Path(root) / relative); size = path.stat().st_size
+def read(root, relative, entry, config, raw=None):
+    if entry.get('primary_blob'):
+        from .discovery_source import primary_blobs
+        if raw is None:
+            raw=next(primary_blobs(root,{relative:entry}))[1]
+        size=len(raw)
+        path=Path(relative)
+    else:
+        path=safe_path(Path(root)/relative);size=path.stat().st_size
     limit = config['format_limits'].get(path.suffix.lower(), config['max_file_bytes'])
     meta = {'path': relative, 'bytes': size, 'limit_bytes': limit, 'stage': 'extract', 'retry_eligible': False}
     if size > limit and path.suffix.lower() not in STRUCTURED: failure('FILE_TOO_LARGE', **meta)
-    with path.open('rb') as stream:
-        raw = stream.read(limit + 1)
-        hashed = hashlib.sha256(raw)
-        remaining = config['max_hash_bytes'] - len(raw)
-        while block := stream.read(min(65536, max(1, remaining + 1))):
-            remaining -= len(block)
-            if remaining < 0: failure('FILE_CHANGED_DURING_SCAN', **{**meta, 'retry_eligible': True})
-            hashed.update(block)
+    if entry.get('primary_blob'):
+        hashed=hashlib.sha256(raw)
+        raw=raw[:limit+1]
+    else:
+        with path.open('rb') as stream:
+            raw = stream.read(limit + 1)
+            hashed = hashlib.sha256(raw)
+            remaining = config['max_hash_bytes'] - len(raw)
+            while block := stream.read(min(65536, max(1, remaining + 1))):
+                remaining -= len(block)
+                if remaining < 0: failure('FILE_CHANGED_DURING_SCAN', **{**meta, 'retry_eligible': True})
+                hashed.update(block)
     if 'sha256:' + hashed.hexdigest() != entry['hash']:
         failure('FILE_CHANGED_DURING_SCAN', **{**meta, 'retry_eligible': True})
     partial = len(raw) > limit; raw = raw[:limit]

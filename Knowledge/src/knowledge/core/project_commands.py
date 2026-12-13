@@ -354,7 +354,7 @@ def process_plan(store, root, state_dir, binding, value, observe_progress=None):
         progress('loading-completed-scan-artifacts')
         recovered=discovery.completed_artifact(store,value['rebuild_scan_id']) if value.get('rebuild_scan_id') else None
         snapshot = None
-        if recovered:
+        if recovered and 'primary_revision' not in recovered:
             progress('verifying-current-source-inventory')
             snapshot = discovery_source.inventory(root)
             require(recovered['source_identity']==snapshot['identity'],'scan-artifact-source-or-policy-drift',

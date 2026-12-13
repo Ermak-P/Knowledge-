@@ -293,47 +293,53 @@ class BoundedExtractionTests(unittest.TestCase):
 
 
 class AutomaticDiscoveryTests(unittest.TestCase):
-    def test_exact_delta_branch_preview_and_no_automatic_canonical_changes(self):
+    def test_remote_default_only_with_dirty_feature_and_exact_approval(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);git(root,'branch','-M','main')
+            root=Path(tmp)/'project';root.mkdir();fixture(root);git(root,'branch','-M','development')
+            remote=Path(tmp)/'origin';git(tmp,'init','--bare',str(remote))
+            git(root,'remote','add','origin',str(remote));git(root,'push','origin','development')
+            git(root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/development')
             store=initialized(root)
+            git(root,'checkout','-b','feature')
+            feature=root/'Tests/Feature.cs';feature.write_text('public class FeatureOnly {}\n')
+            git(root,'add','Tests/Feature.cs');git(root,'commit','-m','feature only')
+            feature.write_text('public class DirtyOnly {}\n')
             first=disc.automatic_scan(store,2)
             self.assertEqual(first['mode'],'full')
-            self.assertFalse(first['preview_only'])
+            self.assertEqual(first['branch'],'refs/remotes/origin/development')
             self.assertGreater(first['candidate_count'],0)
             self.assertFalse(store.export()['records']['claims'])
-            queue=store.status()['queue']
-            unchanged=disc.automatic_scan(store,2)
-            self.assertEqual(unchanged['state'],'SKIPPED')
-            self.assertEqual(unchanged['scan_id'],first['scan_id'])
-            self.assertEqual(store.status()['queue'],queue)
-            path=root/'Tests/Automatic.cs'
-            git(root,'checkout','-b','feature')
-            path.write_text('public class AutomaticBranch {}\n')
-            feature=disc.automatic_scan(store,2)
-            self.assertTrue(feature['preview_only'])
-            self.assertEqual(feature['mode'],'incremental')
-            self.assertIn('Tests/Automatic.cs',feature['changed_paths'])
-            self.assertEqual(feature['candidate_count'],0)
-            self.assertEqual(store.status()['queue'],queue)
-            unchanged_feature=disc.automatic_scan(store)
-            self.assertEqual(unchanged_feature['state'],'SKIPPED')
-            self.assertIn('Tests/Automatic.cs',unchanged_feature['branch_source_paths'])
-            self.assertGreaterEqual(unchanged_feature['main_difference_count'],1)
-            path.unlink()
-            git(root,'checkout','main')
-            path.write_text('public class AutomaticMain {}\n')
-            main=disc.automatic_scan(store,2)
-            self.assertEqual(main['mode'],'incremental')
-            self.assertFalse(main['preview_only'])
-            self.assertGreater(main['candidate_count'],0)
-            self.assertFalse(store.export()['records']['claims'])
+            queue=store.export()['queue']
+            self.assertTrue(all(row['payload']['source']['kind']=='primary-commit' for row in queue))
+            self.assertFalse(any('FeatureOnly' in canonical_json(row) or 'DirtyOnly' in canonical_json(row) for row in queue))
             self.assertEqual(disc.automatic_scan(store)['state'],'SKIPPED')
-            git(root,'add','Tests/Automatic.cs');git(root,'commit','-m','synthetic accepted change')
-            rebound=disc.automatic_scan(store,2)
-            self.assertIn('Tests/Automatic.cs',rebound['changed_paths'])
-            self.assertNotEqual(main['source_identity'],rebound['source_identity'])
-            self.assertFalse(store.export()['records']['claims'])
+            old_plan=store.prepare();self.assertTrue(old_plan['ok'],old_plan)
+            git(root,'stash','push','-m','fixture dirty')
+            git(root,'checkout','development')
+            (root/'Tests/Main.cs').write_text('public class MainOnly {}\n')
+            git(root,'add','Tests/Main.cs');git(root,'commit','-m','new primary')
+            git(root,'push','origin','development')
+            git(root,'checkout','feature');git(root,'stash','pop')
+            old_head=git(root,'rev-parse','HEAD');old_status=git(root,'status','--porcelain')
+            with self.assertRaisesRegex(KnowledgeError,'stale-plan'):
+                store.apply(old_plan['fingerprint'],old_plan['fingerprint'])
+            newer=disc.automatic_scan(store,2)
+            self.assertEqual(newer['mode'],'incremental')
+            self.assertIn('Tests/Main.cs',newer['changed_paths'])
+            self.assertEqual(old_head,git(root,'rev-parse','HEAD'))
+            self.assertEqual(old_status,git(root,'status','--porcelain'))
+            self.assertEqual(feature.read_text(),'public class DirtyOnly {}\n')
+            approve(store)
+            claims=store.export()['records']['claims']
+            self.assertTrue(any('MainOnly' in c['statement'] for c in claims))
+            self.assertTrue(any('Independent' in c['statement'] for c in claims))
+            self.assertFalse(any('FeatureOnly' in c['statement'] or 'DirtyOnly' in c['statement'] for c in claims))
+
+    def test_missing_remote_default_is_not_guessed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);store=initialized(root)
+            self.assertEqual(disc.automatic_scan(store)['reason'],'primary-branch-unavailable')
+            self.assertFalse(store.status()['queue'])
 
     def test_uninitialized_project_is_not_implicitly_created(self):
         from knowledge.core.store import Store

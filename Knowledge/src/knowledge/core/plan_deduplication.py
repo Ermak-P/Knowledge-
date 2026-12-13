@@ -63,7 +63,7 @@ def reconcile(current,pending,revisions,bindings=None,preferred=None,project=Non
         roles={role_of(c,items) for c,items in member_proofs}
         source_types={is_binding(p.get('source')) for _,items in member_proofs for p in items}
         source_kinds={pending[cid].get('source',{}).get('kind') if pending[cid].get('source') else None for cid,_,_ in rows}
-        native=True in source_types and len(roles)==1 and None not in source_kinds and source_kinds<={'confluence','committed','working-tree-with-hashes','filesystem-no-history'}
+        native=True in source_types and len(roles)==1 and None not in source_kinds and source_kinds<={'confluence','committed','working-tree-with-hashes','filesystem-no-history','primary-commit'}
         if native and not old:
             rank={'CONFIRMED':0,'INFERRED':1,'UNKNOWN':2,'NEEDS_HUMAN_CONFIRMATION':3}
             reference=max((c for _,_,c in rows),key=lambda c:(rank[c['status']],c['id']))
