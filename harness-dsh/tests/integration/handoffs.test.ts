@@ -238,6 +238,9 @@ test('task labels and pending groups reflect the entire approved plan, not obser
 })
 
 test('native DSH watch is owner-only, session scoped, event driven and cancellable',async()=>{
+  const ui=await import('../../src/adapters/dsh/ui/index.mjs')
+  // DSH's native RPC channel registers on the calling fiber's WebServer.
+  assert.ok(ui.inject.includes('connection')&&ui.inject.includes('webServer'))
   const j=createHandoffJournal({maxRuns:2}),cleanups=[]
   let handler,reads=0
   const ctx={
