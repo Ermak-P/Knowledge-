@@ -57,6 +57,10 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     return red.testPatchHash
   }
   const sameProject=(a,b)=>hash(a??null)===hash(b??null)
+  const sameTarget=(a,b)=>pathKey(testCriterion(a)?.target??'')===pathKey(testCriterion(b)?.target??'')
+  // Project identity and every original evaluated input remain immutable.
+  const additiveProject=(before,after,allowed)=>!!before&&!!after&&hash(before.targets)===hash(after.targets)&&before.inputs.every(p=>after.inputs.includes(p))&&after.inputs.every(p=>before.inputs.includes(p)||allowed.has(p))
+  const attestedProjectSources=s=>new Set(otherTasks(s).filter(task=>task.red?.valid&&sameTarget(task,s)&&inventories.get(task)?.hash===task.red.testPatchHash).flatMap(task=>task.task.testFiles.filter(p=>/\.cs$/i.test(p)&&task.red.testProject?.inputs.includes(p))))
   const conflict=(s,project)=>{const writable=new Set(s.task.codingFiles.map(pathKey));return project?.inputs?.find(p=>writable.has(pathKey(p)))}
   const production=s=>{
     // The only extra excluded path is a byte-sealed, add-only solution
@@ -123,6 +127,8 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const beforeTestHash=testDigest(s),baselineCommandHash=hash(testCriterion(s))
       const run=await check(s,testCriterion(s),signal)
       const failures=run.failures??[],baselineTestHash=testDigest(s,run.testProject)
+      const earlier=otherTasks(s).filter(task=>task.red?.valid&&sameTarget(task,s))
+      if(earlier.some(task=>!task.greenPassed||frozenDigest(task,task.red)!==task.red.testPatchHash||run.classifier!=='test_pass'||!additiveProject(task.red.testProject,run.testProject,attestedProjectSources(task))||!includesResults(methodInventory(run),task.red.redCaseInventory??[])||!includesResults(resultNames(run),task.red.redResults??[])))return {comparable:false,failures:[],reason:'Shared test project baseline must preserve every previous GREEN test and evaluated input',productionFingerprint:production(s)}
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
       let resumeAuthorGuard
       if(recovery&&s.resumeTestAuthoring===true&&!s.resumeAuthorRefresh){
@@ -135,7 +141,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const extensionGuard=recovery&&extensionPaths.length?{paths:[...extensionPaths],outsideHash:hashFiles(root,[...testInputFiles(root,testProjects),...s.task.testFiles,...(s.task.sharedFiles??[]),...(run.testProject?.inputs??[])].filter(p=>!extensionPaths.includes(p)))}:undefined
       const recoveryEvidence=recovery?{...(resumeAuthorGuard?{resumeAuthorGuard}:{}),...(extensionGuard?{extensionGuard}:{}),recoveryFailures:failures.map(f=>({name:f.name,message:f.message.slice(0,1000)})),baselineTestHash,baselineCommandHash,baselineFailureHash:failureDigest(failures),baselineResults:resultNames(run),baselineFailureRows:failures.map(f=>({name:f.name,message:f.message,...identityFields(f)}))}:{}
       const compileErrors=!signal.aborted&&run.classifier==='compile_failure'&&run.fingerprint?.available&&run.fingerprint.tree&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))?scopedCompileRepair(run.compileErrors,s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))):[]
-      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...(s.resumeTestAuthoring||s.testingRepair?.regression?{baselineInventory:(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome}))}:{}),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
+      return {baselineTestProject:run.testProject,baselineResults:resultNames(run),baselineCaseInventory:methodInventory(run),...(s.resumeTestAuthoring||s.testingRepair?.regression||earlier.length?{baselineInventory:(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome}))}:{}),...recoveryEvidence,...(compileErrors.length?{compileErrors,compileRoute:routeCompile(s,compileErrors)}:{}),comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name),productionFingerprint:production(s),...(!['test_pass','test_failure'].includes(run.classifier)?{reason:String(run.summary??run.classifier??'unverified').slice(0,1000)}:{})}
     },
     expandTestingBaseline(s,base,nextTask,signal){
       const additions=nextTask.testFiles.filter(p=>!s.task.testFiles.includes(p))
@@ -247,6 +253,8 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const testProject=run.testProject??initialProject
       if(conflict(s,testProject))return {valid:false,reason:'evaluated test input overlaps Coding scope: '+conflict(s,testProject)}
       if(recovering&&!sameProject(initialProject,run.testProject))return {valid:false,reason:'existing RED evaluated test project changed'}
+      const sharedProject=otherTasks(s).some(task=>task.red?.valid&&sameTarget(task,s))
+      if(sharedProject&&!additiveProject(initialProject,run.testProject,new Set(s.task.testFiles.filter(p=>/\.cs$/i.test(p)))))return {valid:false,reason:'Shared test project RED changed existing evaluated inputs or added unassigned inputs'}
       const frozenInputs=otherTasks(s).length?new Map():undefined
       testPatchHash=testDigest(s,testProject,frozenInputs)
       if(run.classifier==='test_pass'){
@@ -261,9 +269,9 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       }
       const failures=run.failures??[]
       if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
-      if(s.testingRepair?.regression){
+      if(s.testingRepair?.regression||sharedProject){
         const issue=resumedInventoryIssue(base.baselineInventory,(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome})))
-        if(issue)return {valid:false,reason:'regression RED: '+issue}
+        if(issue)return {valid:false,reason:(sharedProject?'Shared test project RED: ':'regression RED: ')+issue}
       }
       if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)||hash(methodInventory(run))!==hash(base.baselineCaseInventory??methodInventory(run))))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
       const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
@@ -441,7 +449,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(signal.aborted)return {status:'blocked',reason:'GREEN cancelled',run}
       const afterDrift=externalDrift()
       if(afterDrift)return {status:'blocked',reason:afterDrift,run}
-      if(['test_pass','test_failure'].includes(run.classifier)&&!sameProject(red.testProject,run.testProject))return {status:'blocked',reason:'GREEN evaluated test project/inputs differ from RED',run}
+      if(['test_pass','test_failure'].includes(run.classifier)&&!sameProject(red.testProject,run.testProject)&&(red.semanticCompilation?.compilerProvenance||!additiveProject(red.testProject,run.testProject,attestedProjectSources(s))))return {status:'blocked',reason:'GREEN evaluated test project/inputs differ from RED',run}
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),red.redCaseInventory??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=frozenDigest(s,red),afterCommandHash=hash(testCriterion(s))
       if(run.classifier==='compile_failure'){

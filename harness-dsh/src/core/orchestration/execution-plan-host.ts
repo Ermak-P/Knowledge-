@@ -62,7 +62,9 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
         try{run.classVisibilityBaseline.set(path,existsSync(resolve(root,path))?readReviewSource(path):null)}catch{run.classVisibilityBaseline.set(path,undefined)}
       }
       if(plan.every(t=>t.architectureOnly===true))return
-      run.testProjects.push(...plannedTestProjects(plan).filter(p=>!run.testProjects.includes(p)))
+      const selectedTests=plannedTestProjects(plan)
+      run.testProjects.push(...selectedTests.filter(p=>!run.testProjects.includes(p)))
+      run.projectPaths.push(...selectedTests.filter(p=>!run.projectPaths.includes(p)))
       for(const path of new Set(plan.flatMap(t=>t.sharedFiles??[])))if(!run.sharedSeals.has(path))run.sharedSeals.set(path,readShared(path))
       for(const p of new Set(plan.flatMap(t=>t.codingFiles.concat(t.testFiles,t.sharedFiles??[]))))if(!baseline.has(p))baseline.set(p,hashFiles(root,[p]))
     },
@@ -93,8 +95,9 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(overlaps.length)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:task.id,reason:'test files overlap another task production scope: '+overlaps.join(', ')}]}
       const target=selected.task.criteria.find(c=>c.kind==='test')?.target
       if(target){
-        const frozenOwner=[...run.book.tasks.values()].find(s=>s.red?.valid&&s.task.criteria.some(c=>c.kind==='test'&&c.target.toLowerCase()===target.toLowerCase()))
-        if(frozenOwner)return {valid:false,diagnostics:[{code:'TEST_PROJECT_FROZEN',path:target,reason:'Test project already has a frozen RED for '+frozenOwner.task.id+'; select a separate project in the approved test scope.'}]}
+        const frozenOwners=[...run.book.tasks.values()].filter(s=>s.red?.valid&&s.task.criteria.some(c=>c.kind==='test'&&c.target.toLowerCase()===target.toLowerCase()))
+        // Reuse a GREEN project without granting edits to any frozen inputs.
+        if(frozenOwners.length&&(frozenOwners.some(s=>!s.greenPassed||!s.red.testProject||s.red.semanticCompilation?.compilerProvenance)||selected.task.testFiles.some(p=>!/\.cs$/i.test(p)||existsSync(resolve(root,p))||gitContainsPath(root,p))))return {valid:false,diagnostics:[{code:'TEST_PROJECT_FROZEN',path:target,reason:'Reuse requires an unchanged GREEN test project and exclusively new test source files; compiler-provenance mode requires separate projects.'}]}
         const dir=p=>p.toLowerCase().split('/').slice(0,-1).join('/'),selectedDir=dir(target)
         const colliding=run.projectPaths.filter(p=>p.toLowerCase()!==target.toLowerCase()).find(p=>{const other=dir(p);return !other||!selectedDir||other===selectedDir||other.startsWith(selectedDir+'/')||selectedDir.startsWith(other+'/')})
         if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}
@@ -110,9 +113,9 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(architecture.length>1)run.approvedTestRoots=[...new Set(architecture.flatMap(task=>task.testRoots))]
       const firstTdd=architecture.findIndex(task=>task.tdd)
       run.additiveSolutions=new Set(firstTdd<0?[]:architecture.slice(firstTdd+1).flatMap(task=>task.sharedFiles))
-      const provisional=[]
+      const provisional=[],knownProjects=[...run.projectPaths]
       for(const task of architecture){
-        if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,run.projectPaths,run.testProjects)))
+        if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,knownProjects,run.testProjects)))
         else{
           const selected=materializeExecutionTask(task,null,{requireRequirements:true})
           if(!selected.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(selected.diagnostics))
@@ -120,8 +123,10 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
           if(!checked.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(checked.diagnostics))
           provisional.push(checked.plan[0])
         }
+        for(const path of task.codingFiles.filter(p=>/\.csproj$/i.test(p)))if(!knownProjects.includes(path))knownProjects.push(path)
       }
       assertUnchanged(run,snapshot,fresh(),'approved architecture after production qualification')
+      run.projectPaths.push(...knownProjects.filter(p=>!run.projectPaths.includes(p)))
       await planHost.acceptPlan(provisional)
       return provisional
     },

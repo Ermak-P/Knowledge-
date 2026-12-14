@@ -23,7 +23,7 @@ export const architecturePlanSchema=object({
 },['tasks'])
 export const testingScopeSchema=object({
   verdict:list(['pass','blocked']),detail:str,
-  testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots. A host-confirmed new testTarget is included automatically; list an existing project only if it needs an authorized edit.'},
+  testFiles:{...strings,description:'Exact authored test files to create or change, within architect-approved testRoots. A new testTarget is included automatically. Reuse an existing compatible project without editing frozen inputs; for a previously frozen project select only new test source files.'},
   testTarget:{type:'string',description:'Exact .csproj selected for dotnet test. Empty only for work without executable tests.'},
   buildTargets:{...strings,description:'Exact .csproj or solution paths for controlled dotnet build. Include affected production .csproj files. A separate test project build is optional because controlled dotnet test builds it; a solution can be an additional final check.'},
   testFramework:{...list(['nunit']),description:'Legacy optional field; host defaults to NUnit and verifies existing project compatibility.'}
