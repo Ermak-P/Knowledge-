@@ -5,7 +5,7 @@ Use `overlay.example.yml` for DSH and INSTALL-OPENCODE.md for OpenCode. Keep use
 - `workspace`: required repository root. All work stays within the assigned scope.
 - `planApproval`: auto (default), always, on-request. Manual options are retained for explicit user approval.
 - `tddMode`: auto (default), off; a direct request beginning TDD: OFF explicitly opts out of RED, not ordinary verification.
-- `maxAttempts`, `recoveryLimits`, `roleOutputLimits`, `agentTextLimit`: bounded execution and recovery.
+- `maxAttempts`, `recoveryLimits`, `roleOutputLimits`, `agentTextLimit`: bounded execution and recovery. `roleOutputLimits` accepts per-role output token limits from 512 to 65536; defaults remain unchanged. Configure within the selected model's own output capacity. `agentTextLimit` bounds uninterrupted generated characters across transport attempts.
 - `fingerprintStrategy`, `fingerprintBudgetMs`, `fingerprintRecoveryBudgetMs`, `fingerprintMetrics`: measured fingerprint options; auto is portable.
 - `checkTimeoutMs`, `checkEvidenceDirectory`: controlled checks and optional external evidence.
 - `readOnlyTools`, `knowledgeReadTimeoutMs`: exact approved MCP read tools and timeout; `lsp` explicitly opts into native DSH semantic navigation. It is limited to in-workspace queries in eligible managed roles, not a substitute for source inspection or compiler evidence. Configure a trusted offline C# server via the commented native overlay; do not enable it before local qualification. With the Knowledge MCP, use the existing `knowledge_context` optional `source_paths` hint for relevant LSP-returned local C# paths; verify actual source and preserve role restrictions.

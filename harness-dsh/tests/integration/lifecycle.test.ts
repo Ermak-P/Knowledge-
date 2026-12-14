@@ -1018,9 +1018,9 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   assert.equal(validatedTasks({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
   const prefix='framework: net10.0; '
   const suffix='; test conventions: MSTest'
-  const raw={...task,context:prefix+'x'.repeat(2226-prefix.length-suffix.length)+suffix}
+  const raw={...task,context:prefix+'x'.repeat(8226-prefix.length-suffix.length)+suffix}
   const bounded=validatedTasks({tasks:[raw]})[0]
-  assert.equal(raw.context.length,2226)
+  assert.equal(raw.context.length,8226)
   assert.ok(bounded.context.length<=8000)
   assert.ok(bounded.context.startsWith(prefix))
   assert.ok(bounded.context.endsWith(suffix))

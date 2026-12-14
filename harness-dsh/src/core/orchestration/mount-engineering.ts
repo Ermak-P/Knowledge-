@@ -19,7 +19,7 @@ import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
 import {roles,commandTool,frozenTestPath,formatHarnessSummary} from './role-policy.ts'
 export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
 import {rolePrompt} from './role-prompts.ts'
-export {rolePrompt,testAssertionGuidance} from './role-prompts.ts'
+export {rolePrompt} from './role-prompts.ts'
 // Production composition. No mock fallback is imported by this module.
 import {createScaffoldHost} from './scaffold-host.ts'
 import {createExecutionPlanHost,installPlanValidation} from './execution-plan-host.ts'

@@ -38,7 +38,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         assert.equal(payload.request,undefined,'audited scoped authors receive their assigned contract')
         assert.ok(payload.task.requirements.some(requirement=>requirement.quote==='Implement value'))
       }else assert.equal(payload.request,'Implement value','independent roles retain the original request')
-      if(role!=='planning'&&role!=='reviewing')assert.match(spec.prompt[0].text,/Work directly on the assigned files/)
+      if(role!=='planning'&&role!=='reviewing')assert.match(spec.prompt[0].text,/Work within assigned scope/)
       const shown=handoffJournal.snapshot().runs[0]
       assert.equal(shown.steps.at(-1).role,role)
       assert.equal(shown.steps.at(-1).id,spec.childId)
@@ -88,7 +88,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       }else if(role==='testing'){
         testingActivations++
         if(testingActivations===1){
-          assert.match(spec.prompt[0].text,/FIRST register your own execution scope/)
+          assert.match(spec.prompt[0].text,/Register scope using harness_register_testing_scope before edits or checks/)
           assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
           assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
           assert.equal(deny(child,'structured_output',{verdict:'pass',detail:'not registered'}),true)
@@ -439,7 +439,7 @@ test('engineering declares Cordis LLM service used for route capability resoluti
 
 test('every role has a real instruction string, including the wildcard guidance',()=>{
   for(const role of ['planning','coding','testing','verification','reviewing'])assert.doesNotMatch(rolePrompt(role),/^NaN|^undefined/)
-  assert.match(rolePrompt('planning'),/^Plan only;/);assert.match(rolePrompt('planning'),/No edits, builds/);assert.match(rolePrompt('planning'),/only testRoots for Testing/)
+  assert.match(rolePrompt('planning'),/^Plan only;/);assert.match(rolePrompt('planning'),/No algorithms, test design, edits or builds/);assert.match(rolePrompt('planning'),/only testRoots for Testing/)
   assert.throws(()=>rolePrompt('unknown'),/invalid Harness role instructions/)
 })
 
@@ -455,15 +455,15 @@ test('Coding supports only scaffold, implementation and repair; Refactoring is a
   assert.throws(()=>rolePrompt('coding','unknown'),/invalid Harness role instructions/)
 })
 
-test('Testing requires actual framework APIs, behavioral assertions and scoped repair',()=>{
+test('Testing instructions specify required outcomes and scoped repair without framework tutorials',()=>{
   for(const mode of ['RED','RED-repair']){
     const prompt=rolePrompt('testing',mode)
-    assert.match(prompt,/selected framework and actual assertion overloads/)
-    assert.match(prompt,/non-vacuous/)
-    assert.match(prompt,/test identities/)
+    assert.match(prompt,/minimal, correct tests/)
+    assert.match(prompt,/Preserve valid existing cases and assertions/)
+    assert.doesNotMatch(prompt,/TestCaseSource|Assembly\.Location|Cartesian/)
     assert.match(prompt,/structured_output/)
   }
-  assert.match(rolePrompt('testing','RED-repair'),/supplied compiler, quality, coverage or observed RED defects/)
+  assert.match(rolePrompt('testing','RED-repair'),/Repair only supplied test defects/)
   assert.match(rolePrompt('coding','scaffold'),/compile-ready/)
   assert.match(rolePrompt('coding','scaffold'),/accessible across assemblies/)
 })
@@ -476,19 +476,19 @@ test('Coding diagnostic budget is bounded per activation and counts cached reque
   assert.equal(reserveCodingCheck(a,'file'),false)
   assert.deepEqual(a,{checkCalls:8,testCalls:4})
   assert.equal(reserveCodingCheck({checkCalls:0,testCalls:0},'test'),true)
-  assert.match(rolePrompt('verification'),/Never return build\/test\/file verdicts or execute deterministic checks/)
+  assert.match(rolePrompt('verification'),/No edits or deterministic checks/)
 })
 
 
 test('Testing mode prompts remain separate and prompt useful writes before exhaustive design',()=>{
   const red=rolePrompt('testing','RED'),repair=rolePrompt('testing','RED-repair'),contract=rolePrompt('testing','RED-contract')
-  assert.match(red,/write the assigned csproj first/)
-  assert.match(red,/Harness derives all failure identities\/counts/)
-  assert.match(repair,/preserve every valid test/i)
+  assert.doesNotMatch(red,/write the assigned csproj first/)
+  assert.match(red,/Build must pass; new failures must be production NotImplementedException or genuine FluentAssertions failures/)
+  assert.match(repair,/preserve every valid case and assertion/i)
   assert.doesNotMatch(repair,/write the assigned csproj first/)
   assert.match(contract,/Read-only/)
   assert.doesNotMatch(contract,/write the assigned csproj first/)
-  assert.match(rolePrompt('testing','test and assess coverage'),/Independently assess coverage/)
+  assert.match(rolePrompt('testing','test and assess coverage'),/non-TDD checks must pass/)
 })
 
 for(const stop of ['max-tokens','agent-no-progress','invalid-structured-output','error','aborted'])test('host restarts interrupted Testing once after disposal: '+stop,async t=>{
@@ -502,13 +502,13 @@ for(const stop of ['max-tokens','agent-no-progress','invalid-structured-output',
 test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{
   const planning=rolePrompt('planning'),scaffold=rolePrompt('coding','scaffold')
   assert.match(planning,/repo-relative forward-slash paths/)
-  assert.match(planning,/separate sibling directories/)
+  assert.match(planning,/separate sibling production\/test project directories/)
   assert.match(planning,/accessible API across assemblies/)
   assert.match(planning,/legal entry point/)
   assert.match(planning,/All new C# classes are public/)
   assert.doesNotMatch(planning,/testApi/)
   assert.doesNotMatch(scaffold,/testApi/)
-  assert.match(scaffold,/including Program, must be public/)
+  assert.match(scaffold,/public, including Program/)
   assert.match(scaffold,/legal executable entry point/)
   assert.match(scaffold,/return blocked with the exact criterion/)
   assert.match(scaffold,/No test edits/)
@@ -538,13 +538,12 @@ test('root tool mask hides todo_write and list_agents independently, preserves h
   }
 })
 
-test('Coding repair traces actual input and does not infer stale binaries from repeated failures',()=>{
+test('Coding repair retains the confirmed defect, behavior and frozen-test boundary',()=>{
   const prompt=rolePrompt('coding','repair')
-  assert.match(prompt,/repairEvidence as observed runner\/compiler facts/)
-  assert.match(prompt,/early returns/)
-  assert.match(prompt,/not evidence of stale binaries/)
-  assert.match(prompt,/Compare actual assertion semantics and observed values with the requirement/)
-  assert.match(prompt,/do not distort behavior or modify frozen tests/)
+  assert.match(prompt,/confirmed production defects in repairEvidence/)
+  assert.match(prompt,/preserve correct behavior/)
+  assert.match(prompt,/Preserve frozen tests/)
+  assert.match(prompt,/independent diagnosis/)
   assert.doesNotMatch(prompt,/sourceHints|repairHints/)
 })
 
@@ -660,8 +659,8 @@ test('live RED prompt uses the tested role contract and one current registration
   let inventories=0,conflictReads=0
   const prompt=buildActivationPrompt({role:'testing',state,extra:{mode:'RED',task},run,root:process.cwd(),request:'Implement',a:{role:'testing',mode:'RED',state,authorChecks:new Map()},reusable:[],compactDiscovery:{observations:[]},tdd:{apiFacts:()=>[],friendFacts:()=>[]},confirmedConventions:()=>[],controlConventions:()=>[],existingTestHints:()=>{inventories++;return [{project:'Tests/Tests.csproj',sources:['Tests/Existing.cs']}]},extensionFindings:()=>{conflictReads++;return []}})
   assert.ok(prompt.startsWith(rolePrompt('testing','RED')))
-  assert.match(prompt,/FIRST register your own execution scope/)
-  assert.match(prompt,/Work directly on the assigned files/)
+  assert.match(prompt,/Register scope using harness_register_testing_scope before edits or checks/)
+  assert.match(prompt,/Work within assigned scope/)
   const payload=JSON.parse(prompt.split('\n').at(-1))
   assert.equal(payload.request,undefined)
   assert.equal(payload.existingTestSources[0].sources[0],'Tests/Existing.cs')
@@ -743,8 +742,8 @@ test('Testing and Coding can read retained D6 without another runner call; ids c
 test('test minimalism is required by author and coverage reviewer without restricting coverage',()=>{
  for(const [role,mode] of [['testing','RED'],['testing','RED-repair'],['verification','test-coverage']]){
    const prompt=rolePrompt(role,mode)
-   assert.match(prompt,/Reuse existing helpers and framework facilities/)
-   assert.match(prompt,/simpler tests preserve all required coverage/)
-   assert.match(prompt,/real expected values/)
+   assert.match(prompt,role==='verification'?/test coverage and correctness/:/minimal, correct tests/)
+   assert.match(prompt,role==='verification'?/Verify oracles independently/:/Preserve valid existing cases and assertions/)
+   assert.doesNotMatch(prompt,/Cartesian|TestCaseSource|Assembly\.Location/)
  }
 })
