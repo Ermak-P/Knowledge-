@@ -524,6 +524,8 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
   assert.match(planning,/separate sibling production\/test project directories/)
   assert.match(planning,/accessible API across assemblies/)
   assert.match(planning,/legal entry point/)
+  assert.match(planning,/independently verifiable tasks in dependency order/)
+  assert.match(rolePrompt('verification','plan-coverage'),/unnecessarily combined independent TDD tasks/)
   assert.match(planning,/All new C# classes are public/)
   assert.doesNotMatch(planning,/testApi/)
   assert.doesNotMatch(scaffold,/testApi/)

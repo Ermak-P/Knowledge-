@@ -9,7 +9,7 @@ export const planConfirmationSchema=object({planId:str},['planId'])
 export const architecturePlanSchema=object({
   questions:strings,
   tasks:{type:'array',items:object({
-    objective:{...str,description:'Production implementation objective, not an agent assignment. Order tasks by dependency; Testing and Coding are scheduled by Harness.'},
+    objective:{...str,description:'One independently verifiable production responsibility, ordered by dependency. Harness runs a separate TDD cycle for each applicable task.'},
     codingFiles:{...strings,description:'Exact repository-relative production source/project and exclusive control files, using forward slashes. No test source or test project files; shared solution files belong in sharedFiles.'},
     testRoots:{...strings,description:'Exact repository-relative test directories, existing or proposed, using forward slashes. Required for C# source/project changes; keep test and production project directories separate and non-nested. Testing chooses or creates the actual test project and files here. No filenames or commands. Empty only when executable tests are not needed.'},
     sharedFiles:{...strings,description:'Existing .sln files for additive registration of assigned projects. After the first RED only Harness can register projects. Other control changes have one explicit owner in the plan.'},

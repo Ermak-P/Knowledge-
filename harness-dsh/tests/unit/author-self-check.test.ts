@@ -91,15 +91,20 @@ test('Testing handoff is receipt-based; independent Verification owns semantic c
  assert.match(testingSelfCheckIssue({...o,output:derived.structured,quality:()=>[{kind:'broad-exception'}]}),/quality findings/)
 })
 
-test('oversized narrative is rejected within Planning self-check rather than silently truncated',async()=>{
+test('Planning self-check delegates context validation to the architecture validator',async()=>{
  const gate=createPlanSelfCheck()
- const result=await gate.validate({tasks:[{id:'a',context:'x'.repeat(2001)}]},async()=>{throw Error('should reject before repository checks')})
- assert.equal(result.valid,false)
- assert.equal(result.diagnostics[0].code,'PLAN_CONTEXT_TOO_LONG')
- assert.match(gate.issue({tasks:[{id:'a',context:'x'.repeat(2001)}]}),/first obtain/)
- assert.equal((await gate.validate(plan,valid)).valid,true)
+ const draft={tasks:[{id:'a',context:'x'.repeat(2001)}]}
+ let calls=0
+ const result=await gate.validate(draft,async raw=>{calls++;assert.equal(raw,draft);return {valid:true,diagnostics:[]}})
+ assert.equal(result.valid,true)
+ assert.equal(calls,1)
+ assert.equal(gate.issue(draft),null)
+ const tooLarge={tasks:[{id:'a',context:'x'.repeat(8001)}]}
+ const rejected=await gate.validate(tooLarge,async()=>({valid:false,diagnostics:[{code:'PLAN_CONTEXT'}]}))
+ assert.equal(rejected.valid,false)
+ assert.equal(rejected.diagnostics[0].code,'PLAN_CONTEXT')
+ assert.match(gate.issue(tooLarge),/first obtain/)
 })
-
 
 test('saved plan confirmation contains only current receipt ID; no regenerated JSON accepted',async()=>{
   const gate=createPlanSelfCheck()
