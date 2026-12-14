@@ -29,12 +29,14 @@ test('plan validator enforces malformed contract boundaries without changing val
     assert.equal(result.valid,false,'invalid plan '+i)
     assert.ok(result.diagnostics.length>0,'missing diagnostics for invalid plan '+i)
   }
-  const raw={tasks:[{...task(),context:'A'.repeat(2001)}]}
+  const withinLimit='A'.repeat(2001)
+  assert.equal(validateFormalPlan({tasks:[{...task(),context:withinLimit}]}).plan[0].context,withinLimit)
+  const raw={tasks:[{...task(),context:'A'.repeat(8001)}]}
   const result=validateFormalPlan(raw)
   assert.equal(result.valid,true,JSON.stringify(result.diagnostics))
   const frozen=result.plan
   assert.ok(Object.isFrozen(frozen)&&Object.isFrozen(frozen[0])&&Object.isFrozen(frozen[0].criteria[0]))
-  assert.ok(frozen[0].context.length<=2000);assert.match(frozen[0].context,/truncated/)
+  assert.ok(frozen[0].context.length<=8000);assert.match(frozen[0].context,/truncated/)
   raw.tasks[0].criteria[0].target='Other.csproj'
   assert.equal(frozen[0].criteria[0].target,'Tests/Tests.csproj')
 })

@@ -23,10 +23,12 @@ test('unchanged, ambiguous and unrelated methods cannot authorize transitions',(
  assert.deepEqual(reviewableRedTransitions(old,next,[{path,source:source.replace('class Tests','class Unrelated')}],()=>edited.replace('class Tests','class Unrelated')),[])
 })
 test('compact prompt retains authoritative scope and requirements without raw rows',()=>{
- const payload={task:{requirements:[{quote:'Add modulo'}],testFiles:[path]},request:'Add modulo',baseline:{comparable:true,failures:['Registered'],recoveryFailures:[{message:'stack'}]},baselineFailureRows:[{message:'stack'}],publicApiFacts:[{}],confirmedProjectConventions:[{}],referencePaths:['a','a'],extensionFindings:[{path}]}
+ const payload={task:{requirements:[{quote:'Add modulo'}],testFiles:[path]},request:'Add modulo',baseline:{comparable:true,failures:['Registered'],recoveryFailures:[{message:'stack'}]},baselineFailureRows:[{message:'stack'}],publicApiFacts:[{path:'App/Registry.cs',name:'Register'}],confirmedProjectConventions:[{path:'App/App.csproj',properties:[{property:'TargetFramework',literal:'net10.0'}]}],referencePaths:['a','a'],extensionFindings:[{path}]}
  const compact=compactRegisteredTestingPayload(payload)
  assert.deepEqual(compact.task,payload.task);assert.equal(compact.request,payload.request)
  assert.equal(compact.baseline.failureCount,1);assert.equal(compact.baseline.recovery,true)
- assert.equal(compact.baselineFailureRows,undefined);assert.equal(compact.publicApiFacts,undefined)
+ assert.equal(compact.baselineFailureRows,undefined);assert.equal(compact.baseline.recoveryFailures,undefined)
+ assert.deepEqual(compact.publicApiFacts,payload.publicApiFacts)
+ assert.deepEqual(compact.confirmedProjectConventions,payload.confirmedProjectConventions)
  assert.deepEqual(compact.referencePaths,['a']);assert.deepEqual(compact.extensionFindings,payload.extensionFindings)
 })

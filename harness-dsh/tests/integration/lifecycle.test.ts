@@ -1015,7 +1015,7 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   assert.throws(()=>core.assertDshSchema(bad,'testingSchema'),/testingSchema\.properties\.expectedFailures\.items\.properties\.caseCount\.minimum/)
   assert.throws(()=>core.assertDshSchema({type:'object',additionalProperties:{type:'string',minLength:1}}),/additionalProperties\.minLength/)
   const task=fixture(core).task('context')
-  assert.equal(validatedTasks({tasks:[{...task,context:'x'.repeat(2000)}]})[0].context.length,2000)
+  assert.equal(validatedTasks({tasks:[{...task,context:'x'.repeat(8000)}]})[0].context.length,8000)
   const prefix='framework: net10.0; '
   const suffix='; test conventions: MSTest'
   const raw={...task,context:prefix+'x'.repeat(8226-prefix.length-suffix.length)+suffix}
@@ -1033,8 +1033,9 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   assertInvalidTaskPlan({tasks:[{...raw,criteria:[]}]},/invalid task criteria/)
   assert.equal(validatedTasks({tasks:[{...task,context:'  '} ]})[0].context,undefined)
   assert.equal(validatedTasks({tasks:[{...task,context:'  net10.0  '} ]})[0].context,'net10.0')
-  const unicode=validatedTasks({tasks:[{...task,context:'a'.repeat(1399)+'😀'+'b'.repeat(3000)}]})[0].context
-  assert.ok(unicode.length<=2000)
+  const unicode=validatedTasks({tasks:[{...task,context:'a'.repeat(5599)+'😀'+'b'.repeat(3000)}]})[0].context
+  assert.ok(unicode.length<=8000)
+  assert.match(unicode,/advisory context truncated/)
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(unicode))
 })
 
