@@ -11,10 +11,10 @@ import { gitFiles, testInputFiles, runCheck, gitContainsPath, createWorkspaceFin
 import { sealedPathMembership } from '../../src/dotnet/workspace-fingerprint.ts'
 import * as stalegreen from 'stalegreen'
 
-test('targeted Git path selection and combined seal keep ignored and hidden inputs fail-closed',async t=>{
+test('targeted Git path selection and seal distinguish ignored inputs from authorized paths',async t=>{
   const root=mkdtempSync(join(tmpdir(),'dsh seal '));t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
-  writeFileSync(join(root,'.gitignore'),'hidden.cs\nignored.txt\n')
+  writeFileSync(join(root,'.gitignore'),'hidden.cs\nignored.txt\npackages/\nlocal/\n')
   writeFileSync(join(root,'ignored.txt'),'ignored non-project input')
   writeFileSync(join(root,'tracked.cs'),'initial');execFileSync('git',['add','.'],{cwd:root})
   writeFileSync(join(root,'untracked.cs'),'new')
@@ -55,7 +55,6 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   assert.equal(metrics.budgetMs,6000)
   assert.ok(metrics.sealInventoryReuses>0,'unchanged membership should be reused')
   assert.equal(warm.tree,initial.tree)
-  assert.equal(metrics.sealHiddenWorkers,0)
   assert.ok(metrics.sealGitCommands>0&&metrics.sealGitCommands<=4,'Git command budget: '+metrics.sealGitCommands)
   const scoped=fresh(['untracked.cs'])
   assert.equal(scoped.available,true,scoped.reason);assert.notEqual(scoped.tree,warm.tree)
@@ -75,10 +74,29 @@ test('targeted Git path selection and combined seal keep ignored and hidden inpu
   rmSync(join(root,'new.cs'))
   assert.equal(sealedPathMembership(root,fresh(),'new.cs'),false)
   assert.equal(fresh([],0).available,false)
-  writeFileSync(join(root,'hidden.cs'),'ignored')
-  assert.equal(gitContainsPath(root,'hidden.cs'),false)
-  assert.equal(fresh().available,false)
-  rmSync(join(root,'hidden.cs'))
+  for(const path of ['hidden.cs','packages/Microsoft.Bcl.AsyncInterfaces.11.0.1/buildTransitive/net461/Microsoft.Bcl.AsyncInterfaces.targets','local/build.props']){
+    const before=fresh(),file=join(root,path)
+    mkdirSync(join(file,'..'),{recursive:true})
+    writeFileSync(file,'ignored input')
+    assert.equal(gitContainsPath(root,path),false)
+    const present=fresh()
+    assert.equal(present.available,true,present.reason)
+    assert.notEqual(present.tree,before.tree)
+    assert.equal(present.tree,fresh().tree)
+    assert.equal(sealedPathMembership(root,present,path),false)
+    assert.equal((await check(path)).outcome,'unverified')
+    const outside=fresh(['./'+path])
+    writeFileSync(file,'changed input')
+    const changed=fresh()
+    assert.equal(changed.available,true,changed.reason)
+    assert.notEqual(changed.tree,present.tree)
+    assert.notEqual(fresh(['./'+path]).tree,outside.tree)
+    assert.equal(sameOwnedRollbackContent(present,changed),false)
+    const racing={...stub,computeFingerprint:()=>{writeFileSync(file,'racing input');return {available:true,tree:'stub'}}}
+    assert.equal(createWorkspaceFingerprint(root,racing,5000)().available,false)
+    rmSync(file)
+    assert.equal(fresh().tree,before.tree)
+  }
   execFileSync('git',['update-index','--assume-unchanged','tracked.cs'],{cwd:root})
   assert.equal(fresh().available,false)
   let calls=0
@@ -133,8 +151,17 @@ for(const strategy of ['native','combined','parallel','directory'])test(strategy
   assert.notEqual(fresh().tree,linked.tree)
   const racing={...stub,computeFingerprint:()=>{writeFileSync(file,'dddd');return {available:true,tree:'stub'}}}
   assert.equal(createWorkspaceFingerprint(root,racing,60000,undefined,{strategy})().available,false)
-  writeFileSync(join(root,'hidden.cs'),'ignored')
-  assert.equal(fresh().available,false);rmSync(join(root,'hidden.cs'))
+  const hidden=join(root,'hidden.cs')
+  writeFileSync(hidden,'ignored')
+  const present=fresh()
+  assert.equal(present.available,true,present.reason)
+  assert.equal(sealedPathMembership(root,present,'hidden.cs'),false)
+  assert.equal(fresh().tree,present.tree)
+  writeFileSync(hidden,'changed')
+  assert.notEqual(fresh().tree,present.tree)
+  const hiddenRace={...stub,computeFingerprint:()=>{writeFileSync(hidden,'racing!');return {available:true,tree:'stub'}}}
+  assert.equal(createWorkspaceFingerprint(root,hiddenRace,60000,undefined,{strategy})().available,false)
+  rmSync(hidden)
   execFileSync('git',['update-index','--skip-worktree','src/tracked.cs'],{cwd:root})
   assert.equal(fresh().available,false)
   execFileSync('git',['update-index','--no-skip-worktree','src/tracked.cs'],{cwd:root})

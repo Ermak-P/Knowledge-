@@ -3,18 +3,18 @@ import {createHash} from 'node:crypto'
 import {constants as fsConstants,existsSync,lstatSync,realpathSync,openSync,closeSync} from 'node:fs'
 import {performance} from 'node:perf_hooks'
 import {fileURLToPath} from 'node:url'
-import {Worker} from 'node:worker_threads'
+import {hashFiles} from './discovery/workspace-paths.ts'
 import {budgetError,contentTimeout,fingerprintTimeout} from '../core/recovery/fingerprint-recovery.ts'
 import {sealInventory,createIndexSeal} from '../core/workspace/seal-inventory.ts'
-import {resolve,relative,sep,join} from 'node:path'
+import {resolve,relative,sep} from 'node:path'
 
 // Supplement stalegreen's Git-content snapshot with file identity and change times.
 // Git can hide changes to assume-unchanged and skip-worktree entries.
 // Retain only run-local, weakly referenced diagnostic data. Never serialize
 // per-file metadata into a public receipt or reuse it as acceptance evidence.
 const sealDetails=new WeakMap()
-// An exact full seal already enumerated tracked and nonignored untracked
-// inputs twice. Only the original live snapshot for this root can answer
+// An exact full seal already enumerated tracked, untracked and ignored
+// build inputs twice; only Git-visible paths qualify as authored targets. Only the original live snapshot for this root can answer
 // membership; projected, serialized and foreign snapshots cannot.
 export function sealedPathMembership(root,fingerprint,path){
   const detail=sealDetails.get(fingerprint)
@@ -22,7 +22,7 @@ export function sealedPathMembership(root,fingerprint,path){
   const {paths}=detail.seal
   let low=0,high=paths.length
   while(low<high){const mid=(low+high)>>>1;if(paths[mid]<path)low=mid+1;else high=mid}
-  return paths[low]===path
+  return paths[low]===path&&detail.seal.membership[low]!=='I'
 }
 // Only an authorized, byte-verified task-local rollback may use this
 // comparison. Normal build/test/review freshness requires the full seal.
@@ -41,7 +41,7 @@ export function describeSealChanges(before,after,limit=5){
   const changes=[]
   let i=0,j=0,count=0
   const fields=['presence','volume','file identity','attributes','size','creation time','write time','change time']
-  const membership=code=>code==='H'?'tracked':code==='?'?'untracked':''
+  const membership=code=>code==='H'?'tracked':code==='?'?'untracked':code==='I'?'ignored input':''
   const pathChange=(action,code,path)=>[action,membership(code)].filter(Boolean).join(' ')+': '+path
   while(i<before.paths.length||j<after.paths.length){
     const a=before.paths[i],b=after.paths[j]
@@ -108,37 +108,10 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
   ]
   const helper=fileURLToPath(new URL('../native/workspace-seal-win-x64-v3.exe',import.meta.url))
   const hasNative=process.platform==='win32'&&process.arch==='x64'&&strategy!=='legacy'&&existsSync(helper)
-  // The preceding inventory is only a scheduling hint. Both Git scans and
-  // the fresh native/portable selection still run on the current inputs.
-  // Avoid starting a worker for the small portable seal on warm snapshots.
-  const parallel=['parallel','directory'].includes(strategy)||strategy==='auto'&&hasNative&&(!previous||previous.paths.length>=1000)
-  let hiddenWorker,control,output
-  const hiddenStarted=performance.now()
-  if(parallel){
-    control=new SharedArrayBuffer(12);output=new SharedArrayBuffer(4096)
-    hiddenWorker=new Worker(new URL('../native/hidden-input-scan.mjs',import.meta.url),{
-      workerData:{root,args:hiddenArgs,budget:checkBudget(),control,output},execArgv:[]
-    })
-    hiddenWorker.on('error',()=>{}) // timeout or missing result remains fail-closed
-    hiddenWorker.unref()
-    metrics.sealGitCommands++
-    metrics.sealHiddenWorkers++
-  }
-  const finishHidden=()=>{
-    if(!parallel)return
-    const state=new Int32Array(control)
-    metrics.operation='hidden-input-wait'
-    if(Atomics.load(state,0)===0)Atomics.wait(state,0,0,checkBudget())
-    const status=Atomics.load(state,0)
-    metrics.sealHiddenGitMs+=Atomics.load(state,2)
-    metrics.sealHiddenWallMs+=performance.now()-hiddenStarted
-    if(status!==1){
-      if(!status||status===4)throw budgetError('hidden input Git scan unavailable or timed out')
-      throw Error(Buffer.from(output,0,Atomics.load(state,1)).toString('utf8'))
-    }
-  }
-  try{
-  const indexRows=git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard'])
+  // Git ignore rules describe source-control membership, not build relevance.
+  // Observe ignored .NET inputs rather than rejecting their mere presence.
+  // Both inventories are collected again after the content snapshot.
+  const indexRows=git(['ls-files','-v','--stage','-z','--cached','--others','--exclude-standard']).concat(git(hiddenArgs).map(path=>'I '+path))
   // Independently enumerate twice; share parsing only for identical ordered
   // records within this computation, never file metadata or hidden scans.
   let indexEntries,indexDigest,inventory
@@ -151,6 +124,10 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
     indexEntries=new Map()
     const indexHash=createIndexSeal()
     for(const entry of indexRows){
+      if(entry.startsWith('I ')){
+        paths.set(entry.slice(2),'I')
+        continue
+      }
       if(entry.startsWith('? ')){
         const path=entry.slice(2)
         if(!excluded(path))paths.set(path,'?')
@@ -170,11 +147,13 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
     metrics.sealIndexHashBatches+=indexHash.batches()
     inventory=sealInventory(paths,previous)
   }
-  if(!parallel){
-    const hidden=git(hiddenArgs)
-    if(hidden.length)throw Error('Git-ignored .NET input: '+hidden[0])
-  }
   const sorted=inventory.paths,membership=inventory.membership
+  // Reuse the existing byte hash used for frozen inputs. Ignored paths stay
+  // outside the authorized write/criterion scope, including scoped rollbacks.
+  metrics.operation='ignored-input-content'
+  checkBudget()
+  const ignoredDigest=hashFiles(root,sorted.filter((_,i)=>membership[i]==='I'))
+  checkBudget()
   if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
   const explicitNative=['native','combined','parallel','directory'].includes(strategy)
   const useNative=hasNative&&(explicitNative||sorted.length>=1000)
@@ -194,9 +173,8 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
     if(result.status===0){
       if(result.stdout.length!==sorted.length*64)throw Error('invalid native workspace seal response')
       metrics.sealPathsInspected+=sorted.length
-      finishHidden()
       checkBudget()
-      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,indexRows,indexDigest,encodedPaths:input}
+      return {digest:createHash('sha256').update('dsh-native-seal-v2\0').update(input).update(result.stdout).update(membership).update(indexDigest).update(ignoredDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records:result.stdout,membership,indexEntries,indexRows,indexDigest,ignoredDigest,encodedPaths:input}
     }
     if(result.status!==3||explicitNative)throw Error('native workspace seal failed: '+String(result.stderr).slice(0,1000))
   }
@@ -221,28 +199,17 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
     records.push(record)
     if(records.length%512===0)hash.update(records.slice(-512).join(''))
   }
-  finishHidden()
   checkBudget()
   if(records.length%512)hash.update(records.slice(-(records.length%512)).join(''))
-  return {digest:hash.update('\0').update(membership).update(indexDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries,indexRows,indexDigest}
-  }finally{
-    if(hiddenWorker){
-      // An early failure in the native seal can race the worker's Git
-      // process, which holds the workspace as its cwd on Windows. Let the
-      // remaining fingerprint budget settle that command before teardown.
-      const state=new Int32Array(control)
-      const remaining=Math.max(0,budgetMs-(performance.now()-started))
-      if(Atomics.load(state,0)===0&&remaining>0)Atomics.wait(state,0,0,remaining)
-      void hiddenWorker.terminate().catch(()=>{})
-    }
-  }
+  return {digest:hash.update('\0').update(membership).update(indexDigest).update(ignoredDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries,indexRows,indexDigest,ignoredDigest}
+
 }
 
 export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,onMetrics=undefined,options={}){
   // Cache only sorted path names, membership and encoding, never a seal or metadata.
   const inventories=new Map()
   return (ignore=[],budgetMs=defaultBudgetMs)=>{
-    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealIndexHashBatches:0,sealIndexParseReuses:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealHiddenGitMs:0,sealHiddenWallMs:0,sealHiddenWorkers:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
+    const started=performance.now(),strategy=options.strategy??'auto',metrics={budgetMs,requestedStrategy:strategy,stage:'root',operation:'canonical-root',sealGitCommands:0,sealIndexHashBatches:0,sealIndexParseReuses:0,sealGitMs:0,sealPathsInspected:0,sealBeforeMs:0,stalegreenMs:0,sealAfterMs:0,sealNativeMs:0,sealStrategy:null,available:false,retryableTimeout:false,reason:null}
     const timed=(key,fn)=>{const start=performance.now();try{return fn()}finally{metrics[key]+=performance.now()-start}}
     try{
       if(!Number.isFinite(budgetMs)||budgetMs<=0)throw budgetError('invalid fingerprint budget')
@@ -267,12 +234,13 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
       if(performance.now()-started>=budgetMs)throw budgetError()
       metrics.stage='complete';metrics.available=true
-      const result={...fp,tree:fp.tree+':'+seal.digest}
+      const content=fp.tree+':'+seal.ignoredDigest
+      const result={...fp,tree:content+':'+seal.digest}
       inventories.delete(inventoryKey)
       inventories.set(inventoryKey,{paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths})
       if(inventories.size>4)inventories.delete(inventories.keys().next().value)
       delete after.indexRows;delete after.indexDigest
-      sealDetails.set(result,{content:fp.tree,seal:after,root:canonicalRoot,full:ignore.length===0})
+      sealDetails.set(result,{content,seal:after,root:canonicalRoot,full:ignore.length===0})
       return result
     }catch(error){
       metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)
