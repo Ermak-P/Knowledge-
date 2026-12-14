@@ -14,8 +14,9 @@ import {resolve,relative,sep} from 'node:path'
 // per-file metadata into a public receipt or reuse it as acceptance evidence.
 const sealDetails=new WeakMap()
 // An exact full seal already enumerated tracked, untracked and ignored
-// build inputs twice; only Git-visible paths qualify as authored targets. Only the original live snapshot for this root can answer
-// membership; projected, serialized and foreign snapshots cannot.
+// build inputs twice; only Git-visible paths qualify as authored targets.
+// Only the original live snapshot for this root can answer membership;
+// projected, serialized and foreign snapshots cannot.
 export function sealedPathMembership(root,fingerprint,path){
   const detail=sealDetails.get(fingerprint)
   if(!detail?.full||!fingerprint.available||detail.root!==realpathSync.native(root))return undefined
@@ -152,7 +153,8 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
   // outside the authorized write/criterion scope, including scoped rollbacks.
   metrics.operation='ignored-input-content'
   checkBudget()
-  const ignoredDigest=hashFiles(root,sorted.filter((_,i)=>membership[i]==='I'))
+  const ignored=sorted.filter((_,i)=>membership[i]==='I')
+  const ignoredDigest=ignored.length?hashFiles(root,ignored,undefined,{check:checkBudget,maxBytes:1024*1024*1024}):''
   checkBudget()
   if(inventory.reused)metrics.sealInventoryReuses=(metrics.sealInventoryReuses??0)+1
   const explicitNative=['native','combined','parallel','directory'].includes(strategy)
@@ -202,7 +204,6 @@ function workspaceSeal(root,excluded,budgetMs,started,metrics,strategy,previous=
   checkBudget()
   if(records.length%512)hash.update(records.slice(-(records.length%512)).join(''))
   return {digest:hash.update('\0').update(membership).update(indexDigest).update(ignoredDigest).digest('hex'),strategy:metrics.sealStrategy,paths:sorted,records,membership,indexEntries,indexRows,indexDigest,ignoredDigest}
-
 }
 
 export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,onMetrics=undefined,options={}){
@@ -234,7 +235,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       if(seal.digest!==after.digest)throw Error('workspace changed during fingerprint: '+(describeSealChanges(seal,after)||'seal digest mismatch'))
       if(performance.now()-started>=budgetMs)throw budgetError()
       metrics.stage='complete';metrics.available=true
-      const content=fp.tree+':'+seal.ignoredDigest
+      const content=seal.ignoredDigest?fp.tree+':'+seal.ignoredDigest:fp.tree
       const result={...fp,tree:content+':'+seal.digest}
       inventories.delete(inventoryKey)
       inventories.set(inventoryKey,{paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths})

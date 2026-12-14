@@ -187,12 +187,21 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
   }
   reject()
 }
-export function hashFiles(root: string, paths: string[], snapshot?: Map<string,string>) {
+export function hashFiles(root: string, paths: string[], snapshot?: Map<string,string>, budget?: {check:()=>void,maxBytes:number}) {
   const hash=createHash('sha256')
+  let remaining=budget?.maxBytes??Infinity
   for(const p of [...new Set(paths)].sort()){
+    budget?.check()
     try{safePath(root,p,'hash')}catch(error){throw Error('cannot hash workspace input '+String(JSON.stringify(p)).slice(0,500)+': '+String(error))}hash.update(JSON.stringify(p))
     const path=resolve(root,p)
-    if(existsSync(path)){const st=lstatSync(path);if(!st.isFile())throw Error('not a file: '+p);const bytes=createHash('sha256').update(readFileSync(path)).digest();hash.update(bytes);snapshot?.set(p,bytes.toString('hex'))}
+    if(existsSync(path)){
+      const st=lstatSync(path);if(!st.isFile())throw Error('not a file: '+p)
+      if(st.size>remaining)throw Error('workspace input byte budget exceeded: '+p)
+      const data=readFileSync(path);remaining-=data.length
+      if(remaining<0)throw Error('workspace input byte budget exceeded: '+p)
+      budget?.check()
+      const bytes=createHash('sha256').update(data).digest();hash.update(bytes);snapshot?.set(p,bytes.toString('hex'))
+    }
     else {hash.update('missing');snapshot?.set(p,'missing')}
   }
   return hash.digest('hex')

@@ -9,6 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gitFiles, testInputFiles, runCheck, gitContainsPath, createWorkspaceFingerprint, describeSealChanges, describeFingerprintDifference, describeInputChanges } from '../../src/dotnet/index.ts'
 import { sealedPathMembership } from '../../src/dotnet/workspace-fingerprint.ts'
+import { hashFiles } from '../../src/dotnet/discovery/workspace-paths.ts'
 import * as stalegreen from 'stalegreen'
 
 test('targeted Git path selection and seal distinguish ignored inputs from authorized paths',async t=>{
@@ -74,6 +75,8 @@ test('targeted Git path selection and seal distinguish ignored inputs from autho
   rmSync(join(root,'new.cs'))
   assert.equal(sealedPathMembership(root,fresh(),'new.cs'),false)
   assert.equal(fresh([],0).available,false)
+  assert.throws(()=>hashFiles(root,['tracked.cs'],undefined,{check:()=>{},maxBytes:1}),/byte budget exceeded/)
+  assert.throws(()=>hashFiles(root,['tracked.cs'],undefined,{check:()=>{throw Error('budget expired')},maxBytes:100}),/budget expired/)
   for(const path of ['hidden.cs','packages/Microsoft.Bcl.AsyncInterfaces.11.0.1/buildTransitive/net461/Microsoft.Bcl.AsyncInterfaces.targets','local/build.props']){
     const before=fresh(),file=join(root,path)
     mkdirSync(join(file,'..'),{recursive:true})
