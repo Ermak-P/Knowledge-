@@ -141,6 +141,17 @@ export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
     sessionId,
     sessionEvents:agent=>agent.session.snapshotEvents(),
     agentEvents:agent=>agent?.session?.ownEvents?.()??agent?.session?.snapshotEvents?.()??[],
+    // DSH's own occupancy projection includes cache and signed surface
+    // changes (including compaction); never sum input usage across requests.
+    agentContext:agent=>{
+      if(!agent?.session)return undefined
+      const pressure=ctx.get?.('sessionProjections')?.getProjections(agent.session,['contextPressure'])?.values?.contextPressure
+      const contextWindow=pressure?.contextWindow
+      // Before the first provider sample use DSH's native measurement once
+      // per attempt boundary, not a separate tokenizer or a per-delta replay.
+      const tokens=pressure?.projectedTokens??ctx.get?.('tokenMeter')?.measure(agent.session)?.totalTokens
+      return {tokens,contextWindow}
+    },
     agentStats:agent=>{
       if(!agent?.session)return undefined
       const stats=ctx.get?.('sessionProjections')?.getProjections(agent.session,['sessionStats'])?.values?.sessionStats

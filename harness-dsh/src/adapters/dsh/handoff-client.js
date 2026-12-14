@@ -24,7 +24,7 @@ export function mountHandoffPanel(options,view){
       panel.removeAttribute('role');panel.removeAttribute('aria-modal');panel.hidden=false;launch.hidden=true;$('.close').hidden=true
     }
     // Keep localized display names separate from stable journal identifiers.
-    const {labels,states,label,phaseLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,formatDuration,formatOutputTokens,counters,tone}=view
+    const {labels,states,label,phaseLabel,taskLabel,taskProgress,runLabel,routeGroups,groupState,groupDuration,formatDuration,formatOutputTokens,formatContextUsage,counters,tone}=view
     let open=embedded,timer,controller,epoch=0,snapshot={runs:[]},selected='',revision='',priorFocus,followLatest=true,etag=''
     // Store user collapse choices across polling; bound by retained run IDs.
     const collapsedByRun=new Map()
@@ -205,9 +205,9 @@ export function mountHandoffPanel(options,view){
               n.append(el('small','',[labels[s.role]??'Агент',...counters(s)].join(' · ')),el('small','',states[s.status]??'Неизвестное состояние'))
               if(s.role==='knowledge'||s.status==='running'){const time=el('small','');time.dataset.start=s.startedAt;if(s.endedAt!==null)time.dataset.end=s.endedAt;n.append(time)}
               if(s.role!=='knowledge'&&s.status==='running'){
-                const tokens=el('small','',formatOutputTokens(s.tokenUsage)||'Выход: —')
-                tokens.title='Сгенерированные токены за этап, включая рассуждения и вызовы инструментов. ≈ — оценка до получения статистики модели.'
-                n.append(tokens)
+                const context=el('small','',formatContextUsage(s.contextUsage)||'Контекст: —')
+                context.title='Текущая занятость контекста агента / размер окна модели. ≈ — оценка DSH и незавершённой генерации; после сокращения истории значение может уменьшиться.'
+                n.append(context)
               }
               if(s.repairAttempt>1||s.diagnosticCodes?.length)n.append(el('small','',[s.repairAttempt>1?'Исправление '+s.repairAttempt:'',...(s.diagnosticCodes??[])].filter(Boolean).join(' · ')))
             }
@@ -234,6 +234,7 @@ export function mountHandoffPanel(options,view){
           top.append(el('span','title',from+' → '+label(s)),time);body.append(top)
           body.append(el('span','tag','#'+s.order),el('span','tag',states[s.status]??s.status))
           if(s.taskId)body.append(el('span','tag',taskLabel(s.taskId,r)));if(s.attempt>1)body.append(el('span','tag','Цикл задачи '+s.attempt));if(s.stageAttempt>1)body.append(el('span','tag','Попытка этапа '+s.stageAttempt));body.append(el('span','tag','Роль: '+(labels[s.role]??s.role)));if(s.repairAttempt>1)body.append(el('span','tag','Исправление '+s.repairAttempt));for(const code of s.diagnosticCodes??[])body.append(el('span','tag',code))
+          if(s.contextUsage)body.append(el('span','tag',formatContextUsage(s.contextUsage)))
           if(s.tokenUsage)body.append(el('span','tag',formatOutputTokens(s.tokenUsage)))
           if(s.objective)body.append(el('div','detail',s.objective))
           if(s.reason)body.append(el('div','detail','Передано: '+s.reason))

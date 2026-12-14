@@ -44,7 +44,11 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
   runtime.onAssistantFrame(({agent,frame})=>{
     const a=assignment(agent)
     if(!a||a.run.signal.aborted)return
-    handoffJournal.stream(a.run.id,agent.id,frame)
+    // Projection reads are best-effort presentation only, on attempt
+    // boundaries. Live deltas extend that request, never previous requests.
+    let context
+    if(frame?.type==='start'||frame?.type==='end')try{context=runtime.agentContext?.(agent)}catch{}
+    handoffJournal.stream(a.run.id,agent.id,frame,context)
     a.monitor.frame(frame)
   })
   runtime.onToolResult((exec,result)=>{

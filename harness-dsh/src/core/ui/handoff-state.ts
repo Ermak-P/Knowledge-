@@ -27,12 +27,27 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
   const validCount=n=>Number.isSafeInteger(n)&&n>=0
   const estimate=chars=>Math.ceil(chars/4)
   const output=u=>({outputTokens:u.completed+(u.reported??0)+estimate(u.chars),estimated:u.estimated||u.chars>0})
+  const contextUsage=u=>{
+    const base=u.context
+    if(!base)return undefined
+    const tokens=validCount(base.tokens)?base.tokens+(u.contextOpen?(u.reported??0)+estimate(u.chars):0):undefined
+    const contextWindow=base.contextWindow
+    if(tokens===undefined&&contextWindow===undefined)return undefined
+    return {tokens,contextWindow,estimated:base.estimated||u.contextOpen&&u.chars>0}
+  }
+  const contextSample=sample=>{
+    if(!sample)return undefined
+    const tokens=validCount(sample.tokens)?sample.tokens:undefined
+    const contextWindow=validCount(sample.contextWindow)&&sample.contextWindow>0?sample.contextWindow:undefined
+    return tokens!==undefined||contextWindow!==undefined?{tokens,contextWindow,estimated:true}:undefined
+  }
   const publishUsage=(r,s,u,force=false)=>{
-    if(!u.seen)return
-    const next=output(u),now=clock()
-    if(s.tokenUsage?.outputTokens===next.outputTokens&&s.tokenUsage?.estimated===next.estimated)return
+    const next=u.seen?output(u):undefined,context=contextUsage(u),now=clock()
+    const old=s.contextUsage
+    if(s.tokenUsage?.outputTokens===next?.outputTokens&&s.tokenUsage?.estimated===next?.estimated&&old?.tokens===context?.tokens&&old?.contextWindow===context?.contextWindow&&old?.estimated===context?.estimated)return
     if(!force&&u.publishedAt!==null&&now-u.publishedAt<1000)return
-    s.tokenUsage=next;u.publishedAt=now;changed(r)
+    if(next)s.tokenUsage=next
+    s.contextUsage=context;u.publishedAt=now;changed(r)
   }
   return {
     get revision(){return revision},
@@ -71,7 +86,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       if(r.steps.length>maxSteps){r.steps.shift();r.truncated=true}
       changed(r)
     },
-    stream(id,agentId,frame){
+    stream(id,agentId,frame,sample){
       const r=runs.get(id),s=r?.steps.findLast(s=>s.id===agentId)
       if(!s||s.endedAt!==null||r.status!=='running')return
       const c=frame?.type==='chunk'?frame.chunk:undefined
@@ -84,11 +99,22 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       if(frame.type==='start'){
         const previous=output(u)
         u.completed=previous.outputTokens;u.estimated=previous.estimated;u.reported=null;u.chars=0
+        u.context=contextSample(sample);u.contextOpen=true
       }else if(reported){
         // Replace this response's estimate with the latest cumulative count.
         u.reported=c.usage.outputTokens;u.chars=0;u.seen=true
+        const {inputTokens,cacheReadTokens=0,cacheWriteTokens=0}=c.usage
+        if([inputTokens,cacheReadTokens,cacheWriteTokens].every(validCount)){
+          const tokens=inputTokens+cacheReadTokens+cacheWriteTokens
+          if(validCount(tokens))u.context={tokens,contextWindow:u.context?.contextWindow,estimated:false}
+          u.contextOpen=true
+        }
       }else if(typeof delta==='string'&&delta.length){
         u.chars+=delta.length;u.seen=true
+      }
+      if(frame.type==='end'){
+        const settled=contextSample(sample)
+        if(validCount(settled?.tokens)){u.context=settled;u.contextOpen=false}
       }
       publishUsage(r,s,u,boundary||reported)
     },
@@ -97,6 +123,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       if(!s||s.endedAt!==null)return
       const live=streamUsage.get(s)
       if(live?.seen)s.tokenUsage=output(live)
+      if(live)s.contextUsage=contextUsage(live)
       if(validCount(usage?.outputTokens)&&usage.settledAttempts>0){
         const complete=usage.unmeasuredAttempts===0
         s.tokenUsage={outputTokens:complete?usage.outputTokens:Math.max(usage.outputTokens,s.tokenUsage?.outputTokens??0),estimated:!complete}
@@ -118,7 +145,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       const r=runs.get(id);if(!r)return
       r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail,8000)
       if(['blocked','cancelled'].includes(r.status))r.failure=terminalDiagnostic(result,detail,r.status)
-      for(const s of r.steps)if(s.endedAt===null){const live=streamUsage.get(s);if(live?.seen)s.tokenUsage=output(live);streamUsage.delete(s);s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
+      for(const s of r.steps)if(s.endedAt===null){const live=streamUsage.get(s);if(live?.seen)s.tokenUsage=output(live);if(live)s.contextUsage=contextUsage(live);streamUsage.delete(s);s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
       for(const s of r.steps)if(s.status==='validating'){s.status=r.status==='cancelled'?'cancelled':'rejected';s.detail=text(detail||'Host did not accept the result')}
       r.endedAt=clock();changed(r)
     },
