@@ -772,3 +772,52 @@ test('test minimalism is required by author and coverage reviewer without restri
    assert.doesNotMatch(prompt,/Cartesian|TestCaseSource|Assembly\.Location/)
  }
 })
+
+test('dependent architecture reuses its earlier production and frozen test project without write grants to old tests',async t=>{
+  const {validateArchitecture}=await import('../../src/core/planning/architecture-plan.ts')
+  const {createExecutionPlanHost}=await import('../../src/core/orchestration/execution-plan-host.ts')
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-shared-plan-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'App'));mkdirSync(join(root,'Tests'))
+  const app='App/App.csproj',firstSource='App/First.cs',secondSource='App/Second.cs'
+  const target='Tests/Tests.csproj',firstTest='Tests/FirstTests.cs',secondTest='Tests/SecondTests.cs'
+  const request='First. Second.'
+  const task=(objective,codingFiles)=>({objective,codingFiles,testRoots:['Tests'],sharedFiles:[],requirements:[{quote:objective,expected:objective,kind:'behavior'}]})
+  const checked=validateArchitecture({tasks:[task('First.',[app,firstSource]),task('Second.',[secondSource])]},{request})
+  assert.equal(checked.valid,true,JSON.stringify(checked))
+  const architecture=checked.plan
+  const snapshot={available:true,tree:'current'}
+  const run={approvedArchitectureSnapshot:snapshot,projectPaths:[],testProjects:[],book:{tasks:new Map()},sharedSeals:new Map()}
+  const host=createExecutionPlanHost({root,run,request,baseline:new Map(),fresh:()=>snapshot,assertUnchanged:(_run,before,after)=>assert.equal(before,after),readReviewSource:p=>readFileSync(join(root,p),'utf8'),existingTestHints:()=>[],extensionFindings:()=>[],qualifyExecutionContracts:async({tasks})=>({valid:true,plan:tasks})})
+  const provisional=await host.beginArchitectureExecution(architecture)
+  assert.deepEqual(provisional.map(s=>s.criteria.filter(c=>c.kind==='build').map(c=>c.target)),[[app],[app]])
+  assert.deepEqual(run.projectPaths,[app])
+  writeFileSync(join(root,app),'<Project/>')
+  writeFileSync(join(root,firstSource),'first')
+  const proposal=testFiles=>({verdict:'pass',detail:'Exact test scope',testFiles,testTarget:target,buildTargets:[app]})
+  const first=await host.prepareExecutionTask(architecture[0],proposal([firstTest]),[],architecture,snapshot)
+  assert.equal(first.valid,true,JSON.stringify(first))
+  assert.ok(first.task.testFiles.includes(target))
+  await host.acceptPlan([first.task])
+  assert.ok(run.projectPaths.includes(target))
+  writeFileSync(join(root,target),'<Project/>')
+  writeFileSync(join(root,firstTest),'first test')
+  const owner={task:first.task,red:{valid:true,testProject:{targets:[],inputs:[firstTest]}},greenPassed:true}
+  run.book.tasks.set(first.task.id,owner)
+  const select=files=>host.prepareExecutionTask(architecture[1],proposal(files),[first.task],architecture,snapshot)
+  const second=await select([secondTest])
+  assert.equal(second.valid,true,JSON.stringify(second))
+  assert.deepEqual(second.task.testFiles,[secondTest])
+  assert.equal(second.task.criteria.find(c=>c.kind==='test').target,target)
+  assert.equal((await select([firstTest])).valid,false)
+  assert.equal((await select([target,secondTest])).valid,false)
+  writeFileSync(join(root,secondTest),'pre-existing unauthorized test')
+  assert.equal((await select([secondTest])).valid,false)
+  rmSync(join(root,secondTest))
+  owner.greenPassed=false
+  assert.equal((await select([secondTest])).valid,false)
+  owner.greenPassed=true
+  owner.red.semanticCompilation={compilerProvenance:true}
+  assert.equal((await select([secondTest])).valid,false)
+})
