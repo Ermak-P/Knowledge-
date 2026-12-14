@@ -129,5 +129,5 @@ export function compactRegisteredTestingPayload(payload){
   // source of truth for qualifications outside the summarized architecture.
   const baseline=payload.baseline??{}
   const {recoveryFailures,...brief}=baseline
-  return {...rest,registeredScope:true,baseline:{...brief,...(recoveryFailures?{recovery:true}:{}),failureCount:baseline.failures?.length??0},...(friendAssemblyCandidates?.length?{friendAssemblyCandidates}:{}),...(referencePaths?.length?{referencePaths:[...new Set(referencePaths)].slice(0,12)}:{})}
+  return {...rest,registeredScope:true,baseline:{...brief,...(recoveryFailures?{recovery:true}:{}),failureCount:baseline.failures?.length??0},...(confirmedProjectConventions?.length?{confirmedProjectConventions}:{}),...(publicApiFacts?.length?{publicApiFacts}:{}),...(friendAssemblyCandidates?.length?{friendAssemblyCandidates}:{}),...(referencePaths?.length?{referencePaths:[...new Set(referencePaths)].slice(0,12)}:{})}
 }

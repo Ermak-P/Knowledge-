@@ -87,7 +87,18 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
         structured={verdict:'pass',detail:'coded'}
       }else if(role==='testing'){
         testingActivations++
-        if(testingActivations===1){
+        if(config.fixtureScopeStop&&testingActivations===1){
+          const args={pattern:'*.csproj',path:'Tests'}
+          assert.equal(deny(child,'glob',args),false)
+          emit(exec(child,'glob',args),'No existing test project')
+          return {childId:child.id,result:Promise.resolve({stopReason:'max-tokens'}),async dispose(){disposed++;agents.delete(child.id)}}
+        }
+        if(testingActivations===1||config.fixtureScopeStop&&testingActivations===2){
+          if(config.fixtureScopeStop){
+            assert.equal(disposed,4)
+            assert.equal(payload.priorSuccessfulDiscovery[0].value,'No existing test project')
+            assert.equal(deny(child,'glob',{pattern:'*.csproj',path:'Tests'}),true)
+          }
           assert.match(spec.prompt[0].text,/Register scope using harness_register_testing_scope before edits or checks/)
           assert.equal(deny(child,'write',{file_path:'Tests/probe.txt'}),true)
           assert.equal(deny(child,'harness_run_check',{criterion_id:'file'}),true)
@@ -145,7 +156,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       return {childId:child.id,result:Promise.resolve({stopReason:'completed',structured}),async dispose(){disposed++;agents.delete(child.id)}}
     }}
   }
-  const {fixtureNoReasoning,fixtureHardlink,fixtureAgentStop,...runtimeConfig}=config
+  const {fixtureNoReasoning,fixtureHardlink,fixtureAgentStop,fixtureScopeStop,...runtimeConfig}=config
   mount(ctx,{workspace:root,readOnlyTools:['mcp__knowledge__knowledge_context'],...runtimeConfig},libs,()=>{throw Error('XML not needed')})
   assert.equal(deny(parent,'write',{file_path:'Src/value.txt'}),true)
   assert.equal(deny(parent,'harness_run'),false)
@@ -156,8 +167,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
   const result=JSON.parse(await tool.execute({},exec(parent,'harness_run')))
   assert.equal(result.status,'completed',result.reason)
   if(config.fixtureAgentStop){const usage=result.recovery.find(r=>r.restarts===1);assert.equal(usage.tokens,513);assert.equal(usage.cacheReadTokens,60000)}
-  assert.equal(roles.join(','),config.fixtureAgentStop?'planning,verification,coding,testing,testing,verification,reviewing':'planning,verification,coding,testing,verification,reviewing')
-  assert.equal(disposed,config.fixtureAgentStop?7:6);assert.equal(checks,0)
+  assert.equal(roles.join(','),config.fixtureAgentStop||config.fixtureScopeStop?'planning,verification,coding,testing,testing,verification,reviewing':'planning,verification,coding,testing,verification,reviewing')
+  assert.equal(disposed,config.fixtureAgentStop||config.fixtureScopeStop?7:6);assert.equal(checks,0)
   assert.equal(result.plan[0].requirements[0].quote,'Implement value')
   const shown=handoffJournal.snapshot().runs[0]
   assert.equal(shown.status,'completed')
@@ -499,6 +510,14 @@ for(const stop of ['max-tokens','agent-no-progress','invalid-structured-output',
   await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureAgentStop:stop,agentTextLimit:8192,recoveryLimits:{maxRecoveryTokens:512}})
 })
 
+test('Testing retains unchanged pre-registration discovery after max-tokens and then registers scope',async t=>{
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'harness-dsh-scope-recovery-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureScopeStop:true,roleOutputLimits:{testing:65536}})
+})
+
 test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{
   const planning=rolePrompt('planning'),scaffold=rolePrompt('coding','scaffold')
   assert.match(planning,/repo-relative forward-slash paths/)
@@ -686,15 +705,19 @@ test('GREEN review uses one failure inventory and no raw stacks in either prompt
   assert.doesNotMatch(compact,/real stack/)
   assert.doesNotMatch(grounded,/real stack/)
 })
-test('registered compact RED never computes discarded advisory project and API facts',async()=>{
+test('registered compact RED carries current scoped project and API facts without rediscovering test scope',async()=>{
   const {buildActivationPrompt}=await import('../../src/core/orchestration/activation-prompt.ts')
   const task={id:'a',objective:'Implement requested behavior',tdd:true,codingFiles:['Src/App.csproj'],testFiles:['Tests/Tests.csproj'],criteria:[{id:'build',kind:'build',target:'Src/App.csproj'}],requirements:[{id:'R1',quote:'Implement',description:'required behavior',kind:'behavior'}]}
   const state={task,autoTestingScope:true,registrationBaseline:{comparable:true,failures:['T']}}
   const run={planningReferences:[],projectPaths:[],testProjects:[],discoveredFacts:[],approvedControls:new Set()}
-  const forbidden=()=>{throw Error('discarded advisory inventory was computed')}
-  const p=buildActivationPrompt({role:'testing',state,extra:{mode:'RED',task},run,root:process.cwd(),request:'Implement',a:{role:'testing',mode:'RED',state,authorChecks:new Map()},reusable:[],tdd:{apiFacts:forbidden,friendFacts:()=>[]},confirmedConventions:forbidden,controlConventions:forbidden,existingTestHints:forbidden,extensionFindings:forbidden})
+  const forbidden=()=>{throw Error('test scope discovery was repeated')}
+  const facts=[{path:'Src/App.csproj',properties:[{property:'TargetFramework',literal:'net10.0'}],packages:[]}]
+  const api=[{path:'Src/Api.cs',name:'Run'}]
+  const p=buildActivationPrompt({role:'testing',state,extra:{mode:'RED',task},run,root:process.cwd(),request:'Implement',a:{role:'testing',mode:'RED',state,authorChecks:new Map()},reusable:[],tdd:{apiFacts:()=>api,friendFacts:()=>[]},confirmedConventions:()=>facts,controlConventions:()=>[],existingTestHints:forbidden,extensionFindings:forbidden})
   const payload=JSON.parse(p.split('\n').at(-1))
   assert.equal(payload.registeredScope,true);assert.equal(payload.baseline.failureCount,1)
+  assert.deepEqual(payload.confirmedProjectConventions,facts)
+  assert.deepEqual(payload.publicApiFacts,api)
   assert.deepEqual(payload.task.requirements,task.requirements)
 })
 
