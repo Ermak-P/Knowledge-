@@ -44,7 +44,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
       existingProjectHints:planningTestHints(extra.request,run.projectPaths,12),
       ...(reusable.length?{priorSuccessfulDiscovery:compactDiscovery.observations,retainedDiscoveryOmitted:compactDiscovery.omittedCount}:{})
     }:{}),
-    ...(['verification','reviewing'].includes(role)&&reusable.length?{priorSuccessfulDiscovery:compactDiscovery.observations,retainedDiscoveryOmitted:compactDiscovery.omittedCount}:{}),
+    ...(['verification','reviewing','testing'].includes(role)&&reusable.length?{priorSuccessfulDiscovery:compactDiscovery.observations,retainedDiscoveryOmitted:compactDiscovery.omittedCount}:{}),
     ...(writablePaths?{writablePaths}:{}),
     ...(state?{
       ...(role!=='refactoring'&&state.task.sharedFiles?.length?{sharedRegistration:{files:state.task.sharedFiles,projects:registrationProjects(state.task,role),instruction:'Use qualified shared registration through controlled checks. After RED, registration is Host-only.'}}:{}),

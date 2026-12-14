@@ -55,8 +55,9 @@ export function resolveEngineeringConfig(config){
       const rel=relative(root,path);return !(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))
     }))throw Error('knowledgeDiscoveryPython must be an installed interpreter outside the workspace')
   }
+  if(config.roleOutputLimits!==undefined&&(!config.roleOutputLimits||typeof config.roleOutputLimits!=='object'||Array.isArray(config.roleOutputLimits)))throw Error('invalid roleOutputLimits')
   const outputLimits={...roleOutputLimits,...(config.roleOutputLimits??{})}
-  if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>32768))throw Error('invalid roleOutputLimits')
+  if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>65536))throw Error('invalid roleOutputLimits')
   const agentTextLimit=config.agentTextLimit??defaultAgentTextLimit
   if(!Number.isInteger(agentTextLimit)||agentTextLimit<2048||agentTextLimit>131072)throw Error('invalid agentTextLimit')
   const trustedReads=new Set(config.readOnlyTools??[])

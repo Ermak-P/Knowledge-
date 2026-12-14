@@ -21,12 +21,14 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     if(role==='refactoring'&&(!state?.red?.valid||extra.mode!=='refactor'||run.refactorPermit?.state!==state||run.refactorPermit.red!==state.red||JSON.stringify(extra.writablePaths)!==JSON.stringify(run.refactorPermit.paths)))throw Error('Refactoring requires the active trusted host transaction')
     const readOnly=readOnlyRole(role,extra.mode)
     const taskId=state?.task.id??extra.task?.id??'@root'
-    const before=readOnly?fresh([],taskId):null,id=randomUUID()
-    if(readOnly&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
+    // Before scope registration Testing cannot mutate source. Bind retained discovery to a fresh snapshot.
+    const scopePending=role==='testing'&&!!state?.architecturePending&&['RED','test and assess coverage'].includes(extra.mode)
+    const before=readOnly||scopePending?fresh([],taskId):null,id=randomUUID()
+    if((readOnly||scopePending)&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
     if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
     const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:state.task.codingFiles.filter(p=>!isControlFile(p))):undefined
     const correcting=role==='planning'&&!!extra.correction
-    if(previousReadOnly)assertUnchanged(run,previousReadOnly.snapshot,before,role+' interrupted read-only agent')
+    if(previousReadOnly)assertUnchanged(run,previousReadOnly.snapshot,before,role+' interrupted discovery')
     else if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
     const reusable=role==='planning'&&(correcting||extra.agentRecovery)?run.planningReads??[]:previousReadOnly?.observations??[]
     const compactDiscovery=compactDiscoveryContext(reusable)
@@ -158,7 +160,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       retainPlanningEvidence()
       if(a.authorFailure&&!childSignal.aborted){error=Error(a.authorFailure);if(a.invalidOutput)error.agentStop='invalid-structured-output'}
       else if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}
-      if(error.agentStop&&readOnly){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}else if(['verification','reviewing'].includes(role))error.reviewReads=a.planningReads}
+      if(error.agentStop&&(readOnly||scopePending&&state?.architecturePending)){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}else if(['verification','reviewing','testing'].includes(role))error.reviewReads=a.planningReads}
       handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
       throw error
     }finally{

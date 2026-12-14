@@ -162,3 +162,13 @@ test('actual edits reset repeated-read detection',()=>{
   for(let i=0;i<8;i++){monitor.tool('read',true,'same');monitor.tool('edit',true)}
   assert.deepEqual(stops,[])
 })
+
+test('new transport attempts cannot reset the no-action reasoning budget',()=>{
+  const stops=[],monitor=createAgentProgress('testing',reason=>stops.push(reason),{textLimit:100})
+  monitor.frame({type:'start'})
+  monitor.frame({type:'chunk',chunk:{type:'reasoning-delta',text:'a'.repeat(60)}})
+  monitor.frame({type:'end'})
+  monitor.frame({type:'start'})
+  monitor.frame({type:'chunk',chunk:{type:'reasoning-delta',text:'b'.repeat(40)}})
+  assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
+})

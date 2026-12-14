@@ -57,6 +57,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
         try{const p=safePath(root,resolve(cwdOf(exec.agent),args.file_path));size=statSync(resolve(root,p)).size;args={...args,file_path:p}}catch{}
       }
       if(a.deniedDiscovery.has(planningReadKey(exec.name,args)))return deny('this discovery was already denied; use a different targeted query or return the plan')
+      if(canRegisterTesting(a)&&a.discoveryResults>=24)return deny('Testing scope discovery budget reached. Register the scope from observed facts or report the missing evidence.')
       if(a.role==='planning'&&a.discoveryResults>=24&&exec.name!=='read')return deny('Planning discovery budget reached; use supplied project inventory and exact targeted file reads, then return the complete plan')
       if(a.role==='planning'&&/(?:^|[\\/])(?:bin|obj)(?:[\\/]|$)/i.test(String(args.file_path??args.path??'')))return deny('Planning: inspect authored project and source files, not generated bin/obj artifacts')
       const reason=planningReadDenial(exec.name,args,size,a.discovery)

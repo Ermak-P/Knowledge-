@@ -39,7 +39,7 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
         if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}
         const diagnostic=String(error.message??error.agentStop).slice(0,1200)
         // A targeted retry that repeats the same stop without new observations is not progress.
-        if(error.readOnlySnapshot&&['verification','reviewing'].includes(role)&&error.agentStop==='agent-no-progress'&&extra.agentRecovery?.diagnostic===diagnostic&&(error.reviewReads??[]).every(row=>previousReadOnly?.observations?.some(old=>old.key===row.key&&old.value===row.value)))throw error
+        if(error.readOnlySnapshot&&['verification','reviewing','testing'].includes(role)&&['agent-no-progress','max-tokens'].includes(error.agentStop)&&extra.agentRecovery?.reason===error.agentStop&&(error.reviewReads??[]).every(row=>previousReadOnly?.observations?.some(old=>old.key===row.key&&old.value===row.value)))throw error
         previousReadOnly=error.readOnlySnapshot?{snapshot:error.readOnlySnapshot,observations:error.reviewReads??[]}:undefined
         if(role==='planning'){
           run.planningRestarts=(run.planningRestarts??0)+1
@@ -48,12 +48,13 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
         if(roleViolation){
           state.testingRoleRecoveryUsed=true
           if(state.architecturePending)await host.autoRegisterTesting(state,activationSignal)
+          if(!state.architecturePending)previousReadOnly=undefined
           if(state.registrationBaseline?.productionFingerprint&&!tdd.productionBaselineCurrent(state,state.registrationBaseline))throw Error('Testing role recovery: production baseline changed')
           extra={...extra,task:state.task,registerTesting:!!state.architecturePending}
         }
         handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:state?.task.id,role,phase:'agent-recovery',detail:diagnostic})
         log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
-        extra={...extra,agentRecovery:{reason:roleViolation?'testing-production-write-no-progress':error.agentStop,diagnostic,objective:activationRecoveryObjective(error.agentStop,diagnostic),completed:{redVerified:state?.red?.valid===true,testingScopeRegistered:state?.registrationBaseline?.comparable===true},instruction:roleViolation?'TESTING ONLY. Preserve existing tests. Do not edit production. NotImplementedException and missing registration are intentional RED conditions. Read and edit assigned tests, run checks, then return verdict.':previousReadOnly?'Use retained observations first. Read only missing evidence. Assess each distinct behavior and diagnostic group once, then submit the required verdict. If evidence is insufficient, return the schema-appropriate blocked/insufficient-evidence result. Do not restart deliberation.':'Inspect assigned files for partial edits. Continue under the same scope and checks.'}}
+        extra={...extra,agentRecovery:{reason:roleViolation?'testing-production-write-no-progress':error.agentStop,diagnostic,objective:activationRecoveryObjective(error.agentStop,diagnostic),completed:{redVerified:state?.red?.valid===true,testingScopeRegistered:state?.registrationBaseline?.comparable===true},instruction:state?.architecturePending&&role==='testing'?'Use retained discovery; register the scope or report its concrete blocker.':previousReadOnly?'Use retained observations; inspect only missing evidence.':'Continue from completed work within the same scope.'}}
       }
     }
   }

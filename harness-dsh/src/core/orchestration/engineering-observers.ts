@@ -94,7 +94,7 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
         // LSP is navigation, never substitute symbol information for source evidence.
         if(exec.name!=='lsp'){
           if(a.role==='planning')rememberPlanningRead(a.planningReads,exec.name,exec.arguments??{},result)
-          else if(['verification','reviewing'].includes(a.role))rememberPlanningRead(a.planningReads,exec.name,args,result)
+          else if(['verification','reviewing'].includes(a.role)||a.role==='testing'&&a.state?.architecturePending)rememberPlanningRead(a.planningReads,exec.name,args,result)
         }
       }
     }
