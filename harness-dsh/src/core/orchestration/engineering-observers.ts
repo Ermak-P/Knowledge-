@@ -41,7 +41,12 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
     }finally{exec.signal=original;a.run.knowledgeReadActive=false}
   })
   // DSH's final immutable outcome, not the model's summary or an intermediate result.
-  runtime.onAssistantFrame(({agent,frame})=>{const a=assignment(agent);if(a&&!a.run.signal.aborted)a.monitor.frame(frame)})
+  runtime.onAssistantFrame(({agent,frame})=>{
+    const a=assignment(agent)
+    if(!a||a.run.signal.aborted)return
+    handoffJournal.stream(a.run.id,agent.id,frame)
+    a.monitor.frame(frame)
+  })
   runtime.onToolResult((exec,result)=>{
     const a=assignment(exec.agent)
     if(!a)return

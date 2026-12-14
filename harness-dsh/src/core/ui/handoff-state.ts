@@ -17,11 +17,23 @@ export function handoffStage(role,extra={}){
 
 // Passive, bounded host facts. No model calls, workspace writes or task authority.
 export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,clock=Date.now}={}){
-  const runs=new Map(),stageCounts=new WeakMap(),listeners=new Set()
+  const runs=new Map(),stageCounts=new WeakMap(),streamUsage=new WeakMap(),listeners=new Set()
   let revision=0
   const text=(v,n=4000)=>diagnosticText(v,n)
   const publish=()=>{revision++;for(const listener of [...listeners])try{listener()}catch{/* UI observers never affect Host acceptance */}}
   const changed=r=>{r.updatedAt=clock();r.revision++;publish()}
+  // A provider can report cumulative usage more than once per response.
+  // Until it does, show a labeled character-based estimate, never a budget.
+  const validCount=n=>Number.isSafeInteger(n)&&n>=0
+  const estimate=chars=>Math.ceil(chars/4)
+  const output=u=>({outputTokens:u.completed+(u.reported??0)+estimate(u.chars),estimated:u.estimated||u.chars>0})
+  const publishUsage=(r,s,u,force=false)=>{
+    if(!u.seen)return
+    const next=output(u),now=clock()
+    if(s.tokenUsage?.outputTokens===next.outputTokens&&s.tokenUsage?.estimated===next.estimated)return
+    if(!force&&u.publishedAt!==null&&now-u.publishedAt<1000)return
+    s.tokenUsage=next;u.publishedAt=now;changed(r)
+  }
   return {
     get revision(){return revision},
     subscribe(listener){listeners.add(listener);return ()=>listeners.delete(listener)},
@@ -59,9 +71,37 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       if(r.steps.length>maxSteps){r.steps.shift();r.truncated=true}
       changed(r)
     },
-    leave(id,agentId,{status='completed',detail=''}={}){
+    stream(id,agentId,frame){
+      const r=runs.get(id),s=r?.steps.findLast(s=>s.id===agentId)
+      if(!s||s.endedAt!==null||r.status!=='running')return
+      const c=frame?.type==='chunk'?frame.chunk:undefined
+      const delta=c?.type==='text-delta'||c?.type==='reasoning-delta'?c.text:c?.type==='tool-call-delta'?c.argumentsDelta:undefined
+      const reported=c?.type==='usage'&&validCount(c.usage?.outputTokens)
+      const boundary=frame?.type==='start'||['end','finish','error'].includes(frame?.type)||c?.type==='finish'
+      if(!boundary&&!reported&&(typeof delta!=='string'||!delta.length))return
+      let u=streamUsage.get(s)
+      if(!u){u={completed:0,reported:null,chars:0,estimated:false,seen:false,publishedAt:null};streamUsage.set(s,u)}
+      if(frame.type==='start'){
+        const previous=output(u)
+        u.completed=previous.outputTokens;u.estimated=previous.estimated;u.reported=null;u.chars=0
+      }else if(reported){
+        // Replace this response's estimate with the latest cumulative count.
+        u.reported=c.usage.outputTokens;u.chars=0;u.seen=true
+      }else if(typeof delta==='string'&&delta.length){
+        u.chars+=delta.length;u.seen=true
+      }
+      publishUsage(r,s,u,boundary||reported)
+    },
+    leave(id,agentId,{status='completed',detail='',usage}={}){
       const r=runs.get(id),s=r?.steps.find(s=>s.id===agentId)
       if(!s||s.endedAt!==null)return
+      const live=streamUsage.get(s)
+      if(live?.seen)s.tokenUsage=output(live)
+      if(validCount(usage?.outputTokens)&&usage.settledAttempts>0){
+        const complete=usage.unmeasuredAttempts===0
+        s.tokenUsage={outputTokens:complete?usage.outputTokens:Math.max(usage.outputTokens,s.tokenUsage?.outputTokens??0),estimated:!complete}
+      }
+      streamUsage.delete(s)
       s.endedAt=clock();s.status=['completed','pass','rework','blocked','cancelled','validating','rejected','skipped','partial'].includes(status)?status:'blocked';s.detail=text(detail);changed(r)
     },
     settleReview(id,agentId,{status,detail}){
@@ -78,7 +118,7 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       const r=runs.get(id);if(!r)return
       r.status=['completed','cancelled','blocked','awaiting_clarification','awaiting_plan_approval'].includes(status)?status:'blocked';r.detail=text(detail,8000)
       if(['blocked','cancelled'].includes(r.status))r.failure=terminalDiagnostic(result,detail,r.status)
-      for(const s of r.steps)if(s.endedAt===null){s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
+      for(const s of r.steps)if(s.endedAt===null){const live=streamUsage.get(s);if(live?.seen)s.tokenUsage=output(live);streamUsage.delete(s);s.endedAt=clock();s.status=r.status==='cancelled'?'cancelled':'blocked'}
       for(const s of r.steps)if(s.status==='validating'){s.status=r.status==='cancelled'?'cancelled':'rejected';s.detail=text(detail||'Host did not accept the result')}
       r.endedAt=clock();changed(r)
     },
