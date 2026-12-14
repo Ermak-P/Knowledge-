@@ -112,3 +112,13 @@ test('omitted framework defaults to NUnit but explicit incompatible choices rema
  assert.equal(result.valid,true,JSON.stringify(result));assert.equal(result.task.testFramework,'nunit')
  for(const value of ['xunit','mstest','',null])assert.equal(materializeExecutionTask(task,{...proposal,testFramework:value}).valid,false)
 })
+
+test('architecture context above the old limit survives approval and execution materialization',()=>{
+ const context='Public API and observed project facts. '.repeat(90)
+ const result=validate({...architecture,context})
+ assert.equal(result.valid,true,JSON.stringify(result))
+ assert.equal(result.plan[0].context,context)
+ assert.equal(validateArchitecture({tasks:result.plan},{request,internal:true}).plan[0].context,context)
+ assert.equal(materializeExecutionTask(result.plan[0],prepare).task.context,context)
+ assert.equal(validate({...architecture,context:'x'.repeat(8001)}).valid,false)
+})

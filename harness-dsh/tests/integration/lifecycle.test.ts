@@ -1021,7 +1021,7 @@ test('all child output schemas use only the supported DSH JSON schema subset',()
   const raw={...task,context:prefix+'x'.repeat(2226-prefix.length-suffix.length)+suffix}
   const bounded=validatedTasks({tasks:[raw]})[0]
   assert.equal(raw.context.length,2226)
-  assert.ok(bounded.context.length<=2000)
+  assert.ok(bounded.context.length<=8000)
   assert.ok(bounded.context.startsWith(prefix))
   assert.ok(bounded.context.endsWith(suffix))
   assert.match(bounded.context,/advisory context truncated/)

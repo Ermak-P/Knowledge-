@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {testingQualityPreflight,testingCompilationObservation,nunitAuthorGuidance,recordTestingAudit} from '../../src/core/testing/testing-author-policy.ts'
+import {testingQualityPreflight,testingCompilationObservation,recordTestingAudit} from '../../src/core/testing/testing-author-policy.ts'
 import {inspectTestSource} from '../../src/core/testing/test-quality.ts'
 import {authorTestingSchema} from '../../src/core/orchestration/lifecycle.ts'
 import {rolePrompt} from '../../src/core/orchestration/role-prompts.ts'
@@ -21,17 +21,21 @@ test('early quality blocks invalid tests without spending runner budget',()=>{
   assert.equal(result.qualityIssues[0].kind,'broad-exception')
   assert.equal(testingQualityPreflight({role:'testing',inspect:()=>[]}),null)
 })
-test('NUnit guidance and compilation observations',()=>{
-  for(const expected of ['TestCaseSource','CS0182','global::','Throw<Exception>','Trace correct/wrong behavior','Assembly.Location'])assert.ok(nunitAuthorGuidance.includes(expected))
-  assert.match(rolePrompt('verification','test-coverage'),/violating implementation/)
-  assert.match(rolePrompt('planning'),/Testing owns test projects, files, framework, scenarios, test data, expected test values and execution/)
-  assert.match(rolePrompt('planning'),/preserve explicit user examples and values/)
-  assert.match(rolePrompt('verification','plan-coverage'),/Reject invented test cases or oracles presented as requirements/)
+test('role prompts preserve outcomes and boundaries without framework tutorials',()=>{
   for(const mode of [undefined,'RED','RED-repair']){
     const prompt=rolePrompt('testing',mode)
-    assert.match(prompt,/Compute and verify expected values independently/)
-    assert.match(prompt,/do not treat Planning-generated examples as authoritative/)
-    assert.match(prompt,/Preserve explicit user-supplied examples and values/)
+    assert.match(prompt,/minimal, correct tests/)
+    assert.match(prompt,/do not modify production/)
+    assert.match(prompt,/public/)
+    assert.doesNotMatch(prompt,/TestCaseSource|Assembly\.Location|Cartesian|Console\.Write|csproj first/)
+  }
+  assert.match(rolePrompt('testing','RED'),/NotImplementedException or genuine FluentAssertions failures/)
+  assert.match(rolePrompt('planning'),/No algorithms, test design, edits or builds/)
+  assert.match(rolePrompt('planning'),/harness_validate_plan/)
+  assert.match(rolePrompt('verification','test-coverage'),/violating implementation/)
+  assert.match(rolePrompt('verification','plan-coverage'),/testability/)
+  for(const [role,mode] of [['verification','test-coverage'],['reviewing'],['refactoring'],['coding','repair']]){
+    assert.doesNotMatch(rolePrompt(role,mode),/Console\.Write|Cartesian|TestCaseSource|SOLID|Assembly\.Location/)
   }
   assert.equal(testingCompilationObservation({classifier:'compile_failure'}),false)
   assert.equal(testingCompilationObservation({classifier:'test_failure',results:[{}]}),true)

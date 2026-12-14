@@ -79,10 +79,10 @@ export function collectPlan(raw,{onRename=()=>{},request,requireRequirements=fal
     if(t.tdd&&(!testFiles.length||criteria.filter(c=>c.kind==='test').length!==1))add('PLAN_TDD_CRITERION',path+'.criteria','TDD requires test files and exactly one frozen test criterion')
     if(t.context!==undefined&&typeof t.context!=='string')add('PLAN_CONTEXT',path+'.context','invalid planning context type')
     let context=typeof t.context==='string'?t.context.trim():undefined
-    if(context&&context.length>2000){
+    if(context&&context.length>8000){
       const marker='\n[advisory context truncated]\n'
-      const prefix=context.slice(0,1400).replace(/[\uD800-\uDBFF]$/,'').trimEnd()
-      const suffix=context.slice(-(2000-1400-marker.length)).replace(/^[\uDC00-\uDFFF]/,'').trimStart()
+      const prefix=context.slice(0,5600).replace(/[\uD800-\uDBFF]$/,'').trimEnd()
+      const suffix=context.slice(-(8000-5600-marker.length)).replace(/^[\uDC00-\uDFFF]/,'').trimStart()
       context=prefix+marker+suffix
     }
     if(t.testFramework!==undefined&&!['nunit','mstest','xunit'].includes(t.testFramework))add('PLAN_TEST_FRAMEWORK',path+'.testFramework','invalid test framework')

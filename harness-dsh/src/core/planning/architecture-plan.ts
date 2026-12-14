@@ -13,7 +13,7 @@ export const architecturePlanSchema=object({
     codingFiles:{...strings,description:'Exact repository-relative production source/project and exclusive control files, using forward slashes. No test source or test project files; shared solution files belong in sharedFiles.'},
     testRoots:{...strings,description:'Exact repository-relative test directories, existing or proposed, using forward slashes. Required for C# source/project changes; keep test and production project directories separate and non-nested. Testing chooses or creates the actual test project and files here. No filenames or commands. Empty only when executable tests are not needed.'},
     sharedFiles:{...strings,description:'Existing .sln files for additive registration of assigned projects. After the first RED only Harness can register projects. Other control changes have one explicit owner in the plan.'},
-    context:{type:'string',description:'Essential production architecture, public API/interaction contracts and observed project conventions. At most 2000 characters. No algorithms or test design.'},
+    context:{type:'string',description:'Essential production architecture, public API/interaction contracts and observed project conventions. Keep concise. No algorithms or test design.'},
     requirements:{type:'array',items:object({
       quote:{type:'string',description:'Exact excerpt of the original user request.'},
       expected:{type:'string',description:'Required observable behavior or structural result. Preserve explicit user-supplied examples and values; no invented test cases, test data or calculated expected test values. Testing selects and verifies test oracles.'},
@@ -81,7 +81,7 @@ export function validateArchitecture(raw,{request,requireRequirements=true,inter
     if(!exact(t,internal?[...keys,'id','architectureOnly','criteria','testFiles','tdd']:keys)){add('PLAN_ARCH_TASK',field,'use architecture and requirements only; Testing selects test files, framework and commands');continue}
     if(internal&&(t.architectureOnly!==true||t.id!=='task-'+(i+1)||!Array.isArray(t.criteria)||t.criteria.length||!Array.isArray(t.testFiles)||t.testFiles.length)){add('PLAN_ARCH_TASK',field,'invalid saved architectural contract');continue}
     if(!text(t.objective,8000))add('PLAN_OBJECTIVE',field+'.objective','missing objective')
-    if(t.context!==undefined&&!text(t.context,2000))add('PLAN_CONTEXT',field+'.context','essential architecture and observed repository facts, at most 2000 characters')
+    if(t.context!==undefined&&!text(t.context,8000))add('PLAN_CONTEXT',field+'.context','invalid or excessively large architecture context (maximum 8000 characters)')
     const codingFiles=paths(t.codingFiles,field+'.codingFiles'),testRoots=paths(t.testRoots,field+'.testRoots',16),sharedFiles=paths(t.sharedFiles,field+'.sharedFiles',8)
     const tdd=selectTdd(codingFiles,{request,tddMode})
     if(internal&&t.tdd!==tdd)add('PLAN_TDD_POLICY',field+'.tdd','saved plan no longer matches host TDD policy; start a new run')
