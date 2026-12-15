@@ -701,6 +701,25 @@ test('shared test project accepts only independently frozen additive test source
   run=runFor([a,b],[row('Fixture.First','Passed'),row('Fixture.Second','Passed')])
   assert.equal((await controller.green(second,second.red,signal)).status,'pass')
   assert.equal((await controller.green(first,first.red,signal)).status,'pass')
+  second.greenPassed=true
+  const repair={regression:true,paths:[a],originalSources:[{path:a,source:'first tests'}]}
+  first.testingRepair=repair
+  const regressionBase=await controller.baseline(first,signal)
+  assert.equal(regressionBase.comparable,true,regressionBase.reason)
+  first.red=null
+  await controller.repairTests(first,async()=>write(a,'first tests\nadditional regression'),signal,[a])
+  assert.equal(controller.checkTdd(second,second.red),false,'unreviewed append is not authorized')
+  run=runFor([a,b],[row('Fixture.First','Passed'),row('Fixture.Second','Passed'),row('Fixture.Regression','Failed')])
+  first.red=await controller.red(first,regressionBase,[{name:'Fixture.Regression'}],signal)
+  assert.equal(first.red.valid,true,first.red.reason)
+  assert.equal(controller.checkTdd(second,second.red),false,'RED alone must not release prior test seal')
+  controller.attestRegression(first,repair)
+  first.testingRepair=undefined
+  assert.equal(controller.checkTdd(second,second.red),true)
+  write(app,'repaired implementation')
+  run=runFor([a,b],[row('Fixture.First','Passed'),row('Fixture.Second','Passed'),row('Fixture.Regression','Passed')])
+  assert.equal((await controller.green(first,first.red,signal)).status,'pass')
+  assert.equal((await controller.green(second,second.red,signal)).status,'pass')
   const complete=run
   run=runFor([b],[row('Fixture.Second','Passed')])
   assert.equal((await controller.green(first,first.red,signal)).status,'blocked')
@@ -709,7 +728,7 @@ test('shared test project accepts only independently frozen additive test source
   run=complete;write(a,'weakened earlier test')
   assert.equal(controller.checkTdd(first,first.red),false)
   assert.equal(controller.checkTdd(second,second.red),false)
-  write(a,'first tests');write(project,'changed project')
+  write(a,'first tests\nadditional regression');write(project,'changed project')
   assert.equal(controller.checkTdd(first,first.red),false)
   assert.equal(controller.checkTdd(second,second.red),false)
 })

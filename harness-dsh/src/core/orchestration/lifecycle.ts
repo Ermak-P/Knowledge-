@@ -1,5 +1,5 @@
 import {canReturnBuildFailureToCoding} from '../recovery/compile-repair.ts'
-import {observedRepairPaths} from '../testing/repair-scope.ts'
+import {observedRepairPaths,observedProductionRepairPaths} from '../testing/repair-scope.ts'
 import {prepareRed} from './prepare-red.ts'
 import {createTaskVerification} from './task-verification.ts'
 import {runPostGreenRefactoring} from './post-green-refactoring.ts'
@@ -56,16 +56,21 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(restartingTesting){
         await book.invalidateAfterTestRepair()
         check();await host.restartTesting(s,s.testingRepair,signal);check()
+        if(s.testingRepair.regression)s.regressionCodingPaths=s.testingRepair.productionPaths
         s.red=null;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
         s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
       }
       if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt})
-      if(restartingTesting){if(!s.testingRepair.regression)reason='';s.testingRepair=undefined;s.lastGreenFailure=null}
+      if(restartingTesting){
+        if(s.testingRepair.regression){await host.attestRegression?.(s,s.testingRepair,signal);check()}
+        else reason=''
+        s.testingRepair=undefined;s.lastGreenFailure=null
+      }
       if(s.red)await host.beginCoding?.(s,s.red,signal)
       const priorFailure=s.lastGreenFailure??(s.red?.recovered&&s.red.redDiagnostic?{...s.red.redDiagnostic,source:'recovered-RED'}:null)
-      const mode=!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
+      const mode=s.regressionCodingPaths||!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
-      const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
+      const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.regressionCodingPaths?{writablePaths:s.regressionCodingPaths,instruction:'Implement the independently diagnosed regression repair only in the listed production paths, including dependencies owned by another task. All tests are frozen.'}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
@@ -124,10 +129,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         recovery.finishGreenAttempt(s.task.id,true)
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
-        greenSnapshot=await runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,progress,check,child,settleReview,taskPrompt,rememberGreen})
+        if(!s.regressionCodingPaths)greenSnapshot=await runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,progress,check,child,settleReview,taskPrompt,rememberGreen})
       }
       const gate=await verify(s,undefined,greenSnapshot)
-      if(gate.status==='pass'){s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task);return}
+      if(gate.status==='pass'){s.regressionCodingPaths=undefined;s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task);return}
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
     }
@@ -293,9 +298,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const repair=affected.get(s)??{detail:''}
         repair.detail+='\n'+issue.detail
         if(issue.regressionTestPath!==undefined){
-          const paths=observedRepairPaths(s,states,reviewed,[...new Set([...(repair.testingRepair?.paths??[]),issue.regressionTestPath])])
+          const paths=observedRepairPaths(s,states,reviewed,[...new Set([...(repair.testingRepair?.paths??[]),issue.regressionTestPath])],undefined,true)
+          const explicit=issue.productionPaths===undefined?undefined:observedProductionRepairPaths(states.map(state=>state.task),issue.productionPaths,reviewed.observedPaths)
+          if(explicit&&(!explicit.length||explicit.some(p=>states.some(state=>state.red?.valid&&(state.red.testProject?.inputs??[]).includes(p)))))throw Error('controlled production regression repair unavailable: '+s.task.id)
+          const productionPaths=explicit||repair.testingRepair?.productionPaths?[...new Set([...(repair.testingRepair?.productionPaths??[]),...(explicit??s.task.codingFiles.filter(p=>/\.cs$/i.test(p)))])]:undefined
           if(!paths.length||!host.restartTesting||!host.coverageReview?.(s)||!reviewed.fingerprint?.available)throw Error('controlled regression test repair unavailable: '+s.task.id)
-          repair.testingRepair={red:s.red,paths,diagnosis:{detail:repair.detail},reviewSnapshot:reviewed.fingerprint,regression:true}
+          repair.testingRepair={red:s.red,paths,...(productionPaths?{productionPaths}:{}),diagnosis:{detail:repair.detail},reviewSnapshot:reviewed.fingerprint,regression:true}
         }
         if(repair.testingRepair)repair.testingRepair.diagnosis.detail=repair.detail
         affected.set(s,repair)

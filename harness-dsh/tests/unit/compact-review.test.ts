@@ -1,3 +1,4 @@
+import {observedRepairPaths} from '../../src/core/testing/repair-scope.ts'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../../src/core/testing/compact-review.ts'
@@ -78,4 +79,17 @@ test('host acceptance turns pending review green exactly once',()=>{
   assert.equal(j.settleReview('run','a',{status:'pass',detail:'accepted'}),true)
   assert.equal(j.settleReview('run','a',{status:'rejected',detail:'late'}),false)
   assert.equal(j.snapshot().runs[0].steps[0].status,'pass')
+})
+
+test('final regression can name an observed production dependency from another task, never an unplanned or test path',()=>{
+  const task={id:'consumer',tdd:true,codingFiles:['Consumer.cs'],testFiles:['ConsumerTests.cs']},dependency={id:'dependency',tdd:true,codingFiles:['Dependency.cs'],testFiles:['DependencyTests.cs']}
+  const extra={plan:[dependency,task]},output={verdict:'rework',detail:'dependent behavior missing',issues:[{taskId:task.id,detail:'new case exercises dependency',regressionTestPath:'ConsumerTests.cs',productionPaths:['Dependency.cs']}]}
+  assert.equal(compactReviewIssue('final',extra,output,['ConsumerTests.cs','Dependency.cs']),null)
+  assert.match(compactReviewIssue('final',extra,output,['ConsumerTests.cs']),/observed assigned production/)
+  for(const path of ['Unplanned.cs','ConsumerTests.cs','App.csproj'])assert.match(compactReviewIssue('final',extra,{...output,issues:[{...output.issues[0],productionPaths:[path]}]},['ConsumerTests.cs',path]),/observed assigned production/)
+  const s={task,red:{valid:true}},other={task:dependency,red:{valid:true,testProject:{inputs:['ConsumerTests.cs']}}},review={producer:{agentId:'review',sessionId:'review'},observedPaths:['ConsumerTests.cs']}
+  assert.deepEqual(observedRepairPaths(s,[s,other],review,['ConsumerTests.cs']),[])
+  assert.deepEqual(observedRepairPaths(s,[s,other],review,['ConsumerTests.cs'],false,true),['ConsumerTests.cs'])
+  other.task={...dependency,testFiles:['ConsumerTests.cs']}
+  assert.deepEqual(observedRepairPaths(s,[s,other],review,['ConsumerTests.cs'],false,true),[])
 })

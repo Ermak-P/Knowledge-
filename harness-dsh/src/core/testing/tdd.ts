@@ -24,7 +24,7 @@ export {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
 export function tddController(root,testProjects,check,fingerprint,compare,semanticCheck=undefined,{redCausePolicy=undefined,compileIsolation=undefined,verifyShared=undefined,retainRedDiagnostics=undefined,otherTasks=()=>[],testRoots=()=>[],additiveSolutions=()=>[]}={}){
   const testCriterion=s=>s.task.criteria.find(c=>c.kind==='test')
   const pathKey=p=>process.platform==='win32'?p.toLowerCase():p
-  const inventories=new WeakMap()
+  const inventories=new WeakMap(),regressionAttested=new Map()
   const testDigest=(s,project,snapshot)=>{
     const delegated=new Set(additiveSolutions().map(pathKey))
     if(delegated.size){if(!verifyShared)throw Error('shared solution seal verifier unavailable');verifyShared()}
@@ -52,7 +52,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       }
     }
     for(const path of new Set([...before.files.keys(),...now.keys()])){
-      if(before.files.get(path)!==now.get(path)&&(!attested.has(path)||attested.get(path)!==now.get(path)))return current
+      if(before.files.get(path)===now.get(path))continue
+      // Only a Host-qualified append-only regression RED can supersede an
+      // existing evaluated test source. Its exact bytes remain frozen.
+      if(regressionAttested.has(path)&&regressionAttested.get(path)===now.get(path))continue
+      if(!attested.has(path)||attested.get(path)!==now.get(path))return current
     }
     return red.testPatchHash
   }
@@ -105,7 +109,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const eligible=s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))
       return paths.filter(p=>eligible.includes(p)).flatMap(path=>nunitDecimalCaseEdits(readSource(path),errors.filter(e=>e.path===path)).map(edit=>({path,...edit}))).slice(0,32)
     },
-    codingInputDigest:s=>hashFiles(root,s.task.codingFiles),
+    codingInputDigest:s=>hashFiles(root,s.regressionCodingPaths??s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
     checkTdd(s,red){return frozenDigest(s,red)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     productionBaselineCurrent(s,base){return !!base?.productionFingerprint?.available&&compare(base.productionFingerprint,production(s))==='same'},
@@ -160,6 +164,21 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const productionFingerprint=production(s)
       if(!productionFingerprint?.available||!productionFingerprint.tree)throw Error('Missing scaffold production seal unavailable')
       return {...base,productionFingerprint}
+    },
+    attestRegression(s,repair){
+      if(!repair?.regression||s.testingRepair!==repair||!s.red?.valid||!this.checkTdd(s,s.red))throw Error('regression attestation requires the current verified RED')
+      const others=otherTasks(s).filter(task=>task.red?.valid)
+      if(!others.length)return
+      const evidence=inventories.get(s),previous=new Map(regressionAttested)
+      if(evidence?.hash!==s.red.testPatchHash||!repair.paths.length)throw Error('regression source inventory unavailable')
+      try{
+        for(const path of repair.paths){
+          const current=evidence.files.get(path),original=repair.originalSources?.find(row=>row.path===path)
+          if(!original||!current||current==='missing'||!s.task.testFiles.includes(path)||isControlFile(path)||!/\.cs$/i.test(path)||others.some(task=>[...task.task.testFiles,...(task.task.sharedFiles??[])].some(p=>pathKey(p)===pathKey(path))||task.red.semanticCompilation?.compilerProvenance&&(task.red.testProject?.inputs??[]).some(p=>pathKey(p)===pathKey(path))))throw Error('regression source scope is not independently owned: '+path)
+          regressionAttested.set(path,current)
+        }
+        if(others.some(task=>!this.checkTdd(task,task.red)))throw Error('regression changed unrelated frozen test inputs')
+      }catch(error){regressionAttested.clear();for(const [path,digest] of previous)regressionAttested.set(path,digest);throw error}
     },
     async repairTests(s,repair,signal,requestedPaths){
       const eligible=s.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&isTestPath(p,testProjects))
@@ -436,7 +455,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         compilation=await semanticCheck(s,criterion,signal,'green')
         if(signal.aborted)return {status:'blocked',reason:'GREEN compilation cancelled'}
         if(compilation?.outcome==='pass'){
-          const permittedSources=s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects))
+          const permittedSources=(s.regressionCodingPaths??s.task.codingFiles).filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects))
           const drift=compilerDependencyDrift(red.semanticCompilation,compilation.semanticCompilation,permittedSources)
           if(drift)return {status:'blocked',reason:drift}
         }else if(compilation?.outcome!=='fail'||!compilation.semanticCompilation?.completeConsole){
@@ -453,7 +472,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),red.redResults??[])||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),red.redCaseInventory??[])))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=frozenDigest(s,red),afterCommandHash=hash(testCriterion(s))
       if(run.classifier==='compile_failure'){
-        const errors=scopedCompileRepair(run.compileErrors,s.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)))
+        const errors=scopedCompileRepair(run.compileErrors,(s.regressionCodingPaths??s.task.codingFiles).filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)))
         const trusted=errors.length>0&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree
         const reason='GREEN compile_failure: '+String(run.summary??'compiler diagnostics').slice(0,1200)
         const failure=trusted?{classifier:'compile_failure',compileErrors:errors,failures:[],passed:null,failed:0,signature:hash(errors),exitCode:run.exitCode}:undefined

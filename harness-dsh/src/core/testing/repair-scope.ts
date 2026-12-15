@@ -6,7 +6,7 @@ export function diagnosedRepairPaths(state,states,review,caseInsensitive=process
   if(!Array.isArray(paths)||paths.some(p=>!d.paths?.includes(p)))return []
   return observedRepairPaths(state,states,review,paths,caseInsensitive)
 }
-export function observedRepairPaths(state,states,review,paths,caseInsensitive=process.platform==='win32'){
+export function observedRepairPaths(state,states,review,paths,caseInsensitive=process.platform==='win32',regression=false){
   const task=state?.task,red=state?.red
   if(!red?.valid||!task||!review?.producer?.agentId||!review.producer?.sessionId)return []
   if(!Array.isArray(paths)||!paths.length||paths.length>4||paths.some(p=>typeof p!=='string'))return []
@@ -15,7 +15,16 @@ export function observedRepairPaths(state,states,review,paths,caseInsensitive=pr
   const all=[...states]
   for(const p of paths){
     if(!task.testFiles.includes(p)||!/\.cs$/i.test(p)||task.codingFiles.some(x=>key(x)===key(p))||!review.observedPaths?.includes(p))return []
-    if(all.some(s=>s!==state&&s.red?.valid&&[...s.task.testFiles,...(s.task.sharedFiles??[]),...(s.red.testProject?.inputs??[])].some(x=>key(x)===key(p))))return []
+    if(all.some(s=>s!==state&&s.red?.valid&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(x=>key(x)===key(p))||(!regression||s.red.semanticCompilation?.compilerProvenance)&&(s.red.testProject?.inputs??[]).some(x=>key(x)===key(p)))))return []
   }
   return [...paths]
+}
+
+// A final reviewer may name production files owned by another accepted task.
+// This grants no writes itself; the Host binds the exact observed scope to re-RED.
+export function observedProductionRepairPaths(tasks,paths,observedPaths,caseInsensitive=process.platform==='win32'){
+  const key=p=>caseInsensitive?p.toLowerCase():p
+  if(!Array.isArray(paths)||!paths.length||paths.length>16||paths.some(p=>typeof p!=='string'||!/\.cs$/i.test(p))||new Set(paths.map(key)).size!==paths.length)return []
+  const all=[...tasks]
+  return paths.every(p=>observedPaths?.includes(p)&&all.some(t=>t.codingFiles.includes(p))&&!all.some(t=>[...t.testFiles,...(t.sharedFiles??[])].some(x=>key(x)===key(p))))?[...paths]:[]
 }

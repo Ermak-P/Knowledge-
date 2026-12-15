@@ -246,7 +246,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(run.codingTransactions.has(state))return
         lock.assertOwned();checkSignal.throwIfAborted()
         try{
-          const paths=state.task.codingFiles.filter(p=>!isControlFile(p))
+          const paths=(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))
           if(!paths.length||!red.workspaceFingerprint?.available||s.compareFingerprints(red.workspaceFingerprint,fresh([],state.task.id))!=='same')throw Error('pre-Coding RED snapshot unavailable or changed')
           const outside=fresh(paths.map(p=>'./'+p),state.task.id)
           if(!outside.available||!outside.tree)throw Error('task-local outside seal unavailable')
@@ -264,6 +264,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!repair.reviewSnapshot?.available||s.compareFingerprints(repair.reviewSnapshot,fresh([],state.task.id))!=='same')throw Error('controlled test repair unavailable: diagnosis snapshot changed')
         let restored=[]
         if(repair.regression){
+          if([...run.book.tasks.values()].some(task=>task.red?.valid&&(!task.greenPassed||!tdd.checkTdd(task,task.red))))throw Error('regression repair requires all prior frozen GREEN inputs')
           const base=await tdd.baseline(state,checkSignal)
           if(!base.comparable||base.failures.length||!base.baselineInventory?.length||base.baselineInventory.some(r=>r.outcome!=='Passed')||!preservesTestInventory(base.baselineCaseInventory,state.red.redCaseInventory??[]))throw Error('regression repair requires current GREEN baseline')
           repair.originalSources=repair.paths.map(path=>({path,source:host.readReviewSource(path)}))
@@ -282,7 +283,8 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         run.checkReceipts.clear();run.failedCodingChecks.clear();redDiagnostics.delete(state)
         log(run,{taskId:state.task.id,phase:'testing-restart',detail:JSON.stringify({restored,paths:repair.paths,regression:!!repair.regression})})
       },
-      reviewProductionPaths:state=>state.task.codingFiles.filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
+      attestRegression:(state,repair,checkSignal)=>{lock.assertOwned();checkSignal.throwIfAborted();tdd.attestRegression(state,repair)},
+      reviewProductionPaths:state=>[...new Set([...state.task.codingFiles,...(state.regressionCodingPaths??[])])].filter(p=>/\.cs$/i.test(p)&&existsSync(resolve(root,p))),
       hasFailedCodingCheck:state=>run.failedCodingChecks.has(state),
       coverageReview:state=>state.task.tdd&&state.task.testFiles.some(p=>/\.cs$/i.test(p)),
       recordTestingAudit:(state,outcome)=>{
