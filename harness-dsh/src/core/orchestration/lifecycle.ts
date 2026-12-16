@@ -155,6 +155,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         planningMetrics.activations++
         const planned=await child('planning',null,{request,...(correction?{correction}:{})},planConfirmationSchema)
         plan=undefined
+        let acceptedFingerprint=planned.fingerprint
         let origin='formal'
         try{
           planningMetrics.formalAttempts++
@@ -173,6 +174,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             const audit=await child('verification',null,{mode:'plan-coverage',request,plan},compactPlanReviewSchema)
             try{
               plan=freeze(acceptCompactPlanReview(plan,audit.structured))
+              acceptedFingerprint=audit.fingerprint??planned.fingerprint
               settleReview(audit,'pass','Independent plan review accepted')
             }catch(error){settleReview(audit,audit.structured.verdict==='rework'?'rework':audit.structured.verdict==='blocked'?'blocked':'rejected',String(error));throw error}
             progress('planning',null,'Requirement trace verified')
@@ -194,7 +196,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         await host.acceptPlan?.(plan)
         acceptedPlan=plan
-        const decision=await host.planningDecision?.(planned.structured,plan,planned.fingerprint)
+        const decision=await host.planningDecision?.(planned.structured,plan,acceptedFingerprint)
         if(decision)return {...decision,planningMetrics}
         break
       }

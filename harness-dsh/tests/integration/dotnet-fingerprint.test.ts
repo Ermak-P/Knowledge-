@@ -1,4 +1,5 @@
-import { sameOwnedRollbackContent } from '../../src/dotnet/workspace-fingerprint.ts'
+import { sameOwnedRollbackContent, workspaceChangedPaths } from '../../src/dotnet/workspace-fingerprint.ts'
+import { irrelevantPlanAuditPaths } from '../../src/core/workspace/run-fingerprint-service.ts'
 import { createScaffoldTransaction } from '../../src/core/workspace/scaffold-transaction.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -409,4 +410,38 @@ test('owned source rollback restores RED content without accepting stale metadat
   assert.equal(sameOwnedRollbackContent({...before},restored),false)
   writeFileSync(file,'staged different content');git('add','App.cs');writeFileSync(file,'original scaffold')
   assert.equal(sameOwnedRollbackContent(before,fresh()),false)
+})
+
+test('plan audit tolerates only unobserved non-build paths outside the architecture',t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-plan-mobility-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true})
+  git('init','-q');git('config','user.email','test@example.invalid');git('config','user.name','Test')
+  mkdirSync(join(root,'Unrelated'));mkdirSync(join(root,'Calculator'))
+  writeFileSync(join(root,'Unrelated','README.md'),'old')
+  writeFileSync(join(root,'Other.slnf'),'old')
+  writeFileSync(join(root,'Calculator','Program.cs'),'class Program {}')
+  git('add','.');git('commit','-qm','initial')
+  const fresh=createWorkspaceFingerprint(root,stalegreen,60000)
+  const plan=[{codingFiles:['Calculator/Program.cs'],testRoots:['Calculator.Tests'],sharedFiles:['Main.sln']}]
+  const queries=[{name:'glob',args:{path:root,pattern:'*.sln'}},{name:'grep',args:{path:'Calculator',pattern:'Program'}}]
+  const before=fresh()
+  git('switch','-c','feature/calculator')
+  const branch=fresh()
+  assert.equal(stalegreen.compareFingerprints(before,branch),'same','branch name alone is not a workspace change')
+  writeFileSync(join(root,'Unrelated','README.md'),'new documentation')
+  utimesSync(join(root,'Other.slnf'),new Date('2020-01-01'),new Date('2020-01-01'))
+  const after=fresh(),paths=workspaceChangedPaths(branch,after)
+  assert.deepEqual(paths,['Other.slnf','Unrelated/README.md'])
+  assert.equal(irrelevantPlanAuditPaths(root,paths,plan,queries),true)
+  assert.equal(irrelevantPlanAuditPaths(root,paths,plan,[...queries,{name:'read',args:{file_path:'Unrelated/README.md'}}]),false)
+  assert.equal(irrelevantPlanAuditPaths(root,paths,plan,[...queries,{name:'glob',args:{pattern:'*.md'}}]),false)
+  assert.equal(irrelevantPlanAuditPaths(root,['Calculator/README.md'],plan,queries),false)
+  assert.equal(irrelevantPlanAuditPaths(root,['Directory.Build.props'],plan,queries),false)
+  assert.equal(irrelevantPlanAuditPaths(root,['Other/Dependency.cs'],plan,queries),false)
+  assert.equal(irrelevantPlanAuditPaths(root,['AGENTS.md'],plan,queries),false)
+  assert.equal(irrelevantPlanAuditPaths(root,workspaceChangedPaths(structuredClone(branch),after),plan,queries),false)
+  // Keep the strict comparison for execution receipts, even for documentation.
+  assert.equal(stalegreen.compareFingerprints(branch,after),'different')
+  writeFileSync(join(root,'Calculator','Program.cs'),'class Changed {}')
+  assert.equal(irrelevantPlanAuditPaths(root,workspaceChangedPaths(branch,fresh()),plan,queries),false)
 })

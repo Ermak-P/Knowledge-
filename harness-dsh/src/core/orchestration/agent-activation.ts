@@ -26,6 +26,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     const before=readOnly||scopePending?fresh([],taskId):null,id=randomUUID()
     if((readOnly||scopePending)&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
     if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
+    if(extra.mode==='plan-coverage'&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'before plan coverage',previousReadOnly?undefined:{plan:extra.plan,queries:run.planningWorkspaceQueries})
     const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))):undefined
     const correcting=role==='planning'&&!!extra.correction
     if(previousReadOnly)assertUnchanged(run,previousReadOnly.snapshot,before,role+' interrupted discovery')
@@ -38,6 +39,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
     if(role==='testing'&&state){state.lastTestingCheck=undefined;state.pendingScaffoldRepair=undefined}
     const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+    if(role==='planning'||extra.mode==='plan-coverage')a.workspaceQueries=previousReadOnly||role==='planning'&&(correcting||extra.agentRecovery)&&!Array.isArray(run.planningWorkspaceQueries)?null:[...(role==='planning'&&(correcting||extra.agentRecovery)?run.planningWorkspaceQueries:[])]
     if(previousReadOnly&&['verification','reviewing'].includes(role))for(const row of compactDiscovery.observations)if(row.name==='read'){
       try{a.observed.add(safePath(root,resolve(root,row.args.file_path)))}catch{}
     }
@@ -138,9 +140,9 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       }
       const after=readOnly?fresh([],taskId):null
       if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
-      if(readOnly)assertUnchanged(run,before,after,role)
+      if(readOnly)assertUnchanged(run,before,after,role,extra.mode==='plan-coverage'&&Array.isArray(run.planningWorkspaceQueries)&&Array.isArray(a.workspaceQueries)?{plan:extra.plan,queries:[...run.planningWorkspaceQueries,...a.workspaceQueries]}:undefined)
       if(role==='planning'){
-        run.planningSnapshot=after;run.planningReads=a.planningReads
+        run.planningSnapshot=after;run.planningReads=a.planningReads;run.planningWorkspaceQueries=a.workspaceQueries
         const prior=extra.correction||extra.agentRecovery?run.planningReferences??[]:[]
         run.planningReferences=[...new Set([...prior,...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)||/(?:^|\/)NuGet\.Config$/i.test(p)))].slice(0,16)
       }

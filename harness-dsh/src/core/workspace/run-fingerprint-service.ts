@@ -1,5 +1,44 @@
-import {createWorkspaceFingerprint,describeFingerprintDifference} from '../../dotnet/workspace-fingerprint.ts'
+import {createWorkspaceFingerprint,describeFingerprintDifference,workspaceChangedPaths} from '../../dotnet/workspace-fingerprint.ts'
+import {basename,dirname,isAbsolute,matchesGlob,relative,resolve,sep} from 'node:path'
+import {isControlFile} from '../../dotnet/discovery/workspace-paths.ts'
 import {createFingerprintRecovery} from '../recovery/fingerprint-recovery.ts'
+
+// The pre-execution audit has no RED/GREEN receipts yet. Only narrowly
+// recognized non-build paths outside the plan and every recorded discovery
+// query are eligible. Unknown source/dependency changes stay fail-closed.
+export function irrelevantPlanAuditPaths(root,paths,plan,queries){
+  if(!paths?.length||!Array.isArray(plan)||!plan.length||!Array.isArray(queries))return false
+  const key=p=>p.replaceAll('\\','/').toLowerCase()
+  const contains=(dir,path)=>dir==='.'||dir===path||path.startsWith(dir+'/')
+  const scope=plan.flatMap(t=>[...(t.codingFiles??[]).map(p=>dirname(p)),...(t.testRoots??[]),...(t.sharedFiles??[]),...(t.testFiles??[]).map(p=>dirname(p))]).map(key)
+  const observations=[]
+  try{
+    for(const {name,args} of queries){
+      if(!['read','grep','glob','lsp'].includes(name))return false
+      const raw=name==='read'||name==='lsp'?args?.file_path:args?.path??'.'
+      if(typeof raw!=='string')return false
+      const rel=relative(root,resolve(root,raw))
+      if(isAbsolute(rel)||rel==='..'||rel.startsWith('..'+sep))return false
+      const path=key(rel||'.')
+      const pattern=name==='glob'?args?.pattern:undefined
+      if(name==='glob'&&(typeof pattern!=='string'||!pattern))return false
+      observations.push({name,path,pattern:pattern&&key(pattern)})
+    }
+    return paths.every(raw=>{
+      const p=key(raw)
+      // Do not guess that arbitrary source, build inputs, configuration or
+      // repository/agent instructions are unrelated based on their location.
+      if(!/\.(?:md|slnf)$/i.test(p)||isControlFile(p)||/(?:^|\/)(?:\.[^/]+|agents\.md|claude\.md|gemini\.md|skill\.md)(?:\/|$)/i.test(p))return false
+      if(scope.some(s=>contains(s,p)))return false
+      return !observations.some(({name,path,pattern})=>{
+        if(name!=='glob')return contains(path,p)
+        if(!contains(path,p))return false
+        const candidate=path==='.'?p:p.slice(path.length+1)
+        return matchesGlob(pattern.includes('/')?candidate:basename(candidate),pattern)
+      })
+    })
+  }catch{return false}
+}
 
 // All workspace snapshots remain fresh and lock-bound; reuse only the
 // fingerprint engine's path encoding, never the acceptance result.
@@ -20,11 +59,16 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
     return run.fingerprintRecovery.fresh(ignore,taskId)
   }
   const fingerprintDiagnostic=run=>run?{strategy:fingerprintStrategy,...(run.lastWorkspaceDifference?{lastWorkspaceDifference:run.lastWorkspaceDifference}:{}),...run.fingerprintRecovery.state(),attempts:run.fingerprintCount,totalMs:Math.round(run.fingerprintMs),lastAttempt:run.lastFingerprint??null,lastFailure:run.lastFingerprintFailure??null}:undefined
-  const assertUnchanged=(run,before,after,boundary)=>{
+  const assertUnchanged=(run,before,after,boundary,planAudit=undefined)=>{
     if(s.compareFingerprints(before,after)==='same')return
     const detail=describeFingerprintDifference(before,after,20)
     run.lastWorkspaceDifference={boundary,detail}
     console.log('[harness-dsh-workspace-difference] '+JSON.stringify({runId:run.id,...run.lastWorkspaceDifference}))
+    if(planAudit&&irrelevantPlanAuditPaths(root,workspaceChangedPaths(before,after),planAudit.plan,planAudit.queries)){
+      run.lastWorkspaceDifference={boundary,detail,accepted:true,reason:'outside audited pre-execution scope'}
+      console.log('[harness-dsh-workspace-rebased] '+JSON.stringify({runId:run.id,...run.lastWorkspaceDifference}))
+      return
+    }
     throw Error(boundary+' workspace changed: '+detail)
   }
   const bind=run=>{

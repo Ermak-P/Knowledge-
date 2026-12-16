@@ -55,6 +55,7 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
     const a=assignment(exec.agent)
     if(!a)return
     a.toolResults++
+    if(a.workspaceQueries&&!['harness_validate_plan','structured_output'].includes(exec.name))a.workspaceQueries.push({name:exec.name,args:{...exec.arguments}})
     if(result.isError)handoffJournal.diagnostic(a.run.id,{kind:'tool-error',agentId:exec.agent.id,sessionId:sessionId(exec.agent),callId:String(exec.callId),taskId:a.state?.task.id,tool:exec.name,code:result.error?.info?.code,detail:result.error?.message??result.content?.find(x=>x.type==='text')?.text??'Tool returned an error'})
     // Native schema rejection can occur before the Harness self-check guard.
     if(a.reviewOutputGuard&&exec.name==='structured_output'&&result.isError&&!a.authorFailure){

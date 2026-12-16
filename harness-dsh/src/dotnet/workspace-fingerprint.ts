@@ -36,7 +36,7 @@ export function sameOwnedRollbackContent(before,after){
   return x.paths.length===y.paths.length&&x.paths.every((p,i)=>p===y.paths[i]&&x.membership?.[i]===y.membership?.[i]&&x.indexEntries?.get(p)===y.indexEntries?.get(p))
 }
 const sealReadFlags=fsConstants.O_RDONLY|(fsConstants.O_NOFOLLOW??0)|(fsConstants.O_NONBLOCK??0)
-export function describeSealChanges(before,after,limit=5){
+export function describeSealChanges(before,after,limit=5,onChange=undefined){
   if(!before||!after)return ''
   if(before.strategy!==after.strategy)return 'seal strategy changed'
   const changes=[]
@@ -46,9 +46,9 @@ export function describeSealChanges(before,after,limit=5){
   const pathChange=(action,code,path)=>[action,membership(code)].filter(Boolean).join(' ')+': '+path
   while(i<before.paths.length||j<after.paths.length){
     const a=before.paths[i],b=after.paths[j]
-    let change
-    if(a===undefined||b!==undefined&&b<a){change=pathChange('added',after.membership?.[j],b);j++}
-    else if(b===undefined||a<b){change=pathChange('removed',before.membership?.[i],a);i++}
+    let change,changedPath
+    if(a===undefined||b!==undefined&&b<a){changedPath=b;change=pathChange('added',after.membership?.[j],b);j++}
+    else if(b===undefined||a<b){changedPath=a;change=pathChange('removed',before.membership?.[i],a);i++}
     else{
       let metadata
       if(before.records instanceof Uint8Array&&after.records instanceof Uint8Array){
@@ -60,12 +60,26 @@ export function describeSealChanges(before,after,limit=5){
       const previous=membership(before.membership?.[i]),current=membership(after.membership?.[j])
       const gitChange=previous&&current&&previous!==current?'Git membership changed ('+previous+' to '+current+')':null
       const indexChange=!gitChange&&before.indexEntries?.get(a)!==after.indexEntries?.get(a)?'Git index changed':null
-      if(gitChange||indexChange||metadata)change=[gitChange,indexChange,metadata].filter(Boolean).join(', ')+': '+a
+      if(gitChange||indexChange||metadata){changedPath=a;change=[gitChange,indexChange,metadata].filter(Boolean).join(', ')+': '+a}
       i++;j++
     }
-    if(change){count++;if(changes.length<limit)changes.push(change)}
+    if(change){count++;onChange?.(changedPath);if(changes.length<limit)changes.push(change)}
   }
   return count?count+' path(s): '+changes.join('; ')+(count>changes.length?'; more omitted':''):''
+}
+// Only live full snapshots of the same workspace can identify changed paths.
+// A diagnostic string (including its reporting limit) is never an authorization input.
+export function workspaceChangedPaths(before,after){
+  if(!before?.available||!after?.available||!before.tree||!after.tree)return undefined
+  const a=sealDetails.get(before),b=sealDetails.get(after)
+  if(!a?.full||!b?.full||a.root!==b.root||a.seal.strategy!==b.seal.strategy||a.seal.ignoredDigest!==b.seal.ignoredDigest)return undefined
+  const paths=new Set<string>()
+  describeSealChanges(a.seal,b.seal,0,p=>paths.add(p))
+  // Index entries outside the enumerated worktree paths are still significant.
+  for(const [path,index] of a.seal.indexEntries)if(b.seal.indexEntries.get(path)!==index)paths.add(path)
+  for(const [path,index] of b.seal.indexEntries)if(a.seal.indexEntries.get(path)!==index)paths.add(path)
+  if(!paths.size&&before.tree!==after.tree)return undefined
+  return [...paths].sort()
 }
 export function describeFingerprintDifference(before,after,limit=5){
   if(!before?.available||!before.tree||!after?.available||!after.tree)return 'fingerprint unavailable: '+String(!before?.available?before?.reason??'before snapshot':after?.reason??'after snapshot').slice(0,1200)
