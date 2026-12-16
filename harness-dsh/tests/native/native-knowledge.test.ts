@@ -38,7 +38,11 @@ test('native Harness learns a durable user instruction in feature and delivers i
       presets:{planning:null,coding:null,testing:null,verification:null,reviewing:null,refactoring:null}}})
   await ctx.loader.await();await ctx.loader.resolve(entry).fiber?.await()
   const results=[]
-  ctx.on('tools/result',(exec,result)=>{if(exec.name==='harness_run')results.push(result)})
+  let switchCheckout=true
+  ctx.on('tools/result',(exec,result)=>{
+    if(exec.name==='harness_run')results.push(result)
+    if(switchCheckout&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'&&!result.isError){switchCheckout=false;git('checkout','-b','another-feature')}
+  })
   const parent=await harness.create('knowledge-root',{provider:'script',model:'script'},{cwd:root})
   const request=rule
   const task=(path,quote)=>({objective:'Create '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected:'File contains value',kind:'structural'}]})
@@ -59,7 +63,9 @@ test('native Harness learns a durable user instruction in feature and delivers i
   assert.equal(first.knowledgeDiscovery.after.savedRules,1,JSON.stringify(first.knowledgeDiscovery))
   const memory=cli('memory-inspect')
   assert.ok(memory.records.some(r=>r.original===rule))
-  assert.equal(git('branch','--show-current'),'feature')
+  assert.equal(git('branch','--show-current'),'another-feature')
+  assert.equal(first.knowledgeDiscovery.checkoutRefresh.status,'skipped','same primary revision is not rescanned on checkout switch')
+  assert.equal(first.knowledgeDiscovery.checkoutRefresh.revision,first.knowledgeDiscovery.before.revision)
   let delivered=false
   script.inspectRequest=options=>{
     const messages=JSON.stringify(options.messages)

@@ -289,13 +289,20 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const invalid=refreshedGates.flatMap((g,i)=>g.status==='pass'?[]:[{taskId:states[i].task.id,status:g.status,details:g.details}])
         if(invalid.length)throw Error('final verification evidence changed during refresh: '+JSON.stringify(invalid).slice(0,4000))
       }
-      const reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.knowledgeTeaching?{knowledgeTeaching:host.knowledgeTeaching}:{}),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)
+      let reviewed
+      try{reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.knowledgeTeaching?{knowledgeTeaching:host.knowledgeTeaching}:{}),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)}catch(error){
+        if(error.workspaceBefore&&host.refreshFinalWorkspace&&await host.refreshFinalWorkspace(error.workspaceBefore,signal)){progress('workspace-recovery',null,'Refresh final checks and review');continue}
+        throw error
+      }
       const r=reviewed.structured
       progress('review-outcome',null,r.verdict)
       if(r.verdict==='pass'&&Array.isArray(r.issues)&&!r.issues.length){
         if(!reviewed.fingerprint?.available||!reviewed.fingerprint.tree)throw Error('review snapshot stale')
         const gates=await book.evaluateMany(states,reviewed.fingerprint)
-        if(gates.some(g=>g.status!=='pass'))throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
+        if(gates.some(g=>g.status!=='pass')){
+          if(host.refreshFinalWorkspace&&await host.refreshFinalWorkspace(reviewed.fingerprint,signal)){settleReview(reviewed,'rejected','Workspace changed; repeat final checks and review');progress('workspace-recovery',null,'Refresh final checks and review');continue}
+          throw Error('evidence changed after review: '+JSON.stringify(gates.flatMap(g=>g.details)))
+        }
         check()
         settleReview(reviewed,'pass',r.detail)
         if(host.afterKnowledgeDiscovery){progress('knowledge-after',null);await host.afterKnowledgeDiscovery(reviewed.fingerprint,reviewed.knowledgeSuggestions,reviewed.observedPaths);check()}

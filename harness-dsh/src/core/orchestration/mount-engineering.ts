@@ -158,10 +158,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const knowledgeStep=knowledgeDiscoveryPython?async(when,payload)=>{
+    const knowledgeStep=knowledgeDiscoveryPython?async(when,payload,record=when)=>{
       lock.assertOwned()
       const {instructions,...result}=await runKnowledgeDiscovery({run,runtime,parent,root,python:knowledgeDiscoveryPython,timeoutMs,journal:handoffJournal,when,payload,log,failProcessCleanup})
-      ;(run.knowledgeDiscovery??={})[when]=result
+      ;(run.knowledgeDiscovery??={})[record]=result
       if(when==='before')run.knowledgeRules=instructions??{}
       lock.assertOwned()
     }:undefined
@@ -178,7 +178,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(current===scannedCheckout)return
         const previousPhase=run.phase
         try{
-          await knowledgeStep('before',{task:request.slice(0,10000)})
+          await knowledgeStep('before',{task:request.slice(0,10000)},scannedCheckout===undefined?'before':'checkoutRefresh')
           scannedCheckout=current
           run.knowledgeCheckout=current
           log(run,{phase:'knowledge-checkout',detail:current})
@@ -267,31 +267,33 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         return new TextDecoder(encoding,{fatal:true}).decode(bytes)
       },
       async beginCoding(state,red,checkSignal){
-        if(run.codingTransactions.has(state))return
+        const existing=run.codingTransactions.get(state),repairOnly=!!state.lastAcceptedSnapshot
+        if(existing&&existing.red===red&&existing.acceptedSnapshot===state.lastAcceptedSnapshot)return
         lock.assertOwned();checkSignal.throwIfAborted()
         const paths=(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))
         const current=fresh([],state.task.id)
         if(!paths.length||!red.workspaceFingerprint?.available||!current.available||!current.tree)throw Error('pre-Coding RED snapshot unavailable')
-        if(s.compareFingerprints(red.workspaceFingerprint,current)!=='same'){
+        if(repairOnly&&!tdd.checkTdd(state,red))throw Error('frozen TDD inputs changed before accepted-task repair')
+        if(!repairOnly&&s.compareFingerprints(red.workspaceFingerprint,current)!=='same'){
           if(state.workspaceRecoveryUsed||state.regressionCodingPaths||!tdd.checkTdd(state,red))throw Error('pre-Coding workspace changed; frozen RED cannot be requalified')
           const accepted=await reconcilePlanWorkspace(run,red.workspaceFingerprint,current,'before Coding',{plan:run.architectureTasks,queries:[]},{execution:true})
           await run.refreshKnowledgeCheckout?.()
           assertUnchanged(run,accepted,fresh([],state.task.id),'before RED requalification')
-          const qualified=await tdd.requalifyRed(state,red,state.redBaseline,checkSignal)
+          const qualified=await tdd.requalifyRed(state,red,state.redBaseline,checkSignal,host.red)
           state.workspaceRecoveryUsed=true;state.red=red=qualified.red;state.redBaseline=qualified.baseline
           await run.book.invalidateAfterTestRepair();run.checkReceipts.clear();run.failedCodingChecks.clear()
         }
-        const workspace=red.workspaceFingerprint
+        const workspace=repairOnly?current:red.workspaceFingerprint
         const outside=fresh(paths.map(p=>'./'+p),state.task.id)
         if(!outside.available||!outside.tree)throw Error('task-local outside seal unavailable')
         let transaction,reason
         try{transaction=createScaffoldTransaction(root,paths,lock.assertOwned,{captureAll:true})}catch(error){reason=String(error);log(run,{taskId:state.task.id,phase:'testing-restart-unavailable',detail:reason})}
         assertUnchanged(run,workspace,fresh([],state.task.id),'pre-Coding snapshot')
-        run.codingTransactions.set(state,{transaction,outside,paths,red,workspace,reason})
+        run.codingTransactions.set(state,{transaction,outside,paths,red,workspace,reason,repairOnly,acceptedSnapshot:state.lastAcceptedSnapshot})
       },
       async reconcileCodingWorkspace(state,checkSignal,canRetry){
         const record=run.codingTransactions.get(state)
-        if(!record?.workspace||record.red!==state.red||state.regressionCodingPaths)return false
+        if(!record?.workspace||record.red!==state.red)return false
         await Promise.allSettled([...run.checks]);await run.book.drain()
         lock.assertOwned();checkSignal.throwIfAborted()
         if(run.teardownFailed)throw Error('Coding cleanup unconfirmed')
@@ -300,7 +302,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!external)throw Error('Coding workspace changed or fingerprint unavailable: cannot distinguish owned and external changes')
         record.transaction?.assertRestorable()
         if(!external.length){state.codingHandoffSnapshot=candidate;return false}
-        if(!canRetry||state.workspaceRecoveryUsed||!record.transaction||[...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('Coding workspace changed; safe frozen RED requalification unavailable: '+JSON.stringify(external))
+        if(!canRetry||record.repairOnly||state.workspaceRecoveryUsed||!record.transaction||[...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('Coding workspace changed; safe frozen RED requalification unavailable: '+JSON.stringify(external))
         const accepted=await reconcilePlanWorkspace(run,record.workspace,candidate,'Coding',{plan:run.architectureTasks,queries:[]},{ownedPaths:record.paths,execution:true})
         await run.refreshKnowledgeCheckout?.()
         const outside=fresh(record.paths.map(p=>'./'+p),state.task.id)
@@ -309,11 +311,28 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         const rolled=record.transaction.rollback()
         if(rolled.status!=='restored')throw Error('task-local Coding rollback conflict: '+JSON.stringify(rolled.conflicts))
         assertUnchanged(run,outside,fresh(record.paths.map(p=>'./'+p),state.task.id),'Coding rollback outside scope')
-        const qualified=await tdd.requalifyRed(state,state.red,state.redBaseline,checkSignal)
+        const qualified=await tdd.requalifyRed(state,state.red,state.redBaseline,checkSignal,host.red)
         await run.book.invalidateAfterTestRepair()
         run.checkReceipts.clear();run.failedCodingChecks.clear();run.codingTransactions.delete(state)
         state.workspaceRecoveryUsed=true;state.red=qualified.red;state.redBaseline=qualified.baseline;state.greenPassed=false;state.lastGreenFailure=null;state.codingHandoffSnapshot=undefined
         log(run,{taskId:state.task.id,phase:'workspace-recovery',detail:'Reproduced frozen RED after external changes; retry Coding. External paths: '+JSON.stringify(external)})
+        return true
+      },
+      // Only rerun final checks/review; never reinterpret an old pass as
+      // current or let user consent change the frozen test contract.
+      async refreshFinalWorkspace(before,checkSignal){
+        if(!before?.available||!before.tree||run.finalWorkspaceRecoveryUsed||run.teardownFailed)return false
+        lock.assertOwned();checkSignal.throwIfAborted()
+        const current=fresh()
+        if(s.compareFingerprints(before,current)==='same')return false
+        if([...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('frozen TDD inputs changed during final verification')
+        const accepted=await reconcilePlanWorkspace(run,before,current,'final verification/review',{plan:run.architectureTasks,queries:[]},{refreshEvidence:true})
+        await run.refreshKnowledgeCheckout?.()
+        assertUnchanged(run,accepted,fresh(),'final verification recovery')
+        await run.book.invalidateAfterTestRepair()
+        run.checkReceipts.clear();run.failedCodingChecks.clear()
+        run.finalWorkspaceRecoveryUsed=true
+        log(run,{phase:'workspace-recovery',detail:'External change confirmed; refresh all deterministic and semantic acceptance evidence'})
         return true
       },
       async restartTesting(state,repair,checkSignal){

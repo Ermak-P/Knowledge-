@@ -318,11 +318,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     // Approval is not a test result. Re-run the same RED on the restored
     // production sources, retaining the original historical baseline and
     // exact frozen test inventory. Never manufacture a replacement receipt.
-    async requalifyRed(s,old,base,signal){
+    async requalifyRed(s,old,base,signal,executeRed=(...args)=>this.red(...args)){
       if(signal.aborted||!old?.valid||!base?.comparable||!this.checkTdd(s,old)||!Array.isArray(old.expectedSelectors))throw Error('workspace recovery: original frozen RED unavailable')
       const nextBase={...base,productionFingerprint:production(s)}
-      const next=await this.red(s,nextBase,old.expectedSelectors,signal)
-      if(!next.valid||next.testPatchHash!==old.testPatchHash||next.commandHash!==old.commandHash||!sameProject(old.testProject,next.testProject)||hash(next.redCaseInventory)!==hash(old.redCaseInventory)||hash(next.redExpected)!==hash(old.redExpected))throw Error('workspace recovery: frozen RED could not be reproduced: '+String(next.reason??'changed test inventory'))
+      const next=await executeRed(s,nextBase,old.expectedSelectors,signal)
+      if(!next.valid||next.testPatchHash!==old.testPatchHash||next.commandHash!==old.commandHash||!sameProject(old.testProject,next.testProject)||hash(next.redCaseInventory)!==hash(old.redCaseInventory)||hash([...next.redExpected].sort())!==hash([...old.redExpected].sort()))throw Error('workspace recovery: frozen RED could not be reproduced: '+String(next.reason??'changed test inventory'))
       return {red:next,baseline:nextBase}
     },
     async repairScaffold(s,base,red,paths,repair,signal){

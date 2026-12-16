@@ -27,7 +27,7 @@ import {Script,mountRuntime,pass,output,planningSteps,scopeSelection} from '../f
 const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected,kind:'structural'}]})
 const source='App/Calculator.cs'
 
-const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','existing RED recovery','existing RED recovery with project discovery','blocking quality rejects a wrong oracle']
+const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','TDD external Coding drift','existing RED recovery','existing RED recovery with project discovery','blocking quality rejects a wrong oracle']
 for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
@@ -43,7 +43,8 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const recovery=scenario==='existing RED recovery'||discoveredFacts
   const repeatedErrors=scenario==='repeated tool errors',scopeViolation=scenario==='out-of-scope write'
   const wrongOracle=scenario==='blocking quality rejects a wrong oracle'
-  const tdd=scenario==='TDD RED GREEN and refactor'||recovery||wrongOracle
+  const externalCoding=scenario==='TDD external Coding drift'
+  const tdd=scenario==='TDD RED GREEN and refactor'||externalCoding||recovery||wrongOracle
   const testFile='ArithmeticTests/SumTests.cs'
   const limit=scenario==='repair limit'
   const concludeRootTurn=scenario.startsWith('native conclusion')||scenario==='native terminal conclusion'
@@ -72,6 +73,21 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const ctx=new Context()
   t.after(async()=>{try{await ctx.fiber.dispose()}finally{rmSync(tmp,{recursive:true,force:true})}})
   const harness=await mountRuntime(ctx,tmp)
+  let externalChanged=false,externalApprovals=0
+  if(externalCoding){
+    mkdirSync(join(root,'Other'))
+    writeFileSync(join(root,'Other','README.md'),'original')
+    if(!ctx.get?.('approval')){
+      const {default:ApprovalService}=await import('@deepseek-ai/dsh-user-approval')
+      await ctx.plugin(ApprovalService)
+    }
+    ctx.on('approval/request',async(req,next)=>{
+      if(req.toolName!=='harness_run')return next()
+      assert.match(req.reason,/Other\/README\.md/)
+      externalApprovals++
+      return 'allowed-once'
+    })
+  }
   const spillQualification=process.env.DSH_P1_SPILL==='1'&&scenario==='native conclusion preserves a blocked result'
   if(spillQualification){
     const [{default:LocalSpillStore},spillPolicy]=await Promise.all([import('@deepseek-ai/dsh-spill-local'),import('@deepseek-ai/dsh-spill-policy')])
@@ -130,6 +146,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     ['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
+    ...externalCoding?[readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass)]:[],
     readFile(source),codeFile(source,refactored),output(pass),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:cancel?[
@@ -213,6 +230,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(exec.name==='harness_run'){result.push(final);rootLifecycle.push('host-result')}
     if(replaced&&forgedCheckCount&&exec.name==='structured_output'&&exec.arguments?.verdict==='pass'&&final.isError)forgedPassRejected=true
     if(planningDrift&&exec.name==='read'&&exec.arguments?.file_path==='.gitignore'&&!final.isError)utimesSync(join(root,'.gitignore'),new Date('2026-01-01'),new Date('2026-01-01'))
+    if(externalCoding&&!externalChanged&&exec.name==='write'&&exec.arguments?.file_path===source&&exec.arguments?.content===updatedCode&&!final.isError){externalChanged=true;writeFileSync(join(root,'Other','README.md'),'external edit')}
     if(exec.name==='write'&&exec.arguments?.file_path==='outside.txt')deniedWrites.push(final)
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
@@ -300,12 +318,17 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.match(outcome.reason,limit?/repair limit reached/:unavailable?/unverified|infrastructure unavailable|Testing check/i:/review blocked/)
     if(replaced){assert.equal(forgedCheckCount,1,'actual failed build was replaced in native transport');assert.equal(forgedPassRejected,true,'Testing cannot pass using the fabricated build receipt');assert.equal(script.steps.length,0)}
   }else{
-    const tasks=dotnet||tdd?[{id:'dotnet',attempts:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
+    const tasks=dotnet||tdd?[{id:'dotnet',attempts:externalCoding?2:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed',outcome.reason)
     assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd?{refactoring:recovery?'no-change':'changed'}:{}),verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
+    if(externalCoding){
+      assert.equal(externalApprovals,1,'exactly one DSH confirmation for the external edit')
+      assert.equal(readFileSync(join(root,'Other','README.md'),'utf8'),'external edit','owned rollback must not overwrite the external edit')
+      assert.equal(readFileSync(join(root,testFile),'utf8'),updatedTest,'the frozen tests are never rewritten during recovery')
+    }
   }
   if(!planningDrift)assert.equal(checkedPlanAudit,true,'independent architecture audit is mandatory')
   if(recovery){assert.equal(checkedDiscovery,true);assert.equal(outcome.plan[0].testFramework,'nunit')}
