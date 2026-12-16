@@ -68,11 +68,16 @@ test('distinct empty native searches are progress, repeated identical queries st
     const assignment={role:'coding',mode:'scaffold',run:{},monitor,toolResults:0,discoveryResults:0,discoveryChars:0,discovery:new Set()}
     let observe
     installEngineeringObservers({runtime:{aroundTool(){},onAssistantFrame(){},onToolResult(fn){observe=fn}},assignment:()=>assignment})
-    const query=(path,pattern)=>observe({agent:{id:'coding'},name,arguments:{path,pattern}},{isError:false,content:[{type:'text',text:'No files found'}]})
+    let callId=0
+    const query=(path,pattern)=>observe({agent:{id:'coding'},name,callId:String(++callId),arguments:{path,pattern}},{isError:false,content:[{type:'text',text:'No files found'}]})
     for(const [path,pattern] of [['Calculator','*.cs'],['Calculator','*'],['Src','Directory.Build.*'],['Src/Tools','Directory.Build.*']])query(path,pattern)
     assert.deepEqual(stops,[])
     for(let i=0;i<3;i++)query('Src/Tools','Directory.Build.*')
     assert.deepEqual(stops,['repeated identical read observation'])
+    assert.equal(assignment.authorFailure,undefined)
+    // A missing call identity must not settle a nonexistent shared mutation.
+    observe({agent:{id:'coding'},name,arguments:{path:'Other',pattern:'*.cs'}},{isError:false,content:[{type:'text',text:'No files found'}]})
+    assert.equal(assignment.authorFailure,undefined)
   }
 })
 test('new model attempt resets text but not repeated settled tool failures',()=>{
