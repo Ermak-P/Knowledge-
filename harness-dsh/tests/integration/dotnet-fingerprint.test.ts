@@ -1,5 +1,5 @@
 import { sameOwnedRollbackContent, workspaceChangedPaths } from '../../src/dotnet/workspace-fingerprint.ts'
-import { irrelevantPlanAuditPaths,outsidePlanAuditScope } from '../../src/core/workspace/run-fingerprint-service.ts'
+import { irrelevantPlanAuditPaths,outsidePlanAuditScope,createRunFingerprintService } from '../../src/core/workspace/run-fingerprint-service.ts'
 import { createScaffoldTransaction } from '../../src/core/workspace/scaffold-transaction.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -441,10 +441,49 @@ test('plan audit tolerates only unobserved non-build paths outside the architect
   assert.equal(outsidePlanAuditScope(root,['Other/Dependency.cs'],plan,queries),true)
   assert.equal(outsidePlanAuditScope(root,['Calculator/Program.cs'],plan,queries),false)
   assert.equal(outsidePlanAuditScope(root,['Directory.Build.props'],plan,queries),false)
+  assert.equal(outsidePlanAuditScope(root,['Other/Other.csproj'],plan,queries),false)
   assert.equal(irrelevantPlanAuditPaths(root,['AGENTS.md'],plan,queries),false)
   assert.equal(irrelevantPlanAuditPaths(root,workspaceChangedPaths(structuredClone(branch),after),plan,queries),false)
   // Keep the strict comparison for execution receipts, even for documentation.
   assert.equal(stalegreen.compareFingerprints(branch,after),'different')
   writeFileSync(join(root,'Calculator','Program.cs'),'class Changed {}')
   assert.equal(irrelevantPlanAuditPaths(root,workspaceChangedPaths(branch,fresh()),plan,queries),false)
+})
+
+test('pre-execution confirmation is single-candidate, fail-closed and never accepts task changes',async t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-workspace-confirm-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true})
+  git('init','-q')
+  mkdirSync(join(root,'App'));mkdirSync(join(root,'Other'))
+  writeFileSync(join(root,'App','Program.cs'),'class Program {}')
+  writeFileSync(join(root,'Other','Dependency.cs'),'class Old {}')
+  git('add','.')
+  const scan=createWorkspaceFingerprint(root,stalegreen,60000)
+  const before=scan()
+  writeFileSync(join(root,'Other','Dependency.cs'),'class New {}')
+  const candidate=scan()
+  assert.ok(before.available&&candidate.available)
+  const signal=new AbortController().signal
+  let requests=0,decision='rejected',current=candidate
+  const run={id:'workspace-test',signal,lock:{assertOwned(){}},fingerprintRecovery:{fresh:()=>current},confirmWorkspaceChange:async reason=>{
+    requests++
+    assert.match(reason,/Other\/Dependency\.cs/)
+    return decision
+  }}
+  const {reconcilePlanWorkspace,assertUnchanged}=createRunFingerprintService({root,s:stalegreen,runs:new Map([['workspace-test',run]]),budgetMs:60000,config:{}})
+  const scope={plan:[{codingFiles:['App/Program.cs']}],queries:[]}
+  await assert.rejects(reconcilePlanWorkspace(run,before,candidate,'planning',scope),/confirmation rejected/)
+  assert.equal(requests,1)
+  decision='allowed-once'
+  assert.equal(await reconcilePlanWorkspace(run,before,candidate,'planning',scope),candidate)
+  assert.equal(requests,2)
+  assert.throws(()=>assertUnchanged(run,before,candidate,'RED'),/workspace changed/)
+  writeFileSync(join(root,'Other','Dependency.cs'),'class Later {}')
+  current=scan()
+  await assert.rejects(reconcilePlanWorkspace(run,before,candidate,'planning',scope),/after confirmation workspace changed/)
+  assert.equal(requests,3)
+  writeFileSync(join(root,'App','Program.cs'),'class Changed {}')
+  await assert.rejects(reconcilePlanWorkspace(run,before,scan(),'planning',scope),/workspace changed/)
+  assert.equal(requests,3)
 })

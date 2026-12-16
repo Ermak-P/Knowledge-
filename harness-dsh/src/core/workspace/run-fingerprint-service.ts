@@ -28,7 +28,7 @@ export function outsidePlanAuditScope(root,paths,plan,queries){
       const p=key(raw)
       // Do not guess that arbitrary source, build inputs, configuration or
       // repository/agent instructions are unrelated based on their location.
-      if(isControlFile(p)||/(?:^|\/)(?:\.[^/]+|agents\.md|claude\.md|gemini\.md|skill\.md)(?:\/|$)/i.test(p))return false
+      if(isControlFile(p)||/\.(?:csproj|fsproj|vbproj|proj)$/i.test(p)||/(?:^|\/)(?:\.[^/]+|agents\.md|claude\.md|gemini\.md|skill\.md)(?:\/|$)/i.test(p))return false
       if(scope.some(s=>contains(s,p)))return false
       return !observations.some(({name,path,pattern})=>{
         if(name!=='glob')return contains(path,p)
@@ -84,12 +84,12 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
       assertUnchanged(run,before,after,boundary,planAudit)
       return after
     }
-    if(planAudit&&run.confirmWorkspaceChange&&outsidePlanAuditScope(root,paths,planAudit.plan,planAudit.queries)){
+    if(planAudit&&run.confirmWorkspaceChange&&paths?.length<=20&&outsidePlanAuditScope(root,paths,planAudit.plan,planAudit.queries)){
       const detail=describeFingerprintDifference(before,after,20)
       run.lastWorkspaceDifference={boundary,detail,accepted:false,reason:'awaiting external change confirmation'}
       run.lock.assertOwned()
       run.signal.throwIfAborted()
-      const outcome=await run.confirmWorkspaceChange('Workspace changed during '+boundary+'. Did you make these changes, and are they unrelated to the current task and its dependencies? Confirm only if both are true. '+detail)
+      const outcome=await run.confirmWorkspaceChange('Workspace changed during '+boundary+'. Did you make these changes, and are they unrelated to the current task and its dependencies? Confirm only if both are true. '+detail+'\nChanged paths: '+JSON.stringify(paths))
       run.signal.throwIfAborted()
       run.lock.assertOwned()
       if(outcome==='allowed-once'){
