@@ -26,7 +26,7 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(approved)return null
       const protectedFiles=controlFiles(plan)
       if(approval!=='auto'&&(requireApproval||protectedFiles.length)){
-        const token=randomUUID(),snapshot=await reconcilePlanWorkspace(run,plannedFingerprint,fresh(),'proposed plan',{plan,queries:run.auditedWorkspaceQueries})
+        const token=randomUUID(),snapshot=plannedFingerprint // Revalidate on approval, before any execution.
         if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
         pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,workspaceQueries:run.auditedWorkspaceQueries,discoveredFacts:[...run.discoveredFacts],requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
         return planApprovalResponse(pendingPlans.get(sid))
