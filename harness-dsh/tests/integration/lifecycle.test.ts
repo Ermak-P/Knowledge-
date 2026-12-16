@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as core from '../../src/core/orchestration/lifecycle.ts'
 import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
-import {learningFinalReviewSchema} from '../../src/core/testing/compact-review.ts'
+import {compactReviewHandoff,learningFinalReviewSchema} from '../../src/core/testing/compact-review.ts'
 
 function validatedTasks(raw,options={}){
   const result=validateFormalPlan(raw,options)
@@ -180,7 +180,7 @@ async function lifecycleCases(core,check,t){
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
         if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit?.(counts.get(key),extra)??{verdict:'pass',findings:[]},fingerprint:f.fingerprint()}
-        if(role==='planning'){return {structured:{tasks:architecture,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
+        if(role==='planning'){if(extra.correction)opts.onPlanCorrection?.(extra.correction);return {structured:{tasks:architecture,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
         if(role==='testing'&&s?.architecturePending){await qualify(s);s.registrationBaseline=await host.baseline(s,signal)}
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
@@ -263,7 +263,11 @@ async function lifecycleCases(core,check,t){
   })
   await run('independent plan coverage repair runs before any writable role',async()=>{
     const f=fixture(core),base=f.task('a'),task={...base,requirements:[{id:'R1',quote:'request',description:'request',kind:'structural'}],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
-    const x=scenario({tasks:[task],planAudit:n=>n===1?{verdict:'rework',findings:[{detail:'missing requirement'}]}:{verdict:'pass',findings:[]}})
+    const detail='missing requirement '.repeat(500)+'final requirement must survive'
+    const x=scenario({tasks:[task],planAudit:n=>compactReviewHandoff('plan',{plan:[task]},n===1?{verdict:'rework',detail}:{verdict:'pass',detail:'accepted'},[]).structured,onPlanCorrection:correction=>{
+      check.ok(correction.reason.endsWith(detail))
+      check.ok(correction.diagnostic.reason.endsWith(detail))
+    }})
     const result=await x.execute()
     check.equal(result.status,'completed')
     check.equal(x.counts.get('planning:root'),2)

@@ -203,7 +203,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           progress('planning',null,JSON.stringify({origin,diagnostics}).slice(0,12000))
           if(origin==='formal'||attempt===maxPlanCorrections||defects.has(defect))throw error
           defects.add(defect);planningMetrics.corrections++
-          correction={origin,reason:error.message.slice(0,4000),diagnostic,diagnostics,attempt:attempt+1,previousPlan:planned.authorDraft?.tasks??plan??planned.structured.tasks,instruction:'Repair only identified architecture/requirement defects and dependent fields. Keep valid scope and expectations. task-N means the Nth delivery task. Validate the corrected compact candidate; return only the new planId. Do not repeat discovery. Ask only genuinely unresolved questions.'}
+          correction={origin,reason:error.message,diagnostic,diagnostics,attempt:attempt+1,previousPlan:planned.authorDraft?.tasks??plan??planned.structured.tasks,instruction:'Repair only identified architecture/requirement defects and dependent fields. Keep valid scope and expectations. task-N means the Nth delivery task. Validate the corrected compact candidate; return only the new planId. Do not repeat discovery. Ask only genuinely unresolved questions.'}
           progress('planning',null,'PLAN_REPAIR '+JSON.stringify({origin,diagnostics}).slice(0,12000))
           continue
         }

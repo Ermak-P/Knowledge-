@@ -2,6 +2,8 @@ import {observedRepairPaths} from '../../src/core/testing/repair-scope.ts'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../../src/core/testing/compact-review.ts'
+import {acceptCompactPlanReview,planReviewProtocolIssue} from '../../src/core/planning/requirement-trace.ts'
+import {PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
 import {createHandoffJournal,handoffStage} from '../../src/core/ui/handoff-state.ts'
 import {buildActivationPrompt} from '../../src/core/orchestration/activation-prompt.ts'
 import {buildRedEvidence} from '../../src/core/evidence/red-evidence.ts'
@@ -28,6 +30,29 @@ test('normal review handoffs do not copy runner inventories or criterion IDs',()
   assert.match(compactReviewIssue('final',extra,regression,[]),/observed assigned/)
   assert.match(compactReviewIssue('final',{plan:[task]},regression,['Tests.cs']),/observed assigned/)
   assert.match(compactReviewIssue('final',{plan:[task,{id:'two'}]},{verdict:'rework',detail:'Incorrect behavior'},[]),/multi-task/)
+})
+test('long review details survive handoff and plan validation without truncation',()=>{
+  const plan=[{id:'one'}]
+  for(const length of [2001,3902,4001,10000]){
+    const detail='x'.repeat(length-4)+' end'
+    for(const verdict of ['rework','blocked']){
+      const adapted=compactReviewHandoff('plan',{plan},{verdict,detail},[])
+      assert.equal(adapted.issue,undefined)
+      assert.equal(adapted.structured.findings[0].detail,detail)
+      assert.equal(planReviewProtocolIssue(plan,adapted.structured),null)
+      assert.throws(()=>acceptCompactPlanReview(plan,adapted.structured),error=>{
+        assert.equal(error instanceof PlanScopeError,verdict==='rework')
+        assert.ok(error.message.endsWith(detail))
+        return true
+      })
+    }
+    const output={verdict:'rework',detail,issues:[{taskId:'one',detail}]}
+    assert.deepEqual(compactReviewHandoff('final',{plan},output,[]).structured,output)
+  }
+  assert.ok(compactReviewIssue('plan',{plan},{verdict:'rework',detail:'   '},[]))
+  assert.ok(planReviewProtocolIssue(plan,{verdict:'rework',findings:[{detail:'   '}]}))
+  assert.ok(planReviewProtocolIssue(plan,{verdict:'rework',findings:[{taskId:'missing',detail:'real defect'}]}))
+  assert.ok(planReviewProtocolIssue(plan,{verdict:'rework',findings:[{detail:'duplicate'},{detail:'duplicate'}]}))
 })
 test('coverage prompt retains all failed and passing identities without duplicate inventories',()=>{
   const failed=[{name:'Tests.A(1)',method:'Tests.A',source:'tests.dll',message:'System.NotImplementedException: stub'},{name:'Tests.A(2)',method:'Tests.A',source:'tests.dll',message:'System.NotImplementedException: stub'}]

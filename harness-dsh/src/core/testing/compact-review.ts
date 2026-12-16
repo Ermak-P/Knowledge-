@@ -16,12 +16,12 @@ export function compactReviewKind(role,mode){
   if(role!=='verification')return null
   return mode==='plan-coverage'?'plan':['test-coverage','test-repair-review'].includes(mode)?'coverage':mode==='green-diagnosis'?null:'semantic'
 }
-const bounded=(v,n=4000)=>typeof v==='string'&&v.trim().length>0&&v.length<=n
+const nonempty=(v)=>typeof v==='string'&&v.trim().length>0
 export function compactReviewIssue(kind,extra,output,observedPaths){
-  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!bounded(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a short nonempty detail (issues only for final multi-task repair).'
+  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!nonempty(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a nonempty detail (issues only for final multi-task repair).'
   if(kind==='final'){
     const issues=output.issues??[]
-    if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail','regressionTestPath','productionPaths'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!bounded(i.detail,2000)))return 'Final review issues must name an existing task and a concrete defect.'
+    if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail','regressionTestPath','productionPaths'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!nonempty(i.detail)))return 'Final review issues must name an existing task and a concrete defect.'
     if(issues.some(i=>i.regressionTestPath!==undefined&&(!extra.plan.some(t=>t.id===i.taskId&&t.tdd&&t.testFiles.includes(i.regressionTestPath))||typeof i.regressionTestPath!=='string'||!/\.cs$/i.test(i.regressionTestPath)||!observedPaths?.includes(i.regressionTestPath))))return 'A regression test path must be an observed assigned C# test source of the affected TDD task.'
     if(issues.some(i=>i.productionPaths!==undefined&&(i.regressionTestPath===undefined||!observedProductionRepairPaths(extra.plan??[],i.productionPaths,observedPaths).length)))return 'Production repair paths must be observed assigned production C# files, linked to a regression test.'
     if(output.verdict==='pass'&&issues.length)return 'A pass cannot contain repair issues.'
