@@ -27,7 +27,7 @@ import {Script,mountRuntime,pass,output,planningSteps,scopeSelection} from '../f
 const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[path],testRoots:[],sharedFiles:[],requirements:[{quote,expected,kind:'structural'}]})
 const source='App/Calculator.cs'
 
-const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','TDD external Coding drift','existing RED recovery','existing RED recovery with project discovery','blocking quality rejects a wrong oracle']
+const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','TDD refactor rollback','TDD external Coding drift','existing RED recovery','existing RED recovery with project discovery','blocking quality rejects a wrong oracle']
 for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
   'native Harness lifecycle with '+scenario,
   {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
@@ -44,7 +44,8 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   const repeatedErrors=scenario==='repeated tool errors',scopeViolation=scenario==='out-of-scope write'
   const wrongOracle=scenario==='blocking quality rejects a wrong oracle'
   const externalCoding=scenario==='TDD external Coding drift'
-  const tdd=scenario==='TDD RED GREEN and refactor'||externalCoding||recovery||wrongOracle
+  const refactorRollback=scenario==='TDD refactor rollback'
+  const tdd=scenario==='TDD RED GREEN and refactor'||refactorRollback||externalCoding||recovery||wrongOracle
   const testFile='ArithmeticTests/SumTests.cs'
   const limit=scenario==='repair limit'
   const concludeRootTurn=scenario.startsWith('native conclusion')||scenario==='native terminal conclusion'
@@ -147,7 +148,9 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     ...externalCoding?[readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass)]:[],
-    readFile(source),codeFile(source,refactored),output(pass),
+    readFile(source),codeFile(source,refactorRollback?refactored.replace('? 16 :','? 17 :'):refactored),output(pass),
+    // A failed repair makes no changes: the host must restore and independently verify the checkpoint.
+    ...refactorRollback?[readFile(source),output(pass)]:[],
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:cancel?[
     codeFile('value.txt','first'),output(pass),
@@ -320,10 +323,10 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:externalCoding?2:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed',outcome.reason)
-    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd?{refactoring:recovery?'no-change':'changed'}:{}),verification:'pass',review:'pass'})))
+    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd?{refactoring:recovery?'no-change':refactorRollback?'rolled-back':'changed'}:{}),verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
-    assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactored:dotnet?good:repair?'repaired':'first')
+    assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactorRollback?updatedCode:refactored:dotnet?good:repair?'repaired':'first')
     if(externalCoding){
       assert.equal(externalApprovals,1,'exactly one DSH confirmation for the external edit')
       assert.equal(readFileSync(join(root,'Other','README.md'),'utf8'),'external edit','owned rollback must not overwrite the external edit')

@@ -218,8 +218,12 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     run.authorTestQuality=state=>tdd.quality(state)
     run.suspectedFrozenOracleFindings=state=>suspectedFrozenOracleFindings(tdd.quality(state))
     const greenCheck=async(state,red,checkSignal,runner=checkCurrent)=>{
+      const refactorSnapshot=run.refactorPermit?.state===state?run.refactorPermit.verificationSnapshot:undefined
+      const expectedSnapshot=refactorSnapshot??state.codingHandoffSnapshot
       let g=await tdd.green(state,red,checkSignal,runner)
-      if(!state.greenPassed&&state.codingHandoffSnapshot&&g.run?.fingerprint?.available&&s.compareFingerprints(state.codingHandoffSnapshot,g.run.fingerprint)!=='same')g={status:'blocked',reason:'workspace changed after Coding handoff; GREEN must be requalified',run:g.run}
+      if(refactorSnapshot){
+        if(g.status!=='blocked'&&(!g.run?.fingerprint?.available||!g.run.fingerprint.tree||s.compareFingerprints(expectedSnapshot,g.run.fingerprint)!=='same'))g={status:'blocked',reason:'workspace changed during Refactoring verification; GREEN must be requalified',run:g.run}
+      }else if(!state.greenPassed&&expectedSnapshot&&g.run?.fingerprint?.available&&s.compareFingerprints(expectedSnapshot,g.run.fingerprint)!=='same')g={status:'blocked',reason:'workspace changed after Coding handoff; GREEN must be requalified',run:g.run}
       // A raw test pass is not acceptance if the frozen TDD inventory or
       // command changed. Never capture that raw pass as usable evidence.
       if(g.run||g.status==='blocked')await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),g.status==='blocked'?{kind:'test',exitCode:null,fingerprint:{available:false,tree:null},...g.run,outcome:'unverified',summary:g.reason}:g.run)
@@ -419,9 +423,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         run.refactorPermit=permit
         try{
           const result=await tdd.runRefactor(state,red,paths,snapshot,action,checkSignal,recovery&&{
-            ...recovery,verify:async()=>{
+            ...recovery,verify:async(expectedSnapshot)=>{
               run.checkReceipts.delete(state)
-              return recovery.verify()
+              permit.verificationSnapshot=expectedSnapshot
+              try{return await recovery.verify()}finally{delete permit.verificationSnapshot}
             }
           })
           if(result.changed)run.checkReceipts.delete(state)

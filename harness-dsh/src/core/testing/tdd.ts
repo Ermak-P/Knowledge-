@@ -394,12 +394,17 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       let knownDigest=hashFiles(root,paths)
       const changed=beforeFiles!==knownDigest
       if(!recovery||!changed)return {result,changed}
+      const verify=async()=>{
+        const snapshot=fingerprint()
+        if(!snapshot?.available||!snapshot.tree)throw Error('refactor verification snapshot unavailable')
+        return recovery.verify(snapshot)
+      }
       let verdict=result,verified
       for(let attempt=0;attempt<=2;attempt++){
         if(verdict?.structured?.verdict!=='pass')break
         const beforeCheck=hashFiles(root,paths)
         if(beforeCheck!==knownDigest)throw Error('refactor sources changed before verification')
-        verified=await recovery.verify()
+        verified=await verify()
         guard()
         if(hashFiles(root,paths)!==beforeCheck)throw Error('refactor verification changed assigned sources')
         if(verified.status==='pass')return {result:verdict,changed:true,verifiedGreen:verified}
@@ -452,8 +457,9 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       }
       guard()
       if(hashFiles(root,paths)!==beforeFiles)throw Error('refactor checkpoint digest mismatch')
-      verified=await recovery.verify()
+      verified=await verify()
       guard()
+      if(hashFiles(root,paths)!==beforeFiles)throw Error('refactor rollback verification changed assigned sources')
       if(verified.status!=='pass')throw Error('refactor rollback verification failed: '+verified.reason)
       return {result,changed:true,verifiedGreen:verified,rolledBack:true}
     },

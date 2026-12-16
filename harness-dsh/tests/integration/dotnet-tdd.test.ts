@@ -530,6 +530,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     {name:'source removal',edit:({root})=>rmSync(join(root,'App/Engine.cs')),error:/deleted assigned source/},
     {name:'friend grant',edit:({write})=>write('App/Engine.cs','[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Tests")]'),error:/friend-assembly declarations/},
     {name:'cancellation',edit:({abort})=>abort.abort(),error:/frozen tests changed/},
+    {name:'scoped change receives fresh GREEN',recovery:'accept',changed:true},
     {name:'compiler regression repaired',recovery:'repair',changed:true},
     {name:'two failed repairs restore exact checkpoint',recovery:'rollback',changed:true},
     {name:'infrastructure failure rolls back without agent repair',recovery:'infra',changed:true},
@@ -555,10 +556,12 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     let calls=0,repairs=0,checks=0
     const original=readFileSync(join(root,app)),untouched=readFileSync(join(root,'App/Program.cs'))
     const recovery=scenario.recovery?{
-      verify:async()=>{
+      verify:async(expectedSnapshot)=>{
         checks++
+        assert.deepEqual(expectedSnapshot,fp(),'verification must receive the current transaction snapshot')
+        if(checks===1)assert.notEqual(expectedSnapshot.tree,snapshot.tree,'first refactor verification must not use the old Coding snapshot')
         const value=readFileSync(join(root,app),'utf8')
-        if(scenario.recovery!=='rollback-fail'&&(value==='fixed'||value===original.toString()))return {status:'pass',run:{classifier:'test_pass',fingerprint:fp()}}
+        if(scenario.recovery==='accept'||scenario.recovery!=='rollback-fail'&&(value==='fixed'||value===original.toString()))return {status:'pass',run:{classifier:'test_pass',fingerprint:fp()}}
         if(scenario.recovery==='infra')return {status:'blocked',reason:'test host unavailable',run:{classifier:'infra_failure',fingerprint:fp()}}
         return {status:'fail',reason:'CS0177',run:{classifier:'compile_failure',fingerprint:fp(),compileErrors:[{path:app,code:'CS0177'}]}}
       },
@@ -577,7 +580,8 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
       if(recovery){
         assert.equal(result.verifiedGreen.status,'pass')
         assert.deepEqual(readFileSync(join(root,'App/Program.cs')),untouched)
-        if(scenario.recovery==='repair'){assert.equal(repairs,1);assert.equal(checks,2);assert.equal(readFileSync(join(root,app),'utf8'),'fixed')}
+        if(scenario.recovery==='accept'){assert.equal(repairs,0);assert.equal(checks,1);assert.notEqual(result.verifiedGreen.run.fingerprint.tree,snapshot.tree);assert.equal(result.rolledBack,undefined)}
+        else if(scenario.recovery==='repair'){assert.equal(repairs,1);assert.equal(checks,2);assert.equal(readFileSync(join(root,app),'utf8'),'fixed')}
         else {assert.equal(result.rolledBack,true);assert.equal(repairs,scenario.recovery==='infra'?0:2);assert.equal(checks,scenario.recovery==='infra'?2:4);assert.deepEqual(readFileSync(join(root,app)),original)}
       }
     }
