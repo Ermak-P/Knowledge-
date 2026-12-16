@@ -7,7 +7,7 @@ import {coverageAuditInput} from '../testing/test-review-policy.ts'
 import {preservesTestInventory,mergeTestInventory} from '../testing/test-result-inventory.ts'
 
 // Establish and freeze a qualified RED before Coding can implement behavior.
-export async function prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt}){
+export async function prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt,recoverScaffold}){
   const restart=s.testingRepair
   const scaffoldPaths=restart?[]:host.scaffoldPaths?.(s)??[]
   const apiRequirements=s.task.criteria.filter(c=>['review','file'].includes(c.kind)&&scaffoldPaths.includes(c.target))
@@ -19,7 +19,10 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       const beforeRepair=attempt>0?(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)):undefined
       const friendsBefore=accessRepair?host.friendGrantDigest?.(s):undefined
       const scaffold=await child('coding',s,{task:scaffoldTask(s.task,writable),apiRequirements,mode:'scaffold',scaffoldRepair:attempt>0,writablePaths:writable,repair:scaffoldRepair},resultSchema)
-      if(scaffold.structured.verdict!=='pass')throw Error(s.lastScaffoldFailure?'Scaffold check '+s.lastScaffoldFailure.classifier+': '+s.lastScaffoldFailure.summary:'TDD scaffold failed: '+scaffold.structured.detail)
+      if(scaffold.structured.verdict!=='pass'){
+        if(s.lastScaffoldFailure?.classifier==='compile_failure'&&await recoverScaffold?.(s,scaffoldPaths))break
+        throw Error(s.lastScaffoldFailure?'Scaffold check '+s.lastScaffoldFailure.classifier+': '+s.lastScaffoldFailure.summary:'TDD scaffold failed: '+scaffold.structured.detail)
+      }
       if(friendsBefore!==undefined&&host.friendGrantDigest(s)!==friendsBefore)throw Error('scaffold API repair changed friend-assembly declarations')
       if(beforeRepair!==undefined&&beforeRepair===(host.scaffoldRepairDigest?.(s,writable)??host.codingInputDigest?.(s)))throw Error('scaffold compilation repair made no changes; compilation not repeated; '+scaffoldRepair)
       progress('scaffold-build',s.task)
@@ -34,9 +37,15 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         scaffoldRepair='Repair only the proven accessibility, explicit API signature/modifier or default-success scaffold stub defects in these assigned scaffold files. For an explicitly identified new placeholder replace its body with throw new System.NotImplementedException(); preserve Main delegation. Keep the frozen API contract, no new files or friend grants, no implementation, no test edits. '+JSON.stringify(issues)
         continue
       }
-      if(attempt!==0||!built.compileErrors?.length)throw Error('TDD scaffold build failed: '+built.summary)
+      if(attempt!==0||!built.compileErrors?.length){
+        if(await recoverScaffold?.(s,scaffoldPaths,built))break
+        throw Error('TDD scaffold build failed: '+built.summary)
+      }
       writable=[...new Set(built.compileErrors.map(e=>e.path))]
-      if(!writable.length||writable.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('TDD scaffold build failed: unlocated or out-of-scope compilation repair; '+built.summary)
+      if(!writable.length||writable.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p))){
+        if(await recoverScaffold?.(s,scaffoldPaths,built))break
+        throw Error('TDD scaffold build failed: unlocated or out-of-scope compilation repair; '+built.summary)
+      }
       scaffoldRepair='Fix only the reported C# compilation defects in these exact assigned source files; keep requested behavior unimplemented. CS5001 with related CS0028 means restore a legal static Main and keep injected I/O in a separate testable method. Do not change project files or invent API requirements. '+JSON.stringify(built.compileErrors)
     }
   }

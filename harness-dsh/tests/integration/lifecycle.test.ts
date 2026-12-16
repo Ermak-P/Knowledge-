@@ -261,6 +261,39 @@ async function lifecycleCases(core,check,t){
     check.equal(x.calls.includes('scaffold-transaction-commit'),false)
     check.equal(x.counts.get('testing:a'),undefined)
   })
+  await run('scaffold conflict repairs a proven prior owner within original scope and resumes delivery',async()=>{
+    for(const unsafe of [null,'unobserved','wrong-owner','stale','unfixed']){
+      const f=fixture(core),tasks=[f.task('a','test',true),f.task('b','test',true)]
+      const x=scenario({tasks,captureGreen:true,exposeSnapshot:true,trackCoding:true})
+      const spawn=x.host.spawn,events=[],errors=[{path:'b.cs',code:'CS0101',message:'duplicate declaration'}]
+      let repaired=false
+      x.host.scaffoldPaths=s=>s.task.id==='b'?['b.cs']:[]
+      x.host.beginScaffold=async()=>events.push('begin')
+      x.host.commitScaffold=async()=>events.push('commit')
+      x.host.rollbackScaffold=async()=>{events.push('rollback');return {status:'restored'}}
+      x.host.rollbackScaffoldOwner=async()=>events.push('owner-rollback')
+      x.host.scaffoldRecoveryGuard=async(_s,fp)=>check.equal(fp.tree,x.f.fingerprint().tree)
+      x.host.scaffoldCheck=async s=>{
+        if(repaired&&unsafe!=='unfixed'){s.lastScaffoldFailure=undefined;return {outcome:'pass'}}
+        s.lastScaffoldFailure={classifier:'compile_failure',outcome:'fail',summary:'duplicate declaration',compileErrors:errors}
+        return {outcome:'fail',summary:'duplicate declaration',compileErrors:errors,fingerprint:x.f.fingerprint()}
+      }
+      x.host.spawn=async(role,s,extra,...rest)=>{
+        if(extra.mode==='scaffold'){s.lastScaffoldFailure={classifier:'compile_failure',summary:'duplicate declaration'};return {structured:{verdict:'blocked',detail:'conflict'}}}
+        if(extra.mode==='scaffold-conflict'){
+          events.push('diagnose')
+          return {structured:{verdict:'rework',detail:'prior declaration conflicts',issues:[{taskId:unsafe==='wrong-owner'?'b':'a',detail:'remove conflicting declaration',productionPaths:[unsafe==='wrong-owner'?'b.cs':'a.cs']}]},observedPaths:unsafe==='unobserved'?['b.cs']:['a.cs','b.cs'],fingerprint:unsafe==='stale'?{available:true,tree:'old'}:x.f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
+        }
+        if(role==='coding'&&s?.task.id==='a'&&extra.mode==='repair'){check.deepEqual(extra.writablePaths,['a.cs']);events.push('owner-repair');repaired=true}
+        return spawn(role,s,extra,...rest)
+      }
+      const result=await x.execute()
+      check.equal(result.status,unsafe?'blocked':'completed',result.reason)
+      if(!unsafe)check.deepEqual(events,['begin','diagnose','owner-repair','commit'])
+      else if(unsafe==='unfixed')check.deepEqual(events,['begin','diagnose','owner-repair','owner-rollback','rollback'])
+      else check.deepEqual(events,['begin','diagnose','rollback'])
+    }
+  })
   await run('independent plan coverage repair runs before any writable role',async()=>{
     const f=fixture(core),base=f.task('a'),task={...base,requirements:[{id:'R1',quote:'request',description:'request',kind:'structural'}],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
     const detail='missing requirement '.repeat(500)+'final requirement must survive'

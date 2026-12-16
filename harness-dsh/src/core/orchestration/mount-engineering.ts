@@ -272,10 +272,11 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       },
       async beginCoding(state,red,checkSignal){
         const existing=run.codingTransactions.get(state),repairOnly=!!state.lastAcceptedSnapshot
-        if(existing&&existing.red===red&&existing.acceptedSnapshot===state.lastAcceptedSnapshot)return
+        if(existing&&existing.red===red&&existing.acceptedSnapshot===state.lastAcceptedSnapshot&&(!state.scaffoldOwnerRepair||existing.scaffoldOwnerRepair===state.scaffoldOwnerRepair))return
         lock.assertOwned();checkSignal.throwIfAborted()
         const paths=(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))
         const current=fresh([],state.task.id)
+        if(state.scaffoldOwnerRepair)assertUnchanged(run,state.scaffoldOwnerRepair,current,'before scaffold dependency owner repair')
         if(!paths.length||!red.workspaceFingerprint?.available||!current.available||!current.tree)throw Error('pre-Coding RED snapshot unavailable')
         if(repairOnly&&!tdd.checkTdd(state,red))throw Error('frozen TDD inputs changed before accepted-task repair')
         if(!repairOnly&&s.compareFingerprints(red.workspaceFingerprint,current)!=='same'){
@@ -292,8 +293,32 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!outside.available||!outside.tree)throw Error('task-local outside seal unavailable')
         let transaction,reason
         try{transaction=createScaffoldTransaction(root,paths,lock.assertOwned,{captureAll:true})}catch(error){reason=String(error);log(run,{taskId:state.task.id,phase:'testing-restart-unavailable',detail:reason})}
+        if(state.scaffoldOwnerRepair&&!transaction)throw Error('Scaffold dependency repair requires a restorable owner transaction: '+reason)
         assertUnchanged(run,workspace,fresh([],state.task.id),'pre-Coding snapshot')
-        run.codingTransactions.set(state,{transaction,outside,paths,red,workspace,reason,repairOnly,acceptedSnapshot:state.lastAcceptedSnapshot})
+        run.codingTransactions.set(state,{transaction,outside,paths,red,workspace,reason,repairOnly,acceptedSnapshot:state.lastAcceptedSnapshot,scaffoldOwnerRepair:state.scaffoldOwnerRepair})
+      },
+      async scaffoldRecoveryGuard(state,snapshot,checkSignal,owner){
+        await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned();checkSignal.throwIfAborted()
+        if(run.teardownFailed||[...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('Scaffold dependency repair requires settled processes and frozen tests')
+        const tx=run.scaffoldTransactions.get(state)
+        if(!tx)throw Error('Scaffold dependency repair requires an active transaction')
+        tx.assertRestorable();run.assertShared()
+        if(owner){
+          const record=run.codingTransactions.get(owner)
+          if(!record?.transaction||record.scaffoldOwnerRepair!==owner.scaffoldOwnerRepair)throw Error('Scaffold dependency owner transaction unavailable')
+          record.transaction.assertRestorable()
+          assertUnchanged(run,record.outside,fresh(record.paths.map(p=>'./'+p),owner.task.id),'scaffold owner repair outside scope')
+        }
+        assertUnchanged(run,snapshot,fresh([],state.task.id),'scaffold dependency diagnosis')
+      },
+      async rollbackScaffoldOwner(state){
+        await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
+        const record=run.codingTransactions.get(state)
+        if(!record?.scaffoldOwnerRepair||record.scaffoldOwnerRepair!==state.scaffoldOwnerRepair)return
+        if(run.teardownFailed)throw Error('Scaffold dependency owner rollback unavailable: cleanup unconfirmed')
+        const rolled=record.transaction.rollback()
+        run.codingTransactions.delete(state);run.checkReceipts.clear();run.scaffoldReceipts?.clear()
+        if(rolled.status!=='restored')throw Error('Scaffold dependency owner rollback conflict: '+JSON.stringify(rolled.conflicts))
       },
       async reconcileCodingWorkspace(state,checkSignal,canRetry){
         const record=run.codingTransactions.get(state)

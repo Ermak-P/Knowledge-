@@ -209,6 +209,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
 // spend the recovery budget. Existing permissions are applied independently.
 export function recoveryActivation(role,extra,state){
   const mode=extra.mode??role
+  if(mode==='scaffold-conflict')return {kind:'diagnosis',signature:'scaffold compilation ownership'}
   if(mode==='green-diagnosis')return {kind:extra.reviewCorrection?'diagnosis-correction':'diagnosis',signature:extra.executionContext?.commandHash??'green'}
   if(mode==='test-coverage'&&extra.reviewCorrection)return {kind:'diagnosis-correction',signature:'RED coverage evidence'}
   if(mode==='semantic-correction'||mode==='RED-contract')return {kind:'repair',signature:mode}

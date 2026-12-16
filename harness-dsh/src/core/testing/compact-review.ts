@@ -14,6 +14,7 @@ export const learningFinalReviewSchema={...compactFinalReviewSchema,properties:{
 export function compactReviewKind(role,mode){
   if(role==='reviewing')return 'final'
   if(role!=='verification')return null
+  if(mode==='scaffold-conflict')return 'final'
   return mode==='plan-coverage'?'plan':['test-coverage','test-repair-review'].includes(mode)?'coverage':mode==='green-diagnosis'?null:'semantic'
 }
 const nonempty=(v)=>typeof v==='string'&&v.trim().length>0
@@ -23,7 +24,13 @@ export function compactReviewIssue(kind,extra,output,observedPaths){
     const issues=output.issues??[]
     if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail','regressionTestPath','productionPaths'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!nonempty(i.detail)))return 'Final review issues must name an existing task and a concrete defect.'
     if(issues.some(i=>i.regressionTestPath!==undefined&&(!extra.plan.some(t=>t.id===i.taskId&&t.tdd&&t.testFiles.includes(i.regressionTestPath))||typeof i.regressionTestPath!=='string'||!/\.cs$/i.test(i.regressionTestPath)||!observedPaths?.includes(i.regressionTestPath))))return 'A regression test path must be an observed assigned C# test source of the affected TDD task.'
-    if(issues.some(i=>i.productionPaths!==undefined&&(i.regressionTestPath===undefined||!observedProductionRepairPaths(extra.plan??[],i.productionPaths,observedPaths).length)))return 'Production repair paths must be observed assigned production C# files, linked to a regression test.'
+    if(extra.mode==='scaffold-conflict'){
+      if(output.verdict==='pass')return 'A failed compiler check cannot be accepted by review.'
+      if(output.verdict==='rework'){
+        const issue=issues[0],owner=extra.plan?.find(t=>t.id===issue?.taskId)
+        if(issues.length!==1||!owner||owner.id===extra.scaffoldConflict.taskId||issue.regressionTestPath!==undefined||!observedProductionRepairPaths(extra.plan,issue.productionPaths,observedPaths).length||!issue.productionPaths.every(p=>owner.codingFiles.includes(p))||!extra.scaffoldConflict.errors.every(e=>observedPaths?.includes(e.path)))return 'Name one prior owner and read every compiler diagnostic source and exact owned repair path.'
+      }else if(issues.length)return 'A blocked compiler diagnosis must not authorize repair.'
+    }else if(issues.some(i=>i.productionPaths!==undefined&&(i.regressionTestPath===undefined||!observedProductionRepairPaths(extra.plan??[],i.productionPaths,observedPaths).length)))return 'Production repair paths must be observed assigned production C# files, linked to a regression test.'
     if(output.verdict==='pass'&&issues.length)return 'A pass cannot contain repair issues.'
     if(output.verdict==='rework'&&!issues.length&&extra.plan?.length!==1)return 'For a multi-task repair, name only the affected task IDs and their defects in issues.'
   }

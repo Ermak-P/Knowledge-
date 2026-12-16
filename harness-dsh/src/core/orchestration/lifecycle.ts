@@ -1,5 +1,6 @@
 import {canReturnBuildFailureToCoding} from '../recovery/compile-repair.ts'
 import {observedRepairPaths,observedProductionRepairPaths} from '../testing/repair-scope.ts'
+import {compactReviewIssue} from '../testing/compact-review.ts'
 import {prepareRed} from './prepare-red.ts'
 import {createTaskVerification} from './task-verification.ts'
 import {runPostGreenRefactoring} from './post-green-refactoring.ts'
@@ -54,13 +55,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       const restartingTesting=!!s.testingRepair
       if(restartingTesting){
+        if(s.scaffoldOwnerRepair)throw Error('Scaffold dependency repair cannot change frozen tests')
         await book.invalidateAfterTestRepair()
         check();await host.restartTesting(s,s.testingRepair,signal);check()
         if(s.testingRepair.regression)s.regressionCodingPaths=s.testingRepair.productionPaths
         s.red=null;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
         s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
       }
-      if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt})
+      if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt,recoverScaffold})
       if(restartingTesting){
         if(s.testingRepair.regression){await host.attestRegression?.(s,s.testingRepair,signal);check()}
         else reason=''
@@ -71,7 +73,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const mode=s.regressionCodingPaths||!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
       let coded,codingError
-      try{coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.regressionCodingPaths?{writablePaths:s.regressionCodingPaths,instruction:'Implement the independently diagnosed regression repair only in the listed production paths, including dependencies owned by another task. All tests are frozen.'}:{}),...(s.red?{redVerified:true}: {})},resultSchema)}catch(error){codingError=error}
+      try{coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.regressionCodingPaths?{writablePaths:s.regressionCodingPaths,instruction:s.scaffoldOwnerRepair?'Repair only the independently diagnosed compiler conflict in the exact owned production paths. Preserve all prior behavior and frozen tests; do not implement the later task.':'Implement the independently diagnosed regression repair only in the listed production paths, including dependencies owned by another task. All tests are frozen.'}:{}),...(s.red?{redVerified:true}: {})},resultSchema)}catch(error){codingError=error}
       if(s.red&&host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,s.attempts<maxAttempts)){
         reason='Workspace changed externally; the host reproduced the original frozen RED. Implement the same approved behavior against current sources.'
         progress('workspace-recovery',s.task,reason);continue
@@ -150,6 +152,46 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
     }
     throw Error('repair limit reached for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:reason?'; last diagnostic: '+String(reason).slice(0,1200):''))
+  }
+  // Retain the current scaffold in its transaction so the compiler can
+  // verify both sides of the conflict. Only an independently diagnosed prior
+  // owner may edit its own exact paths; normal Coding/GREEN still apply.
+  const recoverScaffold=async(current,paths,checked)=>{
+    if(current.scaffoldConflictUsed||!host.scaffoldRecoveryGuard||!host.rollbackScaffoldOwner)return false
+    const index=acceptedPlan.findIndex(t=>t.id===current.task.id)
+    const prior=acceptedPlan.slice(0,index).map(t=>book.tasks.get(t.id)).filter(s=>s?.lastAcceptedSnapshot?.available&&s.red?.valid&&s.greenPassed&&s.attempts<maxAttempts)
+    if(!prior.length)return false
+    const built=checked??await host.scaffoldCheck(current,paths,signal)
+    const failure=current.lastScaffoldFailure,errors=failure?.compileErrors
+    const plan=[...prior.map(s=>s.task),current.task]
+    if(built?.outcome!=='fail'||failure?.classifier!=='compile_failure'||!built.fingerprint?.available||!built.fingerprint.tree||!Array.isArray(errors)||!errors.length||errors.some(e=>!/^CS\d+$/.test(e.code)||!e.message||!plan.some(t=>t.codingFiles.includes(e.path))))return false
+    current.scaffoldConflictUsed=true
+    await host.scaffoldRecoveryGuard(current,built.fingerprint,signal)
+    const payload={mode:'scaffold-conflict',plan,scaffoldConflict:{taskId:current.task.id,errors}}
+    const reviewed=await child('verification',current,payload,reviewSchema)
+    const invalid=compactReviewIssue('final',payload,reviewed.structured,reviewed.observedPaths)
+    if(invalid||reviewed.structured.verdict!=='rework'||!reviewed.producer?.agentId||!reviewed.producer?.sessionId||!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(built.fingerprint,reviewed.fingerprint)!=='same'){
+      settleReview(reviewed,'blocked',invalid??'No independently established prior task defect');return false
+    }
+    const issue=reviewed.structured.issues[0],owner=prior.find(s=>s.task.id===issue.taskId)
+    if(!owner||issue.productionPaths.some(p=>paths.includes(p)||[...book.tasks.values()].some(s=>s.red?.valid&&(s.red.testProject?.inputs??[]).includes(p)))){settleReview(reviewed,'blocked','Repair scope overlaps current scaffold or frozen inputs');return false}
+    await host.scaffoldRecoveryGuard(current,reviewed.fingerprint,signal)
+    settleReview(reviewed,'rework',issue.detail)
+    owner.scaffoldOwnerRepair=reviewed.fingerprint;owner.regressionCodingPaths=issue.productionPaths;owner.greenPassed=false
+    try{
+      progress('scaffold-repair',owner.task,issue.detail)
+      await execute(owner,'Independent compiler diagnosis for '+current.task.id+': '+issue.detail+'; actual diagnostics: '+JSON.stringify(errors))
+      await host.scaffoldRecoveryGuard(current,owner.lastAcceptedSnapshot,signal,owner)
+      const verified=await host.scaffoldCheck(current,paths,signal)
+      const issues=[...(host.scaffoldApiIssues?.(current)??[]),...(host.scaffoldStubIssues?.(current,paths)??[])]
+      if(verified.outcome!=='pass'||issues.length)throw Error('Scaffold dependency repair did not establish a valid build and API: '+(verified.summary??JSON.stringify(issues)))
+      await host.scaffoldRecoveryGuard(current,owner.lastAcceptedSnapshot,signal,owner)
+      await host.commitScaffold(current)
+      return true
+    }catch(error){
+      await host.rollbackScaffoldOwner(owner)
+      throw error
+    }finally{owner.scaffoldOwnerRepair=undefined;owner.regressionCodingPaths=undefined;activeState=current}
   }
   try{
     check()
