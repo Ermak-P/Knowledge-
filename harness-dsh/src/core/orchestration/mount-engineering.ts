@@ -59,7 +59,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const s=libs.s
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const fingerprints=createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config})
-  const {fresh,fingerprintDiagnostic,assertUnchanged}=fingerprints
+  const {fresh,fingerprintDiagnostic,assertUnchanged,reconcilePlanWorkspace}=fingerprints
   const own=agent=>runtime.owns(agent)
   // Native hosts and Windows fixtures can report a short-name, junction
   // or alternate-volume spelling of the already approved working directory.
@@ -140,6 +140,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     const projectPaths=discoverProjects(root)
     const retainedEvidence=createCheckEvidence(checkEvidenceBase)
     run={id:runId,parent,abort,signal,lock,checks:new Set(),checkReceipts:new Map(),failedCodingChecks:new Set(),scaffoldTransactions:new Map(),codingTransactions:new Map(),teardownFailed:false,fingerprintCount:0,fingerprintMs:0,phase:'setup',planValidationCalls:0,planValidationRejected:0,planValidationCodes:Object.create(null),book:new EvidenceBook(libs,()=>fresh()),retainedEvidence,projectPaths,testProjects:projectPaths.filter(p=>/Tests\.csproj$/i.test(p)),approvedControls:new Set(approved?pending.controlFiles??[]:resumed?.plan?controlFiles(resumed.plan):[])}
+    if(runtime.confirmWorkspaceChange)run.confirmWorkspaceChange=reason=>runtime.confirmWorkspaceChange(exec,reason,signal)
     const recoveryRuntime={signal,onEvent:event=>{console.error('[harness-dsh-recovery] '+JSON.stringify({runId:run.id,...event}));handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:event.taskId,phase:event.phase,type:event.event??event.type,role:event.role,status:event.outcome,detail:[event.type,event.kind,event.stage,event.reason].filter(v=>typeof v==='string').join(' · ')})}}
     run.recovery=pending?.recovery??createRecoveryPolicy(recoveryConfig,{clock:()=>performance.now()})
     run.recovery.bindRuntime(recoveryRuntime)
@@ -206,7 +207,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       return g
     }
     const host={
-      ...createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,log,resumed,pending,root,baseline,readShared,readReviewSource:path=>host.readReviewSource(path),existingTestHints,extensionFindings,qualifyExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})}),
+      ...createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace,log,resumed,pending,root,baseline,readShared,readReviewSource:path=>host.readReviewSource(path),existingTestHints,extensionFindings,qualifyExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})}),
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
       planReady:plan=>handoffJournal.planReady(run.id,plan),
@@ -332,7 +333,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       },
 
     }
-    host.spawnOnce=createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue})
+    host.spawnOnce=createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,reconcilePlanWorkspace,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue})
     host.spawn=createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
     run.missingScaffoldRoute=(state,errors)=>host.missingScaffoldRoute(state,errors)
     installTestingScope({run,host,tdd,fresh,assertUnchanged,existingTestHints,extensionFindings,lock,sessionId,parent,basis,resumed})

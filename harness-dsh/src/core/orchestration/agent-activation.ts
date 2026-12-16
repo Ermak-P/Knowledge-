@@ -14,7 +14,7 @@ import {handoffJournal,handoffStage} from '../ui/handoff-state.ts'
 import {buildActivationPrompt} from './activation-prompt.ts'
 
 // One reserved child, one native activation, one finally-owned cleanup.
-export function createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue}){
+export function createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,reconcilePlanWorkspace=async(run,before,after,boundary,scope)=>{assertUnchanged(run,before,after,boundary,scope);return after},redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue}){
   return async function spawnOnce(role,state,extra,schema,childSignal,onUsage,previousReadOnly){
     if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>3)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
     if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
@@ -23,10 +23,11 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     const taskId=state?.task.id??extra.task?.id??'@root'
     // Before scope registration Testing cannot mutate source. Bind retained discovery to a fresh snapshot.
     const scopePending=role==='testing'&&!!state?.architecturePending&&['RED','test and assess coverage'].includes(extra.mode)
-    const before=readOnly||scopePending?fresh([],taskId):null,id=randomUUID()
+    let before=readOnly||scopePending?fresh([],taskId):null
+    const id=randomUUID()
     if((readOnly||scopePending)&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
     if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
-    if(extra.mode==='plan-coverage'&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'before plan coverage',previousReadOnly?undefined:{plan:extra.plan,queries:run.planningWorkspaceQueries})
+    if(extra.mode==='plan-coverage'&&run.planningSnapshot)before=await reconcilePlanWorkspace(run,run.planningSnapshot,before,'before plan coverage',previousReadOnly?undefined:{plan:extra.plan,queries:run.planningWorkspaceQueries})
     const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))):undefined
     const correcting=role==='planning'&&!!extra.correction
     if(previousReadOnly)assertUnchanged(run,previousReadOnly.snapshot,before,role+' interrupted discovery')
@@ -138,9 +139,14 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
           if(issue)throw Error('Coding self-check failed: '+issue)
         }
       }
-      const after=readOnly?fresh([],taskId):null
+      let after=readOnly?fresh([],taskId):null
       if(readOnly&&(!after?.available||!after.tree))throw Error(role+' fingerprint unavailable: '+(after?.reason??'no tree'))
-      if(readOnly)assertUnchanged(run,before,after,role,extra.mode==='plan-coverage'&&Array.isArray(run.planningWorkspaceQueries)&&Array.isArray(a.workspaceQueries)?{plan:extra.plan,queries:[...run.planningWorkspaceQueries,...a.workspaceQueries]}:undefined)
+      if(readOnly){
+        const queries=extra.mode==='plan-coverage'&&Array.isArray(run.planningWorkspaceQueries)&&Array.isArray(a.workspaceQueries)?[...run.planningWorkspaceQueries,...a.workspaceQueries]:null
+        const scope=queries?{plan:extra.plan,queries}:role==='planning'&&Array.isArray(a.workspaceQueries)&&Array.isArray(confirmed?.structured?.tasks)?{plan:confirmed.structured.tasks,queries:a.workspaceQueries}:undefined
+        after=scope?await reconcilePlanWorkspace(run,before,after,role,scope):(assertUnchanged(run,before,after,role),after)
+        if(extra.mode==='plan-coverage')run.auditedWorkspaceQueries=queries
+      }
       if(role==='planning'){
         run.planningSnapshot=after;run.planningReads=a.planningReads;run.planningWorkspaceQueries=a.workspaceQueries
         const prior=extra.correction||extra.agentRecovery?run.planningReferences??[]:[]

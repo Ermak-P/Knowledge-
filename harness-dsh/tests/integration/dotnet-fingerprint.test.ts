@@ -1,5 +1,5 @@
 import { sameOwnedRollbackContent, workspaceChangedPaths } from '../../src/dotnet/workspace-fingerprint.ts'
-import { irrelevantPlanAuditPaths } from '../../src/core/workspace/run-fingerprint-service.ts'
+import { irrelevantPlanAuditPaths,outsidePlanAuditScope } from '../../src/core/workspace/run-fingerprint-service.ts'
 import { createScaffoldTransaction } from '../../src/core/workspace/scaffold-transaction.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -438,6 +438,9 @@ test('plan audit tolerates only unobserved non-build paths outside the architect
   assert.equal(irrelevantPlanAuditPaths(root,['Calculator/README.md'],plan,queries),false)
   assert.equal(irrelevantPlanAuditPaths(root,['Directory.Build.props'],plan,queries),false)
   assert.equal(irrelevantPlanAuditPaths(root,['Other/Dependency.cs'],plan,queries),false)
+  assert.equal(outsidePlanAuditScope(root,['Other/Dependency.cs'],plan,queries),true)
+  assert.equal(outsidePlanAuditScope(root,['Calculator/Program.cs'],plan,queries),false)
+  assert.equal(outsidePlanAuditScope(root,['Directory.Build.props'],plan,queries),false)
   assert.equal(irrelevantPlanAuditPaths(root,['AGENTS.md'],plan,queries),false)
   assert.equal(irrelevantPlanAuditPaths(root,workspaceChangedPaths(structuredClone(branch),after),plan,queries),false)
   // Keep the strict comparison for execution receipts, even for documentation.

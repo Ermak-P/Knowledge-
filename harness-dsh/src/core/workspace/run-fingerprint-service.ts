@@ -6,7 +6,7 @@ import {createFingerprintRecovery} from '../recovery/fingerprint-recovery.ts'
 // The pre-execution audit has no RED/GREEN receipts yet. Only narrowly
 // recognized non-build paths outside the plan and every recorded discovery
 // query are eligible. Unknown source/dependency changes stay fail-closed.
-export function irrelevantPlanAuditPaths(root,paths,plan,queries){
+export function outsidePlanAuditScope(root,paths,plan,queries){
   if(!paths?.length||!Array.isArray(plan)||!plan.length||!Array.isArray(queries))return false
   const key=p=>p.replaceAll('\\','/').toLowerCase()
   const contains=(dir,path)=>dir==='.'||dir===path||path.startsWith(dir+'/')
@@ -28,7 +28,7 @@ export function irrelevantPlanAuditPaths(root,paths,plan,queries){
       const p=key(raw)
       // Do not guess that arbitrary source, build inputs, configuration or
       // repository/agent instructions are unrelated based on their location.
-      if(!/\.(?:md|slnf)$/i.test(p)||isControlFile(p)||/(?:^|\/)(?:\.[^/]+|agents\.md|claude\.md|gemini\.md|skill\.md)(?:\/|$)/i.test(p))return false
+      if(isControlFile(p)||/(?:^|\/)(?:\.[^/]+|agents\.md|claude\.md|gemini\.md|skill\.md)(?:\/|$)/i.test(p))return false
       if(scope.some(s=>contains(s,p)))return false
       return !observations.some(({name,path,pattern})=>{
         if(name!=='glob')return contains(path,p)
@@ -38,6 +38,10 @@ export function irrelevantPlanAuditPaths(root,paths,plan,queries){
       })
     })
   }catch{return false}
+}
+
+export function irrelevantPlanAuditPaths(root,paths,plan,queries){
+  return outsidePlanAuditScope(root,paths,plan,queries)&&paths.every(p=>/\.(?:md|slnf)$/i.test(p))
 }
 
 // All workspace snapshots remain fresh and lock-bound; reuse only the
@@ -71,6 +75,35 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
     }
     throw Error(boundary+' workspace changed: '+detail)
   }
+  // User consent applies only to the displayed candidate, before execution.
+  // Never rebase build/test receipts or observed task inputs on consent.
+  const reconcilePlanWorkspace=async(run,before,after,boundary,planAudit)=>{
+    if(s.compareFingerprints(before,after)==='same')return after
+    const paths=workspaceChangedPaths(before,after)
+    if(planAudit&&irrelevantPlanAuditPaths(root,paths,planAudit.plan,planAudit.queries)){
+      assertUnchanged(run,before,after,boundary,planAudit)
+      return after
+    }
+    if(planAudit&&run.confirmWorkspaceChange&&outsidePlanAuditScope(root,paths,planAudit.plan,planAudit.queries)){
+      const detail=describeFingerprintDifference(before,after,20)
+      run.lastWorkspaceDifference={boundary,detail,accepted:false,reason:'awaiting external change confirmation'}
+      run.lock.assertOwned()
+      run.signal.throwIfAborted()
+      const outcome=await run.confirmWorkspaceChange('Workspace changed during '+boundary+'. Did you make these changes, and are they unrelated to the current task and its dependencies? Confirm only if both are true. '+detail)
+      run.signal.throwIfAborted()
+      run.lock.assertOwned()
+      if(outcome==='allowed-once'){
+        const current=fresh()
+        assertUnchanged(run,after,current,boundary+' after confirmation')
+        run.lastWorkspaceDifference={boundary,detail,accepted:true,reason:'user confirmed external changes before execution'}
+        console.log('[harness-dsh-workspace-rebased] '+JSON.stringify({runId:run.id,...run.lastWorkspaceDifference}))
+        return current
+      }
+      throw Error(boundary+' workspace change confirmation '+outcome+': '+detail)
+    }
+    assertUnchanged(run,before,after,boundary)
+    return after
+  }
   const bind=run=>{
     run.fingerprintRecovery=createFingerprintRecovery((ignore,budget)=>scan(ignore,budget),()=>{
       run.lock.assertOwned()
@@ -80,5 +113,5 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
       return outcome=>run.recovery.settle(ticket,'no-model',outcome)
     })
   }
-  return {fresh,fingerprintDiagnostic,assertUnchanged,bind}
+  return {fresh,fingerprintDiagnostic,assertUnchanged,reconcilePlanWorkspace,bind}
 }

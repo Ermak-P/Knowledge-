@@ -184,6 +184,11 @@ export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
     runCheck:(...args)=>runCheck(ctx,...args),
     preflight:(...args)=>probeNativeSandbox(ctx,...args),
     knowledgeDiscovery:(...args)=>nativeKnowledgeDiscovery(ctx,...args),
+    confirmWorkspaceChange:async(call,reason,signal)=>{
+      const approval=ctx.get?.('approval')??ctx.approval
+      if(typeof approval?.request!=='function')return 'unavailable'
+      return await approval.request({agent:call.agent,toolName:call.name,callId:call.callId,reason,signal})
+    },
     startAgent:request=>agentHost.start(request),
     reasoningEffort:async(...args)=>(await childReasoningOptions(ctx,...args)).agentOptions?.reasoningEffort,
     canConcludeTurn:exec=>typeof exec.concludeTurn==='function',

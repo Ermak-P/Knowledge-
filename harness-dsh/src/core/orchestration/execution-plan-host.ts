@@ -10,7 +10,7 @@ import {automaticTestingProposal,conflictScope} from './pre-red-coordination.ts'
 import {frozenTestPath} from './role-policy.ts'
 
 // Own the approved architecture and the materialization of execution contracts.
-export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,log,resumed,pending,root,baseline,readShared,readReviewSource,existingTestHints,extensionFindings,qualifyExecutionContracts}){
+export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace=async(run,before,after,boundary,scope)=>{assertUnchanged(run,before,after,boundary,scope);return after},log,resumed,pending,root,baseline,readShared,readReviewSource,existingTestHints,extensionFindings,qualifyExecutionContracts}){
   const planHost={
     preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
     validateDraft(raw){return run.validateArchitecture(raw,true)},
@@ -26,9 +26,9 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(approved)return null
       const protectedFiles=controlFiles(plan)
       if(approval!=='auto'&&(requireApproval||protectedFiles.length)){
-        const token=randomUUID(),snapshot=plannedFingerprint
+        const token=randomUUID(),snapshot=await reconcilePlanWorkspace(run,plannedFingerprint,fresh(),'proposed plan',{plan,queries:run.auditedWorkspaceQueries})
         if(!snapshot?.available||!snapshot.tree)throw Error('cannot establish proposed plan freshness')
-        pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,discoveredFacts:[...run.discoveredFacts],requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
+        pendingPlans.set(sid,{kind:'approval',request,basis,plan,token,snapshot,workspaceQueries:run.auditedWorkspaceQueries,discoveredFacts:[...run.discoveredFacts],requireApproval:true,controlFiles:protectedFiles,recovery:run.recovery})
         return planApprovalResponse(pendingPlans.get(sid))
       }
       // Automatic acceptance is not unrestricted permission: only the
@@ -37,8 +37,7 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(!plannedFingerprint?.available||!plannedFingerprint.tree)throw Error('cannot establish proposed plan freshness')
       const now=fresh()
       if(!now?.available||!now.tree)throw Error('cannot establish automatic plan acceptance freshness')
-      assertUnchanged(run,plannedFingerprint,now,'automatically accepted plan')
-      run.approvedArchitectureSnapshot=now
+      run.approvedArchitectureSnapshot=await reconcilePlanWorkspace(run,plannedFingerprint,now,'automatically accepted plan',{plan,queries:run.auditedWorkspaceQueries})
       run.approvedControls=new Set(protectedFiles)
       log(run,{phase:'plan-auto-accepted',detail:JSON.stringify({mode:approval,protectedFiles,tddTasks:plan.filter(t=>t.tdd).map(t=>t.id)})})
       return null
@@ -51,8 +50,8 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
         return resumed.plan
       }
       if(!approved)return null
-      const now=fresh();assertUnchanged(run,pending.snapshot,now,'approved plan')
-      run.approvedArchitectureSnapshot=now
+      run.auditedWorkspaceQueries=pending.workspaceQueries
+      run.approvedArchitectureSnapshot=await reconcilePlanWorkspace(run,pending.snapshot,fresh(),'approved plan',{plan:pending.plan,queries:pending.workspaceQueries})
       return pending.plan
     },
     async acceptPlan(plan){
@@ -106,9 +105,10 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[],extensionFindings:augmented.findings}:checked
     },
     async beginArchitectureExecution(architecture){
-      const snapshot=run.approvedArchitectureSnapshot??run.planningSnapshot
+      let snapshot=run.approvedArchitectureSnapshot??run.planningSnapshot
       if(!snapshot?.available||!snapshot.tree)throw Error('approved architectural snapshot unavailable')
-      assertUnchanged(run,snapshot,fresh(),'approved architecture before execution')
+      snapshot=await reconcilePlanWorkspace(run,snapshot,fresh(),'approved architecture before execution',{plan:architecture,queries:run.auditedWorkspaceQueries})
+      run.approvedArchitectureSnapshot=snapshot
       run.architectureTasks=architecture
       if(architecture.length>1)run.approvedTestRoots=[...new Set(architecture.flatMap(task=>task.testRoots))]
       const firstTdd=architecture.findIndex(task=>task.tdd)
