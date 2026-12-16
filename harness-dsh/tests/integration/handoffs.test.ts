@@ -34,6 +34,34 @@ test('handoffs preserve actual order, repair reasons, task attempts and final ho
   assert.equal(j.snapshot().runs[0].steps[0].role,'coding')
 })
 
+test('agent timings survive review settlement, retries, cancellation and reopening the session view',async()=>{
+  const {default:createHandoffView}=await import('../../src/core/ui/handoff-view.cjs')
+  const {routeGroups,groupDuration,formatDuration}=createHandoffView()
+  let now=1000
+  const j=createHandoffJournal({clock:()=>now})
+  j.start({runId:'r',sessionId:'lead',workspace:'repo'})
+  j.enter('r',{agentId:'planning',role:'planning',stage:'planning'})
+  now=62000;j.leave('r','planning',{status:'completed'})
+  j.enter('r',{agentId:'review-1',role:'verification',stage:'plan-coverage-review'})
+  now=92000;j.leave('r','review-1',{status:'validating'})
+  now=97000;j.settleReview('r','review-1',{status:'blocked',detail:'retry required'})
+  j.enter('r',{agentId:'review-2',role:'verification',stage:'plan-coverage-review'})
+  now=162000;j.leave('r','review-2',{status:'validating'})
+  now=170000;j.settleReview('r','review-2',{status:'pass',detail:'accepted'})
+  j.enter('r',{agentId:'coding',role:'coding',taskId:'task-1',stage:'implementation'})
+  now=180000
+  const active=j.snapshot('lead').runs[0]
+  assert.equal(formatDuration(groupDuration(routeGroups(active).find(g=>g.taskId==='task-1'),now)),'10 с')
+  now=183000;j.finish('r','cancelled')
+  now=999999
+  const reopened=j.snapshot('lead').runs[0]
+  assert.deepEqual(reopened.steps.map(s=>[s.status,formatDuration(s.endedAt-s.startedAt)]),[
+    ['completed','1 мин 1 с'],['blocked','30 с'],['pass','1 мин 5 с'],['cancelled','13 с']
+  ])
+  assert.equal(formatDuration(groupDuration(routeGroups(reopened)[0],now)),'2 мин 36 с')
+  assert.equal(formatDuration(groupDuration(routeGroups(reopened).find(g=>g.taskId==='task-1'),now)),'13 с')
+})
+
 test('history is bounded and failed cleanup cannot become completed',()=>{
   const j=createHandoffJournal({maxRuns:2,maxSteps:2})
   for(let n=0;n<3;n++)j.start({runId:'r'+n,sessionId:'lead',workspace:'repo'})

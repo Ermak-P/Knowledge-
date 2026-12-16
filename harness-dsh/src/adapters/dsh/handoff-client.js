@@ -203,7 +203,7 @@ export function mountHandoffPanel(options,view){
             else if(s.role==='main')n.append(el('small','','Постановка задачи'))
             else{
               n.append(el('small','',[labels[s.role]??'Агент',...counters(s)].join(' · ')),el('small','',states[s.status]??'Неизвестное состояние'))
-              if(s.role==='knowledge'||s.status==='running'){const time=el('small','');time.dataset.start=s.startedAt;if(s.endedAt!==null)time.dataset.end=s.endedAt;n.append(time)}
+              if(Number.isFinite(s.startedAt)){const time=el('small','');time.dataset.start=s.startedAt;if(Number.isFinite(s.endedAt))time.dataset.end=s.endedAt;n.append(time)}
               if(s.role!=='knowledge'&&s.status==='running'){
                 const context=el('small','',formatContextUsage(s.contextUsage)||'Контекст: —')
                 context.title='Текущая занятость контекста агента / размер окна модели. ≈ — оценка DSH и незавершённой генерации; после сокращения истории значение может уменьшиться.'
