@@ -69,17 +69,17 @@ export function describeSealChanges(before,after,limit=5,onChange=undefined){
 }
 // Only live full snapshots of the same workspace can identify changed paths.
 // A diagnostic string (including its reporting limit) is never an authorization input.
-export function workspaceChangedPaths(before,after){
+export function workspaceChangedPaths(before,after,ownedPaths=[]){
   if(!before?.available||!after?.available||!before.tree||!after.tree)return undefined
   const a=sealDetails.get(before),b=sealDetails.get(after)
   if(!a?.full||!b?.full||a.root!==b.root||a.seal.strategy!==b.seal.strategy||a.seal.ignoredDigest!==b.seal.ignoredDigest)return undefined
-  const paths=new Set<string>()
+  const paths=new Set<string>(),owned=new Set(ownedPaths)
   describeSealChanges(a.seal,b.seal,0,p=>paths.add(p))
-  // Index entries outside the enumerated worktree paths are still significant.
-  for(const [path,index] of a.seal.indexEntries)if(b.seal.indexEntries.get(path)!==index)paths.add(path)
-  for(const [path,index] of b.seal.indexEntries)if(a.seal.indexEntries.get(path)!==index)paths.add(path)
+  // An agent may author exact worktree bytes, never change their Git index.
+  for(const [path,index] of a.seal.indexEntries)if(b.seal.indexEntries.get(path)!==index){if(owned.has(path))return undefined;paths.add(path)}
+  for(const [path,index] of b.seal.indexEntries)if(a.seal.indexEntries.get(path)!==index){if(owned.has(path))return undefined;paths.add(path)}
   if(!paths.size&&before.tree!==after.tree)return undefined
-  return [...paths].sort()
+  return [...paths].filter(path=>!owned.has(path)).sort()
 }
 export function describeFingerprintDifference(before,after,limit=5){
   if(!before?.available||!before.tree||!after?.available||!after.tree)return 'fingerprint unavailable: '+String(!before?.available?before?.reason??'before snapshot':after?.reason??'after snapshot').slice(0,1200)

@@ -70,7 +70,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const priorFailure=s.lastGreenFailure??(s.red?.recovered&&s.red.redDiagnostic?{...s.red.redDiagnostic,source:'recovered-RED'}:null)
       const mode=s.regressionCodingPaths||!restartingTesting&&(reason||priorFailure||s.attempts>1)?'repair':'implementation'
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
-      const coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.regressionCodingPaths?{writablePaths:s.regressionCodingPaths,instruction:'Implement the independently diagnosed regression repair only in the listed production paths, including dependencies owned by another task. All tests are frozen.'}:{}),...(s.red?{redVerified:true}: {})},resultSchema)
+      let coded,codingError
+      try{coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.regressionCodingPaths?{writablePaths:s.regressionCodingPaths,instruction:'Implement the independently diagnosed regression repair only in the listed production paths, including dependencies owned by another task. All tests are frozen.'}:{}),...(s.red?{redVerified:true}: {})},resultSchema)}catch(error){codingError=error}
+      if(s.red&&host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,s.attempts<maxAttempts)){
+        reason='Workspace changed externally; the host reproduced the original frozen RED. Implement the same approved behavior against current sources.'
+        progress('workspace-recovery',s.task,reason);continue
+      }
+      if(codingError)throw codingError
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
@@ -121,7 +127,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.red){
         progress('green-verification',s.task)
         const g=await host.green(s,s.red,signal)
-        if(g.status==='blocked'){rememberGreen(s,g);throw Error(g.reason)}
+        if(g.status==='blocked'){
+          if(host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,s.attempts<maxAttempts)){reason='External workspace changes: frozen RED requalified; continue Coding.';progress('workspace-recovery',s.task,reason);continue}
+          rememberGreen(s,g);throw Error(g.reason)
+        }
         if(g.status==='fail'){
           s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
           if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)

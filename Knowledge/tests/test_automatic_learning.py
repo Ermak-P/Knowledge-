@@ -53,6 +53,20 @@ class PrimaryTests(unittest.TestCase):
         self.assertNotIn('FeatureOnly',canonical_json(queue))
         self.assertNotIn('DirtyOnly',canonical_json(queue))
 
+    def test_switching_feature_branches_keeps_primary_discovery_and_learning_independent(self):
+        original=disc.automatic_scan(self.store)
+        git(self.root,'checkout','-b','another-feature')
+        path=self.root/'Tests/Independent.cs'
+        path.write_text('public class FeatureOnly {}\n')
+        git(self.root,'add','Tests/Independent.cs')
+        git(self.root,'commit','-m','feature divergence')
+        current=disc.automatic_scan(self.store)
+        self.assertEqual((current['revision'],current['state']),(original['revision'],'SKIPPED'))
+        result=learn(self.store,{'user':[],'observations':[self.lesson(anchor='public class FeatureOnly {}')]})
+        self.assertEqual((result['candidate_count'],result['reasons']),(0,['lesson-not-in-primary-source']))
+        git(self.root,'checkout','feature')
+        self.assertEqual(learn(self.store,{'user':[],'observations':[self.lesson()]})['candidate_count'],1)
+
     def test_scan_leaves_dirty_feature_worktree_and_index_unchanged(self):
         path=self.root/'Tests/Independent.cs';path.write_text('public class Dirty {}\n')
         head=git(self.root,'rev-parse','HEAD');status=git(self.root,'status','--porcelain')

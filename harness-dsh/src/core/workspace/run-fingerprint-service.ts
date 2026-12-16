@@ -77,10 +77,10 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
   }
   // User consent applies only to the displayed candidate, before execution.
   // Never rebase build/test receipts or observed task inputs on consent.
-  const reconcilePlanWorkspace=async(run,before,after,boundary,planAudit)=>{
+  const reconcilePlanWorkspace=async(run,before,after,boundary,planAudit,{ownedPaths=[],execution=false}={})=>{
     if(s.compareFingerprints(before,after)==='same')return after
-    const paths=workspaceChangedPaths(before,after)
-    if(planAudit&&irrelevantPlanAuditPaths(root,paths,planAudit.plan,planAudit.queries)){
+    const paths=workspaceChangedPaths(before,after,ownedPaths)
+    if(!execution&&planAudit&&irrelevantPlanAuditPaths(root,paths,planAudit.plan,planAudit.queries)){
       assertUnchanged(run,before,after,boundary,planAudit)
       return after
     }
@@ -89,13 +89,13 @@ export function createRunFingerprintService({root,s,runs,budgetMs,recoveryBudget
       run.lastWorkspaceDifference={boundary,detail,accepted:false,reason:'awaiting external change confirmation'}
       run.lock.assertOwned()
       run.signal.throwIfAborted()
-      const outcome=await run.confirmWorkspaceChange('Workspace changed during '+boundary+'. Did you make these changes, and are they unrelated to the current task and its dependencies? Confirm only if both are true. '+detail+'\nChanged paths: '+JSON.stringify(paths))
+      const outcome=await run.confirmWorkspaceChange('Workspace changed during '+boundary+'. Did you make these external changes, and are they unrelated to the current task and its dependencies? Confirm only if both are true. '+(execution?'Harness must requalify the frozen RED and may roll back only its own current Coding edits before retrying. ':'')+detail+'\nExternal paths: '+JSON.stringify(paths))
       run.signal.throwIfAborted()
       run.lock.assertOwned()
       if(outcome==='allowed-once'){
         const current=fresh()
         assertUnchanged(run,after,current,boundary+' after confirmation')
-        run.lastWorkspaceDifference={boundary,detail,accepted:true,reason:'user confirmed external changes before execution'}
+        run.lastWorkspaceDifference={boundary,detail,accepted:true,reason:execution?'user confirmed external changes; fresh RED required':'user confirmed external changes before execution'}
         console.log('[harness-dsh-workspace-rebased] '+JSON.stringify({runId:run.id,...run.lastWorkspaceDifference}))
         return current
       }

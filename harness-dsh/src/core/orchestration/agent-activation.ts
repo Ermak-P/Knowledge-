@@ -18,6 +18,8 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
   return async function spawnOnce(role,state,extra,schema,childSignal,onUsage,previousReadOnly){
     if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>3)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
     if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
+    await run.refreshKnowledgeCheckout?.()
+    childSignal.throwIfAborted()
     if(role==='refactoring'&&(!state?.red?.valid||extra.mode!=='refactor'||run.refactorPermit?.state!==state||run.refactorPermit.red!==state.red||JSON.stringify(extra.writablePaths)!==JSON.stringify(run.refactorPermit.paths)))throw Error('Refactoring requires the active trusted host transaction')
     const readOnly=readOnlyRole(role,extra.mode)
     const taskId=state?.task.id??extra.task?.id??'@root'

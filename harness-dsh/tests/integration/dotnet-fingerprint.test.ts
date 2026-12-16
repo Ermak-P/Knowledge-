@@ -432,6 +432,7 @@ test('plan audit tolerates only unobserved non-build paths outside the architect
   utimesSync(join(root,'Other.slnf'),new Date('2020-01-01'),new Date('2020-01-01'))
   const after=fresh(),paths=workspaceChangedPaths(branch,after)
   assert.deepEqual(paths,['Other.slnf','Unrelated/README.md'])
+  assert.deepEqual(workspaceChangedPaths(branch,after,['Other.slnf']),['Unrelated/README.md'])
   assert.equal(irrelevantPlanAuditPaths(root,paths,plan,queries),true)
   assert.equal(irrelevantPlanAuditPaths(root,paths,plan,[...queries,{name:'read',args:{file_path:'Unrelated/README.md'}}]),false)
   assert.equal(irrelevantPlanAuditPaths(root,paths,plan,[...queries,{name:'glob',args:{pattern:'*.md'}}]),false)
@@ -448,6 +449,9 @@ test('plan audit tolerates only unobserved non-build paths outside the architect
   assert.equal(stalegreen.compareFingerprints(branch,after),'different')
   writeFileSync(join(root,'Calculator','Program.cs'),'class Changed {}')
   assert.equal(irrelevantPlanAuditPaths(root,workspaceChangedPaths(branch,fresh()),plan,queries),false)
+  assert.deepEqual(workspaceChangedPaths(branch,fresh(),['Calculator/Program.cs']),['Other.slnf','Unrelated/README.md'])
+  git('add','Calculator/Program.cs')
+  assert.equal(workspaceChangedPaths(branch,fresh(),['Calculator/Program.cs']),undefined,'an owned worktree path never grants index mutation')
 })
 
 test('pre-execution confirmation is single-candidate, fail-closed and never accepts task changes',async t=>{

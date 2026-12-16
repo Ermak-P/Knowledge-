@@ -313,7 +313,17 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
       if(result.verdict==='valid_red'&&frozenInputs)inventories.set(s,{hash:testPatchHash,files:frozenInputs})
       if(result.verdict==='valid_red')retainRedDiagnostics?.(s,failureEvidence,rawDiagnostics)
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,workspaceFingerprint:run.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,redDiagnostic:greenFailure(run),failureEvidence,...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}: {})}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,workspaceFingerprint:run.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,expectedSelectors:structuredClone(expected),redDiagnostic:greenFailure(run),failureEvidence,...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}: {})}
+    },
+    // Approval is not a test result. Re-run the same RED on the restored
+    // production sources, retaining the original historical baseline and
+    // exact frozen test inventory. Never manufacture a replacement receipt.
+    async requalifyRed(s,old,base,signal){
+      if(signal.aborted||!old?.valid||!base?.comparable||!this.checkTdd(s,old)||!Array.isArray(old.expectedSelectors))throw Error('workspace recovery: original frozen RED unavailable')
+      const nextBase={...base,productionFingerprint:production(s)}
+      const next=await this.red(s,nextBase,old.expectedSelectors,signal)
+      if(!next.valid||next.testPatchHash!==old.testPatchHash||next.commandHash!==old.commandHash||!sameProject(old.testProject,next.testProject)||hash(next.redCaseInventory)!==hash(old.redCaseInventory)||hash(next.redExpected)!==hash(old.redExpected))throw Error('workspace recovery: frozen RED could not be reproduced: '+String(next.reason??'changed test inventory'))
+      return {red:next,baseline:nextBase}
     },
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
