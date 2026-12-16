@@ -12,7 +12,8 @@ import { mountEngineering, testingTaskView, childReasoningOptions, inject, roleP
 import { planAuditEvidence } from '../../src/core/planning/planning-boundary.ts'
 import { mockLibraries } from '../support/mock-libraries.ts'
 import { handoffJournal } from '../../src/core/ui/handoff-state.ts'
-import { roleOutputLimits } from '../../src/core/recovery/agent-progress.ts'
+import { roleOutputLimits, createAgentProgress } from '../../src/core/recovery/agent-progress.ts'
+import { installEngineeringObservers } from '../../src/core/orchestration/engineering-observers.ts'
 
 async function exerciseHost(mount,root,libs,files,signal,config={}){
   let version=1,seq=0,disposed=0,checks=0,testingActivations=0
@@ -820,4 +821,23 @@ test('dependent architecture reuses its earlier production and frozen test proje
   owner.greenPassed=true
   owner.red.semanticCompilation={compilerProvenance:true}
   assert.equal((await select([secondTest])).valid,false)
+})
+
+test('distinct empty native searches are progress, repeated identical queries still stop',()=>{
+  for(const name of ['glob','grep']){
+    const stops=[],monitor=createAgentProgress('coding',r=>stops.push(r))
+    const assignment={role:'coding',mode:'scaffold',run:{},monitor,toolResults:0,discoveryResults:0,discoveryChars:0,discovery:new Set()}
+    let observe
+    installEngineeringObservers({runtime:{aroundTool(){},onAssistantFrame(){},onToolResult(fn){observe=fn}},assignment:()=>assignment})
+    let callId=0
+    const query=(path,pattern)=>observe({agent:{id:'coding'},name,callId:String(++callId),arguments:{path,pattern}},{isError:false,content:[{type:'text',text:'No files found'}]})
+    for(const [path,pattern] of [['Calculator','*.cs'],['Calculator','*'],['Src','Directory.Build.*'],['Src/Tools','Directory.Build.*']])query(path,pattern)
+    assert.deepEqual(stops,[])
+    for(let i=0;i<3;i++)query('Src/Tools','Directory.Build.*')
+    assert.deepEqual(stops,['repeated identical read observation'])
+    assert.equal(assignment.authorFailure,undefined)
+    // A missing call identity must not settle a nonexistent shared mutation.
+    observe({agent:{id:'coding'},name,arguments:{path:'Other',pattern:'*.cs'}},{isError:false,content:[{type:'text',text:'No files found'}]})
+    assert.equal(assignment.authorFailure,undefined)
+  }
 })

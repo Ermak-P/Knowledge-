@@ -50,7 +50,7 @@ function run(label){
   if(result.error||result.signal||![0,1].includes(result.status))throw Error('Mutation execution failed: '+label+'; '+String(result.error??result.status))
   const counts=readCounts(result.stdout??'')
   if(counts.cancelled||counts.skipped||counts.todo)throw Error('Incomplete mutation run: '+label)
-  return {status:result.status,counts}
+  return {status:result.status,counts,...(label==='unmodified baseline'&&result.status!==0?{diagnostics:[result.stdout,result.stderr].filter(Boolean).join('\n')}:{})}
 }
 try{
   writeFileSync(join(dir,'package.json'),'{"type":"module","private":true}')
@@ -60,7 +60,7 @@ try{
   const installedXState=dirname(fileURLToPath(import.meta.resolve('xstate/package.json')))
   cpSync(installedXState,join(dir,'node_modules','xstate'),{recursive:true})
   const baseline=run('unmodified baseline')
-  if(baseline.status!==0||baseline.counts.fail||baseline.counts.tests===0)throw Error('The unmodified test suite did not pass')
+  if(baseline.status!==0||baseline.counts.fail||baseline.counts.tests===0)throw Error('The unmodified test suite did not pass\n'+(baseline.diagnostics??''))
   for(const [name,file,before,after] of mutants){
     const path=join(dir,file),original=readFileSync(path,'utf8')
     if(original.split(before).length!==2)throw Error('Mutation anchor missing or ambiguous: '+name)
