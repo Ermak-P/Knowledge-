@@ -71,7 +71,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   let sequence=0,failureSequence=0
   const task=id=>{
     if(!nonblank(id))throw Error('invalid recovery task identity')
-    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,diagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,spentMs:0})
+    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,restartsByRole:new Map(),diagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,spentMs:0})
     return tasks.get(id)
   }
   const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
@@ -121,7 +121,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(!['repair','restart','diagnosis','diagnosis-correction','transient'].includes(kind)||!nonblank(role)||!nonblank(stage)||!nonblank(signature))throw Error('invalid recovery attempt')
     const s=assertRemaining(taskId)
     if(s.attempts>=limits.maxTaskRecoveryAttempts)throw exhausted('attempt',taskId)
-    if(kind==='restart'&&s.restarts>=limits.maxAgentRestarts)throw exhausted('agent restart',taskId)
+    if(kind==='restart'&&(s.restartsByRole.get(role)??0)>=limits.maxAgentRestarts)throw exhausted('agent restart',taskId)
     if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
     if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw exhausted('transient retry',taskId)
     if(kind==='repair'&&(s.byDefect.get(signature)??0)>=limits.maxRepairAttemptsPerDefect)throw exhausted('defect',taskId)
@@ -131,7 +131,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     // Charge only active recovery reservations, not ordinary role work.
     if(s.started===null)s.started=clock()
     s.attempts++
-    if(kind==='restart')s.restarts++
+    if(kind==='restart'){s.restarts++;s.restartsByRole.set(role,(s.restartsByRole.get(role)??0)+1)}
     if(kind==='diagnosis-correction')s.diagnoses++
     if(kind==='transient')s.transient++
     if(kind==='repair')s.byDefect.set(signature,(s.byDefect.get(signature)??0)+1)

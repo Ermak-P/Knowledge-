@@ -11,7 +11,7 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
     if(role==='coding'&&state)run.failedCodingChecks.delete(state)
     const taskId=state?.task.id??extra.task?.id??'@root',stage=extra.mode??role
     const initialRecovery=recoveryActivation(role,extra,state)
-    const restartLimit=extra.mode==='scaffold'?0:role==='planning'?Math.min(1,recoveryConfig.maxAgentRestarts):recoveryConfig.maxAgentRestarts
+    const restartLimit=role==='planning'?Math.min(1,recoveryConfig.maxAgentRestarts):recoveryConfig.maxAgentRestarts
     let previousReadOnly
     for(let retry=0;retry<=restartLimit;retry++){
       const attempt=retry?{kind:'restart',signature:extra.agentRecovery?.reason??'interruption'}:initialRecovery
@@ -34,6 +34,14 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
         if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||childSignal.aborted||run.signal.aborted||run.teardownFailed||!roleViolation&&!recoverableAgentStop(error.agentStop))throw error
         await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
         if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
+        // Resume Scaffold only within its existing, settled owned transaction.
+        // Uncertain writes or external changes must still take the rollback path.
+        if(extra.mode==='scaffold'){
+          const transaction=run.scaffoldTransactions?.get(state)
+          if(!transaction)throw error
+          transaction.assertRestorable()
+          run.assertShared?.()
+        }
         // Do not grant a fresh writable child after a trusted failed
         // test merely because the earlier child exhausted its budget.
         if(role==='coding'&&state&&run.failedCodingChecks.has(state))return {structured:{verdict:'rework',detail:'Host handoff after trusted failed TDD check and interrupted Coding activation; independent GREEN diagnosis required.'}}

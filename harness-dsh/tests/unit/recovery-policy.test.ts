@@ -22,6 +22,36 @@ test('additional diagnosis, restart and transient budgets cannot bypass the tota
   }
   assert.equal(p.snapshot()[0].unknownUsage,3)
 })
+test('restart allowance is per role while total recovery attempts stay shared',()=>{
+  const p=createRecoveryPolicy({maxTaskRecoveryAttempts:3,maxAgentRestarts:1})
+  const restart=(role,stage)=>p.reserve({taskId:'task',kind:'restart',role,stage,signature:'interruption'})
+  p.settle(restart('planning','planning'),'no-model','pass')
+  assert.throws(()=>restart('planning','other'),/restart budget exhausted/)
+  p.settle(restart('coding','scaffold'),'no-model','pass')
+  assert.throws(()=>restart('coding','implementation'),/restart budget exhausted/)
+  p.settle(restart('verification','test-coverage'),'no-model','pass')
+  assert.throws(()=>restart('testing','RED'),/attempt budget exhausted/)
+  assert.equal(p.snapshot()[0].restarts,3)
+})
+test('scaffold recovery has its own restart and requires a settled owned transaction',async()=>{
+  for(const conflict of [false,true]){
+    const signal=new AbortController().signal,recovery=createRecoveryPolicy({maxAgentRestarts:1})
+    const state={task:{id:'task'}}
+    const run={id:'retry-scaffold',signal,recovery,checks:new Set(),book:{drain:async()=>{}},failedCodingChecks:new Set(),scaffoldTransactions:new Map()}
+    let checked=0,calls=0
+    run.scaffoldTransactions.set(state,{assertRestorable(){checked++;if(conflict)throw Error('task-local rollback conflict')}})
+    const spawn=createActivationRecovery({run,recoveryConfig:recovery.limits,lock:{assertOwned(){}},log(){},host:{async spawnOnce(role,state,extra){
+      if(!extra.agentRecovery)throw Object.assign(Error('interrupted'),{agentStop:'agent-no-progress'})
+      if(role==='coding'){calls++;assert.equal(checked,1)}
+      return {structured:{verdict:'pass',detail:'done'}}
+    }}})
+    await spawn('planning',null,{},null,signal)
+    if(conflict)await assert.rejects(spawn('coding',state,{mode:'scaffold'},null,signal),/rollback conflict/)
+    else assert.equal((await spawn('coding',state,{mode:'scaffold'},null,signal)).structured.verdict,'pass')
+    assert.equal(calls,conflict?0:1)
+    assert.equal(checked,1)
+  }
+})
 test('moving the same proven defect across role or stage does not restore its repair budget',()=>{
   const p=createRecoveryPolicy({maxRepairAttemptsPerDefect:1})
   reserve(p)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {createAgentProgress,agentUsage,projectConventionFacts,recoverableAgentStop,roleOutputLimits,defaultAgentTextLimit} from '../../src/core/recovery/agent-progress.ts'
+import {installEngineeringObservers} from '../../src/core/orchestration/engineering-observers.ts'
 import {createFingerprintRecovery} from '../../src/core/recovery/fingerprint-recovery.ts'
 
 const frame=(monitor,type,text)=>monitor.frame({type:'chunk',chunk:{type,text}})
@@ -61,6 +62,19 @@ test('repeated conversational phrases in distinct reasoning or text do not stop 
   }
 })
 
+test('distinct empty native searches are progress, repeated identical queries still stop',()=>{
+  for(const name of ['glob','grep']){
+    const stops=[],monitor=createAgentProgress('coding',r=>stops.push(r))
+    const assignment={role:'coding',mode:'scaffold',run:{},monitor,toolResults:0,discoveryResults:0,discoveryChars:0,discovery:new Set()}
+    let observe
+    installEngineeringObservers({runtime:{aroundTool(){},onAssistantFrame(){},onToolResult(fn){observe=fn}},assignment:()=>assignment})
+    const query=(path,pattern)=>observe({agent:{id:'coding'},name,arguments:{path,pattern}},{isError:false,content:[{type:'text',text:'No files found'}]})
+    for(const [path,pattern] of [['Calculator','*.cs'],['Calculator','*'],['Src','Directory.Build.*'],['Src/Tools','Directory.Build.*']])query(path,pattern)
+    assert.deepEqual(stops,[])
+    for(let i=0;i<3;i++)query('Src/Tools','Directory.Build.*')
+    assert.deepEqual(stops,['repeated identical read observation'])
+  }
+})
 test('new model attempt resets text but not repeated settled tool failures',()=>{
   const stops=[],m=createAgentProgress('testing',r=>stops.push(r),{textLimit:8})
   for(let i=0;i<2;i++){

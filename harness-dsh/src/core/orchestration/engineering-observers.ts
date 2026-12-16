@@ -86,9 +86,9 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
     let identity=semanticIdentity
     if(result.isError||!['write','edit'].includes(exec.name))try{
       const discovery=['read','glob','grep'].includes(exec.name)
-      // The actual observation, not pagination/limit/query spelling, determines
-      // whether discovery made progress. Read content includes the source path.
-      const args=JSON.stringify(discovery&&!result.isError?(exec.name==='read'?exec.arguments?.file_path??'':{}):knowledgeTool(exec.name)&&a.run.knowledgeUnavailable?{}:exec.arguments??{})
+      // Equal search results are not equal observations when the query differs.
+      // Preserve read deduplication by source and content, irrespective of pagination.
+      const args=discovery&&!result.isError?planningReadKey(exec.name,exec.name==='read'?{file_path:exec.arguments?.file_path}:exec.arguments??{}):JSON.stringify(knowledgeTool(exec.name)&&a.run.knowledgeUnavailable?{}:exec.arguments??{})
       const value=JSON.stringify(discovery&&!result.isError?(result.content??result.value??null):[result.value,result.error,result.content])
       if(args.length<=65536&&value.length<=262144)identity=createHash('sha256').update(args).update('\0').update(value).digest('hex')
     }catch{}
