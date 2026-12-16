@@ -155,7 +155,8 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
     expectedAfterScaffold=repaired.structured.expectedFailures
   }
-  for(let attempt=0;attempt<10;attempt++){
+  let requalifiedRed
+  redAttempts:for(let attempt=0;attempt<10;attempt++){
     check()
     let expected=expectedAfterScaffold
     expectedAfterScaffold=undefined
@@ -190,7 +191,17 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(invalid)throw Error('invalid RED contract: '+invalid)
     if(!requiredExpected.every(key=>expected.some(e=>selectorKey(e)===key)))throw Error('invalid RED contract: repair omitted an originally expected failing test')
     progress('red-verification',s.task)
-    const red=await host.red(s,baseline,expected,signal)
+    const red=requalifiedRed??await host.red(s,baseline,expected,signal)
+    requalifiedRed=undefined
+    if(!red.valid&&host.refreshRedBaseline&&/^(?:production changed before RED:|inputs changed during RED: production\/outside-test scope:)/.test(red.reason??'')){
+      const next=await host.refreshRedBaseline(s,baseline,signal)
+      if(next){
+        baseline=next;if(s.registrationRequired)s.registrationBaseline=next
+        expectedAfterScaffold=expected
+        progress('workspace-recovery',s.task,'Repeat RED against confirmed production changes')
+        continue
+      }
+    }
     if(pendingCompileRepair){
       host.recordCompileRepairOutcome?.(s,pendingCompileRepair,red.valid?{status:'pass',detail:'RED compiler and test execution verified'}:{status:'rework',detail:red.reason??'RED not verified'})
       pendingCompileRepair=undefined
@@ -209,17 +220,34 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
           const auditInventory=coverageAuditInput(s.task,red)
           if(!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
           const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),auditInventory ,executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}
+          const refreshCoverage=async()=>{
+            const qualified=await host.refreshCoverageWorkspace?.(s,red,baseline,signal)
+            if(!qualified)return false
+            baseline=qualified.baseline;if(s.registrationRequired)s.registrationBaseline=baseline
+            requalifiedRed=qualified.red;expectedAfterScaffold=expected
+            progress('workspace-recovery',s.task,'Repeat independent coverage review on reproduced RED')
+            return true
+          }
           let reviewed,invalid,auditAttempts=0
           for(let audit=0;audit<2;audit++){
             auditAttempts++
-            reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},compactReviewSchema)
-            if(!red.workspaceFingerprint?.available||!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red))throw Error('independent test review evidence stale since RED')
+            try{reviewed=await child('verification',s,{...payload,...(invalid?{reviewCorrection:invalid}:{})},compactReviewSchema)}catch(error){
+              if(error.workspaceBefore&&await refreshCoverage())continue redAttempts
+              throw error
+            }
+            if(!red.workspaceFingerprint?.available||!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(red.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd?.(s,red)){
+              if(await refreshCoverage()){settleReview(reviewed,'rejected','Workspace changed; repeat RED coverage');continue redAttempts}
+              throw Error('independent test review evidence stale since RED')
+            }
             invalid=compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths)
             if(invalid)settleReview(reviewed,'rejected',invalid)
             if(!invalid)break
           }
           if(invalid){host.recordTestingAudit?.(s,{accepted:false,attempts:auditAttempts,verdict:'invalid'});throw Error('RED test quality failed: structured coverage audit rejected: '+invalid)}
-          if(!host.confirmReviewSnapshot?.(reviewed.fingerprint,s.task.id))throw Error('independent test review evidence stale after source binding')
+          if(!host.confirmReviewSnapshot?.(reviewed.fingerprint,s.task.id)){
+            if(await refreshCoverage()){settleReview(reviewed,'rejected','Workspace changed; repeat RED coverage');continue redAttempts}
+            throw Error('independent test review evidence stale after source binding')
+          }
           const required=s.task.testFiles.filter(p=>/\.cs$/i.test(p))
           if(reviewed.structured.verdict==='pass'){
             const production=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))

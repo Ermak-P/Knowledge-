@@ -318,6 +318,17 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     // Approval is not a test result. Re-run the same RED on the restored
     // production sources, retaining the original historical baseline and
     // exact frozen test inventory. Never manufacture a replacement receipt.
+    async refreshRedBaseline(s,base,signal,confirm){
+      if(signal.aborted||!base?.comparable||!base.productionFingerprint?.available)return null
+      const current=production(s)
+      if(compare(base.productionFingerprint,current)==='same')return null
+      const tests=testDigest(s,base.baselineTestProject),command=hash(testCriterion(s))
+      const accepted=await confirm(base.productionFingerprint,current,()=>production(s))
+      if(signal.aborted||testDigest(s,base.baselineTestProject)!==tests||hash(testCriterion(s))!==command||compare(accepted,production(s))!=='same')throw Error('RED recovery inputs changed after confirmation')
+      // Retain the original baseline failures and executed test inventory.
+      // This is only permission to attempt a new RED, not acceptance.
+      return {...base,productionFingerprint:accepted}
+    },
     async requalifyRed(s,old,base,signal,executeRed=(...args)=>this.red(...args)){
       if(signal.aborted||!old?.valid||!base?.comparable||!this.checkTdd(s,old)||!Array.isArray(old.expectedSelectors))throw Error('workspace recovery: original frozen RED unavailable')
       const nextBase={...base,productionFingerprint:production(s)}

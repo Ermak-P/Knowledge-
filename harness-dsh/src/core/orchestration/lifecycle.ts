@@ -140,7 +140,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
         if(!s.regressionCodingPaths)greenSnapshot=await runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,progress,check,child,settleReview,taskPrompt,rememberGreen})
       }
-      const gate=await verify(s,undefined,greenSnapshot)
+      let gate
+      try{gate=await verify(s,undefined,greenSnapshot)}catch(error){
+        if(!error.workspaceBefore||!host.refreshFinalWorkspace||!await host.refreshFinalWorkspace(error.workspaceBefore,signal))throw error
+        progress('workspace-recovery',s.task,'Refresh deterministic and independent verification evidence');gate=await verify(s)
+      }
       if(gate.status==='pass'){s.regressionCodingPaths=undefined;s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task);return}
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
@@ -269,7 +273,11 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         // A preceding trusted gate may schedule missing work for the next
         // task, not authorize its acceptance or repair. verify() still checks
         // live evidence before any verdict, and the whole group is rechecked.
-        const gate=await verify(s,initial&&!refreshed?initial[i]:undefined,lastRefreshSnapshot,!!initial&&!pendingReviewRepairs.size)
+        let gate
+        try{gate=await verify(s,initial&&!refreshed?initial[i]:undefined,lastRefreshSnapshot,!!initial&&!pendingReviewRepairs.size)}catch(error){
+          if(!error.workspaceBefore||!host.refreshFinalWorkspace||!await host.refreshFinalWorkspace(error.workspaceBefore,signal))throw error
+          progress('workspace-recovery',s.task,'Refresh deterministic and independent verification evidence');gate=await verify(s)
+        }
         refreshed=true
         lastRefreshSnapshot=gate.status==='pass'?gate.fingerprint:undefined
         if(gate.status==='blocked')throw Error('final verification unavailable for '+s.task.id+(s.lastGreenFailure?.reason?'; last trusted failure: '+s.lastGreenFailure.reason:''))
@@ -305,7 +313,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         check()
         settleReview(reviewed,'pass',r.detail)
-        if(host.afterKnowledgeDiscovery){progress('knowledge-after',null);await host.afterKnowledgeDiscovery(reviewed.fingerprint,reviewed.knowledgeSuggestions,reviewed.observedPaths);check()}
+        if(host.afterKnowledgeDiscovery){
+          progress('knowledge-after',null)
+          try{await host.afterKnowledgeDiscovery(reviewed.fingerprint,reviewed.knowledgeSuggestions,reviewed.observedPaths);check()}catch(error){
+            if(error.workspaceBefore&&host.refreshFinalWorkspace&&await host.refreshFinalWorkspace(error.workspaceBefore,signal)){progress('workspace-recovery',null,'Refresh final checks and review after checkout change');continue}
+            throw error
+          }
+        }
         progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}

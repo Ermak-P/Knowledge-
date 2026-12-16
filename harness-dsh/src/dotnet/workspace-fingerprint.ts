@@ -67,12 +67,12 @@ export function describeSealChanges(before,after,limit=5,onChange=undefined){
   }
   return count?count+' path(s): '+changes.join('; ')+(count>changes.length?'; more omitted':''):''
 }
-// Only live full snapshots of the same workspace can identify changed paths.
+// Only live snapshots of the same workspace and exact scope can identify changed paths.
 // A diagnostic string (including its reporting limit) is never an authorization input.
-export function workspaceChangedPaths(before,after,ownedPaths=[]){
+export function workspaceChangedPaths(before,after,ownedPaths=[],allowScoped=false){
   if(!before?.available||!after?.available||!before.tree||!after.tree)return undefined
   const a=sealDetails.get(before),b=sealDetails.get(after)
-  if(!a?.full||!b?.full||a.root!==b.root||a.seal.strategy!==b.seal.strategy||a.seal.ignoredDigest!==b.seal.ignoredDigest)return undefined
+  if(!a||!b||(!allowScoped&&(!a.full||!b.full))||a.scope!==b.scope||a.root!==b.root||a.seal.strategy!==b.seal.strategy||a.seal.ignoredDigest!==b.seal.ignoredDigest)return undefined
   const paths=new Set<string>(),owned=new Set(ownedPaths)
   describeSealChanges(a.seal,b.seal,0,p=>paths.add(p))
   // An agent may author exact worktree bytes, never change their Git index.
@@ -255,7 +255,7 @@ export function createWorkspaceFingerprint(root,stalegreen,defaultBudgetMs=5000,
       inventories.set(inventoryKey,{paths:after.paths,membership:after.membership,encodedPaths:after.encodedPaths})
       if(inventories.size>4)inventories.delete(inventories.keys().next().value)
       delete after.indexRows;delete after.indexDigest
-      sealDetails.set(result,{content,seal:after,root:canonicalRoot,full:ignore.length===0})
+      sealDetails.set(result,{content,seal:after,root:canonicalRoot,full:ignore.length===0,scope:inventoryKey})
       return result
     }catch(error){
       metrics.reason=String(error).slice(0,2000);metrics.retryableTimeout=fingerprintTimeout(error)

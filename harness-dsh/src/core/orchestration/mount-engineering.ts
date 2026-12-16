@@ -373,6 +373,32 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         run.testingAudits.set(state.task.id,metrics)
         console.error('[harness-dsh-testing-audit] '+JSON.stringify({runId:run.id,taskId:state.task.id,...metrics}))
       },
+      async refreshRedBaseline(state,base,checkSignal){
+        if(state.workspaceBaselineRecoveryUsed||state.red||run.teardownFailed)return null
+        lock.assertOwned();checkSignal.throwIfAborted()
+        const next=await tdd.refreshRedBaseline(state,base,checkSignal,(before,current,scopedFresh)=>reconcilePlanWorkspace(run,before,current,'before RED',{plan:run.architectureTasks,queries:[]},{execution:'red',scopedFresh}))
+        if(next){
+          state.workspaceBaselineRecoveryUsed=true
+          await run.book.invalidateAfterTestRepair();run.checkReceipts.clear()
+          await run.refreshKnowledgeCheckout?.()
+          log(run,{taskId:state.task.id,phase:'workspace-recovery',detail:'External changes confirmed; rerun RED without altering the original expected failures'})
+        }
+        return next
+      },
+      async refreshCoverageWorkspace(state,red,base,checkSignal){
+        if(state.workspaceCoverageRecoveryUsed||run.teardownFailed||!red?.valid||!tdd.checkTdd(state,red))return null
+        lock.assertOwned();checkSignal.throwIfAborted()
+        const current=fresh([],state.task.id)
+        if(s.compareFingerprints(red.workspaceFingerprint,current)==='same')return null
+        const accepted=await reconcilePlanWorkspace(run,red.workspaceFingerprint,current,'RED coverage review',{plan:run.architectureTasks,queries:[]},{execution:'red'})
+        await run.refreshKnowledgeCheckout?.()
+        assertUnchanged(run,accepted,fresh([],state.task.id),'before coverage RED requalification')
+        const qualified=await tdd.requalifyRed(state,red,base,checkSignal,host.red)
+        state.workspaceCoverageRecoveryUsed=true
+        await run.book.invalidateAfterTestRepair();run.checkReceipts.clear()
+        log(run,{taskId:state.task.id,phase:'workspace-recovery',detail:'Reproduced frozen RED; repeat independent coverage review'})
+        return qualified
+      },
       baseline:tdd.baseline,async red(state,base,expected,signal){
         run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
         const firstCheck=retainedEvidence?.stats().checks
