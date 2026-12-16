@@ -238,7 +238,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     let pendingReviewRepairs=new Map()
     // A review round can queue work and the next round can execute it. Each
     // repair still consumes one of the original per-task attempts.
-    for(let round=0;round<=2*maxAttempts*states.length;round++){
+    finalRounds:for(let round=0;round<=2*maxAttempts*states.length;round++){
       check();progress('final-verification',null)
       for(const s of states)if(s.red&&host.checkTdd&&!host.checkTdd(s,s.red))throw Error('frozen TDD inputs changed: '+s.task.id)
       // Fast path: all tasks already have fresh independent acceptance evidence.
@@ -276,7 +276,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         let gate
         try{gate=await verify(s,initial&&!refreshed?initial[i]:undefined,lastRefreshSnapshot,!!initial&&!pendingReviewRepairs.size)}catch(error){
           if(!error.workspaceBefore||!host.refreshFinalWorkspace||!await host.refreshFinalWorkspace(error.workspaceBefore,signal))throw error
-          progress('workspace-recovery',s.task,'Refresh deterministic and independent verification evidence');gate=await verify(s)
+          progress('workspace-recovery',s.task,'Refresh all task verification evidence');continue finalRounds
         }
         refreshed=true
         lastRefreshSnapshot=gate.status==='pass'?gate.fingerprint:undefined
