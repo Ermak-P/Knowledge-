@@ -153,6 +153,12 @@ async function lifecycleCases(core,check,t){
         const before=f.fingerprint().tree,result=await action()
         if(opts.refactorScopeViolation)throw Error('inputs outside refactor scope or frozen tests changed')
         const changed=before!==f.fingerprint().tree
+        if(opts.rollbackRefactor&&changed){
+          calls.push('restore-refactor-checkpoint');f.edit()
+          const verified=await recovery.verify()
+          if(verified.status!=='pass')throw Error('refactor rollback verification failed: '+verified.reason)
+          return {result,changed,rolledBack:true,verifiedGreen:verified,reason:'Optional refactoring failed'}
+        }
         if(opts.transaction&&changed){
           const first=await recovery.verify()
           if(first.status==='pass')return {result,changed,verifiedGreen:first}
@@ -890,6 +896,20 @@ async function lifecycleCases(core,check,t){
     const bad=scenario({tasks,coverage:()=> 'pass',coverageMissingReads:true})
     check.match((await bad.execute()).reason,/missing assigned evidence/)
     check.equal(bad.calls.includes('actual-red'),true);check.equal(bad.calls.includes('coding:a'),false)
+  })
+  await run('fault injection: rejected optional refactor with restored GREEN completes final review',async()=>{
+    const task=fixture(core).task('a','test',true)
+    for(const verdict of ['blocked','rework']){
+      const x=scenario({tasks:[task],autoRefactor:true,rollbackRefactor:true,refactorVerdict:verdict,trackCoding:true,captureGreen:true,exposeSnapshot:true})
+      const result=await x.execute()
+      check.equal(result.status,'completed',result.reason)
+      check.equal(result.tasks[0].refactoring,'rolled-back')
+      check.equal(result.tasks[0].redVerified,true)
+      check.equal(x.counts.get('coding:a'),1);check.equal(x.counts.get('refactoring:a'),1);check.equal(x.counts.get('reviewing:root'),2)
+      check.ok(x.calls.indexOf('restore-refactor-checkpoint')<x.calls.lastIndexOf('green:a')&&x.calls.lastIndexOf('green:a')<x.calls.lastIndexOf('reviewing:root'))
+    }
+    const bad=scenario({tasks:[task],autoRefactor:true,rollbackRefactor:true,refactorVerdict:'blocked',green:s=>s.refactored?'blocked':'pass'})
+    const result=await bad.execute();check.equal(result.status,'blocked');check.match(result.reason,/rollback verification failed/);check.equal(bad.counts.get('reviewing:root'),1)
   })
   await run('transaction repairs trusted post-refactor compiler failure before final review',async()=>{
     const f=fixture(core),tasks=[{...f.task('a','test',true)}]
