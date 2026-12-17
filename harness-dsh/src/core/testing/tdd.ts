@@ -18,6 +18,7 @@ import {hash,failureDigest,identityFields,resultNames,methodInventory,classifier
 import {preservesTestInventory as includesResults} from './test-result-inventory.ts'
 import {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
 import {frozenTestEvidence} from '../orchestration/role-policy.ts'
+import {recoveryRoute} from '../recovery/recovery-policy.ts'
 export {redMismatch,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
 export {nunitDecimalCaseEdits} from '../recovery/compile-repair.ts'
 
@@ -410,8 +411,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const guard=async(owned=true)=>{
         await recovery?.assertSettled?.()
         if(signal.aborted||!this.checkTdd(s,red)||!same(before,outside()))throw Error('inputs outside refactor scope or frozen tests changed')
-        if(paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
         if(owned)transaction?.assertRestorable()
+        const violation=paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends
+        if(violation&&!transaction)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
+        if(violation&&!owned)throw Error('refactor rollback did not restore API declarations')
+        return violation
       }
       await guard()
       // Exceptions from an optional author or a bounded repair are not
@@ -426,7 +430,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         }
       }
       result=await activate(refactor)
-      await guard()
+      if(await guard())result={structured:{verdict:'blocked',detail:'Refactor deleted assigned source or changed friend-assembly declarations'}}
       let knownDigest=hashFiles(root,paths)
       const changed=beforeFiles!==knownDigest
       if(!recovery||!changed){
@@ -463,12 +467,13 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         const digest=hashFiles(root,paths)
         if(digest!==knownDigest)throw Error('refactor sources changed before repair')
         verdict=await activate(()=>recovery.repair({attempt:attempt+1,reason:verified.reason,compileErrors:errors,failures:verified.failure?.failures??[]}))
-        await guard()
+        if(await guard())verdict={structured:{verdict:'blocked',detail:'Refactor repair violated assigned source or friend-assembly contract'}}
         knownDigest=hashFiles(root,paths)
         if(digest===knownDigest)break
       }
       await guard()
       if(hashFiles(root,paths)!==knownDigest)throw Error('refactor sources changed before rollback')
+      if(recoveryRoute('optional-refactor-failed',{verified:true,safe:!!transaction}).action!=='rollback')throw Error('Refactor rollback not authorized')
       const restored=transaction.rollback()
       if(restored.status!=='restored')throw Error('refactor rollback conflict: '+JSON.stringify(restored.conflicts))
       await guard(false)

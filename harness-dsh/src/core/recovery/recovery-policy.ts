@@ -6,7 +6,7 @@ import {createRecoveryCoordinator} from './recovery-coordinator.ts'
 // remain authoritative. Keep actual observations separate from interpretation.
 export const recoveryDefaults=Object.freeze({
   maxRepairAttemptsPerDefect:3,maxAgentRestarts:2,maxAdditionalDiagnoses:1,
-  maxTaskRecoveryAttempts:5,maxRecoveryWallTimeMs:600000,maxRecoveryTokens:50000,
+  maxTaskRecoveryAttempts:12,maxRecoveryWallTimeMs:600000,maxRecoveryTokens:50000,
   maxTransientRetries:1
 })
 const bounds={maxRepairAttemptsPerDefect:[1,10],maxAgentRestarts:[0,10],maxAdditionalDiagnoses:[0,5],
@@ -22,7 +22,31 @@ const nonblank=v=>typeof v==='string'&&v.trim().length>0
 // Route only a verified corrective phase, never a model's proposed write scope.
 // All corrections still pass the existing role, transaction and evidence guards.
 const repairOwners=Object.freeze({planning:'planning',scaffold:'coding','scaffold-conflict':'verification','RED-repair':'testing','RED-contract':'testing','test-coverage':'verification','plan-coverage':'verification','green-diagnosis':'verification','semantic-correction':'verification',repair:'coding',refactor:'refactoring'})
-const greenRepairMode=Object.freeze({'production-defect':'repair','test-defect':'RED-repair'})
+// Host-validated observations select the next existing phase. This is a
+// policy decision, not a write grant or evidence of successful verification.
+const routes=Object.freeze({
+  'production-defect':{action:'repair',role:'coding',stage:'repair'},
+  'test-defect':{action:'repair',role:'testing',stage:'RED-repair'},
+  'plan-conflict':{action:'replan',role:'planning',stage:'planning'},
+  'passing-suite':{action:'qualify',role:'verification',stage:'already-satisfied'},
+  'optional-refactor-failed':{action:'rollback',role:'host',stage:'refactor'},
+  'interrupted-coding':{action:'qualify',role:'host',stage:'green-verification'},
+  'coverage-defect':{action:'repair',role:'testing',stage:'RED-repair'},
+  'existing-regression':{action:'qualify',role:'host',stage:'green-verification'}
+})
+export function recoveryRoute(kind,{verified=false,safe=true,available=true}={}){
+  return verified&&safe&&available&&Object.hasOwn(routes,kind)?routes[kind]:{action:'terminate',role:'host',stage:'blocked'}
+}
+const greenRepairMode=Object.freeze({'production-defect':routes['production-defect'].stage,'test-defect':routes['test-defect'].stage})
+// Only independently bound, changed source evidence can support a different
+// repair strategy with the same responsible role. Rewording is not progress.
+function diagnosisAnchors(d){
+  return (d?.anchors??d?.analyses?.flatMap(a=>a.anchors??[])??[]).filter(a=>nonblank(a.path)&&nonblank(a.excerpt)&&Number.isSafeInteger(a.line))
+}
+function newStrategy(previous,current){
+  const before=diagnosisAnchors(previous),after=diagnosisAnchors(current)
+  return before.length>0&&after.length>0&&after.some(a=>!before.some(b=>a.path===b.path&&a.excerpt===b.excerpt))
+}
 const exhausted=(limit,id)=>Object.assign(Error('recovery '+limit+' budget exhausted: '+id),{code:'BUDGET_EXHAUSTED'})
 // Retain error codes, exception types and actual values. Strip only known
 // volatile locations and final project suffixes, not all numbers or strings.
@@ -100,15 +124,15 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(deterministic)step(s,'CLASSIFICATION_DETERMINISTIC',{confidence:'high',decision})
     else step(s,'VERIFICATION_CLASSIFIED',{decision,evidenceValidated:true})
   }
-  function resolveGreenRepair(id,classification,{deterministic=false,previousClassification}={}){
-    const mode=greenRepairMode[classification],role=repairOwners[mode]
+  function resolveGreenRepair(id,classification,{deterministic=false,previousClassification,previousDiagnosis,diagnosis}={}){
+    const route=recoveryRoute(classification,{verified:true}),mode=greenRepairMode[classification],role=mode?route.role:null
     if(!role)throw Error('No qualified GREEN repair route: '+classification)
-    if(previousClassification&&greenRepairMode[previousClassification]===mode){
-      endGreen(id,'CYCLE_DETECTED','Independent reassessment confirmed the same failed repair route')
-      throw Error('repeated GREEN failure: independent reassessment did not establish a different responsible stage')
+    if(previousClassification&&greenRepairMode[previousClassification]===mode&&!newStrategy(previousDiagnosis,diagnosis)){
+      endGreen(id,'CYCLE_DETECTED','Independent reassessment confirmed the same failed repair strategy')
+      throw Error('repeated GREEN failure: independent reassessment did not establish a different responsible stage or source-grounded repair strategy')
     }
     classifyGreenRepair(id,role,{deterministic})
-    onEvent({event:'repair-routed',taskId:id,classification,role,stage:mode,...(previousClassification?{previousClassification}:{})})
+    onEvent({event:'repair-routed',taskId:id,classification,role,stage:mode,...(previousClassification?{previousClassification,strategyChanged:previousClassification===classification&&newStrategy(previousDiagnosis,diagnosis)}:{})})
     return role
   }
   function finishGreenAttempt(id,verified){
@@ -218,6 +242,9 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     const s=tasks.get(taskId);if(!s)return
     s.episodeStart=s.history.length
     s.reassessed=false
+    // Acceptance ends the defect episode; a later independently found defect
+    // must not inherit its per-defect repair counter. Global limits stay intact.
+    s.byDefect.clear();s.diagnoses=0
     pauseClock(s)
   }
   function bindRuntime(runtime){

@@ -28,7 +28,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
     const compact=compactGreenEligible(s.task,evidence)
     const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,
-      diagnosticInventory,...(reassessment?{reassessment:{previousDiagnosis:reassessment.previousDiagnosis,instruction:'The previous independently diagnosed repair did not resolve the same verified failure. Reassess the cause and responsible stage against actual sources and runner evidence. Do not repeat the former repair merely because it was previously approved. Return insufficient-evidence if a different responsible stage cannot be established.'}}:{}),executionContext:{commandHash:s.red.commandHash,
+      diagnosticInventory,...(reassessment?{reassessment:{previousDiagnosis:reassessment.previousDiagnosis,instruction:'The previous independently diagnosed repair did not resolve the same verified failure. Reassess the cause and responsible stage against actual sources and runner evidence. Do not repeat the former repair merely because it was previously approved. Return insufficient-evidence unless a different responsible stage or a materially different source-grounded repair strategy can be established.'}}:{}),executionContext:{commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
     let reviewed,invalid,diagnosticCorrection
@@ -56,13 +56,13 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(d.classification==='test-defect'){
       const paths=diagnosedRepairPaths(s,book.tasks.values(),reviewed)
       if(!paths.length||typeof host.restartTesting!=='function')throw Error('controlled test repair unavailable: no safe task-local Testing restart; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
-      recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification})
+      recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification,previousDiagnosis:reassessment?.previousDiagnosis,diagnosis:d})
       s.testingRepair={red:s.red,paths,diagnosis:d,reason:g.reason,reviewSnapshot:reviewed.fingerprint}
       progress('testing-restart',s.task,d.detail)
       return 'Independent Verification identified a test defect: '+d.detail
     }
     if(d.classification!=='production-defect')throw Error('GREEN '+d.classification+': trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
-    recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification})
+    recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification,previousDiagnosis:reassessment?.previousDiagnosis,diagnosis:d})
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined,deferPassToBatch=false)=>{

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createRecoveryPolicy,recoveryLimits,greenObservation,compareRecoveryProgress,recoveryCycle,recoveryActivation,normalizeDiagnostic} from '../../src/core/recovery/recovery-policy.ts'
+import {createRecoveryPolicy,recoveryLimits,greenObservation,compareRecoveryProgress,recoveryCycle,recoveryActivation,normalizeDiagnostic,recoveryRoute} from '../../src/core/recovery/recovery-policy.ts'
 import {createActivationRecovery} from '../../src/core/orchestration/activation-recovery.ts'
 
 const make=(tree,errors,kind='compile_failure')=>({status:'fail',run:{classifier:kind,fingerprint:{available:true,tree},failed:kind==='test_failure'?errors.length:0,passed:0,results:errors,failures:errors},failure:{classifier:kind,compileErrors:errors}})
@@ -339,4 +339,28 @@ test('trusted cross-task RED stops interrupted Testing without consuming another
     else assert.match((await spawn('testing',state,{mode:'RED'},null,signal)).structured.detail,/Existing RED crosses task boundary/)
     assert.equal(calls,1)
   }
+})
+
+test('recovery routing is deterministic and never overrides unsafe or unavailable evidence',()=>{
+  for(const [kind,action,role] of [['production-defect','repair','coding'],['test-defect','repair','testing'],['plan-conflict','replan','planning'],['passing-suite','qualify','verification'],['optional-refactor-failed','rollback','host'],['interrupted-coding','qualify','host'],['coverage-defect','repair','testing'],['existing-regression','qualify','host']]){
+    assert.deepEqual([recoveryRoute(kind,{verified:true}).action,recoveryRoute(kind,{verified:true}).role],[action,role])
+    for(const flags of [{},{verified:true,safe:false},{verified:true,available:false}])assert.equal(recoveryRoute(kind,flags).action,'terminate')
+  }
+})
+test('same responsible role is allowed once with materially different independently bound source evidence',()=>{
+  const p=createRecoveryPolicy()
+  p.beginGreenDiagnosis('task','review')
+  const prior={anchors:[{path:'App.cs',line:1,excerpt:'old implementation'}]}
+  const diagnosis={anchors:[{path:'App.cs',line:2,excerpt:'different responsible branch'}]}
+  assert.equal(p.resolveGreenRepair('task','production-defect',{previousClassification:'production-defect',previousDiagnosis:prior,diagnosis}),'coding')
+  const q=createRecoveryPolicy();q.beginGreenDiagnosis('task','review')
+  assert.throws(()=>q.resolveGreenRepair('task','production-defect',{previousClassification:'production-defect',previousDiagnosis:prior,diagnosis:{detail:'different words',anchors:[{...prior.anchors[0],line:9}]}}),/repair strategy/)
+})
+test('accepted defect does not exhaust later independent repair allowance; overall cap persists',()=>{
+  const p=createRecoveryPolicy({maxRepairAttemptsPerDefect:1,maxTaskRecoveryAttempts:2})
+  p.settle(reserve(p),'no-model','pass')
+  p.verified('task')
+  p.settle(reserve(p),'no-model','pass')
+  p.verified('task')
+  assert.throws(()=>reserve(p),/attempt budget/)
 })

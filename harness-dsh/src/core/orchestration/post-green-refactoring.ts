@@ -8,8 +8,9 @@ export async function runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,
     const trigger=finding.detail
     if(!paths.length||paths.some(p=>!eligible.includes(p)))return greenSnapshot
     if(paths.length){
-      if(!host.runRefactor)throw Error('trusted refactor guard unavailable')
-      s.refactored=true;progress('refactor',s.task,trigger)
+      s.refactored=true
+      if(!host.runRefactor){s.refactorOutcome='skipped';progress('refactor-no-change',s.task,'Optional refactor skipped: trusted transaction unavailable');return greenSnapshot}
+      progress('refactor',s.task,trigger)
       let lastRefactor
       const activateRefactor=async(extra)=>{
         lastRefactor=await child('refactoring',s,{...taskPrompt(s),mode:'refactor',writablePaths:paths,refactorReason:trigger,redVerified:true,...extra},resultSchema)
@@ -43,7 +44,7 @@ export async function runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,
         }else{settleReview(lastRefactor,'pass','Refactoring accepted after independent GREEN.');s.refactorOutcome='changed'}
       }else if(!refined.changed){
         settleReview(lastRefactor,refined.result?.structured?.verdict==='pass'?'pass':'rejected','No changes; current GREEN retained. '+String(refined.result?.structured?.detail??''))
-        s.refactorOutcome='no-change';progress('refactor-no-change',s.task,'No assigned inputs changed; final gate still checks live evidence.')
+        s.refactorOutcome=refined.skipped?'skipped':'no-change';progress('refactor-no-change',s.task,refined.skipped?'Optional refactor skipped: '+String(refined.reason??'checkpoint unavailable'):'No assigned inputs changed; final gate still checks live evidence.')
       }else{
         if(refined.result?.structured?.verdict!=='pass')throw Error('refactor blocked after changing sources: '+String(refined.result?.structured?.detail??'no successful verdict'))
         // Invalidate all earlier receipts, including build/semantic checks.

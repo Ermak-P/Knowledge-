@@ -454,7 +454,12 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       async runRefactor(state,red,paths,snapshot,action,checkSignal,recovery){
         if(run.refactorPermit)throw Error('nested refactor transaction')
         lock.assertOwned();checkSignal.throwIfAborted()
-        const transaction=createScaffoldTransaction(root,paths,lock.assertOwned,{captureAll:true})
+        let transaction
+        try{transaction=createScaffoldTransaction(root,paths,lock.assertOwned,{captureAll:true})}catch(error){
+          lock.assertOwned();checkSignal.throwIfAborted();run.assertShared()
+          if(run.teardownFailed||s.compareFingerprints(snapshot,fresh([],state.task.id))!=='same'||!tdd.checkTdd(state,red))throw error
+          return {changed:false,skipped:true,reason:String(error).slice(0,1200)}
+        }
         const permit={state,red,paths:[...paths],transaction}
         run.refactorPermit=permit
         try{

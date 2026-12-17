@@ -15,6 +15,7 @@ import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '.
 import {freeze,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {activationPhase} from './activation-phase.ts'
 import {frozenTestEvidence} from './role-policy.ts'
+import {recoveryRoute} from '../recovery/recovery-policy.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import {PlanScopeError,planningDiagnostic} from '../planning/planning-boundary.ts'
 
@@ -195,7 +196,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       settleReview(reviewed,'blocked',invalid??'No independently established prior task defect');return false
     }
     const issue=reviewed.structured.issues[0],owner=prior.find(s=>s.task.id===issue.taskId)
-    if(!owner||issue.productionPaths.some(p=>paths.includes(p)||[...book.tasks.values()].some(s=>s.red?.valid&&(s.red.testProject?.inputs??[]).includes(p)))){settleReview(reviewed,'blocked','Repair scope overlaps current scaffold or frozen inputs');return false}
+    if(!owner||issue.productionPaths.some(p=>paths.includes(p)||[...book.tasks.values()].some(s=>frozenTestEvidence(s)&&(frozenTestEvidence(s).testProject?.inputs??[]).includes(p)))){settleReview(reviewed,'blocked','Repair scope overlaps current scaffold or frozen inputs');return false}
     await host.scaffoldRecoveryGuard(current,reviewed.fingerprint,signal)
     settleReview(reviewed,'rework',issue.detail)
     owner.scaffoldOwnerRepair=reviewed.fingerprint;owner.regressionCodingPaths=issue.productionPaths;owner.greenPassed=false
@@ -302,7 +303,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       try{await execute(s,'');i++}catch(error){
         // Only a Host-proven pre-RED cross-task baseline conflict can replace
         // the unfinished suffix. Model prose and post-freeze failures cannot.
-        if(replanned||error.code!=='PLAN_CROSS_TASK_RED'||!error.planConflict||!host.prepareReplan||!host.acceptReplan||signal.aborted||states.slice(i).some(t=>frozenTestEvidence(t))||states.slice(0,i).some(t=>!t.lastAcceptedSnapshot?.available))throw error
+        if(recoveryRoute('plan-conflict',{verified:error.code==='PLAN_CROSS_TASK_RED'&&!!error.planConflict,safe:!signal.aborted&&!states.slice(i).some(t=>frozenTestEvidence(t))&&states.slice(0,i).every(t=>t.lastAcceptedSnapshot?.available),available:!replanned&&!!host.prepareReplan&&!!host.acceptReplan}).action!=='replan')throw error
         replanned=true
         const context=await host.prepareReplan(architecture,i,s,error.planConflict)
         check();progress('planning-recovery',s.task,error.message)
