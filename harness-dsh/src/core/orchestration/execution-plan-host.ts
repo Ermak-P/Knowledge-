@@ -44,6 +44,7 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(!replan)throw Error('No active automatic replanning transaction')
       const issue=replanArchitectureIssue(replan.previous,plan,replan.acceptedCount,replan.conflict)
       if(issue)throw Error(issue)
+      assertUnchanged(run,replan.conflict.fingerprint,snapshot,'replanned architecture must retain the trusted failing baseline')
       assertUnchanged(run,snapshot,fresh(),'replanned architecture after independent review')
       run.assertShared()
       for(const s of [...run.book.tasks.values()].slice(0,replan.acceptedCount))if(s.red?.valid&&!checkFrozenTdd(s,s.red))throw Error('Accepted frozen TDD inputs changed during replanning')

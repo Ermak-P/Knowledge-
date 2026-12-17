@@ -299,7 +299,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const revised=await child('planning',null,{request,replan:context,correction:{reason:error.message,diagnostic:{code:'PLAN_CROSS_TASK_RED'},instruction:context.instruction}},planConfirmationSchema)
         planningMetrics.formalAttempts++
         const checked=await host.validateDraft(revised.structured,revised.fingerprint)
-        if(!checked.valid||checked.clarification)throw planError(checked.diagnostics??[])
+        if(!checked.valid||checked.clarification){planningMetrics.formalRejected++;throw planError(checked.diagnostics?.length?checked.diagnostics:[{code:'PLAN_REPLAN_SCOPE',path:'tasks',reason:'Replacement must preserve the original request'}])}
         const candidate=checked.plan
         const issue=replanArchitectureIssue(architecture,candidate,i,error.planConflict)
         if(issue)throw Error(issue)

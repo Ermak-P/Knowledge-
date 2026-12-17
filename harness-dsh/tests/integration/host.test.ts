@@ -14,6 +14,7 @@ import { mockLibraries } from '../support/mock-libraries.ts'
 import { handoffJournal } from '../../src/core/ui/handoff-state.ts'
 import { roleOutputLimits, createAgentProgress } from '../../src/core/recovery/agent-progress.ts'
 import { installEngineeringObservers } from '../../src/core/orchestration/engineering-observers.ts'
+import { createExecutionPlanHost, installPlanValidation } from '../../src/core/orchestration/execution-plan-host.ts'
 
 async function exerciseHost(mount,root,libs,files,signal,config={}){
   let version=1,seq=0,disposed=0,checks=0,testingActivations=0
@@ -859,4 +860,54 @@ test('distinct empty native searches are progress, repeated identical queries st
     observe({agent:{id:'coding'},name,arguments:{path:'Other',pattern:'*.cs'}},{isError:false,content:[{type:'text',text:'No files found'}]})
     assert.equal(assignment.authorFailure,undefined)
   }
+})
+
+test('Host replan prepends immutable accepted architecture and rematerializes only the unaccepted tasks',async t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-replan-host-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  for(const p of ['App','Tests'])mkdirSync(join(root,p))
+  for(const path of ['App/A.cs','App/B.cs','App/C.cs','App/App.csproj','Tests/Tests.csproj','Tests/BTests.cs'])writeFileSync(join(root,path),'fixture')
+  const lock={assertOwned(){}},signal=new AbortController().signal
+  let tree='baseline',refreshed=0
+  const fresh=()=>({available:true,tree})
+  const run={checks:new Set(),book:{tasks:new Map(),drain:async()=>{}},scaffoldTransactions:new Map(),codingTransactions:new Map(),sharedSeals:new Map(),assertShared(){},projectPaths:['App/App.csproj','Tests/Tests.csproj'],testProjects:['Tests/Tests.csproj'],approvedArchitectureSnapshot:fresh(),approvedControls:new Set(),discoveredFacts:[]}
+  const request='Implement all parts'
+  installPlanValidation({run,lock,root,request,tddMode:'auto',preparePlan:r=>r,readReviewSource:p=>readFileSync(join(root,p),'utf8')})
+  const raw=(name)=>({objective:'Implement '+name,codingFiles:['App/'+name+'.cs'],testRoots:['Tests'],sharedFiles:[],requirements:[{quote:request,expected:'Implement '+name,kind:'behavior'}]})
+  const old=run.validateArchitecture({tasks:['A','B','C'].map(raw)},false)
+  assert.equal(old.valid,true,JSON.stringify(old.diagnostics))
+  const previous=old.plan
+  const first={task:previous[0],red:{valid:true},greenPassed:true,lastAcceptedSnapshot:fresh()}
+  const current={task:{...previous[1],testFiles:['Tests/BTests.cs']},red:null}
+  const last={task:previous[2],red:null}
+  for(const s of [first,current,last])run.book.tasks.set(s.task.id,s)
+  const conflict={path:'App/C.cs',testTarget:'Tests/Tests.csproj',testName:'C',reason:'Existing RED crosses task boundary',fingerprint:fresh()}
+  const host=createExecutionPlanHost({run,signal,root,lock,request,fresh,assertUnchanged(_run,before,after){assert.equal(before?.tree,after?.tree,'stale snapshot')},log(){},baseline:new Map(),readReviewSource:p=>readFileSync(join(root,p),'utf8'),existingTestHints:()=>[],extensionFindings:()=>[],refreshTestSourceInventory:()=>{refreshed++},checkFrozenTdd:()=>true})
+  const context=await host.prepareReplan(previous,1,current,conflict)
+  assert.deepEqual(context.acceptedArchitecture,[previous[0]])
+  assert.equal(refreshed,1)
+  assert.deepEqual(context.requiredPlanReads,['App/C.cs','Tests/BTests.cs'])
+  const merged={...raw('B'),objective:'Implement B and C',codingFiles:['App/B.cs','App/C.cs'],requirements:[{quote:request,expected:'Implement B\nImplement C',kind:'behavior'}]}
+  const proposed=run.validateArchitecture({tasks:[merged]},false)
+  assert.equal(proposed.valid,true,JSON.stringify(proposed.diagnostics))
+  assert.deepEqual(proposed.plan[0],previous[0])
+  assert.equal(proposed.plan.length,2)
+  assert.deepEqual(host.validateDraft({tasks:proposed.plan}).plan,proposed.plan)
+  for(const invalid of [{...merged,codingFiles:[...merged.codingFiles,'App/Extra.cs']},{...merged,requirements:raw('B').requirements}]){
+    const checked=run.validateArchitecture({tasks:[invalid]},false)
+    assert.equal(checked.valid,false);assert.equal(checked.diagnostics[0].code,'PLAN_REPLAN_SCOPE')
+  }
+  tree='external-change'
+  await assert.rejects(host.acceptReplan(proposed.plan,fresh()),/stale snapshot/)
+  tree='baseline'
+  const replacement=await host.acceptReplan(proposed.plan,fresh())
+  assert.equal(replacement.length,1);assert.equal(replacement[0].id,'task-2')
+  assert.deepEqual(replacement[0].codingFiles,['App/B.cs','App/C.cs'])
+  assert.equal(run.book.tasks.get('task-1'),first)
+  assert.equal(run.replan,undefined)
+  assert.equal(run.replanTestScope.target,'Tests/Tests.csproj')
+  const wrong=await host.prepareExecutionTask(proposed.plan[1],{verdict:'pass',detail:'wrong project',testFiles:[],testTarget:'Tests/Other.csproj',buildTargets:['App/App.csproj']},[],proposed.plan,fresh())
+  assert.equal(wrong.valid,false)
+  assert.match(wrong.diagnostics.map(d=>d.reason).join(' '),/original failing test project|test project/i)
 })

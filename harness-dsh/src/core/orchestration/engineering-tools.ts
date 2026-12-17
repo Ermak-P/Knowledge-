@@ -61,6 +61,10 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
         a.baselineFailures=result.baseline?.failures??[]
         a.recoveryFailures=result.baseline?.recoveryFailures??[]
         a.baselineRows=result.baseline?.baselineFailureRows
+        // The Host has already proved that the selected baseline cannot be
+        // resolved by this Testing increment. Stop this author before any
+        // pointless RED repair or repeated scope discovery.
+        if(a.state.registrationBaseline?.planConflict)stopAuthor(a,a.state.registrationBaseline.planConflict.reason)
       }
       return JSON.stringify(result.valid?{...result,task:testingTaskView(result.task)}:result)
     }finally{if(pending)a.run.checks.delete(pending);a.registeringTesting=false}

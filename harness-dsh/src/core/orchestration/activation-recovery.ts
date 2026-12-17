@@ -30,7 +30,8 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
         finally{if(ticket)run.recovery.settle(ticket,usage,outcome)}
         return result
       }catch(error){
-        if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}
+        const hostBlock=role==='testing'&&(state?.pendingScaffoldRepair??state?.registrationBaseline?.planConflict)
+        if(hostBlock&&!run.teardownFailed&&!error.cleanupUnconfirmed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:hostBlock.reason}}
         if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
         // A generation stop is not a verdict on the implementation. Hand
         // useful, settled Coding changes to the ordinary Host GREEN path,

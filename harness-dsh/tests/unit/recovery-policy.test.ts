@@ -328,3 +328,15 @@ test('completed interrupted implementation can be qualified with zero agent rest
   assert.equal((await spawn('coding',state,{mode:'implementation'},null,signal)).interruptedCoding,true)
   assert.equal(calls,1)
 })
+
+test('trusted cross-task RED stops interrupted Testing without consuming another agent restart',async()=>{
+  for(const unsafe of [false,true]){
+    const signal=new AbortController().signal,recovery=createRecoveryPolicy({maxAgentRestarts:0}),state={task:{id:'task'},registrationBaseline:{comparable:false,planConflict:{reason:'Existing RED crosses task boundary'}}}
+    const run={id:'replan-testing',signal,recovery,teardownFailed:unsafe,checks:new Set(),book:{drain:async()=>{}}}
+    let calls=0
+    const spawn=createActivationRecovery({run,recoveryConfig:recovery.limits,lock:{assertOwned(){}},log(){},host:{async spawnOnce(){calls++;throw Error('Testing interrupted after trusted baseline')}}})
+    if(unsafe)await assert.rejects(spawn('testing',state,{mode:'RED'},null,signal),/Testing interrupted/)
+    else assert.match((await spawn('testing',state,{mode:'RED'},null,signal)).structured.detail,/Existing RED crosses task boundary/)
+    assert.equal(calls,1)
+  }
+})
