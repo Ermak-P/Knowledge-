@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createAgentProgress,compactDiscoveryContext,toolFailureObservation} from '../../src/core/recovery/agent-progress.ts'
+import {createAgentProgress,compactDiscoveryContext,toolFailureObservation,reasoningRecovery,activationRecoveryObjective} from '../../src/core/recovery/agent-progress.ts'
 
 test('periodic tool sequences stop before identical-observation limits, while exploration proceeds',()=>{
   const stops=[],monitor=createAgentProgress('verification',reason=>stops.push(reason))
@@ -174,19 +174,27 @@ test('new transport attempts cannot reset the no-action reasoning budget',()=>{
 })
 
 
-test('sustained non-periodic recurrence stops without a phrase blacklist',()=>{
-  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
+test('sustained non-periodic recurrence stops only Testing; other roles retain the original watchdog',()=>{
   const groups=Array.from({length:32},(_,i)=>Array.from({length:8},(_,j)=>'fact'+i+'word'+j).join(' '))
-  for(let round=0;round<6&&!stops.length;round++){
-    const block=groups.map((_,i)=>groups[(i*(round%2?5:3)+round)%32]).join(' ')+' '
-    // Split words across stream chunks as real providers do.
-    for(let i=0;i<block.length;i+=37)m.frame({type:'chunk',chunk:{type:'reasoning-delta',text:block.slice(i,i+37)}})
+  for(const role of ['testing','planning','coding','verification','reviewing','refactoring']){
+    const stops=[],m=createAgentProgress(role,r=>stops.push(r))
+    for(let round=0;round<6&&!stops.length;round++){
+      const block=groups.map((_,i)=>groups[(i*(round%2?5:3)+round)%32]).join(' ')+' '
+      // Replay the same non-periodic stream for every role.
+      for(let i=0;i<block.length;i+=37)m.frame({type:'chunk',chunk:{type:'reasoning-delta',text:block.slice(i,i+37)}})
+    }
+    if(role==='testing')assert.match(stops[0],/recurring reasoning/)
+    else{
+      assert.deepEqual(stops,[],role)
+      // Exact periodic repetition is still stopped by the original watchdog.
+      for(let i=0;i<50&&!stops.length;i++)m.frame({type:'chunk',chunk:{type:'reasoning-delta',text:'The source and the expected result are consistent on every path. '}})
+      assert.match(stops[0],/repetitive reasoning/)
+    }
+    m.dispose()
   }
-  assert.match(stops[0],/recurring reasoning/)
-  m.dispose()
 })
 test('distinct reasoning and completed tool actions do not accumulate recurrence',()=>{
-  const stops=[],m=createAgentProgress('verification',r=>stops.push(r))
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
   const frame=text=>m.frame({type:'chunk',chunk:{type:'reasoning-delta',text}})
   for(let i=0;i<12;i++)frame(Array.from({length:256},(_,j)=>'unique'+i+'word'+j).join(' ')+' ')
   assert.deepEqual(stops,[])
@@ -194,4 +202,18 @@ test('distinct reasoning and completed tool actions do not accumulate recurrence
   for(let i=0;i<8;i++){frame(block);m.tool('read',true,'different-source-'+i)}
   assert.deepEqual(stops,[])
   m.dispose()
+})
+
+
+test('only Testing uses adaptive reasoning recovery; other roles keep the previous output-limit objective',()=>{
+  for(const role of ['testing','planning','coding','verification','reviewing','refactoring']){
+    const adaptive=role==='testing'
+    assert.equal(reasoningRecovery(role,'max-tokens'),adaptive)
+    assert.equal(reasoningRecovery(role,'agent-no-progress','recurring reasoning without concrete action'),adaptive)
+    assert.equal(reasoningRecovery(role,'agent-no-progress','repeated tool failure'),false)
+    assert.equal(reasoningRecovery(role,'invalid-structured-output'),false)
+    const objective=activationRecoveryObjective('max-tokens','output-token budget exhausted',role)
+    if(adaptive)assert.match(objective,/next required tool action/)
+    else assert.equal(objective,'Continue from completed work; take the next concrete action or report the blocker.')
+  }
 })

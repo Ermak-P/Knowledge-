@@ -18,7 +18,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
   let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
   const tinyReads=new Map(),failureObservations=new Map(),failureDiagnostics=new Map(),recentActions=[]
   let repeatedDiscoveries=0,reasoningTail='',reasoningCheckedAt=0
-  // Count recurring phrases in non-overlapping windows. This catches sustained
+  // Testing only: count recurring phrases in non-overlapping windows. This catches sustained
   // re-deliberation with intervening text, not just exact periodic suffixes.
   // Bounded history, no phrase blacklist, no model/tokenizer dependency.
   const reasoningPhrases=new Map()
@@ -130,7 +130,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
           reasoningCheckedAt=reasoningChars
           if(repeatedTail(reasoningTail,true))halt('repetitive reasoning; use the observed evidence to take the next concrete action')
         }
-        if(!reason&&recurringReasoning(c.text))halt('recurring reasoning without concrete action; use the observed evidence to take the next concrete action')
+        if(role==='testing'&&!reason&&recurringReasoning(c.text))halt('recurring reasoning without concrete action; use the observed evidence to take the next concrete action')
       }
       continuous+=c.text.length;peakContinuous=Math.max(peakContinuous,continuous)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
@@ -217,14 +217,14 @@ export function interruptedAgentError(result,events=[]){
   return null
 }
 
-export function reasoningRecovery(code,diagnostic=''){
-  return code==='max-tokens'||code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic)
+export function reasoningRecovery(role,code,diagnostic=''){
+  return role==='testing'&&(code==='max-tokens'||code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic))
 }
-export function activationRecoveryObjective(code,diagnostic){
+export function activationRecoveryObjective(code,diagnostic,role?){
   if(code==='invalid-structured-output')return 'Submit the required structured result after correcting the reported schema or evidence issue.'
-  if(code==='max-tokens')return 'The previous output budget was exhausted. Do not restart the analysis or draft the whole solution in reasoning. Use confirmed facts, perform the next required tool action, then continue the assigned checks and structured handoff or report a concrete blocker.'
+  if(code==='max-tokens')return role!=='testing'?'Continue from completed work; take the next concrete action or report the blocker.':'The previous output budget was exhausted. Do not restart the analysis or draft the whole solution in reasoning. Use confirmed facts, perform the next required tool action, then continue the assigned checks and structured handoff or report a concrete blocker.'
   if(code==='agent-no-progress'&&/\b(?:read|reads|tool-call cycle)\b/i.test(diagnostic))return 'Use the discovered evidence. Read a meaningful range only for a specific unanswered question, then resolve the assigned objective.'
-  if(reasoningRecovery(code,diagnostic))return 'Stop repeating the analysis. Resolve each distinct defect or requirement once and submit the required structured result; report insufficient evidence rather than rephrasing the same reasoning.'
+  if(code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic))return 'Stop repeating the analysis. Resolve each distinct defect or requirement once and submit the required structured result; report insufficient evidence rather than rephrasing the same reasoning.'
   return 'Resolve the reported failure and continue the current stage, preserving completed work.'
 }
 export function agentUsage(events){

@@ -45,7 +45,8 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(shown.steps.at(-1).id,spec.childId)
       assert.equal(shown.steps.at(-1).status,'running')
       assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller');assert.equal(spec.parent,parent)
-      assert.deepEqual(spec.agentOptions,{...(config.subagentReasoningEffort==='inherit'||config.fixtureNoReasoning?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
+      const adaptiveTesting=role==='testing'&&config.fixtureScopeStop&&payload.agentRecovery?.reason==='max-tokens'
+      assert.deepEqual(spec.agentOptions,{...(config.fixtureNoReasoning||config.subagentReasoningEffort==='inherit'&&!adaptiveTesting?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
       assert.equal(deny(child,'mcp__knowledge__knowledge_context'),planAudit)
@@ -516,7 +517,7 @@ test('Testing retains unchanged pre-registration discovery after max-tokens and 
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   execFileSync('git',['init','-q'],{cwd:root})
   mkdirSync(join(root,'Src'));mkdirSync(join(root,'Tests'))
-  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureScopeStop:true,roleOutputLimits:{testing:65536}})
+  await exerciseHost(mountEngineering,root,mockLibraries(),{write:(p,v)=>writeFileSync(join(root,p),v),read:p=>readFileSync(join(root,p),'utf8')},new AbortController().signal,{fixtureScopeStop:true,roleOutputLimits:{testing:65536},subagentReasoningEffort:'inherit'})
 })
 
 test('Planning and scaffold distinguish placement, API accessibility and legal entry point',()=>{
