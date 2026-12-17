@@ -205,15 +205,35 @@ test('distinct reasoning and completed tool actions do not accumulate recurrence
 })
 
 
-test('only Testing uses adaptive reasoning recovery; other roles keep the previous output-limit objective',()=>{
+test('generation-budget recovery requests less reasoning for any role, not arbitrary interruptions',()=>{
+  for(const [code,diagnostic] of [['max-tokens','output-token budget exhausted'],['agent-no-progress','planning failed: continuous text/reasoning budget exceeded']]){
+    assert.equal(reasoningRecovery(code,diagnostic),true)
+    assert.match(activationRecoveryObjective(code,diagnostic),/less reasoning.*next required tool action/)
+  }
+  for(const diagnostic of ['recurring reasoning without concrete action','repeated tool failure','tool argument generation inactivity timeout'])assert.equal(reasoningRecovery('agent-no-progress',diagnostic),false)
+  assert.equal(reasoningRecovery('invalid-structured-output'),false)
+})
+
+test('temporary non-interrupting mode allows repetition while retaining generation and tool limits',()=>{
   for(const role of ['testing','planning','coding','verification','reviewing','refactoring']){
-    const adaptive=role==='testing'
-    assert.equal(reasoningRecovery(role,'max-tokens'),adaptive)
-    assert.equal(reasoningRecovery(role,'agent-no-progress','recurring reasoning without concrete action'),adaptive)
-    assert.equal(reasoningRecovery(role,'agent-no-progress','repeated tool failure'),false)
-    assert.equal(reasoningRecovery(role,'invalid-structured-output'),false)
-    const objective=activationRecoveryObjective('max-tokens','output-token budget exhausted',role)
-    if(adaptive)assert.match(objective,/next required tool action/)
-    else assert.equal(objective,'Continue from completed work; take the next concrete action or report the blocker.')
+    const stops=[],m=createAgentProgress(role,r=>stops.push(r),{detectRepetition:false,textLimit:8192,toolLimit:100,failureLimit:20,planArgumentLimit:4096,argumentLimit:4096})
+    for(let i=0;i<10;i++)m.tool('read',true,'same',{file_path:'App.cs',offset:i,limit:1})
+    for(let i=0;i<6;i++){m.tool('grep',true,'same');m.tool('read',true,'same')}
+    for(let i=0;i<6;i++)m.tool('read',false,'same',{},'same error')
+    assert.deepEqual(stops,[],role)
+    m.frame({type:'chunk',chunk:{type:'tool-call-delta',index:0,name:'grep',argumentsDelta:'Repeat the same structured argument. '.repeat(40)}})
+    m.frame({type:'chunk',chunk:{type:'block-end',index:0}})
+    const repeated='The source and the expected result are consistent on every path. '
+    m.frame({type:'chunk',chunk:{type:'reasoning-delta',text:repeated.repeat(50)}})
+    assert.deepEqual(stops,[],role)
+    m.frame({type:'chunk',chunk:{type:'reasoning-delta',text:'x'.repeat(8192)}})
+    assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
+    m.dispose()
+    const calls=[],n=createAgentProgress(role,r=>calls.push(r),{detectRepetition:false,toolLimit:4})
+    for(let i=0;i<4;i++)n.tool('read',true,'same')
+    assert.deepEqual(calls,['tool call budget exceeded'])
+    const failures=[],f=createAgentProgress(role,r=>failures.push(r),{detectRepetition:false,failureLimit:4})
+    for(let i=0;i<4;i++)f.tool('read',false,'same')
+    assert.deepEqual(failures,['failed tool budget exceeded'])
   }
 })

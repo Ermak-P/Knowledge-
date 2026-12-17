@@ -14,7 +14,7 @@ export function toolFailureObservation(result){
   return [typeof code==='string'?code:'',message.slice(0,2048).replace(/\(\d+,\d+\)(?=\s*:)/g,'').replace(/\s+/g,' ').trim()].filter(Boolean).join(': ').slice(0,300)
 }
 
-export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
+export function createAgentProgress(role,stop,{detectRepetition=true,textLimit=defaultAgentTextLimit,toolLimit=Infinity,failureLimit=Infinity,planArgumentLimit=24*1024,argumentLimit=128*1024,writeArgumentLimit=2*1024*1024,argumentTimeoutMs=60000,writeArgumentTimeoutMs=180000,clock=Date.now,schedule=setTimeout,unschedule=clearTimeout}={}){
   let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
   const tinyReads=new Map(),failureObservations=new Map(),failureDiagnostics=new Map(),recentActions=[]
   let repeatedDiscoveries=0,reasoningTail='',reasoningCheckedAt=0
@@ -96,7 +96,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
     const elapsed=clock()-value.started
     peakArgumentMs=Math.max(peakArgumentMs,elapsed)
     if(value.chars>value.limit){halt('tool argument generation size limit: '+(value.name||role));return}
-    if(!value.writing){
+    if(detectRepetition&&!value.writing){
       value.tail=(value.tail+delta).slice(-2048)
       if(value.chars-value.checkedAt>=256){
         value.checkedAt=value.chars
@@ -125,12 +125,14 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
       if(c.type==='text-delta')textChars+=c.text.length
       else{
         reasoningChars+=c.text.length
-        reasoningTail=(reasoningTail+c.text).slice(-2048)
-        if(reasoningChars-reasoningCheckedAt>=512){
-          reasoningCheckedAt=reasoningChars
-          if(repeatedTail(reasoningTail,true))halt('repetitive reasoning; use the observed evidence to take the next concrete action')
+        if(detectRepetition){
+          reasoningTail=(reasoningTail+c.text).slice(-2048)
+          if(reasoningChars-reasoningCheckedAt>=512){
+            reasoningCheckedAt=reasoningChars
+            if(repeatedTail(reasoningTail,true))halt('repetitive reasoning; use the observed evidence to take the next concrete action')
+          }
+          if(role==='testing'&&!reason&&recurringReasoning(c.text))halt('recurring reasoning without concrete action; use the observed evidence to take the next concrete action')
         }
-        if(role==='testing'&&!reason&&recurringReasoning(c.text))halt('recurring reasoning without concrete action; use the observed evidence to take the next concrete action')
       }
       continuous+=c.text.length;peakContinuous=Math.max(peakContinuous,continuous)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
@@ -144,7 +146,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
         readObservations.clear();tinyReads.clear();failureObservations.clear();failureDiagnostics.clear();repeatedDiscoveries=0
       }
       if(!key)recentActions.length=0
-      else{
+      else if(detectRepetition){
         recentActions.push({key,name})
         if(recentActions.length>12)recentActions.shift()
         for(let period=2;period<=4&&period*3<=recentActions.length;period++){
@@ -165,21 +167,21 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
           tinyReads.set(path,{offset,streak,direction:adjacent?Math.sign(delta):0})
           if(tinyReads.size>128)tinyReads.delete(tinyReads.keys().next().value)
           peakTinyReadStreak=Math.max(peakTinyReadStreak,streak)
-          if(streak>=8)halt('sequential tiny reads without progress: '+path.slice(0,200)+'; read a useful range or search for a symbol')
+          if(detectRepetition&&streak>=8)halt('sequential tiny reads without progress: '+path.slice(0,200)+'; read a useful range or search for a symbol')
         }else tinyReads.delete(path)
       }
       if(!success&&key){
         const failures=(failureObservations.get(key)??0)+1
         failureObservations.set(key,failures)
         if(failureObservations.size>256)failureObservations.delete(failureObservations.keys().next().value)
-        if(failures>=4)halt('repeated tool failure across discovery calls: '+name+(diagnostic?'; '+diagnostic:''))
+        if(detectRepetition&&failures>=4)halt('repeated tool failure across discovery calls: '+name+(diagnostic?'; '+diagnostic:''))
       }
       if(!success&&diagnostic){
         const issue=JSON.stringify([name,diagnostic])
         const count=(failureDiagnostics.get(issue)??0)+1
         failureDiagnostics.set(issue,count)
         if(failureDiagnostics.size>128)failureDiagnostics.delete(failureDiagnostics.keys().next().value)
-        if(count>=5)halt('repeated diagnostic from '+name+': '+diagnostic+'; correct the cause before retrying')
+        if(detectRepetition&&count>=5)halt('repeated diagnostic from '+name+': '+diagnostic+'; correct the cause before retrying')
       }
       let observationCount=0
       if(success&&discovery&&key){
@@ -189,7 +191,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
         repeatedDiscoveries=observationCount>1?repeatedDiscoveries+1:0
       }
       peakActionStreak=Math.max(peakActionStreak,actionStreak,observationCount)
-      if(key&&(actionStreak>=(success?4:3)||observationCount>=4&&repeatedDiscoveries>=3)){
+      if(detectRepetition&&key&&(actionStreak>=(success?4:3)||observationCount>=4&&repeatedDiscoveries>=3)){
         halt(!success&&name==='structured_output'?'repeated invalid structured output; correct the reported schema or evidence':success?(discovery?'repeated identical read observation':'repeated identical tool call: '+name):'repeated identical tool failure'+(diagnostic?': '+name+'; '+diagnostic:''))
       }
       toolResults++;if(success)successfulTools++;else failedTools++;if(success&&['write','edit'].includes(name))writes++
@@ -217,12 +219,12 @@ export function interruptedAgentError(result,events=[]){
   return null
 }
 
-export function reasoningRecovery(role,code,diagnostic=''){
-  return role==='testing'&&(code==='max-tokens'||code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic))
+export function reasoningRecovery(code,diagnostic=''){
+  return code==='max-tokens'||code==='agent-no-progress'&&diagnostic.includes('continuous text/reasoning budget exceeded')
 }
-export function activationRecoveryObjective(code,diagnostic,role?){
+export function activationRecoveryObjective(code,diagnostic){
   if(code==='invalid-structured-output')return 'Submit the required structured result after correcting the reported schema or evidence issue.'
-  if(code==='max-tokens')return role!=='testing'?'Continue from completed work; take the next concrete action or report the blocker.':'The previous output budget was exhausted. Do not restart the analysis or draft the whole solution in reasoning. Use confirmed facts, perform the next required tool action, then continue the assigned checks and structured handoff or report a concrete blocker.'
+  if(reasoningRecovery(code,diagnostic))return 'The previous generation budget was exhausted. Retry with less reasoning: use confirmed facts, avoid repeating the analysis, perform the next required tool action promptly, and submit the required result with all assigned checks or report a concrete blocker.'
   if(code==='agent-no-progress'&&/\b(?:read|reads|tool-call cycle)\b/i.test(diagnostic))return 'Use the discovered evidence. Read a meaningful range only for a specific unanswered question, then resolve the assigned objective.'
   if(code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic))return 'Stop repeating the analysis. Resolve each distinct defect or requirement once and submit the required structured result; report insufficient evidence rather than rephrasing the same reasoning.'
   return 'Resolve the reported failure and continue the current stage, preserving completed work.'

@@ -38,7 +38,8 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     const compactDiscovery=compactDiscoveryContext(reusable)
     const localAbort=new AbortController(),attemptSignal=AbortSignal.any([childSignal,localAbort.signal])
     let interrupted=null,usage=null,subject=null
-    const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{textLimit:agentTextLimit,...(role==='planning'?{toolLimit:80,failureLimit:16}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
+    // Temporarily allow repetitive deliberation and tool calls; keep hard budgets and role guards.
+    const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{detectRepetition:false,textLimit:agentTextLimit,...(role==='planning'?{toolLimit:80,failureLimit:16}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0))),failureLimit:6}:{})})
     const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
     if(role==='testing'&&state){state.lastTestingCheck=undefined;state.pendingScaffoldRepair=undefined}
     const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
@@ -106,7 +107,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       promptChars=prompt.length
       const outputSchema=a.reviewKind==='final'?(extra.knowledgeTeaching?learningFinalReviewSchema:compactFinalReviewSchema):a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
       schemaChars=JSON.stringify(outputSchema??null).length
-      activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,reasoningRecovery(role,extra.agentRecovery?.reason,extra.agentRecovery?.diagnostic)?'recovery':subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
+      activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,reasoningRecovery(extra.agentRecovery?.reason,extra.agentRecovery?.diagnostic)?'recovery':subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
       if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
       attemptSignal.addEventListener('abort',cancel,{once:true})
       if(attemptSignal.aborted)cancel()

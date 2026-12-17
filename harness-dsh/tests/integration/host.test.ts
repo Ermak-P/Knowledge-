@@ -45,14 +45,17 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(shown.steps.at(-1).id,spec.childId)
       assert.equal(shown.steps.at(-1).status,'running')
       assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller');assert.equal(spec.parent,parent)
-      const adaptiveTesting=role==='testing'&&config.fixtureScopeStop&&payload.agentRecovery?.reason==='max-tokens'
-      assert.deepEqual(spec.agentOptions,{...(config.fixtureNoReasoning||config.subagentReasoningEffort==='inherit'&&!adaptiveTesting?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
+      const adaptiveRecovery=payload.agentRecovery?.reason==='max-tokens'||payload.agentRecovery?.reason==='agent-no-progress'&&payload.agentRecovery?.diagnostic.includes('continuous text/reasoning budget exceeded')
+      assert.deepEqual(spec.agentOptions,{...(config.fixtureNoReasoning||config.subagentReasoningEffort==='inherit'&&!adaptiveRecovery?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
       assert.equal(deny(child,'mcp__knowledge__knowledge_context'),planAudit)
       assert.equal(deny(child,'mcp__knowledge__knowledge_capabilities'),planAudit,role+' capability discovery')
       let structured
       if(role==='planning'){
+        // The live activation must not be interrupted by repetition alone.
+        for(const l of listeners.get('agent/assistant-stream')??[])l({agent:child,frame:{type:'chunk',chunk:{type:'reasoning-delta',text:'The source and the expected result are consistent on every path. '.repeat(32)}}})
+        assert.equal(spec.signal.aborted,false)
         if(config.readOnlyTools?.includes('lsp')&&roles.filter(r=>r==='planning').length===1){
           const args={operation:'hover',file_path:'Src/Example.cs',line:1,character:1}
           assert.equal(deny(child,'lsp',args),false)
