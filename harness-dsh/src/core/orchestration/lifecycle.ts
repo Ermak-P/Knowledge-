@@ -207,7 +207,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const defects=new Set(),maxPlanCorrections=1
       for(let attempt=0;attempt<=maxPlanCorrections;attempt++){
         planningMetrics.activations++
-        const planned=await child('planning',null,{request,...(correction?{correction}:{})},planConfirmationSchema)
+        const planned=await child('planning',null,{request,...(host.priorPlanConflict?{priorPlanConflict:host.priorPlanConflict}:{}),...(correction?{correction}:{})},planConfirmationSchema)
         plan=undefined
         let acceptedFingerprint=planned.fingerprint
         let origin='formal'
@@ -225,9 +225,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           {
             origin='semantic'
             planningMetrics.auditAttempts++
-            const audit=await child('verification',null,{mode:'plan-coverage',request,plan},compactPlanReviewSchema)
+            const auditContext=host.planAuditContext?.(plan)??{}
+            const audit=await child('verification',null,{mode:'plan-coverage',request,plan,...auditContext},compactPlanReviewSchema)
             try{
-              plan=freeze(acceptCompactPlanReview(plan,audit.structured))
+              plan=freeze(acceptCompactPlanReview(plan,audit.structured,auditContext.requiredPlanReads,audit.observedPaths))
               acceptedFingerprint=audit.fingerprint??planned.fingerprint
               settleReview(audit,'pass','Independent plan review accepted')
             }catch(error){settleReview(audit,audit.structured.verdict==='rework'?'rework':audit.structured.verdict==='blocked'?'blocked':'rejected',String(error));throw error}

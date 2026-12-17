@@ -2,7 +2,7 @@ import {observedRepairPaths} from '../../src/core/testing/repair-scope.ts'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../../src/core/testing/compact-review.ts'
-import {acceptCompactPlanReview,planReviewProtocolIssue} from '../../src/core/planning/requirement-trace.ts'
+import {acceptCompactPlanReview,planReviewProtocolIssue,planAuditScope} from '../../src/core/planning/requirement-trace.ts'
 import {PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
 import {createHandoffJournal,handoffStage} from '../../src/core/ui/handoff-state.ts'
 import {buildActivationPrompt} from '../../src/core/orchestration/activation-prompt.ts'
@@ -129,4 +129,28 @@ test('optional refactor requires pass and exact observed production scope of a T
     assert.match(compactReviewIssue('final',extra,{...output,refactor},['App.cs','Tests.cs','Other.cs']),/Optional refactor/)
   assert.match(compactReviewIssue('final',extra,{...output,verdict:'rework'},['App.cs','Tests.cs']),/Optional refactor/)
   assert.match(compactReviewIssue('final',extra,output,['Tests.cs']),/Optional refactor/)
+})
+
+test('shared existing suite requires source evidence before approval but legitimate overlapping increments remain legal',()=>{
+  const tests=['Tests/OperationsTests.cs','Tests/ParserTests.cs','Tests/EvaluatorTests.cs','Tests/ConsoleTests.cs']
+  const hints=()=>[{project:'Tests/Tests.csproj',sources:tests}]
+  const plan=[
+    {id:'task-1',tdd:true,codingFiles:['App/Operations.cs','App/Parser.cs','App/Evaluator.cs','App/Program.cs']},
+    {id:'task-2',tdd:true,codingFiles:['App/Parser.cs']},
+    {id:'task-3',tdd:true,codingFiles:['App/Evaluator.cs']},
+    {id:'task-4',tdd:true,codingFiles:['App/Program.cs']}]
+  const extra=planAuditScope(plan,hints,()=>true)
+  assert.equal(extra.sharedDeliveryScopes.length,3)
+  assert.deepEqual(new Set(extra.requiredPlanReads),new Set([...tests,'App/Parser.cs','App/Evaluator.cs','App/Program.cs']))
+  const pass={verdict:'pass',detail:'approved'}
+  assert.match(compactReviewIssue('plan',extra,pass,['App/Parser.cs']),/Tests\/ParserTests.cs/)
+  assert.throws(()=>acceptCompactPlanReview(plan,{verdict:'pass',findings:[]},extra.requiredPlanReads,['App/Parser.cs']),/Plan review evidence unavailable/)
+  const approved=compactReviewHandoff('plan',extra,pass,extra.requiredPlanReads)
+  assert.deepEqual(acceptCompactPlanReview(plan,approved.structured,extra.requiredPlanReads,extra.requiredPlanReads),plan)
+  // A legitimate initial new scaffold does not require reading nonexistent files.
+  assert.deepEqual(planAuditScope(plan,hints,()=>false),{})
+  assert.deepEqual(planAuditScope(plan,()=>[],()=>true),{})
+  // A coherent merged recovery increment has no competing later owner.
+  assert.deepEqual(planAuditScope([plan[0]],hints,()=>true),{})
+  assert.deepEqual(planAuditScope(plan,t=>[{project:t.id+'/Tests.csproj',sources:tests}],()=>true),{})
 })

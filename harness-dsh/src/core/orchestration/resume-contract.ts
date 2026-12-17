@@ -40,8 +40,12 @@ export function recoverOriginalRequest(events,currentSeq,sessionId){
   const {request,seq}=original.user
   // A previously accepted architecture is a contract, not evidence of current
   // workspace state. Revalidate it, acquire a new snapshot and rerun all checks.
-  const plan=original.result.failedStage!=='planning'&&original.result.runtimeOptions?.requirementAudit===true&&Array.isArray(original.result.plan)&&original.result.plan.length&&original.result.plan.every(t=>t.architectureOnly===true&&t.requirements?.length&&t.requirements.every(r=>typeof r.quote==='string'&&request.includes(r.quote)))?original.result.plan:undefined
-  return {request,basis:[{kind:'user-message',eventRef:sessionId+':'+seq,seq,text:request}],plan,originalSeq:seq,previousRunId:latest.result.runId}
+  // A proven cross-task RED conflict invalidates the saved architecture.
+  // On an explicit RESUME replan from the original request and current
+  // workspace, never silently mutate a previously approved plan in-place.
+  const conflict=runs.slice(i).findLast(r=>r.result?.failureClass==='invalid-plan-scope'&&/^(?:Error: )?TDD baseline unavailable: Existing RED crosses task boundary:/.test(r.result.reason??''))
+  const plan=!conflict&&original.result.failedStage!=='planning'&&original.result.runtimeOptions?.requirementAudit===true&&Array.isArray(original.result.plan)&&original.result.plan.length&&original.result.plan.every(t=>t.architectureOnly===true&&t.requirements?.length&&t.requirements.every(r=>typeof r.quote==='string'&&request.includes(r.quote)))?original.result.plan:undefined
+  return {request,basis:[{kind:'user-message',eventRef:sessionId+':'+seq,seq,text:request}],plan:plan||undefined,...(conflict?{planConflict:conflict.result.reason}:{}),originalSeq:seq,previousRunId:latest.result.runId}
 }
 // No guessing across unrelated directories or project boundaries. Candidates
 // are hints until the normal host scope validator authorizes them.

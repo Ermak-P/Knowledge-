@@ -1,3 +1,4 @@
+import {planAuditReadIssue} from '../planning/requirement-trace.ts'
 import {observedProductionRepairPaths} from './repair-scope.ts'
 // Ordinary model handoffs carry semantic disposition only. Runner inventory,
 // observation paths, source bytes and snapshot identities remain host-owned.
@@ -20,6 +21,7 @@ export function compactReviewKind(role,mode){
 const nonempty=(v)=>typeof v==='string'&&v.trim().length>0
 export function compactReviewIssue(kind,extra,output,observedPaths){
   if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!nonempty(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues','refactor',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a nonempty detail (issues only for final multi-task repair).'
+  if(kind==='plan')return planAuditReadIssue(extra.requiredPlanReads,output.verdict,observedPaths)
   if(kind==='final'){
     const issues=output.issues??[]
     if(output.refactor!==undefined){

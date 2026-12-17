@@ -124,6 +124,7 @@ async function lifecycleCases(core,check,t){
     // and scope qualification are exercised by the native/host suites.
     const architecture=tasks.map(t=>({id:t.id,architectureOnly:true,objective:t.objective,codingFiles:t.codingFiles,testRoots:t.testFiles.length?['Tests']:[],sharedFiles:t.sharedFiles??[],requirements:t.requirements??[],tdd:t.tdd,criteria:[],testFiles:[]}))
     let executionPlan
+    let reviewedDraft=opts.initialArchitecture??architecture
     const qualify=async state=>{const task=executionPlan.find(t=>t.id===state.task.id);await f.book.qualify(state,task,'r','root',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}]);return task}
     let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0,refactorRequested=false
     const host={
@@ -159,7 +160,9 @@ async function lifecycleCases(core,check,t){
       scaffoldStubIssues:()=>opts.stubIssues?.(scaffoldChecks)??[],
       friendGrantDigest:()=>opts.changedFriend&&scaffoldChecks===1&&codingCalls.length===2?'changed':'same',
       scaffoldCheck:async(s,paths)=>{scaffoldChecks++;calls.push('scaffold-check');check.deepEqual(paths,opts.scaffoldPaths??['a.cs']);return opts.scaffoldCompile&&scaffoldChecks===1?{outcome:'fail',summary:'compiler error',compileErrors:opts.scaffoldErrors??[{path:'a.cs',code:'CS0246'}]}:{outcome:'pass'}},
+      ...(opts.planAuditContext?{planAuditContext:opts.planAuditContext}:{}),
       progress:e=>events.push(e),validateDraft:async raw=>{
+        if(opts.initialArchitecture&&JSON.stringify(raw.tasks)===JSON.stringify(opts.initialArchitecture))return {valid:true,diagnostics:[],plan:opts.initialArchitecture}
         if(JSON.stringify(raw.tasks)!==JSON.stringify(architecture))return {valid:false,diagnostics:[{code:'PLAN_ARCH_TASK',path:'tasks',reason:'unexpected architecture'}]}
         const checked=validateFormalPlan({tasks,...(raw.questions?{questions:raw.questions}:{})},{request:'request',requireRequirements:!!opts.planAudit})
         if(!checked.valid||checked.clarification)return checked
@@ -179,8 +182,8 @@ async function lifecycleCases(core,check,t){
           calls.push('selector-correction:'+s.task.id)
           return {structured:{verdict:'pass',detail:'confirmed exact test methods',expectedFailures:opts.dropSelector?extra.proposedExpectedFailures.slice(1):extra.proposedExpectedFailures},observedPaths:opts.missingSelectorReads?[]:s.task.testFiles}
         }
-        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit?.(counts.get(key),extra)??{verdict:'pass',findings:[]},fingerprint:f.fingerprint()}
-        if(role==='planning'){if(extra.correction)opts.onPlanCorrection?.(extra.correction);return {structured:{tasks:architecture,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
+        if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit?.(counts.get(key),extra)??{verdict:'pass',findings:[]},fingerprint:f.fingerprint(),observedPaths:opts.planAuditObserved?.(extra)??[]}
+        if(role==='planning'){if(extra.correction){opts.onPlanCorrection?.(extra.correction);reviewedDraft=architecture}return {structured:{tasks:reviewedDraft,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
         if(role==='testing'&&s?.architecturePending){await qualify(s);s.registrationBaseline=await host.baseline(s,signal)}
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
@@ -319,6 +322,25 @@ async function lifecycleCases(core,check,t){
     check.equal((await normal.execute()).status,'completed')
     check.equal(normal.counts.get('verification:root'),1)
     check.ok(normal.calls.indexOf('verification:root')<normal.calls.indexOf('coding:a'))
+  })
+  await run('existing full-suite RED with overlapping delivery scopes is corrected before any writable role',async()=>{
+    const f=fixture(core),base=f.task('a','test',true)
+    const paths=['Operations.cs','Parser.cs','Evaluator.cs','Program.cs'],sources=['Tests/OperationsTests.cs','Tests/ParserTests.cs','Tests/EvaluatorTests.cs','Tests/ConsoleTests.cs']
+    const req={id:'R1',quote:'request',description:'All expression behavior',kind:'behavior'}
+    const task={...base,codingFiles:paths,requirements:[req],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
+    const initial=paths.map((path,i)=>({id:'task-'+(i+1),architectureOnly:true,tdd:true,objective:i?'Implement '+path:'Scaffold and operations, including full expression results',codingFiles:i?[path]:paths,testRoots:['Tests'],sharedFiles:[],requirements:[req],criteria:[],testFiles:[]}))
+    const evidence=[...paths.slice(1),...sources]
+    const ctx=plan=>plan.length>1?{sharedDeliveryScopes:plan.slice(1).map(t=>({earlierTask:plan[0].id,laterTask:t.id,sharedProductionPaths:t.codingFiles,project:'Tests/Tests.csproj'})),existingTestSources:[{project:'Tests/Tests.csproj',sources}],requiredPlanReads:evidence}:{}
+    const detail='Existing parser, evaluator and console tests require all later behavior in the first GREEN. Merge the inseparable recovery increment.'
+    const x=scenario({tasks:[task],initialArchitecture:initial,planAuditContext:ctx,planAuditObserved:extra=>extra.requiredPlanReads??[],planAudit:(n,extra)=>{
+      if(n===1){check.deepEqual(extra.requiredPlanReads,evidence);check.equal(extra.sharedDeliveryScopes.length,3);return {verdict:'rework',findings:[{detail}]}}
+      check.equal(extra.plan.length,1);return {verdict:'pass',findings:[]}
+    },onPlanCorrection:correction=>check.match(correction.reason,/inseparable recovery increment/)})
+    const result=await x.execute()
+    check.equal(result.status,'completed');check.equal(x.counts.get('planning:root'),2);check.equal(x.counts.get('verification:root'),2)
+    check.equal(x.counts.get('coding:a'),1);check.ok(x.calls.lastIndexOf('verification:root')<x.calls.indexOf('coding:a'))
+    const ungrounded=scenario({tasks:[task],initialArchitecture:initial,planAuditContext:ctx,planAudit:()=>({verdict:'pass',findings:[]})})
+    const blocked=await ungrounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/Plan review evidence unavailable/);check.equal(ungrounded.counts.get('coding:a'),undefined)
   })
   await run('duplicate tentative criterion IDs are normalized without dropping requirements or stealing original IDs',async()=>{
     const f=fixture(core),task=f.task('a')

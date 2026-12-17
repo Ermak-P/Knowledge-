@@ -7,6 +7,7 @@ import {planApprovalResponse} from '../planning/planning-boundary.ts'
 import {validateFormalPlan,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
 import {automaticTestingProposal,conflictScope} from './pre-red-coordination.ts'
+import {planAuditScope} from '../planning/requirement-trace.ts'
 import {frozenTestPath} from './role-policy.ts'
 
 // Own the approved architecture and the materialization of execution contracts.
@@ -15,6 +16,8 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
     preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
     validateDraft(raw){return run.validateArchitecture(raw,true)},
     validateExecutionContracts:qualifyExecutionContracts,
+    planAuditContext:plan=>planAuditScope(plan,existingTestHints,path=>existsSync(resolve(root,path))),
+    ...(resumed?.planConflict?{priorPlanConflict:resumed.planConflict}:{}),
     async planningDecision(raw,plan,plannedFingerprint){
       if(signal.aborted)throw Error('cancelled')
       const questions=raw.questions??[]

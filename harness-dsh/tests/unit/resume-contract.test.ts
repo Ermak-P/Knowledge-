@@ -47,3 +47,16 @@ test('test source hints stay within one exact nonnested project',()=>{
  assert.deepEqual(existingTestSourceHints(task,['Tests/Unit/Unit.csproj','App/App.csproj'],['Tests/Unit/A.cs','Tests/Unit/B.cs','Tests/Unit/obj/Fake.cs','App/Program.cs','Other/X.cs'],p=>!p.includes('/obj/')), [{project:'Tests/Unit/Unit.csproj',sources:['Tests/Unit/A.cs','Tests/Unit/B.cs']}])
  assert.deepEqual(existingTestSourceHints(task,['Tests/Unit/Unit.csproj','Tests/Unit/Nested/Nested.csproj'],['Tests/Unit/A.cs','Tests/Unit/Nested/B.cs'],()=>true),[{project:'Tests/Unit/Nested/Nested.csproj',sources:['Tests/Unit/Nested/B.cs']}])
 })
+
+test('explicit resume discards a proven incompatible saved architecture, not the original user request',()=>{
+  const reason='Error: TDD baseline unavailable: Existing RED crosses task boundary: Parse fails in later-owned App/Parser.cs.'
+  const conflict={...blocked,failureClass:'invalid-plan-scope',reason}
+  for(const events of [turn(1,1,original,conflict),[...turn(1,1,original,blocked),...turn(2,10,'RESUME',conflict)]]){
+    const result=recoverOriginalRequest(events,30,'s')
+    assert.equal(result.request,original)
+    assert.equal(result.plan,undefined)
+    assert.equal(result.planConflict,reason)
+    assert.equal(result.basis[0].seq,2)
+  }
+  assert.deepEqual(recoverOriginalRequest(turn(1,1,original,{...blocked,failureClass:'invalid-plan-scope',reason:'unrelated scope error'}),30,'s').plan,plan)
+})

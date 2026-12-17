@@ -13,11 +13,46 @@ export function planReviewProtocolIssue(plan,output){
   }
   return null
 }
-export function acceptCompactPlanReview(plan,output){
+export function acceptCompactPlanReview(plan,output,requiredPaths=[],observedPaths=[]){
   const issue=planReviewProtocolIssue(plan,output)
   if(issue)throw Error('Plan review protocol failed: '+issue)
   const detail=output.findings.map(f=>[f.taskId,f.requirementId,f.detail].filter(Boolean).join(' / ')).join('\n')
   if(output.verdict==='blocked')throw Error('Plan review blocked: '+detail)
+  const missing=planAuditReadIssue(requiredPaths,output.verdict,observedPaths)
+  if(missing)throw Error('Plan review evidence unavailable: '+missing)
   if(output.verdict==='rework')throw new PlanScopeError('PLAN_REQUIREMENTS_COVERAGE at tasks: '+detail,'PLAN_REQUIREMENTS_COVERAGE','tasks')
   return plan
+}
+
+// Existing sources are advisory until the independent read-only audit.
+// In particular, overlapping C# files do not prove duplicate behavior:
+// a legitimate later increment can extend an earlier implementation.
+export function planAuditScope(plan,existingTestHints,exists){
+  const key=p=>p.toLowerCase()
+  const hints=plan.map(task=>existingTestHints(task))
+  const scopes=[],required=new Set(),projects=new Map()
+  for(let i=0;i<plan.length;i++)for(let j=i+1;j<plan.length;j++){
+    const earlier=plan[i],later=plan[j]
+    if(!earlier.tdd||!later.tdd)continue
+    const future=new Set(later.codingFiles.filter(p=>/\.cs$/i.test(p)).map(key))
+    const paths=earlier.codingFiles.filter(p=>future.has(key(p)))
+    if(!paths.length)continue
+    const shared=hints[i].filter(h=>hints[j].some(n=>key(n.project)===key(h.project)))
+    for(const hint of shared){
+      const sources=[...new Set([...hint.sources,...hints[j].filter(n=>key(n.project)===key(hint.project)).flatMap(n=>n.sources)])]
+      if(!sources.length)continue
+      const existing=paths.filter(exists)
+      if(!existing.length)continue
+      scopes.push({earlierTask:earlier.id,laterTask:later.id,project:hint.project,sharedProductionPaths:existing})
+      projects.set(hint.project,[...new Set([...(projects.get(hint.project)??[]),...sources])])
+      for(const path of [...existing,...sources])required.add(path)
+    }
+  }
+  return scopes.length?{sharedDeliveryScopes:scopes,existingTestSources:[...projects].map(([project,sources])=>({project,sources})),requiredPlanReads:[...required]}:{}
+}
+export function planAuditReadIssue(requiredPaths,verdict,observedPaths){
+  if(verdict!=='pass'||!requiredPaths?.length)return null
+  const observed=new Set(observedPaths??[])
+  const missing=requiredPaths.filter(p=>!observed.has(p))
+  return missing.length?'Read existing test and shared production evidence before approving these TDD increments: '+JSON.stringify(missing).slice(0,3000):null
 }
