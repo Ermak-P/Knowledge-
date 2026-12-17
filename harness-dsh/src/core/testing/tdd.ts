@@ -184,17 +184,17 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     },
     attestRegression(s,repair){
       if(!repair?.regression||s.testingRepair!==repair||!s.red?.valid||!this.checkTdd(s,s.red))throw Error('regression attestation requires the current verified RED')
-      const others=otherTasks(s).filter(task=>task.red?.valid)
+      const others=otherTasks(s).filter(task=>frozenTestEvidence(task))
       if(!others.length)return
       const evidence=inventories.get(s),previous=new Map(regressionAttested)
       if(evidence?.hash!==s.red.testPatchHash||!repair.paths.length)throw Error('regression source inventory unavailable')
       try{
         for(const path of repair.paths){
           const current=evidence.files.get(path),original=repair.originalSources?.find(row=>row.path===path)
-          if(!original||!current||current==='missing'||!s.task.testFiles.includes(path)||isControlFile(path)||!/\.cs$/i.test(path)||others.some(task=>[...task.task.testFiles,...(task.task.sharedFiles??[])].some(p=>pathKey(p)===pathKey(path))||task.red.semanticCompilation?.compilerProvenance&&(task.red.testProject?.inputs??[]).some(p=>pathKey(p)===pathKey(path))))throw Error('regression source scope is not independently owned: '+path)
+          if(!original||!current||current==='missing'||!s.task.testFiles.includes(path)||isControlFile(path)||!/\.cs$/i.test(path)||others.some(task=>[...task.task.testFiles,...(task.task.sharedFiles??[])].some(p=>pathKey(p)===pathKey(path))||frozenTestEvidence(task).semanticCompilation?.compilerProvenance&&(frozenTestEvidence(task).testProject?.inputs??[]).some(p=>pathKey(p)===pathKey(path))))throw Error('regression source scope is not independently owned: '+path)
           regressionAttested.set(path,current)
         }
-        if(others.some(task=>!this.checkTdd(task,task.red)))throw Error('regression changed unrelated frozen test inputs')
+        if(others.some(task=>!this.checkTdd(task,frozenTestEvidence(task))))throw Error('regression changed unrelated frozen test inputs')
       }catch(error){regressionAttested.clear();for(const [path,digest] of previous)regressionAttested.set(path,digest);throw error}
     },
     async repairTests(s,repair,signal,requestedPaths){
@@ -296,7 +296,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const frozenInputs=qualifyExisting||otherTasks(s).length?new Map():undefined
       testPatchHash=testDigest(s,testProject,frozenInputs)
       if(qualifyExisting){
-        if(!completePass(run)||!testProject||!Array.isArray(testProject.inputs)||!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'Already-satisfied requires complete current passing execution and preserved baseline test identities'}
+        if(!completePass(run)||!run.testProject||!Array.isArray(testProject.inputs)||!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'Already-satisfied requires complete current passing execution and preserved baseline test identities'}
         if(base.passingBaseline?.commandHash!==undefined&&base.passingBaseline.commandHash!==commandHash)return {valid:false,reason:'Already-satisfied test command differs from baseline'}
         if(!base.newProject&&!additiveProject(initialProject,testProject,new Set(s.task.testFiles.filter(p=>/\.cs$/i.test(p)))))return {valid:false,reason:'Already-satisfied changed evaluated test project inputs'}
         const originalSources=[]

@@ -56,14 +56,14 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       // A late defect in an already-satisfied task cannot authorize Coding
       // without a newly established genuine RED.
-      if(s.satisfied)throw Error('Previously accepted existing behavior requires a new genuine RED for repair: '+s.task.id)
+      if(s.satisfied&&(!s.testingRepair?.regression||s.testingRepair.satisfied!==s.satisfied))throw Error('Previously accepted existing behavior requires a new genuine RED for repair: '+s.task.id)
       const restartingTesting=!!s.testingRepair
       if(restartingTesting){
         if(s.scaffoldOwnerRepair)throw Error('Scaffold dependency repair cannot change frozen tests')
         await book.invalidateAfterTestRepair()
         check();await host.restartTesting(s,s.testingRepair,signal);check()
         if(s.testingRepair.regression)s.regressionCodingPaths=s.testingRepair.productionPaths
-        s.red=null;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
+        s.red=null;s.satisfied=undefined;s.greenPassed=false;s.lastAcceptedSnapshot=undefined;s.refactorOutcome=undefined
         s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
       }
       if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt,recoverScaffold})
@@ -345,7 +345,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // repair still consumes one of the original per-task attempts.
     finalRounds:for(let round=0;round<=2*maxAttempts*states.length;round++){
       check();progress('final-verification',null)
-      for(const s of states){const seal=frozenTestEvidence(s);if(seal&&host.checkTdd&&!host.checkTdd(s,seal))throw Error('frozen test inputs changed: '+s.task.id)}
+      for(const s of states){const seal=frozenTestEvidence(s);if(seal&&host.checkTdd&&!host.checkTdd(s,seal))throw Error('frozen TDD inputs changed: '+s.task.id)}
       // Fast path: all tasks already have fresh independent acceptance evidence.
       // If any task needs work, refresh each affected task and recheck the whole
       // group afterward. Never retain a pass across a check or repair.
@@ -452,7 +452,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
           if(explicit&&(!explicit.length||explicit.some(p=>states.some(state=>frozenTestEvidence(state)&&(frozenTestEvidence(state).testProject?.inputs??[]).includes(p)))))throw Error('controlled production regression repair unavailable: '+s.task.id)
           const productionPaths=explicit||repair.testingRepair?.productionPaths?[...new Set([...(repair.testingRepair?.productionPaths??[]),...(explicit??s.task.codingFiles.filter(p=>/\.cs$/i.test(p)))])]:undefined
           if(!paths.length||!host.restartTesting||!host.coverageReview?.(s)||!reviewed.fingerprint?.available)throw Error('controlled regression test repair unavailable: '+s.task.id)
-          repair.testingRepair={red:s.red,paths,...(productionPaths?{productionPaths}:{}),diagnosis:{detail:repair.detail},reviewSnapshot:reviewed.fingerprint,regression:true}
+          repair.testingRepair={red:s.red,...(s.satisfied?{satisfied:s.satisfied}:{}),paths,...(productionPaths?{productionPaths}:{}),diagnosis:{detail:repair.detail},reviewSnapshot:reviewed.fingerprint,regression:true}
         }
         if(repair.testingRepair)repair.testingRepair.diagnosis.detail=repair.detail
         affected.set(s,repair)

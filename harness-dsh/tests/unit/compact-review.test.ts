@@ -179,3 +179,15 @@ test('already-satisfied review must inspect both source sides before any positiv
   assert.match(compactReviewIssue('coverage',extra,pass,['Tests/A.cs']),/App\/A.cs/)
   assert.equal(compactReviewIssue('coverage',extra,pass,['Tests/A.cs','App/A.cs']),null)
 })
+
+test('already-satisfied test seal has the same assigned and evaluated input protection as genuine RED',async()=>{
+  const {frozenTestPath,frozenRegistrationInput,frozenTestEvidence}=await import('../../src/core/orchestration/role-policy.ts')
+  const s={task:{testFiles:['Tests/Own.cs'],sharedFiles:['App.sln']},red:null,satisfied:{kind:'already-satisfied',testProject:{inputs:['Tests/External.cs']}}}
+  assert.equal(frozenTestEvidence(s),s.satisfied)
+  assert.equal(frozenTestPath([s],'Tests/Own.cs'),true)
+  assert.equal(frozenTestPath([s],'Tests/External.cs'),true)
+  assert.equal(frozenTestPath([s],'App.sln'),true)
+  assert.equal(frozenRegistrationInput([s],'Tests/External.cs'),true)
+  assert.equal(frozenTestPath([s],'App/Value.cs'),false)
+  assert.equal(s.red,null)
+})

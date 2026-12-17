@@ -368,15 +368,15 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       async restartTesting(state,repair,checkSignal){
         await Promise.allSettled([...run.checks]);await run.book.drain()
         lock.assertOwned();checkSignal.throwIfAborted()
-        const record=run.codingTransactions.get(state)
-        if(run.teardownFailed||!state.red?.valid||repair.red!==state.red||!state.redBaseline?.comparable||!tdd.checkTdd(state,state.red)||!repair.regression&&(!record?.transaction||record.red!==state.red))throw Error('controlled test repair unavailable: '+(record?.reason??'safe task-local rollback evidence unavailable'))
+        const record=run.codingTransactions.get(state),seal=frozenTestEvidence(state)
+        if(run.teardownFailed||!seal||(repair.satisfied??repair.red)!==seal||!state.redBaseline?.comparable||!tdd.checkTdd(state,seal)||!repair.regression&&(!state.red?.valid||!record?.transaction||record.red!==state.red))throw Error('controlled test repair unavailable: '+(record?.reason??'safe task-local rollback evidence unavailable'))
         run.assertShared()
         if(!repair.reviewSnapshot?.available||s.compareFingerprints(repair.reviewSnapshot,fresh([],state.task.id))!=='same')throw Error('controlled test repair unavailable: diagnosis snapshot changed')
         let restored=[]
         if(repair.regression){
           if([...run.book.tasks.values()].some(task=>frozenTestEvidence(task)&&(!task.greenPassed||!tdd.checkTdd(task,frozenTestEvidence(task)))))throw Error('regression repair requires all prior frozen GREEN inputs')
           const base=await tdd.baseline(state,checkSignal)
-          if(!base.comparable||base.failures.length||!base.baselineInventory?.length||base.baselineInventory.some(r=>r.outcome!=='Passed')||!preservesTestInventory(base.baselineCaseInventory,state.red.redCaseInventory??[]))throw Error('regression repair requires current GREEN baseline')
+          if(!base.comparable||base.failures.length||!base.baselineInventory?.length||base.baselineInventory.some(r=>r.outcome!=='Passed')||!preservesTestInventory(base.baselineCaseInventory,seal.caseInventory??seal.redCaseInventory??[]))throw Error('regression repair requires current GREEN baseline')
           repair.originalSources=repair.paths.map(path=>({path,source:host.readReviewSource(path)}))
           if(repair.originalSources.reduce((n,r)=>n+r.source.length,0)>64000||!host.confirmReviewSnapshot(repair.reviewSnapshot,state.task.id))throw Error('regression repair source evidence unavailable or stale')
           state.redBaseline=base

@@ -771,7 +771,7 @@ test('already-satisfied evidence is a real passing suite, never a RED, and prese
   const controller=tddController(root,[target],async()=>run,fp,compare)
   const baseline=await controller.baseline(state,signal)
   assert.ok(baseline.passingBaseline)
-  for(const bad of [{...success,skipped:1},{...success,results:[],passed:0},{...success,results:[{...row,name:'Replacement'}]},{...success,cleanupIncomplete:true},{...success,testProject:{...project,inputs:[target]}},{...success,classifier:'test_failure',outcome:'fail'}]){
+  for(const bad of [{...success,skipped:1},{...success,results:[],passed:0},{...success,results:[{...row,name:'Replacement'}]},{...success,cleanupIncomplete:true},{...success,testProject:{...project,inputs:[target]}},{...success,testProject:undefined},{...success,classifier:'test_failure',outcome:'fail'}]){
     run=bad
     const candidate=await controller.red(state,baseline,null,signal)
     assert.equal(candidate.valid,false);assert.equal(candidate.satisfaction,undefined,candidate.reason)

@@ -78,6 +78,7 @@ export function formatHarnessSummary(result){
   if(result.planningMetrics)lines.push('Planning: '+(result.planningMetrics.actualActivations??result.planningMetrics.activations??0)+' activations; '+(result.planningMetrics.formalRejected??0)+' formal / '+(result.planningMetrics.auditRejected??0)+' semantic rejections')
   if(result.planningDiagnostic?.code)lines.push('Planning diagnostic: '+result.planningDiagnostic.code+(result.planningDiagnostic.path?' at '+result.planningDiagnostic.path:''))
   if(Number.isFinite(result.fingerprint?.attempts))lines.push('Fingerprint checks: '+result.fingerprint.attempts+' (not recovery attempts)')
+  if(Array.isArray(result.tasks))for(const task of result.tasks.filter(t=>t.satisfaction==='already-satisfied'))lines.push('Task '+task.id+': already-satisfied; independently verified existing behavior, no RED claimed')
   if(Array.isArray(result.recovery))for(const row of result.recovery)lines.push('Recovery '+row.taskId+': '+row.attempts+' attempts; '+row.restarts+' agent restarts; '+row.tokens+' accounted tokens')
   return lines.join('\n')
 }

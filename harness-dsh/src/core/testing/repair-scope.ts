@@ -8,15 +8,15 @@ export function diagnosedRepairPaths(state,states,review,caseInsensitive=process
   return observedRepairPaths(state,states,review,paths,caseInsensitive)
 }
 export function observedRepairPaths(state,states,review,paths,caseInsensitive=process.platform==='win32',regression=false){
-  const task=state?.task,red=state?.red
-  if(!red?.valid||!task||!review?.producer?.agentId||!review.producer?.sessionId)return []
+  const task=state?.task,red=regression?frozenTestEvidence(state):state?.red?.valid?state.red:null
+  if(!red||!task||!review?.producer?.agentId||!review.producer?.sessionId)return []
   if(!Array.isArray(paths)||!paths.length||paths.length>4||paths.some(p=>typeof p!=='string'))return []
   const key=p=>caseInsensitive?p.toLowerCase():p
   if(new Set(paths.map(key)).size!==paths.length)return []
   const all=[...states]
   for(const p of paths){
     if(!task.testFiles.includes(p)||!/\.cs$/i.test(p)||task.codingFiles.some(x=>key(x)===key(p))||!review.observedPaths?.includes(p))return []
-    if(all.some(s=>s!==state&&frozenTestEvidence(s)&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(x=>key(x)===key(p))||(!regression||frozenTestEvidence(s).semanticCompilation?.compilerProvenance||s.satisfied)&&(frozenTestEvidence(s).testProject?.inputs??[]).some(x=>key(x)===key(p)))))return []
+    if(all.some(s=>s!==state&&frozenTestEvidence(s)&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(x=>key(x)===key(p))||(!regression||frozenTestEvidence(s).semanticCompilation?.compilerProvenance)&&(frozenTestEvidence(s).testProject?.inputs??[]).some(x=>key(x)===key(p)))))return []
   }
   return [...paths]
 }

@@ -89,7 +89,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const route=host.missingScaffoldRoute?.(s,baseline.compileErrors)
     if(route)baseline=await recoverMissingScaffold(baseline,{...route,errors:baseline.compileErrors})
   }
-  let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[...(restart?.red.redResults??[])],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[...(restart?.red.redCaseInventory??[])]
+  let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[...(restart?.red?.redResults??restart?.satisfied?.results??[])],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[...(restart?.red?.redCaseInventory??restart?.satisfied?.caseInventory??[])]
   if(initialTesting)expectedAfterScaffold=initialTesting.noRedCandidate?null:initialTesting.structured.expectedFailures
   let compileRepairs=0,pendingCompileRepair
   const compileHistory=createCompileRepairHistory()
@@ -168,13 +168,18 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
     expectedAfterScaffold=repaired.structured.expectedFailures
   }
-  let requalifiedRed,satisfactionRepairUsed=false,satisfactionRepairDetail
+  let requalifiedRed,satisfactionRepairUsed=false,satisfactionRepairDetail,priorPassingTestSources=[]
   redAttempts:for(let attempt=0;attempt<10;attempt++){
     check()
     let expected=expectedAfterScaffold
     expectedAfterScaffold=undefined
     if(expected===undefined){
+      const beforeSatisfactionRepair=satisfactionRepairDetail?host.testSourceDigest?.(s):undefined
       const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',...(satisfactionRepairDetail?{coverageIssues:satisfactionRepairDetail,instruction:'Correct only the independently identified missing or incorrect tests. Preserve valid cases and assertions; run all assigned checks. If actual behavior already satisfies the corrected tests, report blocked with observed pass; otherwise obtain a genuine RED.'}:{}),baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
+      if(satisfactionRepairDetail){
+        if(beforeSatisfactionRepair!==undefined&&beforeSatisfactionRepair===host.testSourceDigest(s))throw Error('Already-satisfied coverage repair made no test source changes')
+        satisfactionRepairDetail=undefined
+      }
       if(s.pendingScaffoldRepair){baseline=await recoverMissingScaffold(s.registrationBaseline??baseline,s.pendingScaffoldRepair);continue}
       if(tested.structured.verdict!=='pass'&&!tested.noRedCandidate)throw Error('Testing did not prepare RED: '+tested.structured.detail)
       if(s.testingScopeExpanded&&s.registrationBaseline&&s.registrationBaseline!==baseline&&!s.expandedBaselineConsumed){baseline=s.registrationBaseline;s.expandedBaselineConsumed=true}
@@ -188,8 +193,9 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       check()
       const seal=candidate.satisfaction
       if(!seal||seal.kind!=='already-satisfied'||!seal.workspaceFingerprint?.available||!seal.caseInventory?.length||!host.checkTdd(s,seal))throw Error('Already-satisfied qualification failed: '+candidate.reason)
+      if(!preservesTestInventory(seal.results??[],requiredInventory)||!preservesTestInventory(seal.caseInventory,requiredCaseInventory))throw Error('Already-satisfied coverage repair removed previously executed tests')
       const productionReviewPaths=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
-      const payload={...taskPrompt(s),mode:'already-satisfied',request,productionReviewPaths,executedCaseInventory:seal.caseInventory,originalSources:candidate.originalSources??[]}
+      const payload={...taskPrompt(s),mode:'already-satisfied',request,productionReviewPaths,executedCaseInventory:seal.caseInventory,originalSources:candidate.originalSources??[],...(priorPassingTestSources.length?{priorPassingTestSources}:{})}
       const reviewed=await child('verification',s,payload,compactReviewSchema)
       const invalid=compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths)
       if(invalid||!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(seal.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.confirmReviewSnapshot(reviewed.fingerprint,s.task.id)||!host.checkTdd(s,seal)){
@@ -203,6 +209,11 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       }
       if(reviewed.structured.verdict!=='rework'||satisfactionRepairUsed)throw Error('Already-satisfied review blocked: '+reviewed.structured.detail)
       satisfactionRepairUsed=true;satisfactionRepairDetail=reviewed.structured.detail
+      preserveInventory(seal.results.map(name=>({name})))
+      requiredCaseInventory=[...new Set([...requiredCaseInventory,...seal.caseInventory])]
+      if(!host.readReviewSource)throw Error('Already-satisfied coverage correction requires original source evidence')
+      priorPassingTestSources=s.task.testFiles.filter(p=>/\.cs$/i.test(p)).map(path=>({path,source:host.readReviewSource(path)}))
+      if(priorPassingTestSources.some(row=>typeof row.source!=='string')||priorPassingTestSources.reduce((n,row)=>n+Buffer.byteLength(row.source),0)>64000)throw Error('Already-satisfied coverage correction original source evidence unavailable')
       progress('red-test-coverage-repair',s.task,satisfactionRepairDetail)
       continue
     }
@@ -257,7 +268,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         if(reviewKey===undefined||reviewKey!==coverageCheckedDigest){
           const auditInventory=coverageAuditInput(s.task,red)
           if(!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
-          const payload={...taskPrompt(s),mode:'test-coverage',request,...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),auditInventory ,executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}
+          const payload={...taskPrompt(s),mode:'test-coverage',request,...(priorPassingTestSources.length?{priorPassingTestSources}:{}),...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),auditInventory ,executedCases:red.redResults??[],executedCaseInventory:red.redCaseInventory??[]}
           const refreshCoverage=async()=>{
             const qualified=await host.refreshCoverageWorkspace?.(s,red,baseline,signal)
             if(!qualified)return false

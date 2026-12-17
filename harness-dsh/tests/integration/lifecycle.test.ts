@@ -134,7 +134,7 @@ async function lifecycleCases(core,check,t){
       ...(opts.interruptedCoding?{reconcileCodingWorkspace:async()=>{calls.push('reconcile-coding');if(opts.interruptedConflict)throw Error('Coding workspace changed outside owned scope');return false}}:{}),
       ...(opts.testingRestart?{restartTesting:async(s,repair)=>{
         calls.push('restart-testing:'+s.task.id)
-        check.equal(repair.red,s.red);check.deepEqual(repair.paths,s.task.testFiles)
+        check.equal(repair.red,s.red);check.equal(repair.satisfied,s.satisfied);check.deepEqual(repair.paths,s.task.testFiles)
         if(opts.testingRestart==='rollback-conflict')throw Error('task-local rollback conflict')
         if(repair.regression){check.ok(opts.reviewRegression);s.redBaseline={comparable:true,failures:[],baselineInventory:[{key:'original',outcome:'Passed'}]};repair.originalSources=[{path:repair.paths[0],source:'original tests'}]}
       }}:{}),
@@ -250,9 +250,9 @@ async function lifecycleCases(core,check,t){
         const result=await originalRed(...args)
         if(opts.testingRestart==='invalid-red'&&redChecks>1)return {valid:false,reason:'invalid fresh RED'}
         if(!result.valid)return result
-        if(opts.reviewRegression&&redChecks>1)return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:{failed:1,groups:[{message:'actual assertion',tests:[{name:'Regression'}]}]},redResults:['T','Regression'],redCaseInventory:['original','regression']}
+        if(opts.reviewRegression&&(redChecks>1||opts.satisfaction))return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:{failed:1,groups:[{message:'actual assertion',tests:[{name:'Regression'}]}]},redResults:['T','Regression'],redCaseInventory:[opts.satisfaction?'actual case':'original','regression']}
         const failures=opts.selectorScenario?.rows??[{name:'T'}]
-        return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:result.failureEvidence??{failed:failures.length,groups:[{message:'actual exception',tests:failures}]},redResults:result.redResults??['T'],redCaseInventory:result.redCaseInventory??[(opts.strictDropIdentity||opts.testingRestart==='lost-inventory')&&redChecks>1?'replacement':'original']}
+        return {...result,workspaceFingerprint:f.fingerprint(),failureEvidence:result.failureEvidence??{failed:failures.length,groups:[{message:'actual exception',tests:failures}]},redResults:result.redResults??['T'],redCaseInventory:result.redCaseInventory??[(opts.strictDropIdentity||opts.testingRestart==='lost-inventory')&&redChecks>1?'replacement':opts.satisfaction?'actual case':'original']}
       }
       host.confirmReviewSnapshot=fp=>!opts.strictStaleAfterBinding&&fp.tree===f.fingerprint().tree
     }
@@ -1068,6 +1068,16 @@ async function lifecycleCases(core,check,t){
     check.equal(x.codingCalls.length,1)
     check.equal(x.calls.filter(c=>c==='testing:a').length,1) // only the original pre-RED authoring activation
     check.equal(x.f.book.tasks.get('a').red.reviewedTestRepair,undefined)
+  })
+  await run('late review of already-satisfied task requires new RED before the first Coding activation',async()=>{
+    const task=fixture(core).task('a','test',true)
+    const x=scenario({tasks:[task],satisfaction:'complete',strictReview:true,coverage:()=> 'pass',trackTestRepair:true,captureGreen:true,trackCoding:true,reviewRegression:true,testingRestart:'success',review:n=>n===1?{verdict:'rework',detail:'uncovered required behavior',issues:[{taskId:'a',detail:'missing case',regressionTestPath:task.testFiles[0]}]}:{verdict:'pass',detail:'approved',issues:[]}})
+    const result=await x.execute()
+    check.equal(result.status,'completed',result.reason)
+    check.equal(x.calls.filter(c=>c==='coding:a').length,1)
+    check.equal(x.calls.filter(c=>c==='actual-red').length,1)
+    check.ok(x.calls.indexOf('reviewing:root')<x.calls.indexOf('restart-testing:a')&&x.calls.indexOf('actual-red')<x.calls.indexOf('coding:a'))
+    check.equal(result.tasks[0].redVerified,true);check.equal(result.tasks[0].satisfaction,undefined)
   })
   await run('review regression requires new RED before Coding and fresh final acceptance',async()=>{
     const task=fixture(core).task('a','test',true)
