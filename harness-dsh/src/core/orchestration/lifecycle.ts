@@ -80,34 +80,31 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(codingError)throw codingError
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)
-      if(coded.interruptedCoding){
+      const interruptedCoding=coded.interruptedCoding===true
+      if(interruptedCoding){
         if(!s.red?.valid||!host.reconcileCodingWorkspace)throw Error('Interrupted Coding requires a qualified frozen RED and reconciled workspace')
         progress('coding-recovery',s.task,coded.structured.detail)
-        const g=await host.green(s,s.red,signal)
-        check()
-        if(g.status==='fail'){
-          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
-          continue
-        }
-        if(g.status!=='pass')throw Error('Interrupted Coding evidence unavailable: '+g.reason)
-        qualifiedGreen=g
-        recovery.finishGreenAttempt(s.task.id,true)
-        progress('coding-recovered',s.task,'Independent GREEN confirmed; proceed with normal API and semantic verification.')
-        // This is a Host-qualified handoff, not an author claim or task acceptance.
-        coded={structured:{verdict:'pass',detail:'Interrupted Coding qualified by Host GREEN'}}
       }
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
       // to permit another Coding activation without independent diagnosis.
-      if(!qualifiedGreen&&s.red&&(host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')||unchanged&&recovery.canReassessGreen(s.task.id,s.lastGreenFailure))){
+      if(s.red&&(interruptedCoding||host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')||unchanged&&recovery.canReassessGreen(s.task.id,s.lastGreenFailure))){
         const g=await host.green(s,s.red,signal)
         check()
         if(g.status==='fail'){
           s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
           continue
         }
-        if(g.status==='blocked')throw Error(g.reason)
-        if(g.status==='pass')recovery.finishGreenAttempt(s.task.id,true)
+        if(g.status==='blocked')throw Error(interruptedCoding?'Interrupted Coding evidence unavailable: '+g.reason:g.reason)
+        if(g.status==='pass'){
+          recovery.finishGreenAttempt(s.task.id,true)
+          if(interruptedCoding){
+            qualifiedGreen=g
+            progress('coding-recovered',s.task,'Independent GREEN confirmed; proceed with normal API and semantic verification.')
+            // Host-qualified handoff, not an author claim or task acceptance.
+            coded={structured:{verdict:'pass',detail:'Interrupted Coding qualified by Host GREEN'}}
+          }
+        }else if(interruptedCoding)throw Error('Interrupted Coding evidence unavailable: '+g.reason)
       }
       if(!qualifiedGreen&&unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)

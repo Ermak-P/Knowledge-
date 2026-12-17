@@ -595,7 +595,7 @@ async function lifecycleCases(core,check,t){
     for(const variant of ['complete','partial','outside-scope','unverified','api-defect']){
       let checks=0
       const x=scenario({tasks:[task],interruptedCoding:true,interruptedConflict:variant==='outside-scope',trackCoding:true,captureGreen:true,
-        apiContractIssues:()=>variant==='api-defect'&&checks===1?[{detail:'public API mismatch'}]:[],
+        apiContractIssues:s=>variant==='api-defect'&&s.attempts===1&&checks===1?[{detail:'public API mismatch'}]:[],
         greenResult:s=>{
           checks++
           if(variant==='unverified')return {status:'blocked',reason:'frozen tests changed'}
