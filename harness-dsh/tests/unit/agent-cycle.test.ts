@@ -172,3 +172,26 @@ test('new transport attempts cannot reset the no-action reasoning budget',()=>{
   monitor.frame({type:'chunk',chunk:{type:'reasoning-delta',text:'b'.repeat(40)}})
   assert.deepEqual(stops,['continuous text/reasoning budget exceeded'])
 })
+
+
+test('sustained non-periodic recurrence stops without a phrase blacklist',()=>{
+  const stops=[],m=createAgentProgress('testing',r=>stops.push(r))
+  const groups=Array.from({length:32},(_,i)=>Array.from({length:8},(_,j)=>'fact'+i+'word'+j).join(' '))
+  for(let round=0;round<6&&!stops.length;round++){
+    const block=groups.map((_,i)=>groups[(i*(round%2?5:3)+round)%32]).join(' ')+' '
+    // Split words across stream chunks as real providers do.
+    for(let i=0;i<block.length;i+=37)m.frame({type:'chunk',chunk:{type:'reasoning-delta',text:block.slice(i,i+37)}})
+  }
+  assert.match(stops[0],/recurring reasoning/)
+  m.dispose()
+})
+test('distinct reasoning and completed tool actions do not accumulate recurrence',()=>{
+  const stops=[],m=createAgentProgress('verification',r=>stops.push(r))
+  const frame=text=>m.frame({type:'chunk',chunk:{type:'reasoning-delta',text}})
+  for(let i=0;i<12;i++)frame(Array.from({length:256},(_,j)=>'unique'+i+'word'+j).join(' ')+' ')
+  assert.deepEqual(stops,[])
+  const block=Array.from({length:256},(_,j)=>'sourcefact'+j).join(' ')+' '
+  for(let i=0;i<8;i++){frame(block);m.tool('read',true,'different-source-'+i)}
+  assert.deepEqual(stops,[])
+  m.dispose()
+})

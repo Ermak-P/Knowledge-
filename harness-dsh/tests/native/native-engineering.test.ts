@@ -18,7 +18,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
-import { restrictReadOnlyTools, rolePrompt } from '../../src/engineering.ts'
+import { restrictReadOnlyTools, rolePrompt, childReasoningOptions } from '../../src/engineering.ts'
 import {nunitOfflineSettings,initializeNunitFixture} from '../fixtures/nunit-offline.ts'
 import {handoffJournal} from '../../src/core/ui/handoff-state.ts'
 import {recoverOriginalRequest} from '../../src/core/orchestration/resume-contract.ts'
@@ -453,4 +453,19 @@ test('read-only mask retains inherited preset reads and scoped structured output
     finally{unregister()}
   }
   await ptcScope.dispose();await correctionScope.dispose();await writerScope.dispose();await childScope.dispose();await parentScope.dispose()
+})
+
+
+test('native reasoning recovery requests only advertised low efforts without changing normal inheritance',async()=>{
+  const signal=new AbortController().signal
+  const parent={session:{requestHeader:()=>({config:{provider:'local',model:'model',reasoningEffort:'high'}})}}
+  const ctx=ids=>({llm:{resolveModelInfo:async()=>({reasoning:{efforts:ids.map(id=>({id}))}})}})
+  assert.deepEqual(await childReasoningOptions(ctx(['low','high']),parent,'inherit',signal),{})
+  assert.deepEqual(await childReasoningOptions(ctx(['low','high']),parent,'off',signal),{})
+  assert.deepEqual(await childReasoningOptions(ctx(['low','high']),parent,'recovery',signal),{agentOptions:{reasoningEffort:'low'}})
+  assert.deepEqual(await childReasoningOptions(ctx(['off','low','high']),parent,'recovery',signal),{agentOptions:{reasoningEffort:'off'}})
+  assert.deepEqual(await childReasoningOptions(ctx(['high']),parent,'recovery',signal),{})
+  const minimal={session:{requestHeader:()=>({config:{provider:'local',model:'model',reasoningEffort:'minimal'}})}}
+  assert.deepEqual(await childReasoningOptions(ctx(['low','high']),minimal,'recovery',signal),{})
+  assert.deepEqual(await childReasoningOptions({llm:{resolveModelInfo:async()=>{throw Error('metadata unavailable')}}},parent,'recovery',signal),{})
 })

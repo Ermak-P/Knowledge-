@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
 import {roles,readOnlyRole,testingScopeReady,refactorInspectionIssue} from './role-policy.ts'
 import {safePath,isControlFile} from '../../dotnet/discovery/workspace-paths.ts'
-import {compactDiscoveryContext,createAgentProgress,agentUsage,interruptedAgentError} from '../recovery/agent-progress.ts'
+import {compactDiscoveryContext,createAgentProgress,agentUsage,interruptedAgentError,reasoningRecovery} from '../recovery/agent-progress.ts'
 import {planningReadKey,rememberPlanningSessionReads} from '../planning/planning-boundary.ts'
 import {createPlanSelfCheck,createAuthorOutputGuard} from './author-self-check.ts'
 import {createScopeRejectionTracker} from './resume-contract.ts'
@@ -106,7 +106,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       promptChars=prompt.length
       const outputSchema=a.reviewKind==='final'?(extra.knowledgeTeaching?learningFinalReviewSchema:compactFinalReviewSchema):a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
       schemaChars=JSON.stringify(outputSchema??null).length
-      activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
+      activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,reasoningRecovery(extra.agentRecovery?.reason,extra.agentRecovery?.diagnostic)?'recovery':subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
       if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
       attemptSignal.addEventListener('abort',cancel,{once:true})
       if(attemptSignal.aborted)cancel()

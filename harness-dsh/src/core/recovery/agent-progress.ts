@@ -18,6 +18,39 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
   let lastAction=null,actionStreak=0,peakActionStreak=0,peakTinyReadStreak=0
   const tinyReads=new Map(),failureObservations=new Map(),failureDiagnostics=new Map(),recentActions=[]
   let repeatedDiscoveries=0,reasoningTail='',reasoningCheckedAt=0
+  // Count recurring phrases in non-overlapping windows. This catches sustained
+  // re-deliberation with intervening text, not just exact periodic suffixes.
+  // Bounded history, no phrase blacklist, no model/tokenizer dependency.
+  const reasoningPhrases=new Map()
+  let reasoningWords=[],reasoningWordTail='',recurringWindows=0
+  const resetReasoning=()=>{
+    reasoningTail='';reasoningCheckedAt=reasoningChars
+    reasoningWords=[];reasoningWordTail='';recurringWindows=0;reasoningPhrases.clear()
+  }
+  const recurringReasoning=delta=>{
+    const parts=(reasoningWordTail+delta).toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    reasoningWordTail=parts.pop().slice(-256)
+    for(const word of parts){
+      if(!word)continue
+      reasoningWords.push(word.slice(0,256))
+      if(reasoningWords.length<256)continue
+      const phrases=new Map()
+      let recurring=0
+      for(let i=0;i<254;i++){
+        const phrase=reasoningWords.slice(i,i+3).join(' ')
+        if((reasoningPhrases.get(phrase)??0)>=2)recurring++
+        phrases.set(phrase,(phrases.get(phrase)??0)+1)
+      }
+      for(const [phrase,count] of phrases){
+        reasoningPhrases.set(phrase,Math.min(2,(reasoningPhrases.get(phrase)??0)+count))
+        if(reasoningPhrases.size>16384)reasoningPhrases.delete(reasoningPhrases.keys().next().value)
+      }
+      reasoningWords=[]
+      recurringWindows=recurring/254>=0.4?recurringWindows+1:0
+      if(recurringWindows>=3)return true
+    }
+    return false
+  }
   let textChars=0,reasoningChars=0,toolArgumentChars=0,continuous=0,peakContinuous=0,frames=0,toolResults=0,successfulTools=0,failedTools=0,writes=0,attempts=0,reason=null
   const argumentsByCall=new Map(),readObservations=new Map()
   let peakArgumentChars=0,peakArgumentMs=0
@@ -74,7 +107,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
   return {
     frame(frame){
       if(reason)return
-      if(frame?.type==='start'){clearArguments();attempts++;reasoningTail='';reasoningCheckedAt=reasoningChars;return}
+      if(frame?.type==='start'){clearArguments();attempts++;resetReasoning();return}
       if(['end','finish','error'].includes(frame?.type)){clearArguments();return}
       if(frame?.type!=='chunk')return
       const c=frame.chunk
@@ -97,6 +130,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
           reasoningCheckedAt=reasoningChars
           if(repeatedTail(reasoningTail,true))halt('repetitive reasoning; use the observed evidence to take the next concrete action')
         }
+        if(!reason&&recurringReasoning(c.text))halt('recurring reasoning without concrete action; use the observed evidence to take the next concrete action')
       }
       continuous+=c.text.length;peakContinuous=Math.max(peakContinuous,continuous)
       if(continuous>=textLimit)halt('continuous text/reasoning budget exceeded')
@@ -162,7 +196,7 @@ export function createAgentProgress(role,stop,{textLimit=defaultAgentTextLimit,t
       if(failedTools>=failureLimit)halt('failed tool budget exceeded')
       if(toolResults>=toolLimit)halt('tool call budget exceeded')
       // Reset only on completed tools; a stream of tool arguments is not progress.
-      continuous=0;reasoningTail='';reasoningCheckedAt=reasoningChars
+      continuous=0;resetReasoning()
     },
     dispose(){clearArguments()},
     stats(){return {role,frames,attempts,textChars,reasoningChars,toolArgumentChars,peakArgumentChars,peakArgumentMs,peakContinuous,peakActionStreak,peakTinyReadStreak,toolResults,successfulTools,failedTools,writes,stopReason:reason}}
@@ -183,11 +217,14 @@ export function interruptedAgentError(result,events=[]){
   return null
 }
 
+export function reasoningRecovery(code,diagnostic=''){
+  return code==='max-tokens'||code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic)
+}
 export function activationRecoveryObjective(code,diagnostic){
   if(code==='invalid-structured-output')return 'Submit the required structured result after correcting the reported schema or evidence issue.'
-  if(code==='max-tokens')return 'Continue from completed work; take the next concrete action or report the blocker.'
+  if(code==='max-tokens')return 'The previous output budget was exhausted. Do not restart the analysis or draft the whole solution in reasoning. Use confirmed facts, perform the next required tool action, then continue the assigned checks and structured handoff or report a concrete blocker.'
   if(code==='agent-no-progress'&&/\b(?:read|reads|tool-call cycle)\b/i.test(diagnostic))return 'Use the discovered evidence. Read a meaningful range only for a specific unanswered question, then resolve the assigned objective.'
-  if(code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic))return 'Stop repeating the analysis. Resolve each distinct defect or requirement once and submit the required structured result; report insufficient evidence rather than rephrasing the same reasoning.'
+  if(reasoningRecovery(code,diagnostic))return 'Stop repeating the analysis. Resolve each distinct defect or requirement once and submit the required structured result; report insufficient evidence rather than rephrasing the same reasoning.'
   return 'Resolve the reported failure and continue the current stage, preserving completed work.'
 }
 export function agentUsage(events){

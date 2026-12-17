@@ -231,3 +231,24 @@ test('settled standalone fingerprint retry does not exhaust later GREEN diagnosi
   assert.equal(p.snapshot()[0].attempts,3)
   assert.equal(p.snapshot()[0].recoveryPhase,'completed')
 })
+
+
+test('output-limit recovery targets pending scope registration and retains verified discovery',async()=>{
+  const signal=new AbortController().signal,recovery=createRecoveryPolicy({maxAgentRestarts:1})
+  const run={id:'retry-testing-output-limit',signal,recovery,checks:new Set(),book:{drain:async()=>{}}}
+  const state={task:{id:'task'},architecturePending:{testRoots:['Tests']}}
+  const snapshot={available:true,tree:'unchanged'},observations=[{key:'read:App.cs',name:'read',args:{file_path:'App.cs'},value:'actual source'}]
+  let calls=0
+  const spawn=createActivationRecovery({run,recoveryConfig:recovery.limits,lock:{assertOwned(){}},log(){},host:{async spawnOnce(role,state,extra,schema,childSignal,onUsage,previous){
+    calls++
+    if(calls===1)throw Object.assign(Error('output-token budget exhausted'),{agentStop:'max-tokens',readOnlySnapshot:snapshot,reviewReads:observations})
+    assert.deepEqual(previous,{snapshot,observations})
+    assert.equal(extra.agentRecovery.reason,'max-tokens')
+    assert.match(extra.agentRecovery.objective,/next required tool action/)
+    assert.match(extra.agentRecovery.instruction,/harness_register_testing_scope before drafting tests/)
+    return {structured:{verdict:'pass',detail:'fixture handoff'}}
+  }}})
+  assert.equal((await spawn('testing',state,{mode:'RED'},null,signal)).structured.verdict,'pass')
+  assert.equal(calls,2)
+  assert.equal(recovery.snapshot()[0].restarts,1)
+})

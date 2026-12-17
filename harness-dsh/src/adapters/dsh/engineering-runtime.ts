@@ -78,8 +78,20 @@ export async function childReasoningOptions(ctx,parent,mode,signal){
   if(mode==='inherit')return {}
   const route=parent.session.requestHeader?.()?.config??parent.options
   if(!route?.provider||!route?.model||typeof ctx.llm?.resolveModelInfo!=='function')return {}
-  const info=await ctx.llm.resolveModelInfo(route.provider,route.model,signal)
-  return info.reasoning?.efforts?.some(e=>e.id==='off')?{agentOptions:{reasoningEffort:'off'}}:{}
+  let info
+  try{info=await ctx.llm.resolveModelInfo(route.provider,route.model,signal)}
+  catch(error){signal?.throwIfAborted();if(mode==='recovery')return {};throw error}
+  const supported=info.reasoning?.efforts??[]
+  if(mode==='recovery'){
+    // The provider's advertised efforts are authoritative. Never increase an
+    // explicit effort or invent support; leave the route alone if unavailable.
+    const order=['off','minimal','low','medium','high','xhigh']
+    const current=order.indexOf(route.reasoningEffort)
+    const candidates=route.reasoningEffort&&current<0?['off']:order.slice(0,current<0?3:Math.min(3,current+1))
+    const effort=candidates.find(id=>supported.some(e=>e.id===id))
+    return effort?{agentOptions:{reasoningEffort:effort}}:{}
+  }
+  return supported.some(e=>e.id==='off')?{agentOptions:{reasoningEffort:'off'}}:{}
 }
 
 function sessionId(agent){return String(agent?.session?.id??'')}
