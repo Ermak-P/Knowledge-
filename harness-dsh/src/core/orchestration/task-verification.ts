@@ -82,6 +82,18 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification,previousDiagnosis:reassessment?.previousDiagnosis,diagnosis:d})
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
+  // One independent GREEN disposition for interrupted, normal and repair
+  // Coding. Scope reconciliation still belongs to the Host.
+  const checkGreen=async s=>{
+    const g=await host.green(s,s.red,signal)
+    check()
+    if(g.status==='fail'){
+      s.greenPassed=false;rememberGreen(s,g)
+      return {...g,repair:await diagnose(s,g)}
+    }
+    if(g.status==='pass')recovery.finishGreenAttempt(s.task.id,true)
+    return g
+  }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined,deferPassToBatch=false)=>{
     progress('verification',s.task)
     const evaluate=async(initial=false)=>{
@@ -185,5 +197,5 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     }
     throw Error('semantic verdict contract: correction limit reached')
   }
-  return {rememberGreen,diagnose,verify}
+  return {rememberGreen,diagnose,verify,checkGreen}
 }

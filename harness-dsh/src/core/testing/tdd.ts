@@ -303,8 +303,11 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(sharedProject&&!additiveProject(initialProject,run.testProject,new Set(s.task.testFiles.filter(p=>/\.cs$/i.test(p)))))return {valid:false,reason:'Shared test project RED changed existing evaluated inputs or added unassigned inputs'}
       const frozenInputs=qualifyExisting||otherTasks(s).length?new Map():undefined
       testPatchHash=testDigest(s,testProject,frozenInputs)
+      const seal={testPatchHash,commandHash,testProject,workspaceFingerprint:run.fingerprint,...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}:{})}
+      const results=resultNames(run),cases=methodInventory(run)
+      const preservesBaseline=includesResults(results,base.baselineResults??[])&&includesResults(cases,base.baselineCaseInventory??[])
       if(qualifyExisting){
-        if(!completePass(run)||!run.testProject||!Array.isArray(testProject.inputs)||!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'Already-satisfied requires complete current passing execution and preserved baseline test identities'}
+        if(!completePass(run)||!run.testProject||!Array.isArray(testProject.inputs)||!preservesBaseline)return {valid:false,reason:'Already-satisfied requires complete current passing execution and preserved baseline test identities'}
         if(base.passingBaseline?.commandHash!==undefined&&base.passingBaseline.commandHash!==commandHash)return {valid:false,reason:'Already-satisfied test command differs from baseline'}
         if(!base.newProject&&!additiveProject(initialProject,testProject,new Set(s.task.testFiles.filter(p=>/\.cs$/i.test(p)))))return {valid:false,reason:'Already-satisfied changed evaluated test project inputs'}
         const originalSources=[]
@@ -314,7 +317,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
           originalSources.push({path:row.path,source:row.source})
         }
         if(!s.task.testFiles.some(p=>/\.cs$/i.test(p)&&testProject.inputs.includes(p)))return {valid:false,reason:'Already-satisfied requires evaluated assigned test sources'}
-        const satisfaction={kind:'already-satisfied',testPatchHash,commandHash,testProject,workspaceFingerprint:run.fingerprint,results:resultNames(run),caseInventory:methodInventory(run),...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}:{})}
+        const satisfaction={kind:'already-satisfied',...seal,results,caseInventory:cases}
         inventories.set(s,{hash:testPatchHash,files:frozenInputs})
         return {valid:false,reason:'Actual passing tests, not RED',satisfaction,originalSources,run}
       }
@@ -333,12 +336,12 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!frozenTestEvidence(t)&&!t.attempts).map(t=>t.task),failures)
         if(issue)return {valid:false,reason:issue.reason,planConflict:{...issue,fingerprint:run.fingerprint,testTarget:testCriterion(s).target}}
       }
-      if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
+      if(!preservesBaseline)return {valid:false,reason:'RED removed previously executed baseline tests'}
       if(s.testingRepair?.regression||sharedProject){
         const issue=resumedInventoryIssue(base.baselineInventory,(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome})))
         if(issue)return {valid:false,reason:(sharedProject?'Shared test project RED: ':'regression RED: ')+issue}
       }
-      if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(resultNames(run))!==hash(base.baselineResults)||hash(methodInventory(run))!==hash(base.baselineCaseInventory??methodInventory(run))))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
+      if(recovering&&(failureDigest(failures)!==base.baselineFailureHash||hash(results)!==hash(base.baselineResults)||hash(cases)!==hash(base.baselineCaseInventory??cases)))return {valid:false,reason:'existing RED did not reproduce the trusted baseline failures and test inventory'}
       const mismatch=redMismatch(expected,base.failures,run,base.baselineFailureRows??[])
       if(mismatch)return {valid:false,...mismatch,testPatchHash,commandHash,testProject}
       // An existing baseline failure may not silently change into an unrelated failure.
@@ -347,7 +350,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const selection=resolveRedSelectors(expected,run.results??[])
       if(selection.reason)return {valid:false,reason:selection.reason}
       const exactExpected=selection.selected.flatMap(({indexes})=>indexes.map(i=>run.results[i].name))
-      if(!includesResults(resultNames(run),exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
+      if(!includesResults(results,exactExpected))return {valid:false,reason:'RED did not execute every expected test'}
       const rowIssue=validateRedRows(failures)
       if(rowIssue)return {valid:false,reason:'RED actual failure cause evidence invalid: '+rowIssue}
       const {evidence:failureEvidence,raw:rawDiagnostics}=buildRedEvidence(failures,s.task)
@@ -360,7 +363,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const result=verifyRed({testPatchHash,commandHash,fixFrozen:false,classifier:classifier(run)})
       if(result.verdict==='valid_red'&&frozenInputs)inventories.set(s,{hash:testPatchHash,files:frozenInputs})
       if(result.verdict==='valid_red')retainRedDiagnostics?.(s,failureEvidence,rawDiagnostics)
-      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),testPatchHash,commandHash,testProject,fingerprint:result.fingerprint,workspaceFingerprint:run.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:resultNames(run),redCaseInventory:methodInventory(run),redExpected:exactExpected,expectedSelectors:structuredClone(expected),redDiagnostic:greenFailure(run),failureEvidence,...(semanticReceipt?{semanticCompilation:semanticReceipt.semanticCompilation}: {})}
+      return {valid:result.verdict==='valid_red',reason:result.reasons.join(', '),...seal,fingerprint:result.fingerprint,baseline:base.failures,newProject:base.newProject===true,recovered:recovering,redResults:results,redCaseInventory:cases,redExpected:exactExpected,expectedSelectors:structuredClone(expected),redDiagnostic:greenFailure(run),failureEvidence}
     },
     // Approval is not a test result. Re-run the same RED on the restored
     // production sources, retaining the original historical baseline and
@@ -542,18 +545,20 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const afterDrift=externalDrift()
       if(afterDrift)return {status:'blocked',reason:afterDrift,run}
       if(['test_pass','test_failure'].includes(run.classifier)&&!sameProject(red.testProject,run.testProject)&&(red.semanticCompilation?.compilerProvenance||!additiveProject(red.testProject,run.testProject,attestedProjectSources(s))))return {status:'blocked',reason:'GREEN evaluated test project/inputs differ from RED',run}
-      if(run.classifier==='test_pass'&&(!includesResults(resultNames(run),frozenResults(red))||!includesResults(resultNames(run),red.redExpected??[])||!includesResults(methodInventory(run),frozenCases(red))))return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
+      const inventoryPreserved=includesResults(resultNames(run),frozenResults(red))&&includesResults(resultNames(run),red.redExpected??[])&&includesResults(methodInventory(run),frozenCases(red))
+      if(run.classifier==='test_pass'&&!inventoryPreserved)return {status:'blocked',reason:'GREEN did not execute all frozen RED tests',run}
       const afterTestHash=frozenDigest(s,red),afterCommandHash=hash(testCriterion(s))
+      const inputsPreserved=afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash
       if(run.classifier==='compile_failure'){
         const errors=scopedCompileRepair(run.compileErrors,(s.regressionCodingPaths??s.task.codingFiles).filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&!isTestPath(p,testProjects)))
-        const trusted=errors.length>0&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree
+        const trusted=errors.length>0&&inputsPreserved&&run.fingerprint?.available&&run.fingerprint.tree
         const reason='GREEN compile_failure: '+String(run.summary??'compiler diagnostics').slice(0,1200)
         const failure=trusted?{classifier:'compile_failure',compileErrors:errors,failures:[],passed:null,failed:0,signature:hash(errors),exitCode:run.exitCode}:undefined
         return {status:trusted?'fail':'blocked',reason,run,...(failure?{failure}:{})}
       }
       if(red.kind==='already-satisfied'){
-        const pass=completePass(run)&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash
-        const failure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree&&!run.cleanupIncomplete&&!observedRedSelectors(run).reason&&includesResults(resultNames(run),red.results)&&includesResults(methodInventory(run),red.caseInventory)?greenFailure(run):null
+        const pass=completePass(run)&&inputsPreserved
+        const failure=run.classifier==='test_failure'&&inputsPreserved&&inventoryPreserved&&run.fingerprint?.available&&run.fingerprint.tree&&!run.cleanupIncomplete&&!observedRedSelectors(run).reason?greenFailure(run):null
         return {status:pass?'pass':failure?'fail':'blocked',reason:pass?'Already-satisfied suite requalified; no RED claimed':failure?greenFailureReason(failure):'Already-satisfied suite failed or its frozen evidence changed; a new genuine RED is required',run,...(failure?{failure}:{})}
       }
       const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
@@ -561,7 +566,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       // but do not manufacture a historical regression run.
       const r=red.newProject?{verdict:'not_applicable_new_project'}:verifyRegression({baseline:{ran:true,failures:red.baseline},candidate:{comparable:['test_pass','test_failure'].includes(run.classifier),failures:(run.failures??[]).map(f=>f.name)}})
       if(g.verdict==='valid_green'&&(r.verdict==='pass'||(red.newProject&&run.classifier==='test_pass')))return {status:'pass',reason:red.newProject?'GREEN; no historical test project':'GREEN, no regression',run}
-      const trustedFailure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&Array.isArray(run.failures)&&run.failures.length>0&&includesResults(resultNames(run),red.redResults??[])&&includesResults(resultNames(run),red.redExpected??[])&&includesResults(methodInventory(run),red.redCaseInventory??[])
+      const trustedFailure=run.classifier==='test_failure'&&inputsPreserved&&inventoryPreserved&&Array.isArray(run.failures)&&run.failures.length>0
       const detail=run.classifier==='test_failure'?greenFailure(run):undefined
       return {status:trustedFailure?'fail':'blocked',reason:[detail?greenFailureReason(detail):String(run.summary??'').slice(0,1200),...g.reasons,r.verdict,...(run.classifier==='test_failure'&&!trustedFailure?['GREEN evidence or frozen inputs inconsistent']:[])].filter(Boolean).join(', '),...(detail?{failure:detail}:{}),run}
     }

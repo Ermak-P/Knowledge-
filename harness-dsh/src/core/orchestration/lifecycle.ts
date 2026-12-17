@@ -45,7 +45,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
   const recovery=host.recoveryPolicy
-  const {rememberGreen,diagnose,verify}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
+  const {rememberGreen,diagnose,verify,checkGreen}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
   const execute=async(s,reason)=>{
     activeState=s
     while((s.episodeAttempts??0)<maxAttempts){
@@ -101,15 +101,10 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // particular, rework and no-change exits after a failed child test used
       // to permit another Coding activation without independent diagnosis.
       if(s.red&&(interruptedCoding||host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')||unchanged&&recovery.canReassessGreen(s.task.id,s.lastGreenFailure))){
-        const g=await host.green(s,s.red,signal)
-        check()
-        if(g.status==='fail'){
-          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
-          continue
-        }
+        const g=await checkGreen(s)
+        if(g.status==='fail'){reason=g.repair;continue}
         if(g.status==='blocked')throw Error(interruptedCoding?'Interrupted Coding evidence unavailable: '+g.reason:g.reason)
         if(g.status==='pass'){
-          recovery.finishGreenAttempt(s.task.id,true)
           if(interruptedCoding){
             qualifiedGreen=g
             progress('coding-recovered',s.task,'Independent GREEN confirmed; proceed with normal API and semantic verification.')
@@ -152,16 +147,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(s.red){
         progress('green-verification',s.task)
-        const g=qualifiedGreen??await host.green(s,s.red,signal)
+        const g=qualifiedGreen??await checkGreen(s)
         if(g.status==='blocked'){
           if(host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,(s.episodeAttempts??0)<maxAttempts)){reason='External workspace changes: frozen RED requalified; continue Coding.';progress('workspace-recovery',s.task,reason);continue}
           rememberGreen(s,g);throw Error(g.reason)
         }
-        if(g.status==='fail'){
-          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
-          continue
-        }
-        recovery.finishGreenAttempt(s.task.id,true)
+        if(g.status==='fail'){reason=g.repair;continue}
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
       }
       let gate

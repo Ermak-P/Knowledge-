@@ -24,9 +24,12 @@ const nonblank=v=>typeof v==='string'&&v.trim().length>0
 const repairOwners=Object.freeze({planning:'planning',scaffold:'coding','scaffold-conflict':'verification','RED-repair':'testing','RED-contract':'testing','test-coverage':'verification','plan-coverage':'verification','green-diagnosis':'verification','semantic-correction':'verification',repair:'coding',refactor:'refactoring'})
 // Host-validated observations select the next existing phase. This is a
 // policy decision, not a write grant or evidence of successful verification.
-const routes=Object.freeze({
+const greenRoutes=Object.freeze({
   'production-defect':{action:'repair',role:'coding',stage:'repair'},
-  'test-defect':{action:'repair',role:'testing',stage:'RED-repair'},
+  'test-defect':{action:'repair',role:'testing',stage:'RED-repair'}
+})
+const routes=Object.freeze({
+  ...greenRoutes,
   'plan-conflict':{action:'replan',role:'planning',stage:'planning'},
   'passing-suite':{action:'qualify',role:'verification',stage:'already-satisfied'},
   'optional-refactor-failed':{action:'rollback',role:'host',stage:'refactor'},
@@ -37,7 +40,6 @@ const routes=Object.freeze({
 export function recoveryRoute(kind,{verified=false,safe=true,available=true}={}){
   return verified&&safe&&available&&Object.hasOwn(routes,kind)?routes[kind]:{action:'terminate',role:'host',stage:'blocked'}
 }
-const greenRepairMode=Object.freeze({'production-defect':routes['production-defect'].stage,'test-defect':routes['test-defect'].stage})
 // Only independently bound, changed source evidence can support a different
 // repair strategy with the same responsible role. Rewording is not progress.
 function diagnosisAnchors(d){
@@ -119,7 +121,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   }
   function classifyGreenRepair(id,role,{deterministic=false}={}){
     const s=task(id),{failure}=s.coordinator.context
-    if(!Object.values(greenRepairMode).some(mode=>repairOwners[mode]===role))throw Error('Unsupported GREEN repair owner: '+role)
+    if(!Object.values(greenRoutes).some(route=>route.role===role))throw Error('Unsupported GREEN repair owner: '+role)
     const decision={decisionId:failure.failureId+':'+role,failureId:failure.failureId,role}
     if(deterministic)step(s,'CLASSIFICATION_DETERMINISTIC',{confidence:'high',decision})
     else step(s,'VERIFICATION_CLASSIFIED',{decision,evidenceValidated:true})
@@ -130,14 +132,16 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     return route
   }
   function resolveGreenRepair(id,classification,{deterministic=false,previousClassification,previousDiagnosis,diagnosis}={}){
-    const route=decide(id,classification,{verified:true},diagnosis?.detail??(deterministic?'trusted compiler failure':'independent diagnosis')),mode=greenRepairMode[classification],role=mode?route.role:null
-    if(!role)throw Error('No qualified GREEN repair route: '+classification)
-    if(previousClassification&&greenRepairMode[previousClassification]===mode&&!newStrategy(previousDiagnosis,diagnosis)){
+    const route=greenRoutes[classification]
+    if(!route||!Object.hasOwn(greenRoutes,classification))throw Error('No qualified GREEN repair route: '+classification)
+    const {role,stage}=route
+    if(previousClassification&&greenRoutes[previousClassification]?.stage===stage&&!newStrategy(previousDiagnosis,diagnosis)){
       endGreen(id,'CYCLE_DETECTED','Independent reassessment confirmed the same failed repair strategy')
       throw Error('repeated GREEN failure: independent reassessment did not establish a different responsible stage or source-grounded repair strategy')
     }
     classifyGreenRepair(id,role,{deterministic})
-    onEvent({event:'repair-routed',taskId:id,classification,role,stage:mode,...(previousClassification?{previousClassification,strategyChanged:previousClassification===classification&&newStrategy(previousDiagnosis,diagnosis)}:{})})
+    decide(id,classification,{verified:true},diagnosis?.detail??(deterministic?'trusted compiler failure':'independent diagnosis'))
+    onEvent({event:'repair-routed',taskId:id,classification,role,stage,...(previousClassification?{previousClassification,strategyChanged:previousClassification===classification&&newStrategy(previousDiagnosis,diagnosis)}:{})})
     return role
   }
   function finishGreenAttempt(id,verified){
@@ -230,12 +234,12 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   // establish progress. This is not evidence of a test or production defect.
   function canReassessGreen(taskId,previous){
     const s=tasks.get(taskId),last=s?.history.at(-1)
-    return !!(s?.coordinator?.state==='repair_in_progress'&&!s.reassessed&&last?.kind==='test_failure'&&last.inventory&&Object.hasOwn(greenRepairMode,previous?.independentDiagnosis?.classification??''))
+    return !!(s?.coordinator?.state==='repair_in_progress'&&!s.reassessed&&last?.kind==='test_failure'&&last.inventory&&Object.hasOwn(greenRoutes,previous?.independentDiagnosis?.classification??''))
   }
   function recordGreenFailure(taskId,g,commandHash,previous){
     const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
     const classification=previous?.independentDiagnosis?.classification
-    const canReassess=Object.hasOwn(greenRepairMode,classification??'')&&tasks.get(taskId)?.coordinator?.state==='repair_in_progress'
+    const canReassess=Object.hasOwn(greenRoutes,classification??'')&&tasks.get(taskId)?.coordinator?.state==='repair_in_progress'
     const observation=observeGreen(taskId,g.run?g:{status:g.outcome==='fail'?'fail':'blocked',run:g,failure:g.failure,reason:g.reason},commandHash,canReassess)
     const failure={...g.failure,repeats,reason:g.reason,source:'GREEN',recoveryProgress:observation.progress,...(observation.signature?{recoverySignature:observation.signature}:{}),...(observation.reassess?{reassessment:{previousClassification:classification,previousDiagnosis:previous.independentDiagnosis}}:{})}
     const stop=observation.stop||shouldStopUnprovenGreen(failure)
