@@ -45,7 +45,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
   const recovery=host.recoveryPolicy
-  const {rememberGreen,diagnose,verify,checkGreen}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
+  const {rememberGreen,verify,checkGreen}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
   const execute=async(s,reason)=>{
     activeState=s
     while((s.episodeAttempts??0)<maxAttempts){

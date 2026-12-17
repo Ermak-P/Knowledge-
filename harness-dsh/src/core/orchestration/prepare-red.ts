@@ -89,8 +89,8 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const route=host.missingScaffoldRoute?.(s,baseline.compileErrors)
     if(route)baseline=await recoverMissingScaffold(baseline,{...route,errors:baseline.compileErrors})
   }
-  let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[...(restart?.red?.redResults??restart?.satisfied?.results??[])],requiredExpected=[],coverageRepairUsed=false,selectorCorrectionUsed=false,requiredCaseInventory=[...(restart?.red?.redCaseInventory??restart?.satisfied?.caseInventory??[])]
-  if(initialTesting)expectedAfterScaffold=initialTesting.noRedCandidate?null:initialTesting.structured.expectedFailures
+  let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,nextExpected,requiredInventory=[...(restart?.red?.redResults??restart?.satisfied?.results??[])],requiredExpected=[],coverageRepairUsed=false,selectorCorrectionUsed=false,requiredCaseInventory=[...(restart?.red?.redCaseInventory??restart?.satisfied?.caseInventory??[])]
+  if(initialTesting)nextExpected=initialTesting.noRedCandidate?null:initialTesting.structured.expectedFailures
   let compileRepairs=0,pendingCompileRepair
   const compileHistory=createCompileRepairHistory()
   const registerCompile=errors=>{
@@ -154,7 +154,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const before=host.testSourceDigest?.(s)
     const repaired=await repairTests({coverageIssues:restart.diagnosis.detail,...(restart.regression?{instruction:'Add only new regression cases for the uncovered required behavior through its actual required public boundary; read the diagnosed production dependencies. Preserve existing test source, assertions and passing cases. Obtain a genuine failing test on current unchanged production using FluentAssertions to assert the intended behavior (including expected successful calls which currently throw).'}:{greenDiagnosis:restart.diagnosis,instruction:'Correct only the diagnosed test-defect oracle(s), never assertions classified as production defects. Preserve all original requirements, valid assertions and executed case identities. Do not edit production or fit the test to the prior implementation. Obtain a fresh valid RED.'}),expectedFailures:restart.regression?[]:(restart.red.redExpected??[]).map(name=>({name})),baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
     if(repaired.structured.verdict!=='pass'||before!==undefined&&before===host.testSourceDigest?.(s))throw Error('Testing restart made no verified test correction')
-    expectedAfterScaffold=repaired.structured.expectedFailures
+    nextExpected=repaired.structured.expectedFailures
     if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
   }
   const initialQuality=host.testQuality?.(s)??[]
@@ -166,7 +166,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const repaired=await repairTests({qualityIssues:initialQuality,expectedFailures:baseline.recoveryFailures,baselineFailures:baseline.failures,recoveryFailures:baseline.recoveryFailures})
     if(repaired.structured.verdict!=='pass')throw Error('RED test quality failed: '+repaired.structured.detail)
     if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
-    expectedAfterScaffold=repaired.structured.expectedFailures
+    nextExpected=repaired.structured.expectedFailures
   }
   let requalifiedRed,priorPassingTestSources=[]
   const retainOriginalSources=()=>{
@@ -179,8 +179,8 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
   const planConflictError=(conflict,fingerprint)=>Object.assign(Error('TDD plan conflict: '+conflict.detail),{code:'PLAN_CROSS_TASK_RED',planConflict:{...conflict,reason:conflict.detail,testTarget:s.task.criteria.find(c=>c.kind==='test')?.target,fingerprint}})
   redAttempts:for(let attempt=0;attempt<10;attempt++){
     check()
-    let expected=expectedAfterScaffold
-    expectedAfterScaffold=undefined
+    let expected=nextExpected
+    nextExpected=undefined
     if(expected===undefined){
       const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
       if(s.pendingScaffoldRepair){baseline=await recoverMissingScaffold(s.registrationBaseline??baseline,s.pendingScaffoldRepair);continue}
@@ -208,7 +208,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
         if(s.registrationRequired)s.registrationBaseline=baseline
       }
-      expectedAfterScaffold=repaired.noRedCandidate?null:repaired.structured.expectedFailures
+      nextExpected=passing&&repaired.noRedCandidate?null:repaired.structured.expectedFailures
       continue
     }
     if(!passing){
@@ -230,7 +230,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         const next=await host.refreshRedBaseline(s,baseline,signal)
         if(next){
           baseline=next;if(s.registrationRequired)s.registrationBaseline=next
-          expectedAfterScaffold=expected
+          nextExpected=expected
           progress('workspace-recovery',s.task,'Repeat RED against confirmed production changes')
           continue
         }
@@ -254,7 +254,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         const auditInventory=passing?null:coverageAuditInput(s.task,red)
         if(!passing&&!auditInventory)throw Error('RED test quality failed: incomplete test audit inventory')
         const payload={...taskPrompt(s),mode:passing?'already-satisfied':'test-coverage',request,replanCandidates:restart?[]:replanCandidates(),...(priorPassingTestSources.length?{priorPassingTestSources}:{}),
-          ...(host.reviewProductionPaths?{productionReviewPaths:host.reviewProductionPaths(s)}:{}),executedCaseInventory:cases??[],
+          productionReviewPaths:host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p)),executedCaseInventory:cases??[],
           ...(passing?{originalSources:red.originalSources??[]}:{
             ...(s.resumedTestReview?{resumedTestReview:s.resumedTestReview}:{}),expectedFailures:expected.map(e=>({name:e.name,...(e.caseCount!==undefined?{caseCount:e.caseCount}:{})})),actualRedFailures:red.failureEvidence??red.redDiagnostic,...(red.semanticCompilation?.facts?{compilerFacts:red.semanticCompilation.facts}:{}),auditInventory,executedCases:results??[]})}
         const refreshCoverage=async()=>{
@@ -262,7 +262,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
           const qualified=await host.refreshCoverageWorkspace?.(s,red,baseline,signal)
           if(!qualified)return false
           baseline=qualified.baseline;if(s.registrationRequired)s.registrationBaseline=baseline
-          requalifiedRed=qualified.red;expectedAfterScaffold=expected
+          requalifiedRed=qualified.red;nextExpected=expected
           progress('workspace-recovery',s.task,'Repeat independent coverage review on reproduced RED')
           return true
         }
@@ -313,7 +313,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
             if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
             if(s.registrationRequired)s.registrationBaseline=baseline
           }
-          expectedAfterScaffold=repaired.noRedCandidate?null:requalifyChangedContract?host.correctedRedSelectors(baseline,repaired.structured.expectedFailures):repaired.structured.expectedFailures
+          nextExpected=repaired.noRedCandidate?null:requalifyChangedContract?host.correctedRedSelectors(baseline,repaired.structured.expectedFailures):repaired.structured.expectedFailures
           continue
         }
       }
@@ -343,7 +343,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       preserveExpected(next)
       preserveInventory(red.evidence.results)
       requiredCaseInventory=red.evidence.results.map(r=>JSON.stringify([r.source??null,r.storage??null,r.adapter??null,r.framework??null,r.method??null,r.name]))
-      expectedAfterScaffold=next
+      nextExpected=next
       continue
     }
     if(red.repairKind==='test'&&red.evidence&&!outcomeRepairUsed&&!baseline.recoveryFailures?.length){
@@ -357,7 +357,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       const next=repaired.structured.expectedFailures
       if(redExpectationError(next,baseline.failures,baseline.recoveryFailures)||!expected.every(e=>next.some(n=>selectorKey(n)===selectorKey(e))))throw Error('invalid RED contract: test repair must preserve every expected failing test; '+red.reason)
       preserveInventory(red.evidence.results)
-      expectedAfterScaffold=next
+      nextExpected=next
       continue
     }
     if(!red.compileErrors?.length||attempt===9)throw Error('invalid RED: '+red.reason)
@@ -377,7 +377,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         const repaired=await child('coding',s,{task:scaffoldTask(s.task,sourcePaths),apiRequirements,mode:'scaffold',scaffoldRepair:true,writablePaths:sourcePaths,repair:'Inspect the existing assigned test sources and scaffold. Resolve only verified missing or inaccessible planned production API declarations reported by the compiler and compileRoute. Do not change a frozen explicit access modifier, add friend grants, or expand write scope. If the tests refer to the wrong type/member, return blocked rather than creating an unrelated API. Add only compile-ready signatures and behavior-free stubs; preserve existing behavior, test intentions and all expected RED failures. Never edit tests or implement requested behavior. '+JSON.stringify({errors:red.compileErrors,route:red.compileRoute}),expectedFailures:expected},resultSchema)
         if(repaired.structured.verdict!=='pass')throw Error('TDD scaffold API repair failed: '+repaired.structured.detail)
       },signal)
-      expectedAfterScaffold=expected
+      nextExpected=expected
       continue
     }
     if(red.compileRoute?.owner==='coding')throw Error('invalid RED: '+red.reason+'; '+(red.compileRoute?.reason??'test compilation repair not authorized'))
@@ -390,7 +390,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(repaired.structured.verdict!=='pass')throw Error('RED compilation repair failed: '+repaired.structured.detail+'; '+red.reason)
     if(beforeCompileRepair!==undefined&&beforeCompileRepair===host.testSourceDigest(s))throw Error('RED compilation repair made no changes; compilation not repeated; '+red.reason)
     pendingCompileRepair=repaired
-    expectedAfterScaffold=repaired.structured.expectedFailures
+    nextExpected=repaired.structured.expectedFailures
   }
   if(!s.red?.valid)throw Error('invalid RED: pre-RED repair limit reached')
 }

@@ -383,6 +383,7 @@ async function lifecycleCases(core,check,t){
       const result=await x.execute()
       check.equal(result.status,['complete','gap'].includes(variant)?'completed':'blocked',variant+': '+result.reason)
       check.equal(x.calls.filter(c=>c==='coding:a').length,variant==='gap'?1:0,variant)
+      check.equal(x.calls.filter(c=>c==='coverage-repair:a').length,['gap','persistent-gap'].includes(variant)?1:0,variant)
       if(variant==='complete'){
         check.equal(x.calls.filter(c=>c==='actual-red').length,0)
         check.equal(result.tasks[0].redVerified,false);check.equal(result.tasks[0].satisfaction,'already-satisfied')

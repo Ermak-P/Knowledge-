@@ -19,9 +19,6 @@ export function recoveryLimits(overrides={}){
 }
 const stable=v=>JSON.stringify(v)
 const nonblank=v=>typeof v==='string'&&v.trim().length>0
-// Route only a verified corrective phase, never a model's proposed write scope.
-// All corrections still pass the existing role, transaction and evidence guards.
-const repairOwners=Object.freeze({planning:'planning',scaffold:'coding','scaffold-conflict':'verification','RED-repair':'testing','RED-contract':'testing','test-coverage':'verification','plan-coverage':'verification','green-diagnosis':'verification','semantic-correction':'verification',repair:'coding',refactor:'refactoring'})
 // Host-validated observations select the next existing phase. This is a
 // policy decision, not a write grant or evidence of successful verification.
 const greenRoutes=Object.freeze({
@@ -36,6 +33,12 @@ const routes=Object.freeze({
   'interrupted-coding':{action:'qualify',role:'host',stage:'green-verification'},
   'coverage-defect':{action:'repair',role:'testing',stage:'RED-repair'},
   'existing-regression':{action:'qualify',role:'host',stage:'green-verification'}
+})
+// Scope guards remain authoritative. Derive corrective role ownership from
+// the same route definitions used to authorize repairs and replanning.
+const repairOwners=Object.freeze({
+  ...Object.fromEntries(Object.values(routes).filter(r=>r.action==='repair'||r.action==='replan').map(r=>[r.stage,r.role])),
+  scaffold:'coding','scaffold-conflict':'verification','RED-contract':'testing','test-coverage':'verification','plan-coverage':'verification','green-diagnosis':'verification','semantic-correction':'verification',refactor:'refactoring'
 })
 export function recoveryRoute(kind,{verified=false,safe=true,available=true}={}){
   return verified&&safe&&available&&Object.hasOwn(routes,kind)?routes[kind]:{action:'terminate',role:'host',stage:'blocked'}
