@@ -6,7 +6,7 @@ import {createRecoveryCoordinator} from './recovery-coordinator.ts'
 // remain authoritative. Keep actual observations separate from interpretation.
 export const recoveryDefaults=Object.freeze({
   maxRepairAttemptsPerDefect:3,maxAgentRestarts:2,maxAdditionalDiagnoses:1,
-  maxTaskRecoveryAttempts:12,maxRecoveryWallTimeMs:600000,maxRecoveryTokens:50000,
+  maxTaskRecoveryAttempts:5,maxRecoveryWallTimeMs:600000,maxRecoveryTokens:50000,
   maxTransientRetries:1
 })
 const bounds={maxRepairAttemptsPerDefect:[1,10],maxAgentRestarts:[0,10],maxAdditionalDiagnoses:[0,5],
@@ -99,12 +99,12 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   let sequence=0,failureSequence=0
   const task=id=>{
     if(!nonblank(id))throw Error('invalid recovery task identity')
-    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,restarts:0,restartsByRole:new Map(),diagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,reassessed:false,spentMs:0})
+    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,executionAttempts:0,restarts:0,restartsByRole:new Map(),diagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,reassessed:false,spentMs:0})
     return tasks.get(id)
   }
   const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
   const pauseClock=s=>{if(s.started!==null){s.spentMs=elapsed(s);s.started=null}}
-  const summary=s=>({taskId:s.id,attempts:s.attempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,cacheReadTokens:s.cacheReadTokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),...(s.coordinator?{recoveryPhase:s.coordinator.state}:{}),reassessed:s.reassessed,history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
+  const summary=s=>({taskId:s.id,attempts:s.attempts,executionAttempts:s.executionAttempts,restarts:s.restarts,additionalDiagnoses:s.diagnoses,transientRetries:s.transient,tokens:s.tokens,cacheReadTokens:s.cacheReadTokens,unknownUsage:s.usageUnknown,elapsedMs:elapsed(s),...(s.coordinator?{recoveryPhase:s.coordinator.state}:{}),reassessed:s.reassessed,history:s.history.map(x=>({kind:x.kind,input:x.input,errors:size(x.errors),progress:x.progress}))})
   const step=(s,type,data={})=>{
     const phase=s.coordinator.send({type,...data})
     onEvent({event:'recovery-transition',taskId:s.id,type,phase})
@@ -161,7 +161,8 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(!['repair','restart','diagnosis','diagnosis-correction','transient'].includes(kind)||!nonblank(role)||!nonblank(stage)||!nonblank(signature))throw Error('invalid recovery attempt')
     if(['repair','diagnosis','diagnosis-correction'].includes(kind)&&Object.hasOwn(repairOwners,stage)&&repairOwners[stage]!==role)throw Error('recovery role differs from responsible stage: '+stage)
     const s=assertRemaining(taskId)
-    if(s.attempts>=limits.maxTaskRecoveryAttempts)throw exhausted('attempt',taskId)
+    const execution=kind!=='diagnosis'&&kind!=='diagnosis-correction'
+    if(execution&&s.executionAttempts>=limits.maxTaskRecoveryAttempts)throw exhausted('attempt',taskId)
     if(kind==='restart'&&(s.restartsByRole.get(role)??0)>=limits.maxAgentRestarts)throw exhausted('agent restart',taskId)
     if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
     if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw exhausted('transient retry',taskId)
@@ -172,6 +173,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     // Charge only active recovery reservations, not ordinary role work.
     if(s.started===null)s.started=clock()
     s.attempts++
+    if(execution)s.executionAttempts++
     if(kind==='restart'){s.restarts++;s.restartsByRole.set(role,(s.restartsByRole.get(role)??0)+1)}
     if(kind==='diagnosis-correction')s.diagnoses++
     if(kind==='transient')s.transient++

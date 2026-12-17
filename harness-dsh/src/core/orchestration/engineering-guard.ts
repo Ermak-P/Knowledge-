@@ -89,7 +89,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
       return undefined
     }
     if(a?.compactDiagnosis&&exec.name==='structured_output'){
-      const {error:issue}=compactGreenDiagnosis(a.state.task,a.reviewExtra.actualGreenFailures,{structured:exec.arguments,observedPaths:[...a.observed]},p=>a.run.readAuthorSource(p))
+      const {error:issue}=compactGreenDiagnosis(a.reviewExtra.task??a.state.task,a.reviewExtra.actualGreenFailures,{structured:exec.arguments,observedPaths:[...a.observed]},p=>a.run.readAuthorSource(p))
       if(issue){rejectReviewOutput(a,exec,issue);return deny(issue+' Correct here; do not copy runner IDs or diagnostics.')}
     }
     if(a?.reviewKind&&exec.name==='structured_output'){

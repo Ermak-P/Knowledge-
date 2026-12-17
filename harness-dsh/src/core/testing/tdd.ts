@@ -1,5 +1,5 @@
 import {sameOwnedRollbackContent} from '../../dotnet/workspace-fingerprint.ts'
-import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from '../../reprolab/red-verifier.ts'
+import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey, observedRedSelectors } from '../../reprolab/red-verifier.ts'
 import { verifyGreen } from '../../reprolab/green-verifier.ts'
 import { verifyRegression } from '../../reprolab/regression-verifier.ts'
 import { existsSync, statSync, readFileSync } from 'node:fs'
@@ -343,7 +343,8 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const rowIssue=validateRedRows(failures)
       if(rowIssue)return {valid:false,reason:'RED actual failure cause evidence invalid: '+rowIssue}
       const {evidence:failureEvidence,raw:rawDiagnostics}=buildRedEvidence(failures,s.task)
-      const causeIssues=redCausePolicy?.(failures,s.task)??[]
+      const causeTask=s.regressionCodingPaths?{...s.task,codingFiles:[...new Set([...s.task.codingFiles,...s.regressionCodingPaths])]}:s.task
+      const causeIssues=redCausePolicy?.(failures,causeTask)??[]
       if(causeIssues.length){
         const evidence={results:(run.results??[]).map(r=>({name:r.name,outcome:r.outcome,...identityFields(r)})),failures:causeIssues}
         return {valid:false,reason:'RED contains non-contract failures: '+causeIssues.map(i=>i.name+': '+i.cause).join('; ').slice(0,3000),testPatchHash,commandHash,testProject,...(evidence.results.length<=1024&&JSON.stringify(evidence).length<=64000?{repairKind:'test',evidence}:{})}
@@ -488,6 +489,18 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(verified.status!=='pass')throw Error('refactor rollback verification failed: '+verified.reason)
       return {result:verdict,changed:true,verifiedGreen:verified,rolledBack:true,reason:failure??verdict?.structured?.detail??'Optional refactoring not accepted'}
     },
+    async qualifySatisfiedRegression(s,seal,failed,signal){
+      // A historically passing suite can now provide a genuine RED, but only
+      // by reproducing the current complete failure on unchanged frozen inputs.
+      if(signal.aborted||seal!==s.satisfied||seal.kind!=='already-satisfied'||!this.checkTdd(s,seal)||failed.classifier!=='test_failure'||failed.cleanupIncomplete||compare(failed.fingerprint,fingerprint())!=='same'||!sameProject(seal.testProject,failed.testProject)&&!additiveProject(seal.testProject,failed.testProject,attestedProjectSources(s)))throw Error('Existing regression evidence is stale or incomplete')
+      if(!includesResults(methodInventory(failed),seal.caseInventory)||!includesResults(resultNames(failed),seal.results))throw Error('Existing regression omitted frozen cases')
+      const derived=observedRedSelectors(failed)
+      if(derived.reason)throw Error('Existing regression cannot establish RED: '+derived.reason)
+      const base={comparable:true,failures:[],baselineTestProject:failed.testProject,baselineResults:resultNames(failed),baselineCaseInventory:methodInventory(failed),productionFingerprint:production(s)}
+      const red=await this.red(s,base,derived.expectedFailures,signal)
+      if(!red.valid||red.redDiagnostic?.signature!==failureDigest(failed.failures)||hash(red.redCaseInventory)!==hash(base.baselineCaseInventory)||compare(red.workspaceFingerprint,failed.fingerprint)!=='same')throw Error('Existing regression RED not reproduced: '+String(red.reason??'failure changed'))
+      return {red,baseline:base}
+    },
     async green(s,red,signal,checkGreen=check){
       if(signal.aborted||frozenDigest(s,red)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
       const observed=red.semanticCompilation?.observedInputs
@@ -532,7 +545,8 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       }
       if(red.kind==='already-satisfied'){
         const pass=completePass(run)&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash
-        return {status:pass?'pass':'blocked',reason:pass?'Already-satisfied suite requalified; no RED claimed':'Already-satisfied suite failed or its frozen evidence changed; a new genuine RED is required',run}
+        const failure=run.classifier==='test_failure'&&afterTestHash===red.testPatchHash&&afterCommandHash===red.commandHash&&run.fingerprint?.available&&run.fingerprint.tree&&!run.cleanupIncomplete&&!observedRedSelectors(run).reason&&includesResults(resultNames(run),red.results)&&includesResults(methodInventory(run),red.caseInventory)?greenFailure(run):null
+        return {status:pass?'pass':failure?'fail':'blocked',reason:pass?'Already-satisfied suite requalified; no RED claimed':failure?greenFailureReason(failure):'Already-satisfied suite failed or its frozen evidence changed; a new genuine RED is required',run,...(failure?{failure}:{})}
       }
       const g=verifyGreen({red,green:{testPatchHash:afterTestHash,commandHash:afterCommandHash,classifier:classifier(run)}})
       // No historical tests existed for a new project. Require actual GREEN,

@@ -72,6 +72,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(host.apiContractIssues?.(s)?.length)throw Error('Already-satisfied API contract mismatch; a genuine RED is required for implementation')
         const gate=await verify(s,undefined,s.satisfied.workspaceFingerprint)
         check()
+        if(gate.status==='fail'&&s.red?.valid&&!s.satisfied){reason=JSON.stringify(gate.details);continue}
         if(gate.status!=='pass'||!host.checkTdd?.(s,s.satisfied))throw Error('Already-satisfied acceptance unverified: '+JSON.stringify(gate.details))
         s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task,'already-satisfied; no Coding or RED claimed');return
       }

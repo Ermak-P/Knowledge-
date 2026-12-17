@@ -136,7 +136,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
       const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
       let compactReviewed
-      if(a.compactDiagnosis){const {error}=compactGreenDiagnosis(state.task,extra.actualGreenFailures,{structured:result.structured,observedPaths:[...a.observed]},host.readReviewSource);if(error)throw Error('GREEN diagnosis output rejected: '+error)}
+      if(a.compactDiagnosis){const {error}=compactGreenDiagnosis(extra.task??state.task,extra.actualGreenFailures,{structured:result.structured,observedPaths:[...a.observed]},host.readReviewSource);if(error)throw Error('GREEN diagnosis output rejected: '+error)}
       if(a.reviewKind){
         const adapted=compactReviewHandoff(a.reviewKind,extra,result.structured,[...a.observed])
         if(adapted.issue)throw Error('Review output rejected: '+adapted.issue)

@@ -430,6 +430,11 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         return qualified
       },
       baseline:tdd.baseline,
+      async qualifySatisfiedRegression(state,seal,failed,checkSignal){
+        await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned();checkSignal.throwIfAborted();run.assertShared()
+        if(run.teardownFailed||!state.regressionCodingPaths?.length||state.regressionCodingPaths.some(p=>frozenTestPath(run.book.tasks.values(),p))||!tdd.checkTdd(state,seal))throw Error('Existing regression cannot qualify settled owned inputs')
+        return tdd.qualifySatisfiedRegression(state,seal,failed,checkSignal)
+      },
       async qualifySatisfied(state,base,checkSignal){
         run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
         if(run.teardownFailed||checkSignal.aborted)throw Error('Already-satisfied qualification requires settled checks')

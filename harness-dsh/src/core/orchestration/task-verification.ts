@@ -1,41 +1,48 @@
 import {verificationSchema} from './role-schemas.ts'
+import {frozenTestEvidence,frozenTestPath} from './role-policy.ts'
+import {recoveryRoute} from '../recovery/recovery-policy.ts'
 import {semanticVerdictError} from '../evidence/evidence-book.ts'
-import {diagnosedRepairPaths} from '../testing/repair-scope.ts'
+import {diagnosedRepairPaths,observedProductionRepairPaths} from '../testing/repair-scope.ts'
 import {classifyGreen,greenDiagnosticInput,groundedGreenDiagnosisSchema,groundedGreenInput,validateGroundedGreenDiagnosis,compactGreenDiagnosisSchema,compactGreenEligible,compactGreenDiagnosis} from '../testing/test-review-policy.ts'
 
 // A single trusted verification path for task acceptance and GREEN diagnosis.
 export function createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery}){
   const rememberGreen=(s,g)=>{
     if(!g.failure)return
-    const observation=recovery.recordGreenFailure(s.task.id,g,s.red?.commandHash??null,s.lastGreenFailure)
+    const observation=recovery.recordGreenFailure(s.task.id,g,frozenTestEvidence(s)?.commandHash??null,s.lastGreenFailure)
     s.lastGreenFailure=observation.failure
     s.greenPassed=false
     progress('green-failure',s.task,g.reason)
     if(observation.stop)throw Error('repeated GREEN failure after repair: '+observation.reason+'; '+g.reason)
   }
   const diagnose=async(s,g)=>{
-    const route=classifyGreen(g,s.task)
+    const seal=frozenTestEvidence(s),existing=seal?.kind==='already-satisfied'
+    const diagnosticTask=existing?{...s.task,codingFiles:[...new Set([...book.tasks.values()].filter(t=>t===s||t.lastAcceptedSnapshot?.available).flatMap(t=>t.task.codingFiles))].filter(p=>/\.cs$/i.test(p)&&!frozenTestPath(book.tasks.values(),p))}:s.task
+    const route=classifyGreen(g,diagnosticTask)
     const reassessment=s.lastGreenFailure?.reassessment
     const id=s.task.id
     if(route==='production-defect'||route==='review')recovery.beginGreenDiagnosis(id,route)
-    if(route==='production-defect')return g.reason
+    if(route==='production-defect'){
+      if(existing)throw Error('Existing behavior requires a reproduced failing frozen test, not only compiler diagnostics')
+      return g.reason
+    }
     if(route!=='review')throw Error('GREEN diagnosis unavailable: '+g.reason)
     const evidence=greenDiagnosticInput(g)
     if(!evidence)throw Error('GREEN diagnosis: incomplete actual failure evidence; '+g.reason)
-    if(!host.checkTdd?.(s,s.red))throw Error('GREEN diagnosis: frozen inputs changed')
+    if(!host.checkTdd?.(s,seal))throw Error('GREEN diagnosis: frozen inputs changed')
     if(typeof host.readReviewSource!=='function'||typeof host.confirmReviewSnapshot!=='function')throw Error('GREEN diagnosis: source binding capabilities unavailable')
     const diagnosticInventory=groundedGreenInput(evidence)
     if(!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
-    const compact=compactGreenEligible(s.task,evidence)
-    const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,
-      diagnosticInventory,...(reassessment?{reassessment:{previousDiagnosis:reassessment.previousDiagnosis,instruction:'The previous independently diagnosed repair did not resolve the same verified failure. Reassess the cause and responsible stage against actual sources and runner evidence. Do not repeat the former repair merely because it was previously approved. Return insufficient-evidence unless a different responsible stage or a materially different source-grounded repair strategy can be established.'}}:{}),executionContext:{commandHash:s.red.commandHash,
-        redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
+    const compact=compactGreenEligible(diagnosticTask,evidence)
+    const payload={...taskPrompt(s),task:diagnosticTask,mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,
+      diagnosticInventory,...(reassessment?{reassessment:{previousDiagnosis:reassessment.previousDiagnosis,instruction:'The previous independently diagnosed repair did not resolve the same verified failure. Reassess the cause and responsible stage against actual sources and runner evidence. Do not repeat the former repair merely because it was previously approved. Return insufficient-evidence unless a different responsible stage or a materially different source-grounded repair strategy can be established.'}}:{}),executionContext:{commandHash:seal.commandHash,
+        redCompilerIdentity:seal.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
     let reviewed,invalid,diagnosticCorrection
     for(let attempt=0;attempt<2;attempt++){
       reviewed=await child('verification',s,{...payload,...(invalid||diagnosticCorrection?{reviewCorrection:invalid??diagnosticCorrection}: {})},compact?compactGreenDiagnosisSchema:groundedGreenDiagnosisSchema)
-      if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,s.red))throw Error('GREEN diagnosis evidence stale; '+g.reason)
-      const validated=compact?compactGreenDiagnosis(s.task,evidence,reviewed,host.readReviewSource):validateGroundedGreenDiagnosis(s.task,evidence,diagnosticInventory,reviewed,host.readReviewSource)
+      if(!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(g.run.fingerprint,reviewed.fingerprint)!=='same'||!host.checkTdd(s,seal))throw Error('GREEN diagnosis evidence stale; '+g.reason)
+      const validated=compact?compactGreenDiagnosis(diagnosticTask,evidence,reviewed,host.readReviewSource):validateGroundedGreenDiagnosis(diagnosticTask,evidence,diagnosticInventory,reviewed,host.readReviewSource)
       invalid=validated.error
       if(!invalid)reviewed={...reviewed,structured:validated.structured}
       if(invalid)settleReview(reviewed,'rejected',invalid)
@@ -53,6 +60,17 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     const d=reviewed.structured
     settleReview(reviewed,['production-defect','test-defect'].includes(d.classification)?'rework':'completed','Independent diagnosis accepted: '+d.classification+'; '+d.detail)
     s.lastGreenFailure={...s.lastGreenFailure,independentDiagnosis:d}
+    if(existing){
+      if(d.classification!=='production-defect'||!host.qualifySatisfiedRegression)throw Error('Existing regression has no independently proven production repair: '+d.detail)
+      const paths=observedProductionRepairPaths([...book.tasks.values()].filter(t=>t===s||t.lastAcceptedSnapshot?.available).map(t=>t.task),d.paths.filter(p=>diagnosticTask.codingFiles.includes(p)),reviewed.observedPaths)
+      if(!paths.length||paths.some(p=>frozenTestPath(book.tasks.values(),p))||recoveryRoute('existing-regression',{verified:true,safe:!!host.checkTdd(s,seal)}).action!=='qualify')throw Error('Existing regression production scope unavailable')
+      s.regressionCodingPaths=paths
+      const qualified=await host.qualifySatisfiedRegression(s,seal,g.run,signal)
+      if(!qualified?.red?.valid||!qualified.baseline?.comparable||!host.checkTdd(s,qualified.red))throw Error('Existing regression requires reproduced RED')
+      s.red=qualified.red;s.redBaseline=qualified.baseline;s.satisfied=undefined;s.greenPassed=false
+      recovery.resolveGreenRepair(id,'production-defect',{diagnosis:d})
+      return 'Independently diagnosed regression of previously accepted behavior: '+d.detail
+    }
     if(d.classification==='test-defect'){
       const paths=diagnosedRepairPaths(s,book.tasks.values(),reviewed)
       if(!paths.length||typeof host.restartTesting!=='function')throw Error('controlled test repair unavailable: no safe task-local Testing restart; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
@@ -99,11 +117,13 @@ export function createTaskVerification({host,book,request,signal,progress,check,
         check()
         const result=await host.check(s,c,signal)
         check()
-        if(s.red&&c.kind==='test'&&result?.failure){
+        if(frozenTestEvidence(s)&&c.kind==='test'&&result?.failure){
           const observation={status:result.outcome==='fail'?'fail':'blocked',run:result,failure:result.failure,reason:result.reason}
           rememberGreen(s,observation)
           if(result.outcome==='fail'){
-            await diagnose(s,observation)
+            const existing=!!s.satisfied
+            const reason=await diagnose(s,observation)
+            if(existing)return {status:'fail',details:[{reason}]}
             if(s.testingRepair)return {status:'fail',details:[{reason:s.testingRepair.diagnosis.detail}]}
 
           }
