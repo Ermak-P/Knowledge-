@@ -67,3 +67,17 @@ test('independent test defect routes to Testing and requires the ordinary verifi
   assert.throws(()=>c.send({...verified,verified:false}),/invalid recovery transition/)
   assert.equal(c.send(verified),'completed')
 })
+
+test('a new failure after verified unsuccessful repair stays in the same episode and rejects stale decisions',()=>{
+  const c=path([start,deterministic(),attempt,applied,{type:'VERIFICATION_FAILED',attemptId:'a'}])
+  assert.throws(()=>c.send(start),/invalid recovery transition/)
+  assert.throws(()=>c.send({type:'FAILURE_DETECTED',failure:{failureId:'next',taskId:'other'}}),/invalid recovery transition/)
+  c.send({type:'FAILURE_DETECTED',failure:{failureId:'next',taskId:'t'}})
+  assert.throws(()=>c.send(deterministic()),/invalid recovery transition/)
+  c.send({type:'CLASSIFICATION_AMBIGUOUS',confidence:'unknown'})
+  c.send({type:'VERIFICATION_CLASSIFIED',decision:{decisionId:'next:testing',failureId:'next',role:'testing'},evidenceValidated:true})
+  assert.throws(()=>c.send({...attempt,decisionId:'next:testing'}),/invalid recovery transition/)
+  c.send({...attempt,attemptId:'b',decisionId:'next:testing'})
+  c.send({...applied,attemptId:'b'})
+  assert.equal(c.send({...verified,attemptId:'b'}),'completed')
+})

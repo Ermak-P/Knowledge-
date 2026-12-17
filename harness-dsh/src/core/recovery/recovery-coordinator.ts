@@ -16,6 +16,7 @@ export function createRecoveryMachine({setup,assign}){
     failure:({event})=>event.failure&&text(event.failure.failureId)&&text(event.failure.taskId),
     deterministic:({context,event})=>event.confidence==='high'&&validDecision(event.decision)&&event.decision.failureId===context.failure?.failureId,
     ambiguous:({event})=>['medium','low','unknown'].includes(event.confidence),
+    nextFailure:({context,event})=>event.failure&&text(event.failure.failureId)&&event.failure.taskId===context.failure?.taskId&&event.failure.failureId!==context.failure.failureId&&context.usedAttemptIds.length>0&&context.attemptId===null,
     diagnosed:({context,event})=>event.evidenceValidated===true&&validDecision(event.decision)&&event.decision.failureId===context.failure?.failureId,
     canDiagnose:({context,event})=>!context.diagnosticUsed&&event.budgetReserved===true,
     reserved:({context,event})=>event.budgetReserved===true&&text(event.attemptId)&&!context.usedAttemptIds.includes(event.attemptId)&&event.decisionId===context.decision?.decisionId,
@@ -37,7 +38,7 @@ export function createRecoveryMachine({setup,assign}){
       classifying:{on:{
         // A verified failed repair produces a new observation in the same
         // episode. Keep attempt identities; never reset the episode budget.
-        FAILURE_DETECTED:{target:'classifying',guard:'failure',actions:[begin,assign({diagnosticUsed:()=>false})]},
+        FAILURE_DETECTED:{target:'classifying',guard:'nextFailure',actions:[begin,assign({diagnosticUsed:()=>false})]},
         CLASSIFICATION_DETERMINISTIC:{target:'repairing',guard:'deterministic',actions:decision},
         CLASSIFICATION_AMBIGUOUS:{target:'awaiting_verification',guard:'ambiguous'}
       }},

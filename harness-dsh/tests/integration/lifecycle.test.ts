@@ -956,7 +956,7 @@ async function lifecycleCases(core,check,t){
   })
   await run('fault injection: wrong first GREEN diagnosis is corrected before a third Coding activation',async()=>{
     const task=fixture(core).task('a','test',true)
-    for(const variant of ['changed-owner','same-owner','inconsistent','missing-inventory']){
+    for(const variant of ['changed-owner','no-change','same-owner','inconsistent','missing-inventory']){
       let x,greens=0,diagnoses=0
       x=scenario({tasks:[task],strictReview:true,coverage:()=> 'pass',trackTestRepair:true,trackCoding:true,testingRestart:'success',
         greenClassification:(_n,extra)=>{
@@ -968,11 +968,12 @@ async function lifecycleCases(core,check,t){
           if(greens>2)return {status:'pass',reason:'green'}
           const row={name:'T',method:'Tests.T',source:'test.dll',message:variant==='inconsistent'&&greens===2?'different assertion':'wrong oracle',outcome:'Failed'}
           return {status:'fail',reason:row.message,failure:{classifier:'test_failure',signature:'same'},run:{fingerprint:variant==='inconsistent'?{available:true,tree:'tree-2'}:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,skipped:0,failures:[row],...(variant==='missing-inventory'?{}:{results:[row]})}}
-        },...(variant==='inconsistent'?{noChange:e=>e.mode==='repair',failedCodingCheck:()=>true}: {})})
+        },...(['inconsistent','no-change'].includes(variant)?{noChange:e=>e.mode==='repair'}: {})})
       const result=await x.execute()
-      check.equal(result.status,variant==='changed-owner'?'completed':'blocked',variant+': '+result.reason)
-      check.equal(x.calls.filter(c=>c==='restart-testing:a').length,variant==='changed-owner'?1:0)
-      if(variant==='changed-owner'){
+      const recovered=['changed-owner','no-change'].includes(variant)
+      check.equal(result.status,recovered?'completed':'blocked',variant+': '+result.reason)
+      check.equal(x.calls.filter(c=>c==='restart-testing:a').length,recovered?1:0)
+      if(recovered){
         check.equal(diagnoses,2);check.equal(x.calls.filter(c=>c==='actual-red').length,2);check.equal(x.calls.filter(c=>c==='test-coverage:a').length,2)
         check.ok(x.calls.lastIndexOf('green-diagnosis:a')<x.calls.indexOf('restart-testing:a'));check.ok(x.calls.indexOf('restart-testing:a')<x.calls.lastIndexOf('coding:a'))
         check.equal(x.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')

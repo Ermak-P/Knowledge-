@@ -83,7 +83,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
       // to permit another Coding activation without independent diagnosis.
-      if(s.red&&host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')){
+      if(s.red&&(host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')||unchanged&&recovery.canReassessGreen(s.task.id,s.lastGreenFailure))){
         const g=await host.green(s,s.red,signal)
         check()
         if(g.status==='fail'){
@@ -194,7 +194,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     check()
     assertEngineeringSchemas(host.assertSupportedJsonSchema)
     if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
-    for(const name of ['recordGreenFailure','beginGreenDiagnosis','resolveGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
+    for(const name of ['recordGreenFailure','canReassessGreen','beginGreenDiagnosis','resolveGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
     if(typeof host.beginArchitectureExecution!=='function')throw Error('Missing required Host capability: beginArchitectureExecution')
     const resumed=await host.resumePlan?.()
     let plan=resumed

@@ -197,6 +197,10 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   }
   // Retain the conservative same-signature stop when runner inventory cannot
   // establish progress. This is not evidence of a test or production defect.
+  function canReassessGreen(taskId,previous){
+    const s=tasks.get(taskId),last=s?.history.at(-1)
+    return !!(s?.coordinator?.state==='repair_in_progress'&&!s.reassessed&&last?.kind==='test_failure'&&last.inventory&&Object.hasOwn(greenRepairMode,previous?.independentDiagnosis?.classification??''))
+  }
   function recordGreenFailure(taskId,g,commandHash,previous){
     const repeats=g.failure.signature&&previous?.source==='GREEN'&&previous.signature===g.failure.signature?(previous.repeats??1)+1:1
     const classification=previous?.independentDiagnosis?.classification
@@ -231,7 +235,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     assertRemaining(id)
     return Math.min(maxMs,Math.max(1,Math.floor(limits.maxRecoveryWallTimeMs-elapsed(s))))
   }
-  return {limits,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,resolveGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,
+  return {limits,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,canReassessGreen,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,resolveGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,
     operationSignal,boundedMs,snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
 }
 // Map only explicit corrective activations. Normal first-pass roles do not
