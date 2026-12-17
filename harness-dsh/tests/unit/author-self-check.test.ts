@@ -206,6 +206,12 @@ test('completed all-green Testing cannot claim RED or trigger manufactured failu
   assert.equal(completedWithoutRed({...args,task:{...task,tdd:false}}),null)
   assert.equal(completedWithoutRed({...args,receipts:new Map([['build',build],['test',{...green,skipped:1}]])}),null)
   assert.equal(completedWithoutRed(options()),null)
+  const {output,...interrupted}=args
+  assert.equal(completedWithoutRed(interrupted),null)
+  const stopped=completedWithoutRed({...interrupted,interrupted:true})
+  assert.equal(stopped.structured.verdict,'blocked')
+  assert.match(stopped.structured.detail,/coverage was not accepted/)
+  assert.equal(completedWithoutRed({...interrupted,interrupted:true,fresh:()=>({available:true,tree:'stale'})}),null)
 })
 
 test('the author output boundary turns completed passing tests into a blocked handoff, not a rejected response',()=>{

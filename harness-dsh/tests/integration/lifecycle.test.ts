@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as core from '../../src/core/orchestration/lifecycle.ts'
 import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
+import {planAuditScope} from '../../src/core/planning/requirement-trace.ts'
 import {compactReviewHandoff,learningFinalReviewSchema} from '../../src/core/testing/compact-review.ts'
 
 function validatedTasks(raw,options={}){
@@ -330,10 +331,10 @@ async function lifecycleCases(core,check,t){
     const task={...base,codingFiles:paths,requirements:[req],criteria:base.criteria.map(c=>({...c,covers:['R1']}))}
     const initial=paths.map((path,i)=>({id:'task-'+(i+1),architectureOnly:true,tdd:true,objective:i?'Implement '+path:'Scaffold and operations, including full expression results',codingFiles:i?[path]:paths,testRoots:['Tests'],sharedFiles:[],requirements:[req],criteria:[],testFiles:[]}))
     const evidence=[...paths.slice(1),...sources]
-    const ctx=plan=>plan.length>1?{sharedDeliveryScopes:plan.slice(1).map(t=>({earlierTask:plan[0].id,laterTask:t.id,sharedProductionPaths:t.codingFiles,project:'Tests/Tests.csproj'})),existingTestSources:[{project:'Tests/Tests.csproj',sources}],requiredPlanReads:evidence}:{}
+    const ctx=plan=>planAuditScope(plan,()=>[{project:'Tests/Tests.csproj',sources}],()=>true)
     const detail='Existing parser, evaluator and console tests require all later behavior in the first GREEN. Merge the inseparable recovery increment.'
     const x=scenario({tasks:[task],initialArchitecture:initial,planAuditContext:ctx,planAuditObserved:extra=>extra.requiredPlanReads??[],planAudit:(n,extra)=>{
-      if(n===1){check.deepEqual(extra.requiredPlanReads,evidence);check.equal(extra.sharedDeliveryScopes.length,3);return {verdict:'rework',findings:[{detail}]}}
+      if(n===1){check.deepEqual(new Set(extra.requiredPlanReads),new Set(evidence));check.equal(extra.sharedDeliveryScopes.length,3);return {verdict:'rework',findings:[{detail}]}}
       check.equal(extra.plan.length,1);return {verdict:'pass',findings:[]}
     },onPlanCorrection:correction=>check.match(correction.reason,/inseparable recovery increment/)})
     const result=await x.execute()

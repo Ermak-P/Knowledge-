@@ -4,7 +4,7 @@ import {roles,readOnlyRole,testingScopeReady,refactorInspectionIssue} from './ro
 import {safePath,isControlFile} from '../../dotnet/discovery/workspace-paths.ts'
 import {compactDiscoveryContext,createAgentProgress,agentUsage,interruptedAgentError,reasoningRecovery} from '../recovery/agent-progress.ts'
 import {planningReadKey,rememberPlanningSessionReads} from '../planning/planning-boundary.ts'
-import {createPlanSelfCheck,createAuthorOutputGuard} from './author-self-check.ts'
+import {createPlanSelfCheck,createAuthorOutputGuard,completedWithoutRed} from './author-self-check.ts'
 import {createScopeRejectionTracker} from './resume-contract.ts'
 import {compactReviewKind,compactReviewSchema,compactFinalReviewSchema,learningFinalReviewSchema,compactReviewHandoff} from '../testing/compact-review.ts'
 import {compactGreenDiagnosis} from '../testing/test-review-policy.ts'
@@ -118,7 +118,20 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       if(childSignal.aborted)throw Error('cancelled')
       if(a.authorFailure)throw Error(a.authorFailure)
       const stoppage=interrupted?{code:'agent-no-progress',detail:interrupted}:result.stopReason!=='completed'||!result.structured?interruptedAgentError(result,activationEvents()):null
-      if(stoppage){const error=Error(role+' failed: '+stoppage.code+': '+stoppage.detail);error.agentStop=stoppage.code;throw error}
+      if(stoppage){
+        // Do not restart a RED author just to force failures after its generation
+        // budget was exhausted on a currently passing, fully executed suite.
+        // This is a blocker, never a coverage attestation or accepted GREEN.
+        if(role==='testing'&&['max-tokens','agent-no-progress'].includes(stoppage.code)&&!state?.architecturePending&&testingScopeReady(a)&&a.authorChecks&&!a.sharedPending&&!a.greenCheckRunning&&!a.greenCheckFailed&&!run.teardownFailed){
+          const blocked=completedWithoutRed({task:state.task,mode:a.mode,receipts:a.authorChecks,baselineCompileRepair:a.baselineCompileRepair,compare:run.book.lib.s.compareFingerprints,fresh:()=>fresh([],taskId),interrupted:true})
+          if(blocked){
+            run.assertShared?.()
+            handoffOutcome={status:'blocked',detail:blocked.structured.detail}
+            return {...blocked,observedPaths:[...a.observed],producer:{agentId:id,sessionId:id}}
+          }
+        }
+        const error=Error(role+' failed: '+stoppage.code+': '+stoppage.detail);error.agentStop=stoppage.code;throw error
+      }
       if(result.stopReason!=='completed'||!result.structured)throw Error(role+' failed: '+result.stopReason)
       const confirmed=a.authorPlan?a.authorPlan.confirmed(result.structured):null
       let compactReviewed

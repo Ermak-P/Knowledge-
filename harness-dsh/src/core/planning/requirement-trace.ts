@@ -36,7 +36,9 @@ export function planAuditScope(plan,existingTestHints,exists){
     if(!earlier.tdd||!later.tdd)continue
     const future=new Set(later.codingFiles.filter(p=>/\.cs$/i.test(p)).map(key))
     const paths=earlier.codingFiles.filter(p=>future.has(key(p)))
-    if(!paths.length)continue
+    // Target the actual high-risk shape: the earlier increment already owns
+    // the entire later C# scope. Do not burden ordinary partial overlaps.
+    if(!paths.length||paths.length!==future.size)continue
     const shared=hints[i].filter(h=>hints[j].some(n=>key(n.project)===key(h.project)))
     for(const hint of shared){
       const sources=[...new Set([...hint.sources,...hints[j].filter(n=>key(n.project)===key(hint.project)).flatMap(n=>n.sources)])]

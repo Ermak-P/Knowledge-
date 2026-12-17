@@ -153,4 +153,5 @@ test('shared existing suite requires source evidence before approval but legitim
   // A coherent merged recovery increment has no competing later owner.
   assert.deepEqual(planAuditScope([plan[0]],hints,()=>true),{})
   assert.deepEqual(planAuditScope(plan,t=>[{project:t.id+'/Tests.csproj',sources:tests}],()=>true),{})
+  assert.deepEqual(planAuditScope([plan[0],{...plan[1],codingFiles:['App/Parser.cs','App/NewParser.cs']}],hints,()=>true),{})
 })
