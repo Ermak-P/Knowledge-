@@ -13,7 +13,9 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
     const initialRecovery=recoveryActivation(role,extra,state)
     const restartLimit=role==='planning'?Math.min(1,recoveryConfig.maxAgentRestarts):recoveryConfig.maxAgentRestarts
     let previousReadOnly
+    const evidenceEligible=role==='coding'&&state?.red?.valid&&['implementation','repair'].includes(stage)&&typeof host.reconcileCodingWorkspace==='function'&&typeof tdd.codingInputDigest==='function'
     for(let retry=0;retry<=restartLimit;retry++){
+      const before=evidenceEligible?tdd.codingInputDigest(state):undefined
       const attempt=retry?{kind:'restart',signature:extra.agentRecovery?.reason??'interruption'}:initialRecovery
       const ticket=attempt?run.recovery.reserve({taskId,role,stage,...attempt}):null
       let activationSignal=childSignal
@@ -30,6 +32,23 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
       }catch(error){
         if(role==='testing'&&state?.pendingScaffoldRepair&&!run.teardownFailed&&!childSignal.aborted&&!run.signal.aborted)return {structured:{verdict:'blocked',detail:state.pendingScaffoldRepair.reason}}
         if(activationSignal.aborted&&!childSignal.aborted&&!run.teardownFailed)throw Error('recovery time budget exhausted: '+taskId)
+        // A generation stop is not a verdict on the implementation. Hand
+        // useful, settled Coding changes to the ordinary Host GREEN path,
+        // even when the agent restart allowance is exhausted. Never infer
+        // success from the interrupted author's response or tool summaries.
+        if(evidenceEligible&&['max-tokens','agent-no-progress','unexpected-agent-termination'].includes(error.agentStop)&&!childSignal.aborted&&!run.signal.aborted&&!run.teardownFailed&&!error.cleanupUnconfirmed){
+          await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
+          if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
+          const record=run.codingTransactions?.get(state)
+          if(record?.transaction&&record.red===state.red&&(before!==undefined&&before!==tdd.codingInputDigest(state)||run.failedCodingChecks.has(state))){
+            record.transaction.assertRestorable()
+            run.assertShared()
+            if([...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('interrupted Coding: frozen TDD inputs changed')
+            const detail='Interrupted Coding ('+error.agentStop+'); qualify settled implementation with independent GREEN before any restart.'
+            log(run,{taskId,phase:'coding-recovery',detail})
+            return {structured:{verdict:'rework',detail},interruptedCoding:true}
+          }
+        }
         const roleViolation=testingRoleRetry(error,role,extra.mode,retry,restartLimit,state?.testingRoleRecoveryUsed,childSignal.aborted||run.signal.aborted||run.teardownFailed||state?.red?.valid)
         if(role==='planning'&&(run.planningRestarts??0)>=1||retry>=restartLimit||extra.mode==='refactor'||childSignal.aborted||run.signal.aborted||run.teardownFailed||!roleViolation&&!recoverableAgentStop(error.agentStop))throw error
         await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()

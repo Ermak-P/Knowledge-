@@ -50,7 +50,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     while(s.attempts<maxAttempts){
       check();s.attempts++
       recovery.retryUnverifiedGreenRepair(s.task.id)
-      let greenSnapshot
+      let greenSnapshot,qualifiedGreen
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
       const restartingTesting=!!s.testingRepair
@@ -80,10 +80,26 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(codingError)throw codingError
       const unchanged=before!==undefined&&before===host.codingInputDigest(s)
+      if(coded.interruptedCoding){
+        if(!s.red?.valid||!host.reconcileCodingWorkspace)throw Error('Interrupted Coding requires a qualified frozen RED and reconciled workspace')
+        progress('coding-recovery',s.task,coded.structured.detail)
+        const g=await host.green(s,s.red,signal)
+        check()
+        if(g.status==='fail'){
+          s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
+          continue
+        }
+        if(g.status!=='pass')throw Error('Interrupted Coding evidence unavailable: '+g.reason)
+        qualifiedGreen=g
+        recovery.finishGreenAttempt(s.task.id,true)
+        progress('coding-recovered',s.task,'Independent GREEN confirmed; proceed with normal API and semantic verification.')
+        // This is a Host-qualified handoff, not an author claim or task acceptance.
+        coded={structured:{verdict:'pass',detail:'Interrupted Coding qualified by Host GREEN'}}
+      }
       // A non-pass model verdict must not bypass trusted GREEN routing. In
       // particular, rework and no-change exits after a failed child test used
       // to permit another Coding activation without independent diagnosis.
-      if(s.red&&(host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')||unchanged&&recovery.canReassessGreen(s.task.id,s.lastGreenFailure))){
+      if(!qualifiedGreen&&s.red&&(host.hasFailedCodingCheck?.(s)&&(unchanged||coded.structured.verdict!=='pass')||unchanged&&recovery.canReassessGreen(s.task.id,s.lastGreenFailure))){
         const g=await host.green(s,s.red,signal)
         check()
         if(g.status==='fail'){
@@ -93,7 +109,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(g.status==='blocked')throw Error(g.reason)
         if(g.status==='pass')recovery.finishGreenAttempt(s.task.id,true)
       }
-      if(unchanged&&s.red&&!s.greenPassed){
+      if(!qualifiedGreen&&unchanged&&s.red&&!s.greenPassed){
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
         if(diagnostic)s.lastGreenFailure=diagnostic
         progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
@@ -127,7 +143,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       }
       if(s.red){
         progress('green-verification',s.task)
-        const g=await host.green(s,s.red,signal)
+        const g=qualifiedGreen??await host.green(s,s.red,signal)
         if(g.status==='blocked'){
           if(host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,s.attempts<maxAttempts)){reason='External workspace changes: frozen RED requalified; continue Coding.';progress('workspace-recovery',s.task,reason);continue}
           rememberGreen(s,g);throw Error(g.reason)

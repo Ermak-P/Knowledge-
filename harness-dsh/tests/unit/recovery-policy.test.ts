@@ -285,6 +285,46 @@ test('complete repeated GREEN evidence permits one changed owner without repleni
 test('reassessment cannot authorize a repeated repair by the same owner',()=>{
   const p=createRecoveryPolicy()
   p.beginGreenDiagnosis('task','review')
+  const diagnosis=p.reserve({taskId:'task',kind:'diagnosis',role:'verification',stage:'green-diagnosis',signature:'green'})
+  p.settle(diagnosis,'no-model','completed')
   assert.throws(()=>p.resolveGreenRepair('task','production-defect',{previousClassification:'production-defect'}),/different responsible stage/)
   assert.equal(p.snapshot()[0].recoveryPhase,'blocked')
+})
+
+test('interrupted TDD Coding hands settled changes to Host qualification before any restart',async()=>{
+  for(const variant of ['changed','partial','unchanged','frozen','unsettled','cleanup','cancelled','no-transaction','untrusted-stop']){
+    const abort=new AbortController(),signal=abort.signal,recovery=createRecoveryPolicy({maxAgentRestarts:1})
+    const state={task:{id:'task'},red:{valid:true}},record={red:state.red,transaction:{assertRestorable(){if(variant==='unsettled')throw Error('unsettled owned mutation')}}}
+    let digest='before',calls=0,drained=false,locked=false
+    const run={id:'interrupted-coding',signal,recovery,checks:new Set(),book:{tasks:new Map([['task',state]]),drain:async()=>{drained=true}},failedCodingChecks:new Set(),codingTransactions:new Map(variant==='no-transaction'?[]:[[state,record]]),assertShared(){assert.ok(drained&&locked)}}
+    const host={reconcileCodingWorkspace:async()=>false,async spawnOnce(){
+      calls++
+      if(calls>1)return {structured:{verdict:'pass',detail:'ordinary restart'}}
+      if(variant!=='unchanged')digest='after'
+      if(variant==='partial')run.failedCodingChecks.add(state)
+      if(variant==='cleanup')run.teardownFailed=true
+      if(variant==='cancelled')abort.abort()
+      throw Object.assign(Error('interrupted'),{agentStop:variant==='untrusted-stop'?'invalid-structured-output':'max-tokens'})
+    }}
+    const spawn=createActivationRecovery({run,host,recoveryConfig:recovery.limits,lock:{assertOwned(){locked=true}},tdd:{codingInputDigest:()=>digest,checkTdd:()=>variant!=='frozen'},log(){}})
+    if(['frozen','unsettled','cleanup','cancelled'].includes(variant)){
+      await assert.rejects(spawn('coding',state,{mode:'implementation'},null,signal),/frozen TDD|unsettled|interrupted/)
+      assert.equal(calls,1)
+    }else{
+      const result=await spawn('coding',state,{mode:'implementation'},null,signal)
+      const candidate=['changed','partial'].includes(variant)
+      assert.equal(result.interruptedCoding===true,candidate,variant)
+      assert.equal(result.structured.verdict,candidate?'rework':'pass')
+      assert.equal(calls,candidate?1:2)
+      if(candidate){assert.ok(drained&&locked);assert.equal(recovery.snapshot().length,0)}
+    }
+  }
+})
+test('completed interrupted implementation can be qualified with zero agent restart allowance',async()=>{
+  const signal=new AbortController().signal,recovery=createRecoveryPolicy({maxAgentRestarts:0}),state={task:{id:'task'},red:{valid:true}}
+  let digest='before',calls=0
+  const run={id:'no-restarts',signal,recovery,checks:new Set(),book:{tasks:new Map([['task',state]]),drain:async()=>{}},failedCodingChecks:new Set(),codingTransactions:new Map([[state,{red:state.red,transaction:{assertRestorable(){}}}]]),assertShared(){}}
+  const spawn=createActivationRecovery({run,recoveryConfig:recovery.limits,lock:{assertOwned(){}},log(){},tdd:{codingInputDigest:()=>digest,checkTdd:()=>true},host:{reconcileCodingWorkspace:async()=>false,async spawnOnce(){calls++;digest='after';throw Object.assign(Error('output limit'),{agentStop:'max-tokens'})}}})
+  assert.equal((await spawn('coding',state,{mode:'implementation'},null,signal)).interruptedCoding,true)
+  assert.equal(calls,1)
 })

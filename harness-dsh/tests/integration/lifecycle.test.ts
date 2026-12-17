@@ -131,6 +131,7 @@ async function lifecycleCases(core,check,t){
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
+      ...(opts.interruptedCoding?{reconcileCodingWorkspace:async()=>{calls.push('reconcile-coding');if(opts.interruptedConflict)throw Error('Coding workspace changed outside owned scope');return false}}:{}),
       ...(opts.testingRestart?{restartTesting:async(s,repair)=>{
         calls.push('restart-testing:'+s.task.id)
         check.equal(repair.red,s.red);check.deepEqual(repair.paths,s.task.testFiles)
@@ -186,7 +187,7 @@ async function lifecycleCases(core,check,t){
         if(role==='verification'&&extra.mode==='plan-coverage')return {structured:opts.planAudit?.(counts.get(key),extra)??{verdict:'pass',findings:[]},fingerprint:f.fingerprint(),observedPaths:opts.planAuditObserved?.(extra)??[]}
         if(role==='planning'){if(extra.correction){opts.onPlanCorrection?.(extra.correction);reviewedDraft=architecture}return {structured:{tasks:reviewedDraft,...(opts.mixedPlan?{questions:['Missing requirement?']}: {})}}}
         if(role==='testing'&&s?.architecturePending){await qualify(s);s.registrationBaseline=await host.baseline(s,signal)}
-        if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
+        if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(role==='coding'&&extra.mode!=='scaffold'&&opts.interruptedCoding&&counts.get(key)===1)return {structured:{verdict:'rework',detail:'interrupted Coding candidate'},interruptedCoding:true};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
           const paths=[...s.task.testFiles,...s.task.codingFiles]
@@ -589,6 +590,31 @@ async function lifecycleCases(core,check,t){
     check.equal(x.calls.indexOf('quality-rebaseline:a')<x.calls.indexOf('actual-red'),true)
   })
   const failure=(name='Calculate_InvalidRightOperandReportsError',message='Expected false, actual true',signature='same')=>({classifier:'test_failure',failed:1,passed:11,failures:[{name,message}],signature})
+  await run('fault injection: interrupted Coding qualifies real work and continues only through normal acceptance gates',async()=>{
+    const task=fixture(core).task('a','test',true)
+    for(const variant of ['complete','partial','outside-scope','unverified','api-defect']){
+      let checks=0
+      const x=scenario({tasks:[task],interruptedCoding:true,interruptedConflict:variant==='outside-scope',trackCoding:true,captureGreen:true,
+        apiContractIssues:()=>variant==='api-defect'&&checks===1?[{detail:'public API mismatch'}]:[],
+        greenResult:s=>{
+          checks++
+          if(variant==='unverified')return {status:'blocked',reason:'frozen tests changed'}
+          if(variant==='partial'&&checks===1)return {status:'fail',reason:'remaining actual failure',failure:failure('T','remaining assertion','partial')}
+          return {status:'pass',reason:'green'}
+        }})
+      // Use the fixture's normal evidence capture for all successful checks.
+      const green=x.host.green
+      x.host.green=async(s,...args)=>{const result=await green(s,...args);if(result.status==='pass')await x.f.capture(s,'pass',{role:'host'});return result}
+      const result=await x.execute()
+      const success=['complete','partial','api-defect'].includes(variant)
+      check.equal(result.status,success?'completed':'blocked',variant+': '+result.reason)
+      check.equal(x.calls.filter(c=>c==='coding:a').length,['partial','api-defect'].includes(variant)?2:1)
+      if(variant==='complete'){check.equal(checks,1);check.equal(x.counts.get('reviewing:root'),1);check.ok(x.calls.indexOf('reconcile-coding')<x.calls.indexOf('green:a'))}
+      if(variant==='partial')check.ok(x.calls.indexOf('green-diagnosis:a')<x.calls.lastIndexOf('coding:a'))
+      if(variant==='outside-scope')check.equal(checks,0)
+      if(!success)check.equal(x.counts.get('reviewing:root'),undefined)
+    }
+  })
   await run('Coding stage modes and actual GREEN repair evidence',async()=>{
     const f=fixture(core),tasks=[f.task('a','test',true)]
     const detail=failure()
