@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {createAuthorValidation} from '../../src/core/orchestration/author-validation.ts'
 import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,maxPlanChecks,testingHandoff,createAuthorOutputGuard,completedWithoutRed} from '../../src/core/orchestration/author-self-check.ts'
 const plan={tasks:[{id:'a',objective:'one'}]}
 const valid=async()=>({valid:true,diagnostics:[]})
@@ -205,4 +206,16 @@ test('completed all-green Testing cannot claim RED or trigger manufactured failu
   assert.equal(completedWithoutRed({...args,task:{...task,tdd:false}}),null)
   assert.equal(completedWithoutRed({...args,receipts:new Map([['build',build],['test',{...green,skipped:1}]])}),null)
   assert.equal(completedWithoutRed(options()),null)
+})
+
+test('the author output boundary turns completed passing tests into a blocked handoff, not a rejected response',()=>{
+  const green={classifier:'test_pass',outcome:'pass',fingerprint,results:[{...failed,outcome:'Passed'}],failures:[],passed:1,failed:0,skipped:0}
+  const assignment={role:'testing',mode:'RED',state:{task,registrationBaseline:{}},authorChecks:new Map([['build',build],['test',green]]),run:{authorTestQuality:()=>[],readAuthorSource:()=>''}}
+  const {authorTestingResult}=createAuthorValidation({s:{compareFingerprints:(a,b)=>a.tree===b.tree?'same':'different'},fresh:()=>fingerprint})
+  for(const defer of [true,false]){
+    const result=authorTestingResult(assignment,{verdict:'pass',detail:'Complete'},defer)
+    assert.equal(result.reason,undefined)
+    assert.equal(result.structured.verdict,'blocked')
+    assert.match(result.structured.detail,/1 passed, 0 failed/)
+  }
 })
