@@ -150,9 +150,11 @@ export function proposeSolutionRegistration(solution,text,project,projectText,ne
     if(typeof projectText!=='string'||!/<Project\s+[^>]*\bSdk\s*=/i.test(projectText)||/<(?:Platforms|Configurations|ProjectGuid)\b/i.test(projectText))return null
     if(!/\.csproj$/i.test(project)||/["\r\n\0]/.test(project))return null
     const old=parseSolution(solution,text),projects=[...old.projects.values()]
-    if(projects.some(p=>p.path&&key(p.path)===key(project)))return null
+    const registered=projects.filter(p=>p.path&&key(p.path)===key(project))
+    if(registered.length>1||registered.some(p=>!csharpTypes.has(p.type)))return null
+    const actual=registered[0]
     const parent=p=>key(p.split('/').slice(0,-2).join('/')),isTest=p=>/Tests\.csproj$/i.test(p)
-    const siblings=projects.filter(p=>p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)&&parent(p.path)===parent(project))
+    const siblings=projects.filter(p=>p!==actual&&p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)&&parent(p.path)===parent(project))
     const sameRole=siblings.filter(p=>isTest(p.path)===isTest(project))
     const referenced=siblings.filter(p=>preferredPeers.includes(p.path))
     let peers=sameRole.length?sameRole:referenced.length===1?referenced:siblings
@@ -177,8 +179,17 @@ export function proposeSolutionRegistration(solution,text,project,projectText,ne
       return {type:p.type,configs,folder:mappings[0]??null}
     })
     if(conventions.some(c=>!c)||new Set(conventions.map(c=>JSON.stringify(c))).size!==1)return null
-    const c=conventions[0],id='{'+String(newGuid()).toUpperCase()+'}'
-    if(!new RegExp('^'+guid+'$').test(id)||key(text).includes(key(id)))return null
+    const c=conventions[0],id=actual?actual.id.toUpperCase():'{'+String(newGuid()).toUpperCase()+'}'
+    if(!new RegExp('^'+guid+'$').test(id)||!actual&&key(text).includes(key(id)))return null
+    // Complete only missing mappings of the selected project. Preserve any
+    // existing mapping, and refuse conflicting or ambiguous peer conventions.
+    const existingRows=actual?config.body.filter(r=>key(r.line).startsWith(actual.id+'.')).map(r=>r.line.slice(actual.id.length)):[]
+    const configKey=row=>key(row.split(' = ')[0])
+    if(existingRows.some(row=>!c.configs.some(candidate=>key(candidate)===key(row)))||new Set(existingRows.map(configKey)).size!==existingRows.length)return null
+    const missingConfigs=c.configs.filter(row=>!existingRows.some(existing=>configKey(existing)===configKey(row)))
+    const existingFolders=actual?(nested?.body??[]).filter(r=>key(r.line).startsWith(actual.id+' = ')):[]
+    if(existingFolders.length>1)return null
+    const addFolder=c.folder&&!existingFolders.length
     const from=solution.split('/').slice(0,-1),to=project.split('/')
     while(from.length&&to.length&&key(from[0])===key(to[0])){from.shift();to.shift()}
     const relative=[...from.map(()=> '..'),...to].join('\\')
@@ -193,9 +204,12 @@ export function proposeSolutionRegistration(solution,text,project,projectText,ne
       return start<0?-1:lines.findIndex((line,i)=>i>start&&line.trim()==='EndGlobalSection')
     }
     const configEnd=endOfSection('ProjectConfigurationPlatforms'),nestedEnd=endOfSection('NestedProjects')
-    if(global<0||configEnd<0||c.folder&&nestedEnd<0)return null
-    const changes=[[global,['Project("'+c.type.toUpperCase()+'") = "'+name+'", "'+relative+'", "'+id+'"','EndProject']],[configEnd,c.configs.map(row=>'\t\t'+id+row)]]
-    if(c.folder)changes.push([nestedEnd,['\t\t'+id+' = '+c.folder.toUpperCase()]])
+    if(global<0||configEnd<0||addFolder&&nestedEnd<0)return null
+    const changes=[]
+    if(!actual)changes.push([global,['Project("'+c.type.toUpperCase()+'") = "'+name+'", "'+relative+'", "'+id+'"','EndProject']])
+    if(missingConfigs.length)changes.push([configEnd,missingConfigs.map(row=>'\t\t'+id+row)])
+    if(addFolder)changes.push([nestedEnd,['\t\t'+id+' = '+c.folder.toUpperCase()]])
+    if(!changes.length)return null
     for(const [index,rows] of changes.sort((a,b)=>b[0]-a[0]))lines.splice(index,0,...rows)
     const next=lines.join(newline)
     if(solutionRegistrationIssue(solution,text,next,[project]))return null

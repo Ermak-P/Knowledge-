@@ -131,3 +131,11 @@ test('task-local rollback checks every captured file before any restoration',t=>
   assert.equal(readFileSync(join(root,'Other.cs'),'utf8'),'concurrent user edit')
   assert.equal(existsSync(join(root,'New.cs')),true)
 })
+
+test('scaffold total tool budget does not treat ordinary failed discovery as a separate stop',()=>{
+  const stopped=[],monitor=createAgentProgress('coding',r=>stopped.push(r),{detectRepetition:false,toolLimit:32})
+  for(let i=0;i<10;i++)monitor.tool('read',false,'optional-file-'+i)
+  assert.deepEqual(stopped,[])
+  for(let i=0;i<22;i++)monitor.tool('read',true,'source-'+i)
+  assert.deepEqual(stopped,['tool call budget exceeded'])
+})

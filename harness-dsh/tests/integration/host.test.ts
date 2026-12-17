@@ -530,7 +530,15 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
   assert.match(planning,/accessible API across assemblies/)
   assert.match(planning,/legal entry point/)
   assert.match(planning,/independently verifiable tasks in dependency order/)
-  assert.match(rolePrompt('verification','plan-coverage'),/unnecessarily combined independent TDD tasks/)
+  const audit=rolePrompt('verification','plan-coverage')
+  assert.match(audit,/unnecessarily combined independent TDD tasks/)
+  for(const prompt of [planning,audit]){
+    assert.match(prompt,/compile-ready scaffold in its first task/)
+    assert.match(prompt,/Required behavior-free stubs are valid scaffolding/)
+  }
+  assert.match(audit,/mandatory Testing even when the user did not request tests/)
+  assert.match(audit,/without being repeated in task requirements/)
+  assert.match(audit,/Do not reject a valid plan in favor of an alternative design/)
   assert.match(planning,/All new C# classes are public/)
   assert.doesNotMatch(planning,/testApi/)
   assert.doesNotMatch(scaffold,/testApi/)

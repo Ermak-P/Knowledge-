@@ -43,7 +43,7 @@ export function createSharedRegistration({root,allowedWrite,log}){
     if(!a.state?.task.sharedFiles?.length||!['scaffold','RED','test and assess coverage'].includes(a.mode))return
     a.run.assertShared()
     for(const {solution,project,reason} of missingSolutionProjects(a.state.task,a.role,sharedText)){
-      if(reason!=='project entry missing'||!allowedWrite(a,agent,{file_path:resolve(root,solution)},true)||a.sharedPending)continue
+      if(!['project entry missing','project configuration missing'].includes(reason)||!allowedWrite(a,agent,{file_path:resolve(root,solution)},true)||a.sharedPending)continue
       if(!existsSync(resolve(root,project)))continue
       let projectText;try{projectText=readShared(project).toString('utf8')}catch{continue}
       const before=readShared(solution)

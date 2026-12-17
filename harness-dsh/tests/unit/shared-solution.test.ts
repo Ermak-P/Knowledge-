@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects} from '../../src/dotnet/discovery/shared-solution.ts'
+import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,proposeSolutionRegistration} from '../../src/dotnet/discovery/shared-solution.ts'
 import {fixtureSolutionMembers} from '../fixtures/solution-members.ts'
 const solution='IPM/Src/Ipm.sln'
 const folder='{11111111-1111-1111-1111-111111111111}',existing='{22222222-2222-2222-2222-222222222222}',app='{33333333-3333-3333-3333-333333333333}',tests='{44444444-4444-4444-4444-444444444444}'
@@ -27,4 +27,23 @@ test('Coding and Testing register their separate projects sequentially in the sa
 test('shared registration cannot add other role project, remove or rewrite existing solution data',()=>{
  for(const [from,to,allowed] of [[before,bothDone,[prod]],[appDone,bothDone,[prod]],[before,appDone.replace('Existing\\Existing.csproj','Removed\\Removed.csproj'),[prod]],[appDone,bothDone.replace(config(existing),''),[testProject]],[before,addBlock(appDone,'Calculator','Tools\\Calculator\\Calculator.csproj',tests),[prod]]])
  assert.notEqual(solutionRegistrationIssue(solution,from,to,allowed),null)
+})
+
+test('automatic registration completes partial mappings without replacing the project GUID or existing bytes',()=>{
+  const sibling=before.replace('Existing\\Existing.csproj','Tools\\Existing\\Existing.csproj')
+  const partial=addBlock(sibling,'Calculator','Tools\\Calculator\\Calculator.csproj',app)
+  const active='\t\t'+app+'.Debug|Any CPU.ActiveCfg = Debug|Any CPU\n'
+  const withActive=partial.replace(config(existing),config(existing)+active)
+  const xml='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>'
+  for(const text of [partial,withActive]){
+    const next=proposeSolutionRegistration(solution,text,prod,xml,()=>{throw Error('must preserve existing GUID')})
+    assert.ok(next)
+    assert.equal(solutionRegistrationIssue(solution,text,next,[prod]),null)
+    assert.deepEqual(missingSolutionProjects(task,'coding',()=>next),[])
+    assert.equal(next.split('Project("'+type+'") = "Calculator"').length,2)
+    assert.equal(next.split(active).length,2)
+    assert.equal(proposeSolutionRegistration(solution,next,prod,xml,()=>{throw Error('already registered')}),null)
+  }
+  const conflicting=withActive.replace(active,active.replace(' = Debug|Any CPU',' = Release|Any CPU'))
+  assert.equal(proposeSolutionRegistration(solution,conflicting,prod,xml,()=>{throw Error('no replacement')}),null)
 })
