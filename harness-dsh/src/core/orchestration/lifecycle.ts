@@ -44,7 +44,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   // The immutable evidence contract stays host-side. The task already includes every scope and criterion; do not duplicate the contract and user basis in each child prompt.
   const taskPrompt=(s)=>({task:s.task})
   const recovery=host.recoveryPolicy
-  const {rememberGreen,repeatedGreen,diagnose,verify}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
+  const {rememberGreen,diagnose,verify}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
   const execute=async(s,reason)=>{
     activeState=s
     while(s.attempts<maxAttempts){
@@ -88,7 +88,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         check()
         if(g.status==='fail'){
           s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
-          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)
           continue
         }
         if(g.status==='blocked')throw Error(g.reason)
@@ -135,7 +134,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         if(g.status==='fail'){
           s.greenPassed=false;rememberGreen(s,g);reason=await diagnose(s,g)
-          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+g.reason)
           continue
         }
         recovery.finishGreenAttempt(s.task.id,true)
@@ -196,7 +194,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     check()
     assertEngineeringSchemas(host.assertSupportedJsonSchema)
     if(typeof host.validateDraft!=='function')throw Error('Missing required Host capability: validateDraft')
-    for(const name of ['recordGreenFailure','shouldStopUnprovenGreen','beginGreenDiagnosis','classifyGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
+    for(const name of ['recordGreenFailure','beginGreenDiagnosis','resolveGreenRepair','finishGreenAttempt','retryUnverifiedGreenRepair','endGreen','verified','reserve','settle','operationSignal','assertRemaining'])if(typeof recovery?.[name]!=='function')throw Error('Missing required Recovery capability: '+name)
     if(typeof host.beginArchitectureExecution!=='function')throw Error('Missing required Host capability: beginArchitectureExecution')
     const resumed=await host.resumePlan?.()
     let plan=resumed

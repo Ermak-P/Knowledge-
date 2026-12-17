@@ -954,6 +954,32 @@ async function lifecycleCases(core,check,t){
     check.equal(good.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')
     const bounded=make({maxTaskRecoveryAttempts:2}),blocked=await bounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/recovery attempt budget exhausted/);check.equal(bounded.codingCalls.length,1)
   })
+  await run('fault injection: wrong first GREEN diagnosis is corrected before a third Coding activation',async()=>{
+    const task=fixture(core).task('a','test',true)
+    for(const variant of ['changed-owner','same-owner','inconsistent','missing-inventory']){
+      let x,greens=0,diagnoses=0
+      x=scenario({tasks:[task],strictReview:true,coverage:()=> 'pass',trackTestRepair:true,trackCoding:true,testingRestart:'success',
+        greenClassification:(_n,extra)=>{
+          diagnoses++
+          if(diagnoses===2&&variant!=='missing-inventory')check.equal(extra.reassessment?.previousDiagnosis?.classification,'production-defect')
+          return diagnoses===1||variant==='same-owner'?'production-defect':'test-defect'
+        },greenResult:()=>{
+          greens++
+          if(greens>2)return {status:'pass',reason:'green'}
+          const row={name:'T',method:'Tests.T',source:'test.dll',message:variant==='inconsistent'&&greens===2?'different assertion':'wrong oracle',outcome:'Failed'}
+          return {status:'fail',reason:row.message,failure:{classifier:'test_failure',signature:'same'},run:{fingerprint:variant==='inconsistent'?{available:true,tree:'tree-2'}:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,skipped:0,failures:[row],...(variant==='missing-inventory'?{}:{results:[row]})}}
+        },...(variant==='inconsistent'?{noChange:e=>e.mode==='repair',failedCodingCheck:()=>true}: {})})
+      const result=await x.execute()
+      check.equal(result.status,variant==='changed-owner'?'completed':'blocked',variant+': '+result.reason)
+      check.equal(x.calls.filter(c=>c==='restart-testing:a').length,variant==='changed-owner'?1:0)
+      if(variant==='changed-owner'){
+        check.equal(diagnoses,2);check.equal(x.calls.filter(c=>c==='actual-red').length,2);check.equal(x.calls.filter(c=>c==='test-coverage:a').length,2)
+        check.ok(x.calls.lastIndexOf('green-diagnosis:a')<x.calls.indexOf('restart-testing:a'));check.ok(x.calls.indexOf('restart-testing:a')<x.calls.lastIndexOf('coding:a'))
+        check.equal(x.recoveryPolicy.snapshot()[0].recoveryPhase,'completed')
+      }else if(variant==='same-owner'){check.equal(diagnoses,2);check.equal(x.codingCalls.length,2);check.match(result.reason,/different responsible stage/)}
+      else if(variant==='missing-inventory'){check.equal(diagnoses,1);check.equal(x.codingCalls.length,2);check.match(result.reason,/repeated GREEN failure/)}
+    }
+  })
   await run('a test defect without qualified re-RED blocks before live Testing writes',async()=>{
     const task=fixture(core).task('a','test',true);let x
     x=scenario({tasks:[task],independentDiagnosis:'test-defect',recoveryLimits:{},greenResult:()=>({status:'fail',reason:'wrong oracle',failure:{classifier:'test_failure',signature:'sig'},run:{fingerprint:x.f.fingerprint(),classifier:'test_failure',failed:1,passed:0,failures:[{name:'T',method:'T',source:'test.dll',framework:'net10.0',message:'wrong oracle'}]}})})

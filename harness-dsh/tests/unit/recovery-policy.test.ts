@@ -252,3 +252,39 @@ test('output-limit recovery targets pending scope registration and retains verif
   assert.equal(calls,2)
   assert.equal(recovery.snapshot()[0].restarts,1)
 })
+
+test('recovery owner is fixed by the existing corrective phase and cannot be changed by a caller',()=>{
+  const p=createRecoveryPolicy()
+  for(const [stage,role] of [['planning','planning'],['scaffold','coding'],['RED-repair','testing'],['green-diagnosis','verification'],['semantic-correction','verification'],['repair','coding'],['refactor','refactoring']]){
+    const wrong=role==='coding'?'testing':'coding'
+    assert.throws(()=>p.reserve({taskId:'task',kind:'repair',role:wrong,stage,signature:'defect'}),/responsible stage/)
+    const ticket=p.reserve({taskId:stage,kind:'repair',role,stage,signature:'defect'})
+    p.settle(ticket,'no-model','pass')
+  }
+  assert.throws(()=>recoveryActivation('coding',{mode:'RED-repair'},{}),/responsible stage/)
+})
+test('complete repeated GREEN evidence permits one changed owner without replenishing recovery budget',()=>{
+  const p=createRecoveryPolicy()
+  const row={name:'T',message:'wrong oracle',method:'Tests.T',source:'tests.dll',outcome:'Failed'}
+  const g=tree=>({...make(tree,[row],'test_failure'),reason:'wrong oracle',failure:{classifier:'test_failure',signature:'same'}})
+  const first=p.recordGreenFailure('task',g('a'),'cmd')
+  p.beginGreenDiagnosis('task','review')
+  assert.equal(p.resolveGreenRepair('task','production-defect'),'coding')
+  p.settle(p.reserve({taskId:'task',kind:'repair',role:'coding',stage:'repair',signature:'same'}),'no-model','pass')
+  const second=p.recordGreenFailure('task',g('b'),'cmd',{...first.failure,independentDiagnosis:{classification:'production-defect'}})
+  assert.equal(second.stop,false)
+  assert.equal(second.failure.reassessment.previousClassification,'production-defect')
+  p.beginGreenDiagnosis('task','review')
+  assert.equal(p.resolveGreenRepair('task','test-defect',{previousClassification:'production-defect'}),'testing')
+  p.settle(p.reserve({taskId:'task',kind:'repair',role:'testing',stage:'RED-repair',signature:'same'}),'no-model','pass')
+  const third=p.recordGreenFailure('task',g('c'),'cmd',{...second.failure,independentDiagnosis:{classification:'test-defect'}})
+  assert.equal(third.stop,true)
+  assert.equal(p.snapshot()[0].attempts,2)
+  assert.equal(p.snapshot()[0].recoveryPhase,'blocked')
+})
+test('reassessment cannot authorize a repeated repair by the same owner',()=>{
+  const p=createRecoveryPolicy()
+  p.beginGreenDiagnosis('task','review')
+  assert.throws(()=>p.resolveGreenRepair('task','production-defect',{previousClassification:'production-defect'}),/different responsible stage/)
+  assert.equal(p.snapshot()[0].recoveryPhase,'blocked')
+})

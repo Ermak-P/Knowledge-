@@ -35,6 +35,9 @@ export function createRecoveryMachine({setup,assign}){
     states:{
       idle:{on:{FAILURE_DETECTED:{target:'classifying',guard:'failure',actions:begin}}},
       classifying:{on:{
+        // A verified failed repair produces a new observation in the same
+        // episode. Keep attempt identities; never reset the episode budget.
+        FAILURE_DETECTED:{target:'classifying',guard:'failure',actions:[begin,assign({diagnosticUsed:()=>false})]},
         CLASSIFICATION_DETERMINISTIC:{target:'repairing',guard:'deterministic',actions:decision},
         CLASSIFICATION_AMBIGUOUS:{target:'awaiting_verification',guard:'ambiguous'}
       }},

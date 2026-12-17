@@ -13,9 +13,9 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     progress('green-failure',s.task,g.reason)
     if(observation.stop)throw Error('repeated GREEN failure after repair: '+observation.reason+'; '+g.reason)
   }
-  const repeatedGreen=s=>recovery.shouldStopUnprovenGreen(s.lastGreenFailure)
   const diagnose=async(s,g)=>{
     const route=classifyGreen(g,s.task)
+    const reassessment=s.lastGreenFailure?.reassessment
     const id=s.task.id
     if(route==='production-defect'||route==='review')recovery.beginGreenDiagnosis(id,route)
     if(route==='production-defect')return g.reason
@@ -28,7 +28,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(!diagnosticInventory)throw Error('GREEN diagnosis: missing diagnostic inventory; '+g.reason)
     const compact=compactGreenEligible(s.task,evidence)
     const payload={...taskPrompt(s),mode:'green-diagnosis',request,compactDiagnosis:compact,actualGreenFailures:evidence,
-      diagnosticInventory,executionContext:{commandHash:s.red.commandHash,
+      diagnosticInventory,...(reassessment?{reassessment:{previousDiagnosis:reassessment.previousDiagnosis,instruction:'The previous independently diagnosed repair did not resolve the same verified failure. Reassess the cause and responsible stage against actual sources and runner evidence. Do not repeat the former repair merely because it was previously approved. Return insufficient-evidence if a different responsible stage cannot be established.'}}:{}),executionContext:{commandHash:s.red.commandHash,
         redCompilerIdentity:s.red.semanticCompilation?.compilerProvenance?.identity??null,
         greenCompilerIdentity:g.run.semanticCompilation?.compilerProvenance?.identity??null}}
     let reviewed,invalid,diagnosticCorrection
@@ -56,13 +56,13 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(d.classification==='test-defect'){
       const paths=diagnosedRepairPaths(s,book.tasks.values(),reviewed)
       if(!paths.length||typeof host.restartTesting!=='function')throw Error('controlled test repair unavailable: no safe task-local Testing restart; trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
-      recovery.classifyGreenRepair(id,'testing')
+      recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification})
       s.testingRepair={red:s.red,paths,diagnosis:d,reason:g.reason,reviewSnapshot:reviewed.fingerprint}
       progress('testing-restart',s.task,d.detail)
       return 'Independent Verification identified a test defect: '+d.detail
     }
     if(d.classification!=='production-defect')throw Error('GREEN '+d.classification+': trusted GREEN: '+g.reason+'; independent interpretation: '+d.detail)
-    recovery.classifyGreenRepair(id,'coding')
+    recovery.resolveGreenRepair(id,d.classification,{previousClassification:reassessment?.previousClassification})
     return 'Trusted GREEN: '+g.reason+'; independent production-defect interpretation: '+d.detail
   }
   const verify=async(s,initialGate=undefined,advisorySnapshot=undefined,deferPassToBatch=false)=>{
@@ -100,13 +100,13 @@ export function createTaskVerification({host,book,request,signal,progress,check,
         const result=await host.check(s,c,signal)
         check()
         if(s.red&&c.kind==='test'&&result?.failure){
-          rememberGreen(s,result)
+          const observation={status:result.outcome==='fail'?'fail':'blocked',run:result,failure:result.failure,reason:result.reason}
+          rememberGreen(s,observation)
           if(result.outcome==='fail'){
-            await diagnose(s,{status:'fail',run:result,failure:result.failure,reason:result.reason})
+            await diagnose(s,observation)
             if(s.testingRepair)return {status:'fail',details:[{reason:s.testingRepair.diagnosis.detail}]}
 
           }
-          if(repeatedGreen(s))throw Error('repeated GREEN failure after repair: '+result.reason)
         }
         if(c.kind==='build'&&result?.outcome==='fail'){
           gate=await evaluate()
@@ -166,5 +166,5 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     }
     throw Error('semantic verdict contract: correction limit reached')
   }
-  return {rememberGreen,repeatedGreen,diagnose,verify}
+  return {rememberGreen,diagnose,verify}
 }
