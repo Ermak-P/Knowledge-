@@ -153,6 +153,7 @@ export function proposeSolutionRegistration(solution,text,project,projectText,ne
     const registered=projects.filter(p=>p.path&&key(p.path)===key(project))
     if(registered.length>1||registered.some(p=>!csharpTypes.has(p.type)))return null
     const actual=registered[0]
+    if(actual&&!missingSolutionProjects({criteria:[{kind:'test',target:project}],sharedFiles:[solution]},'testing',()=>text).length)return null
     const parent=p=>key(p.split('/').slice(0,-2).join('/')),isTest=p=>/Tests\.csproj$/i.test(p)
     const siblings=projects.filter(p=>p!==actual&&p.path&&/\.csproj$/i.test(p.path)&&csharpTypes.has(p.type)&&parent(p.path)===parent(project))
     const sameRole=siblings.filter(p=>isTest(p.path)===isTest(project))

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,realpathSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join,dirname} from 'node:path'
+import {createSharedRegistration} from '../../src/core/orchestration/shared-registration.ts'
+import {createScaffoldTransaction} from '../../src/core/workspace/scaffold-transaction.ts'
 import {solutionRegistrationIssue,registrationProjects,missingSolutionProjects,proposeSolutionRegistration} from '../../src/dotnet/discovery/shared-solution.ts'
 import {fixtureSolutionMembers} from '../fixtures/solution-members.ts'
 const solution='IPM/Src/Ipm.sln'
@@ -46,4 +51,35 @@ test('automatic registration completes partial mappings without replacing the pr
   }
   const conflicting=withActive.replace(active,active.replace(' = Debug|Any CPU',' = Release|Any CPU'))
   assert.equal(proposeSolutionRegistration(solution,conflicting,prod,xml,()=>{throw Error('no replacement')}),null)
+})
+
+test('host completes a partially registered project inside the existing Scaffold transaction',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-shared-completion-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const siblingPath='IPM/Src/Tools/Existing/Existing.csproj'
+  const sibling=before.replace('Existing\\Existing.csproj','Tools\\Existing\\Existing.csproj')
+  const partial=addBlock(sibling,'Calculator','Tools\\Calculator\\Calculator.csproj',app)
+  const xml='<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>'
+  for(const [path,content] of [[solution,partial],[prod,xml],[siblingPath,xml]]){
+    const target=join(root,path);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,content)
+  }
+  const state={task:{...task,codingFiles:[prod],testFiles:[]}},events=[]
+  const transaction=createScaffoldTransaction(root,[solution],()=>{})
+  const run={assertShared(){assert.deepEqual(readFileSync(join(root,solution)),run.sharedSeals.get(solution))},sharedSeals:new Map([[solution,Buffer.from(partial)]]),scaffoldTransactions:new Map([[state,transaction]]),lock:{assertOwned(){}}}
+  const activation={state,run,role:'coding',mode:'scaffold',authorChecks:new Map([['build','old receipt']]),authorRevision:0,stopFocusedRepair:reason=>{throw Error(reason)}}
+  let allowed=false
+  const host=createSharedRegistration({root,allowedWrite:()=>allowed,log:(_run,event)=>events.push(event)})
+  host.autoRegisterShared(activation,{})
+  assert.equal(readFileSync(join(root,solution),'utf8'),partial,'unapproved solution must not be changed')
+  allowed=true
+  host.autoRegisterShared(activation,{})
+  host.checkMembership(state.task,'coding')
+  const actual=readFileSync(join(root,solution),'utf8')
+  assert.equal(solutionRegistrationIssue(solution,partial,actual,[prod]),null)
+  assert.deepEqual(run.sharedSeals.get(solution),Buffer.from(actual))
+  assert.equal(activation.authorChecks.size,0);assert.equal(activation.authorRevision,1)
+  assert.equal(events.length,1)
+  host.autoRegisterShared(activation,{})
+  assert.equal(events.length,1,'completed registration is idempotent')
+  transaction.commit()
 })
