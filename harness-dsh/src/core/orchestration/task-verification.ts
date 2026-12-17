@@ -1,6 +1,5 @@
 import {verificationSchema} from './role-schemas.ts'
 import {frozenTestEvidence,frozenTestPath} from './role-policy.ts'
-import {recoveryRoute} from '../recovery/recovery-policy.ts'
 import {semanticVerdictError} from '../evidence/evidence-book.ts'
 import {diagnosedRepairPaths,observedProductionRepairPaths} from '../testing/repair-scope.ts'
 import {classifyGreen,greenDiagnosticInput,groundedGreenDiagnosisSchema,groundedGreenInput,validateGroundedGreenDiagnosis,compactGreenDiagnosisSchema,compactGreenEligible,compactGreenDiagnosis} from '../testing/test-review-policy.ts'
@@ -63,7 +62,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     if(existing){
       if(d.classification!=='production-defect'||!host.qualifySatisfiedRegression)throw Error('Existing regression has no independently proven production repair: '+d.detail)
       const paths=observedProductionRepairPaths([...book.tasks.values()].filter(t=>t===s||t.lastAcceptedSnapshot?.available).map(t=>t.task),d.paths.filter(p=>diagnosticTask.codingFiles.includes(p)),reviewed.observedPaths)
-      if(!paths.length||paths.some(p=>frozenTestPath(book.tasks.values(),p))||recoveryRoute('existing-regression',{verified:true,safe:!!host.checkTdd(s,seal)}).action!=='qualify')throw Error('Existing regression production scope unavailable')
+      if(!paths.length||paths.some(p=>frozenTestPath(book.tasks.values(),p))||recovery.decide(id,'existing-regression',{verified:true,safe:!!host.checkTdd(s,seal)},d.detail).action!=='qualify')throw Error('Existing regression production scope unavailable')
       s.regressionCodingPaths=paths
       const qualified=await host.qualifySatisfiedRegression(s,seal,g.run,signal)
       if(!qualified?.red?.valid||!qualified.baseline?.comparable||!host.checkTdd(s,qualified.red))throw Error('Existing regression requires reproduced RED')

@@ -15,7 +15,6 @@ import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '.
 import {freeze,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {activationPhase} from './activation-phase.ts'
 import {frozenTestEvidence} from './role-policy.ts'
-import {recoveryRoute} from '../recovery/recovery-policy.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import {PlanScopeError,planningDiagnostic} from '../planning/planning-boundary.ts'
 
@@ -49,8 +48,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const {rememberGreen,diagnose,verify}=createTaskVerification({host,book,request,signal,progress,check,child,settleReview,taskPrompt,recovery})
   const execute=async(s,reason)=>{
     activeState=s
-    while(s.attempts<maxAttempts){
-      check();s.attempts++
+    while((s.episodeAttempts??0)<maxAttempts){
+      check();s.attempts++;s.episodeAttempts=(s.episodeAttempts??0)+1
       recovery.retryUnverifiedGreenRepair(s.task.id)
       let greenSnapshot,qualifiedGreen
       book.beginAttempt(s)
@@ -74,7 +73,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         check()
         if(gate.status==='fail'&&s.red?.valid&&!s.satisfied){reason=JSON.stringify(gate.details);continue}
         if(gate.status!=='pass'||!host.checkTdd?.(s,s.satisfied))throw Error('Already-satisfied acceptance unverified: '+JSON.stringify(gate.details))
-        s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task,'already-satisfied; no Coding or RED claimed');return
+        s.lastAcceptedSnapshot=gate.fingerprint;s.episodeAttempts=0;recovery.verified(s.task.id);progress('accepted',s.task,'already-satisfied; no Coding or RED claimed');return
       }
       if(restartingTesting){
         if(s.testingRepair.regression){await host.attestRegression?.(s,s.testingRepair,signal);check()}
@@ -87,7 +86,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const before=s.red&&host.codingInputDigest?host.codingInputDigest(s):undefined
       let coded,codingError
       try{coded=await child('coding',s,{...taskPrompt(s),mode,repair:reason,...(priorFailure?{repairEvidence:priorFailure}:{}),...(s.regressionCodingPaths?{writablePaths:s.regressionCodingPaths,instruction:s.scaffoldOwnerRepair?'Repair only the independently diagnosed compiler conflict in the exact owned production paths. Preserve all prior behavior and frozen tests; do not implement the later task.':'Implement the independently diagnosed regression repair only in the listed production paths, including dependencies owned by another task. All tests are frozen.'}:{}),...(s.red?{redVerified:true}: {})},resultSchema)}catch(error){codingError=error}
-      if(s.red&&host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,s.attempts<maxAttempts)){
+      if(s.red&&host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,(s.episodeAttempts??0)<maxAttempts)){
         reason='Workspace changed externally; the host reproduced the original frozen RED. Implement the same approved behavior against current sources.'
         progress('workspace-recovery',s.task,reason);continue
       }
@@ -123,7 +122,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         const diagnostic=s.lastGreenFailure??(s.red.redDiagnostic?{...s.red.redDiagnostic,source:s.red.recovered?'recovered-RED':'RED',reason:'previous trusted RED failed'}:null)
         if(diagnostic)s.lastGreenFailure=diagnostic
         progress('coding-no-change',s.task,'Coding did not change assigned production inputs; GREEN not rerun.')
-        if(s.attempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
+        if(s.episodeAttempts>=maxAttempts||coded.structured.verdict==='blocked')throw Error('Coding made no changes; unchanged failing inputs; '+(diagnostic?.reason??reason??'verified RED still unresolved'))
         reason='Coding made no changes after verified RED. Implement the actual behavior; do not return scaffold completion.'
         continue
       }
@@ -155,7 +154,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         progress('green-verification',s.task)
         const g=qualifiedGreen??await host.green(s,s.red,signal)
         if(g.status==='blocked'){
-          if(host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,s.attempts<maxAttempts)){reason='External workspace changes: frozen RED requalified; continue Coding.';progress('workspace-recovery',s.task,reason);continue}
+          if(host.reconcileCodingWorkspace&&await host.reconcileCodingWorkspace(s,signal,(s.episodeAttempts??0)<maxAttempts)){reason='External workspace changes: frozen RED requalified; continue Coding.';progress('workspace-recovery',s.task,reason);continue}
           rememberGreen(s,g);throw Error(g.reason)
         }
         if(g.status==='fail'){
@@ -170,7 +169,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(!error.workspaceBefore||!host.refreshFinalWorkspace||!await host.refreshFinalWorkspace(error.workspaceBefore,signal))throw error
         progress('workspace-recovery',s.task,'Refresh deterministic and independent verification evidence');gate=await verify(s)
       }
-      if(gate.status==='pass'){s.regressionCodingPaths=undefined;s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task);return}
+      if(gate.status==='pass'){s.regressionCodingPaths=undefined;s.lastAcceptedSnapshot=gate.fingerprint;s.episodeAttempts=0;recovery.verified(s.task.id);progress('accepted',s.task);return}
       if(gate.status==='blocked')throw Error('unverified '+s.task.id+': '+JSON.stringify(gate.details))
       reason=JSON.stringify(gate.details);progress('repair',s.task,reason)
     }
@@ -182,7 +181,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
   const recoverScaffold=async(current,paths,checked)=>{
     if(current.scaffoldConflictUsed||!host.scaffoldRecoveryGuard||!host.rollbackScaffoldOwner)return false
     const index=acceptedPlan.findIndex(t=>t.id===current.task.id)
-    const prior=acceptedPlan.slice(0,index).map(t=>book.tasks.get(t.id)).filter(s=>s?.lastAcceptedSnapshot?.available&&s.red?.valid&&s.greenPassed&&s.attempts<maxAttempts)
+    const prior=acceptedPlan.slice(0,index).map(t=>book.tasks.get(t.id)).filter(s=>s?.lastAcceptedSnapshot?.available&&s.red?.valid&&s.greenPassed&&(s.episodeAttempts??0)<maxAttempts)
     if(!prior.length)return false
     const built=checked??await host.scaffoldCheck(current,paths,signal)
     const failure=current.lastScaffoldFailure,errors=failure?.compileErrors
@@ -304,7 +303,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       try{await execute(s,'');i++}catch(error){
         // Only a Host-proven pre-RED cross-task baseline conflict can replace
         // the unfinished suffix. Model prose and post-freeze failures cannot.
-        if(recoveryRoute('plan-conflict',{verified:error.code==='PLAN_CROSS_TASK_RED'&&!!error.planConflict,safe:!signal.aborted&&!states.slice(i).some(t=>frozenTestEvidence(t))&&states.slice(0,i).every(t=>t.lastAcceptedSnapshot?.available),available:!replanned&&!!host.prepareReplan&&!!host.acceptReplan}).action!=='replan')throw error
+        if(recovery.decide(s.task.id,'plan-conflict',{verified:error.code==='PLAN_CROSS_TASK_RED'&&!!error.planConflict,safe:!signal.aborted&&!states.slice(i).some(t=>frozenTestEvidence(t))&&states.slice(0,i).every(t=>t.lastAcceptedSnapshot?.available),available:!replanned&&!!host.prepareReplan&&!!host.acceptReplan},error.message).action!=='replan')throw error
         replanned=true
         const context=await host.prepareReplan(architecture,i,s,error.planConflict)
         check();progress('planning-recovery',s.task,error.message)
@@ -326,12 +325,12 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(!Array.isArray(replacement)||replacement.length!==candidate.length-i||replacement.some((t,j)=>t.id!==candidate[i+j].id||t.architectureOnly===true))throw Error('Host did not materialize the replacement architecture')
         if(host.preflightPlan){await host.preflightPlan(replacement);check()}
         await book.drain()
-        const old=states.slice(i),attempts=new Map(old.map(t=>[t.task.id,t.attempts]))
+        const old=states.slice(i),attempts=new Map(old.map(t=>[t.task.id,{total:t.attempts,episode:t.episodeAttempts}]))
         for(const t of old)book.tasks.delete(t.task.id)
         architecture=freeze(candidate);acceptedPlan=architecture
         states.splice(i,states.length-i,...replacement.map((t,j)=>{
           const state=book.add(t,runId,sessionId,basis)
-          state.attempts=attempts.get(t.id)??0
+          state.attempts=attempts.get(t.id)?.total??0;state.episodeAttempts=attempts.get(t.id)?.episode??0
           if(needsTestingScope(architecture[i+j])){state.architecturePending=architecture[i+j];state.registrationRequired=true}
           return state
         }))

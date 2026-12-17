@@ -36,7 +36,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     const stable=candidates.filter(p=>!delegated.has(pathKey(p)))
     return hashFiles(root,[...stable,...contract],snapshot)
   }
-  const frozenDigest=(s,red)=>{
+  const frozenDigest=(s,red,pendingAdditions=[])=>{
     const before=inventories.get(s)
     const now=before?.hash===red.testPatchHash?new Map():undefined
     const current=testDigest(s,red.testProject,now)
@@ -57,6 +57,9 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     }
     for(const path of new Set([...before.files.keys(),...now.keys()])){
       if(before.files.get(path)===now.get(path))continue
+      // During an audited pre-freeze replan only, permit exact newly added
+      // unaccepted test sources, never changes to a prior frozen input.
+      if(pendingAdditions.includes(path)&&!protectedPaths.has(pathKey(path))&&!isControlFile(path)&&/\.cs$/i.test(path)&&(!before.files.has(path)||before.files.get(path)==='missing')&&now.has(path)&&now.get(path)!=='missing')continue
       // Only a Host-qualified append-only regression RED can supersede an
       // existing evaluated test source. Its exact bytes remain frozen.
       if(regressionAttested.has(path)&&regressionAttested.get(path)===now.get(path))continue
@@ -115,7 +118,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     },
     codingInputDigest:s=>hashFiles(root,s.regressionCodingPaths??s.task.codingFiles),
     testSourceDigest:s=>hashFiles(root,s.task.testFiles.filter(p=>/\.cs$/i.test(p))),
-    checkTdd(s,red){return frozenDigest(s,red)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
+    checkTdd(s,red,pendingAdditions=[]){return frozenDigest(s,red,pendingAdditions)===red.testPatchHash&&hash(testCriterion(s))===red.commandHash},
     productionBaselineCurrent(s,base){return !!base?.productionFingerprint?.available&&compare(base.productionFingerprint,production(s))==='same'},
     rebaseAfterOwnedRollback(s,base){
       const current=production(s)
@@ -145,7 +148,12 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const run=await check(s,testCriterion(s),signal)
       const failures=run.failures??[],baselineTestHash=testDigest(s,run.testProject)
       const earlier=otherTasks(s).filter(task=>frozenTestEvidence(task)&&sameTarget(task,s))
-      if(earlier.some(task=>{const seal=frozenTestEvidence(task);return !task.greenPassed||frozenDigest(task,seal)!==seal.testPatchHash||run.classifier!=='test_pass'||!additiveProject(seal.testProject,run.testProject,attestedProjectSources(task))||!includesResults(methodInventory(run),frozenCases(seal))||!includesResults(resultNames(run),frozenResults(seal))}))return {comparable:false,failures:[],reason:'Shared test project baseline must preserve every previous GREEN test and evaluated input',productionFingerprint:production(s)}
+      const pending=s.replanTestFiles??[]
+      if(earlier.some(task=>{
+        const seal=frozenTestEvidence(task),priorPassed=new Set((run.results??[]).filter(r=>r.outcome==='Passed').map(redRowKey))
+        const preserveEarlier=run.classifier==='test_pass'||pending.length>0&&run.classifier==='test_failure'&&frozenCases(seal).length>0&&frozenCases(seal).every(id=>priorPassed.has(id))
+        return !task.greenPassed||frozenDigest(task,seal,pending)!==seal.testPatchHash||!preserveEarlier||!additiveProject(seal.testProject,run.testProject,new Set([...attestedProjectSources(task),...pending.filter(p=>/\.cs$/i.test(p))]))||!includesResults(methodInventory(run),frozenCases(seal))||!includesResults(resultNames(run),frozenResults(seal))
+      }))return {comparable:false,failures:[],reason:'Shared test project baseline must preserve every previous GREEN test and evaluated input',productionFingerprint:production(s)}
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
       if(recovery){
         const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!frozenTestEvidence(t)&&!(t.attempts>0)).map(t=>t.task),failures)

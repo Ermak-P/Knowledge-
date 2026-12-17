@@ -99,7 +99,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
   let sequence=0,failureSequence=0
   const task=id=>{
     if(!nonblank(id))throw Error('invalid recovery task identity')
-    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,executionAttempts:0,restarts:0,restartsByRole:new Map(),diagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,reassessed:false,spentMs:0})
+    if(!tasks.has(id))tasks.set(id,{id,started:null,attempts:0,executionAttempts:0,restarts:0,restartsByRole:new Map(),diagnoses:0,episodeDiagnoses:0,transient:0,tokens:0,cacheReadTokens:0,usageUnknown:0,byDefect:new Map(),history:[],episodeStart:0,reassessed:false,spentMs:0})
     return tasks.get(id)
   }
   const elapsed=s=>s.spentMs+(s.started===null?0:Math.max(0,clock()-s.started))
@@ -124,8 +124,13 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     if(deterministic)step(s,'CLASSIFICATION_DETERMINISTIC',{confidence:'high',decision})
     else step(s,'VERIFICATION_CLASSIFIED',{decision,evidenceValidated:true})
   }
+  function decide(id,classification,conditions,evidence){
+    const route=recoveryRoute(classification,conditions)
+    onEvent({event:'recovery-route',taskId:id,classification,...route,evidence:String(evidence??'').slice(0,1200)})
+    return route
+  }
   function resolveGreenRepair(id,classification,{deterministic=false,previousClassification,previousDiagnosis,diagnosis}={}){
-    const route=recoveryRoute(classification,{verified:true}),mode=greenRepairMode[classification],role=mode?route.role:null
+    const route=decide(id,classification,{verified:true},diagnosis?.detail??(deterministic?'trusted compiler failure':'independent diagnosis')),mode=greenRepairMode[classification],role=mode?route.role:null
     if(!role)throw Error('No qualified GREEN repair route: '+classification)
     if(previousClassification&&greenRepairMode[previousClassification]===mode&&!newStrategy(previousDiagnosis,diagnosis)){
       endGreen(id,'CYCLE_DETECTED','Independent reassessment confirmed the same failed repair strategy')
@@ -164,7 +169,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     const execution=kind!=='diagnosis'&&kind!=='diagnosis-correction'
     if(execution&&s.executionAttempts>=limits.maxTaskRecoveryAttempts)throw exhausted('attempt',taskId)
     if(kind==='restart'&&(s.restartsByRole.get(role)??0)>=limits.maxAgentRestarts)throw exhausted('agent restart',taskId)
-    if(kind==='diagnosis-correction'&&s.diagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
+    if(kind==='diagnosis-correction'&&s.episodeDiagnoses>=limits.maxAdditionalDiagnoses)throw exhausted('diagnosis',taskId)
     if(kind==='transient'&&s.transient>=limits.maxTransientRetries)throw exhausted('transient retry',taskId)
     if(kind==='repair'&&(s.byDefect.get(signature)??0)>=limits.maxRepairAttemptsPerDefect)throw exhausted('defect',taskId)
     const coordinatedRepair=kind==='repair'&&s.coordinator?.state==='repairing'&&(role==='coding'&&stage==='repair'||role==='testing'&&stage==='RED-repair')
@@ -175,7 +180,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     s.attempts++
     if(execution)s.executionAttempts++
     if(kind==='restart'){s.restarts++;s.restartsByRole.set(role,(s.restartsByRole.get(role)??0)+1)}
-    if(kind==='diagnosis-correction')s.diagnoses++
+    if(kind==='diagnosis-correction'){s.diagnoses++;s.episodeDiagnoses++}
     if(kind==='transient')s.transient++
     if(kind==='repair')s.byDefect.set(signature,(s.byDefect.get(signature)??0)+1)
     const ticket=Object.freeze({id:++sequence,taskId,kind,role,stage})
@@ -246,7 +251,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     s.reassessed=false
     // Acceptance ends the defect episode; a later independently found defect
     // must not inherit its per-defect repair counter. Global limits stay intact.
-    s.byDefect.clear();s.diagnoses=0
+    s.byDefect.clear();s.episodeDiagnoses=0
     pauseClock(s)
   }
   function bindRuntime(runtime){
@@ -264,7 +269,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
     assertRemaining(id)
     return Math.min(maxMs,Math.max(1,Math.floor(limits.maxRecoveryWallTimeMs-elapsed(s))))
   }
-  return {limits,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,canReassessGreen,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,resolveGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,
+  return {limits,decide,reserve,settle,assertRemaining,observeGreen,recordGreenFailure,canReassessGreen,shouldStopUnprovenGreen,verified,bindRuntime,beginGreenDiagnosis,classifyGreenRepair,resolveGreenRepair,finishGreenAttempt,retryUnverifiedGreenRepair,endGreen,
     operationSignal,boundedMs,snapshot:()=>[...tasks.values()].filter(s=>s.attempts||s.history.length).map(summary)}
 }
 // Map only explicit corrective activations. Normal first-pass roles do not

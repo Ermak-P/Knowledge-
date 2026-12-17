@@ -5,7 +5,6 @@ import {scaffoldTask,plannedFramework} from '../planning/planning-boundary.ts'
 import {redExpectationError} from '../../reprolab/red-verifier.ts'
 import {coverageAuditInput} from '../testing/test-review-policy.ts'
 import {preservesTestInventory,mergeTestInventory} from '../testing/test-result-inventory.ts'
-import {recoveryRoute} from '../recovery/recovery-policy.ts'
 
 // Establish and freeze a qualified RED before Coding can implement behavior.
 export async function prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt,recoverScaffold}){
@@ -185,7 +184,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       expected=tested.noRedCandidate?null:tested.structured.expectedFailures
     }
     if(expected===null){
-      if(recoveryRoute('passing-suite',{verified:true,safe:!restart,available:!!host.qualifySatisfied&&!!host.coverageReview?.(s)&&!!host.confirmReviewSnapshot&&!!host.checkTdd}).action!=='qualify')throw Error('Already-satisfied qualification unavailable; actual RED required')
+      if(host.recoveryPolicy.decide(s.task.id,'passing-suite',{verified:true,safe:!restart,available:!!host.qualifySatisfied&&!!host.coverageReview?.(s)&&!!host.confirmReviewSnapshot&&!!host.checkTdd},'Current author receipts pass without RED').action!=='qualify')throw Error('Already-satisfied qualification unavailable; actual RED required')
       progress('already-satisfied-check',s.task)
       const candidate=await host.qualifySatisfied(s,baseline,signal)
       check()
@@ -214,7 +213,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
         progress('already-satisfied',s.task,'Independent coverage and existing behavior accepted; no production implementation or RED claimed.')
         return
       }
-      if(recoveryRoute('coverage-defect',{verified:reviewed.structured.verdict==='rework',available:!coverageRepairUsed}).action!=='repair')throw Error('Already-satisfied review blocked: '+reviewed.structured.detail)
+      if(host.recoveryPolicy.decide(s.task.id,'coverage-defect',{verified:reviewed.structured.verdict==='rework',available:!coverageRepairUsed},reviewed.structured.detail).action!=='repair')throw Error('Already-satisfied review blocked: '+reviewed.structured.detail)
       coverageRepairUsed=true
       preserveInventory(seal.results.map(name=>({name})))
       requiredCaseInventory=[...new Set([...requiredCaseInventory,...seal.caseInventory])]
@@ -321,7 +320,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
           host.recordTestingAudit?.(s,{accepted:reviewed.structured.verdict==='pass',attempts:auditAttempts,verdict:reviewed.structured.verdict})
           if(reviewed.structured.planConflict)throw planConflictError(reviewed.structured.planConflict,reviewed.fingerprint)
           if(reviewed.structured.verdict!=='pass'){
-            if(recoveryRoute('coverage-defect',{verified:reviewed.structured.verdict==='rework',available:!coverageRepairUsed}).action!=='repair')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
+            if(host.recoveryPolicy.decide(s.task.id,'coverage-defect',{verified:reviewed.structured.verdict==='rework',available:!coverageRepairUsed},reviewed.structured.detail).action!=='repair')throw Error('RED test quality failed: independent coverage review: '+reviewed.structured.detail)
             coverageRepairUsed=true
             const requalifyChangedContract=!!baseline.resumeAuthorGuard&&typeof host.correctedRedSelectors==='function'
             if(!requalifyChangedContract)preserveExpected(expected)

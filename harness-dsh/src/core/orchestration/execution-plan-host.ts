@@ -24,11 +24,11 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned();signal.throwIfAborted()
       if(run.teardownFailed||run.replan||run.replanUsed||frozenTestEvidence(state)||!conflict.fingerprint?.available||!conflict.fingerprint.tree)throw Error('Automatic replanning unavailable: unsettled or already frozen execution')
       const states=[...run.book.tasks.values()],prefix=states.slice(0,acceptedCount),suffix=states.slice(acceptedCount)
-      if(suffix[0]!==state||prefix.some(s=>!s.lastAcceptedSnapshot?.available||s.task.tdd&&(!frozenTestEvidence(s)||!s.greenPassed||!checkFrozenTdd(s,frozenTestEvidence(s))))||suffix.some(s=>frozenTestEvidence(s)||run.scaffoldTransactions.has(s)||run.codingTransactions.has(s)))throw Error('Automatic replanning cannot preserve accepted work or outstanding transactions')
+      const testFiles=state.task.testFiles.filter(p=>existsSync(resolve(root,p)))
+      if(suffix[0]!==state||prefix.some(s=>!s.lastAcceptedSnapshot?.available||s.task.tdd&&(!frozenTestEvidence(s)||!s.greenPassed||!checkFrozenTdd(s,frozenTestEvidence(s),testFiles)))||suffix.some(s=>frozenTestEvidence(s)||run.scaffoldTransactions.has(s)||run.codingTransactions.has(s)))throw Error('Automatic replanning cannot preserve accepted work or outstanding transactions')
       const snapshot=fresh()
       assertUnchanged(run,conflict.fingerprint,snapshot,'automatic replanning from trusted failing baseline')
       run.assertShared()
-      const testFiles=state.task.testFiles.filter(p=>existsSync(resolve(root,p)))
       const requiredPlanReads=[...new Set([conflict.path,...testFiles.filter(p=>/\.cs$/i.test(p))])]
       run.replan={previous,acceptedCount,conflict,testFiles,requiredPlanReads}
       run.replanUsed=true
@@ -47,7 +47,7 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       assertUnchanged(run,replan.conflict.fingerprint,snapshot,'replanned architecture must retain the trusted failing baseline')
       assertUnchanged(run,snapshot,fresh(),'replanned architecture after independent review')
       run.assertShared()
-      for(const s of [...run.book.tasks.values()].slice(0,replan.acceptedCount))if(frozenTestEvidence(s)&&!checkFrozenTdd(s,frozenTestEvidence(s)))throw Error('Accepted frozen TDD inputs changed during replanning')
+      for(const s of [...run.book.tasks.values()].slice(0,replan.acceptedCount))if(frozenTestEvidence(s)&&!checkFrozenTdd(s,frozenTestEvidence(s),replan.testFiles))throw Error('Accepted frozen TDD inputs changed during replanning')
       run.approvedArchitectureSnapshot=snapshot
       run.replanTestScope={taskId:plan[replan.acceptedCount].id,target:replan.conflict.testTarget,files:replan.testFiles}
       const replacement=await planHost.beginArchitectureExecution(plan,replan.acceptedCount)
@@ -138,7 +138,7 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       if(target){
         const frozenOwners=[...run.book.tasks.values()].filter(s=>frozenTestEvidence(s)&&s.task.criteria.some(c=>c.kind==='test'&&c.target.toLowerCase()===target.toLowerCase()))
         // Reuse a GREEN project without granting edits to any frozen inputs.
-        if(frozenOwners.length&&(frozenOwners.some(s=>!s.greenPassed||!frozenTestEvidence(s).testProject||frozenTestEvidence(s).semanticCompilation?.compilerProvenance)||selected.task.testFiles.some(p=>!/\.cs$/i.test(p)||existsSync(resolve(root,p))||gitContainsPath(root,p))))return {valid:false,diagnostics:[{code:'TEST_PROJECT_FROZEN',path:target,reason:'Reuse requires an unchanged GREEN test project and exclusively new test source files; compiler-provenance mode requires separate projects.'}]}
+        if(frozenOwners.length&&(frozenOwners.some(s=>!s.greenPassed||!frozenTestEvidence(s).testProject||frozenTestEvidence(s).semanticCompilation?.compilerProvenance)||selected.task.testFiles.some(p=>!/\.cs$/i.test(p)||(existsSync(resolve(root,p))||gitContainsPath(root,p))&&!(retained?.taskId===task.id&&retained.files.includes(p)))))return {valid:false,diagnostics:[{code:'TEST_PROJECT_FROZEN',path:target,reason:'Reuse requires an unchanged GREEN test project and exclusively new test source files; compiler-provenance mode requires separate projects.'}]}
         const dir=p=>p.toLowerCase().split('/').slice(0,-1).join('/'),selectedDir=dir(target)
         const colliding=run.projectPaths.filter(p=>p.toLowerCase()!==target.toLowerCase()).find(p=>{const other=dir(p);return !other||!selectedDir||other===selectedDir||other.startsWith(selectedDir+'/')||selectedDir.startsWith(other+'/')})
         if(colliding)return {valid:false,diagnostics:[{code:'TEST_PROJECT_LAYOUT',path:target,reason:'selected test project directory overlaps another existing project: '+colliding}]}

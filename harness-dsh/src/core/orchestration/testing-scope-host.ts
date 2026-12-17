@@ -53,6 +53,7 @@ export function installTestingScope({run,host,tdd,fresh,assertUnchanged,existing
     state.extensionFindings=selected.extensionFindings??[]
     state.resumeTestAuthoring=!!resumed&&state.task.tdd
     state.autoTestingScope=automatic
+    if(run.replanTestScope?.taskId===state.task.id)state.replanTestFiles=[...run.replanTestScope.files]
     run.checkReceipts.delete(state)
     state.registrationBaseline=state.task.tdd?await host.baseline(state,checkSignal):{comparable:true}
     if(checkSignal.aborted)throw Error('Testing baseline cancelled')

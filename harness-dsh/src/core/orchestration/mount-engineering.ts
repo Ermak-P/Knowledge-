@@ -232,7 +232,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       return g
     }
     const host={
-      ...createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace,log,resumed,pending,root,baseline,readShared,readReviewSource:path=>host.readReviewSource(path),existingTestHints,extensionFindings,refreshTestSourceInventory,checkFrozenTdd:(state,red)=>tdd.checkTdd(state,red),qualifyExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})}),
+      ...createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace,log,resumed,pending,root,baseline,readShared,readReviewSource:path=>host.readReviewSource(path),existingTestHints,extensionFindings,refreshTestSourceInventory,checkFrozenTdd:(state,red,pending)=>tdd.checkTdd(state,red,pending),qualifyExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})}),
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
       planReady:(plan,replacement)=>handoffJournal.planReady(run.id,plan,replacement),
