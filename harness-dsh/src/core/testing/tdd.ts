@@ -13,7 +13,7 @@ import {PlanScopeError} from '../planning/planning-boundary.ts'
 import {verifyObservedInputs} from '../../dotnet/compiler/observed-input-seal.ts'
 import {compilerDependencyDrift} from '../../dotnet/compiler/compiler-provenance.ts'
 import {buildRedEvidence,validateRedRows} from '../evidence/red-evidence.ts'
-import {resumedInventoryIssue,reviewableRedTransitions} from '../orchestration/pre-red-coordination.ts'
+import {resumedInventoryIssue,reviewableRedTransitions,futureRedScopeIssue} from '../orchestration/pre-red-coordination.ts'
 
 import {hash,failureDigest,identityFields,resultNames,methodInventory,classifier,redMismatch,greenFailure,greenFailureReason} from './tdd-diagnostics.ts'
 import {preservesTestInventory as includesResults} from './test-result-inventory.ts'
@@ -134,6 +134,10 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const earlier=otherTasks(s).filter(task=>task.red?.valid&&sameTarget(task,s))
       if(earlier.some(task=>!task.greenPassed||frozenDigest(task,task.red)!==task.red.testPatchHash||run.classifier!=='test_pass'||!additiveProject(task.red.testProject,run.testProject,attestedProjectSources(task))||!includesResults(methodInventory(run),task.red.redCaseInventory??[])||!includesResults(resultNames(run),task.red.redResults??[])))return {comparable:false,failures:[],reason:'Shared test project baseline must preserve every previous GREEN test and evaluated input',productionFingerprint:production(s)}
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
+      if(recovery){
+        const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!t.red?.valid&&!(t.attempts>0)).map(t=>t.task),failures)
+        if(issue)return {comparable:false,failures:failures.map(f=>f.name),reason:issue,productionFingerprint:production(s)}
+      }
       let resumeAuthorGuard
       if(recovery&&s.resumeTestAuthoring===true&&!s.resumeAuthorRefresh){
         const paths=s.task.testFiles.filter(p=>/\.cs$/i.test(p)),sources=paths.map(path=>({path,source:readSource(path)}))

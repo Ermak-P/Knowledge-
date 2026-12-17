@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,maxPlanChecks,testingHandoff,createAuthorOutputGuard} from '../../src/core/orchestration/author-self-check.ts'
+import {createPlanSelfCheck,testingSelfCheckIssue,codingSelfCheckIssue,maxPlanChecks,testingHandoff,createAuthorOutputGuard,completedWithoutRed} from '../../src/core/orchestration/author-self-check.ts'
 const plan={tasks:[{id:'a',objective:'one'}]}
 const valid=async()=>({valid:true,diagnostics:[]})
 test('Planning receipt binds exact candidate, not object key order',async()=>{
@@ -191,4 +191,18 @@ test('Testing guard compares receipts without fingerprint but final handoff veri
   assert.equal(scans,0)
   assert.match(testingSelfCheckIssue(args),/Stale check/)
   assert.equal(scans,1)
+})
+
+test('completed all-green Testing cannot claim RED or trigger manufactured failures',()=>{
+  const green={classifier:'test_pass',outcome:'pass',fingerprint,results:[{...failed,outcome:'Passed'}],failures:[],passed:1,failed:0,skipped:0}
+  const args=options(new Map([['build',build],['test',green]]))
+  const result=completedWithoutRed(args)
+  assert.equal(result.structured.verdict,'blocked')
+  assert.match(result.structured.detail,/1 passed, 0 failed/)
+  assert.deepEqual(result.structured.expectedFailures,[])
+  assert.equal(completedWithoutRed({...args,fresh:()=>({available:true,tree:'stale'})}),null)
+  assert.equal(completedWithoutRed({...args,baselineCompileRepair:true}),null)
+  assert.equal(completedWithoutRed({...args,task:{...task,tdd:false}}),null)
+  assert.equal(completedWithoutRed({...args,receipts:new Map([['build',build],['test',{...green,skipped:1}]])}),null)
+  assert.equal(completedWithoutRed(options()),null)
 })

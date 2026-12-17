@@ -163,6 +163,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       }
       handoffOutcome={status:['verification','reviewing'].includes(role)||role==='refactoring'&&result.structured.verdict==='pass'?'validating':result.structured.verdict??'completed',detail:result.structured.detail??'Structured plan received'}
       if(handoffOutcome.status==='validating')handoffOutcome.detail='Agent response received; host acceptance pending. '+handoffOutcome.detail
+      if(trustedTesting?.verdict==='blocked'&&result.structured.verdict==='pass')handoffOutcome={status:'blocked',detail:trustedTesting.detail}
       if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
       const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
       return {structured,...(a.reviewKind==='final'&&extra.knowledgeTeaching?{knowledgeSuggestions:result.structured.learning}:{}),...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}

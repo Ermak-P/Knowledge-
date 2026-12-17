@@ -1,3 +1,6 @@
+import {compactFailureLocation} from '../evidence/red-evidence.ts'
+import {redFailureCause} from '../testing/red-cause-policy.ts'
+
 // All scope additions derive from the approved architecture and trusted
 // observations. These helpers grant no permissions on their own.
 export function missingScaffoldPaths(task,exists,tracked){
@@ -130,4 +133,19 @@ export function compactRegisteredTestingPayload(payload){
   const baseline=payload.baseline??{}
   const {recoveryFailures,...brief}=baseline
   return {...rest,registeredScope:true,baseline:{...brief,...(recoveryFailures?{recovery:true}:{}),failureCount:baseline.failures?.length??0},...(confirmedProjectConventions?.length?{confirmedProjectConventions}:{}),...(publicApiFacts?.length?{publicApiFacts}:{}),...(friendAssemblyCandidates?.length?{friendAssemblyCandidates}:{}),...(referencePaths?.length?{referencePaths:[...new Set(referencePaths)].slice(0,12)}:{})}
+}
+
+// Reject a proven dependency on a later-owned stub, without filtering the
+// suite or assigning a failure from a filename/semantic guess. Shared files
+// and assertion-only failures still require independent semantic review.
+export function futureRedScopeIssue(task,futureTasks,failures){
+  const owned=new Set((task.codingFiles??[]).map(p=>p.toLowerCase()))
+  const later=[...new Set(futureTasks.flatMap(t=>t.codingFiles??[]))].filter(p=>/\.cs$/i.test(p)&&!owned.has(p.toLowerCase()))
+  if(!later.length)return null
+  for(const row of failures){
+    if(redFailureCause(row,{codingFiles:later,testFiles:task.testFiles??[]})!=='not-implemented')continue
+    const path=compactFailureLocation(row,{codingFiles:later}).production?.path
+    if(path)return 'Existing RED crosses task boundary: '+row.name+' fails in later-owned '+path+'. Replan the inseparable recovery increment; preserve and execute the whole test project.'
+  }
+  return null
 }

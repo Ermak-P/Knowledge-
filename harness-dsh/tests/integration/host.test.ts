@@ -539,6 +539,13 @@ test('Planning and scaffold distinguish placement, API accessibility and legal e
   assert.match(audit,/mandatory Testing even when the user did not request tests/)
   assert.match(audit,/without being repeated in task requirements/)
   assert.match(audit,/Do not reject a valid plan in favor of an alternative design/)
+  for(const prompt of [planning,audit]){
+    assert.match(prompt,/not every future type/)
+    assert.match(prompt,/whole selected test project must pass at GREEN/)
+    assert.match(prompt,/one coherent recovery increment/)
+  }
+  assert.match(rolePrompt('verification','test-coverage'),/not behavior deferred to remainingArchitecture/)
+  assert.match(rolePrompt('testing','RED'),/If all required tests already pass, return blocked/)
   assert.match(planning,/All new C# classes are public/)
   assert.doesNotMatch(planning,/testApi/)
   assert.doesNotMatch(scaffold,/testApi/)

@@ -1,4 +1,4 @@
-import {codingSelfCheckIssue,testingHandoff,testingSelfCheckIssue} from './author-self-check.ts'
+import {codingSelfCheckIssue,testingHandoff,testingSelfCheckIssue,completedWithoutRed} from './author-self-check.ts'
 import {testingQualityPreflight} from '../testing/testing-author-policy.ts'
 
 // Shared author output validation, independent of host session transport.
@@ -29,6 +29,8 @@ export function createAuthorValidation({s,fresh}){
       const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
       if(preflight)return {reason:'Fix test quality findings before claiming pass: '+JSON.stringify(preflight.qualityIssues).slice(0,3500)}
     }
+    const alreadyGreen=completedWithoutRed({...options,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),deferCurrentWorkspaceCheck})
+    if(alreadyGreen)return alreadyGreen
     const derived=testingHandoff(options)
     if(derived.reason)return derived
     const reason=testingSelfCheckIssue({...options,output:derived.structured,compare:s.compareFingerprints,fresh:()=>fresh([],a.state.task.id),quality:()=>[],readSource:path=>a.run.readAuthorSource(path),deferCurrentWorkspaceCheck})

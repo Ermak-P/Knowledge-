@@ -119,6 +119,23 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
   return null
 }
 
+// A completed author claim with a fully passing suite is a plan/RED
+// blocker, not a successful RED and not a reason to demand invented failures.
+export function completedWithoutRed(options){
+  const {task,mode,output,receipts,baselineCompileRepair}=options
+  if(mode!=='RED'||!task.tdd||baselineCompileRepair||output?.verdict!=='pass')return null
+  const tests=task.criteria.filter(c=>c.kind==='test')
+  if(!tests.length)return null
+  let count=0
+  for(const c of tests){
+    const run=receipts.get(c.id)
+    if(run?.classifier!=='test_pass'||run.outcome!=='pass'||!Array.isArray(run.results)||!run.results.length||run.results.some(r=>r.outcome!=='Passed')||!Array.isArray(run.failures)||run.failures.length||run.failed>0||run.skipped>0||(run.passed!==undefined&&run.passed!==run.results.length))return null
+    count+=run.results.length
+  }
+  if(testingSelfCheckIssue({...options,task:{...task,tdd:false},output:{verdict:'pass'},quality:()=>[]}))return null
+  return {structured:{verdict:'blocked',detail:'RED requires actual failing tests; test_pass: '+count+' passed, 0 failed. The submitted suite already passes on current production. Reassess the task boundary or existing implementation; do not manufacture RED.',expectedFailures:[]}}
+}
+
 /** Coding must obtain its own successful receipts on the final implementation.
  * This is not a substitute for the host's independent frozen-input GREEN gate. */
 export function codingSelfCheckIssue({task,output,receipts,compare,fresh,deferCurrentWorkspaceCheck=false}){

@@ -147,3 +147,8 @@ test('review protocol defects are distinct from plan architecture defects',()=>{
  assert.equal(failureClass('Plan review blocked: insufficient evidence'),'plan-review-blocked')
  assert.equal(failureClass('PLAN_REQUIREMENTS_COVERAGE at tasks: missing parsing seam'),'invalid-plan-scope')
 })
+
+test('cross-task recovery and already-passing RED have distinct actionable failure classes',()=>{
+  assert.equal(failureClass('TDD baseline unavailable: Existing RED crosses task boundary: Parse'), 'invalid-plan-scope')
+  assert.equal(failureClass('Testing did not prepare RED: RED requires actual failing tests; test_pass: 82 passed, 0 failed'), 'red-not-demonstrated')
+})

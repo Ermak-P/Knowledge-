@@ -736,3 +736,21 @@ test('shared test project accepts only independently frozen additive test source
   assert.equal(controller.checkTdd(first,first.red),false)
   assert.equal(controller.checkTdd(second,second.red),false)
 })
+
+test('baseline does not recover a genuine failure from a later-owned production stub',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-cross-task-red-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const project='ChecksTests.csproj',tests='ChecksTests.cs'
+  writeFileSync(join(root,project),'<Project/>');writeFileSync(join(root,tests),'existing suite')
+  const state={task:{codingFiles:['Operations.cs'],testFiles:[project,tests],criteria:[{kind:'test',target:project}]}}
+  const next={task:{codingFiles:['Parser.cs']},attempts:0}
+  const row={name:'Parse',outcome:'Failed',message:'System.NotImplementedException: stub',stackTrace:'at App.Parser.Parse() in '+join(root,'Parser.cs')+':line 3\n at Checks.Parse() in '+join(root,tests)+':line 8'}
+  const fp=()=>({available:true,tree:'current'})
+  const controller=tddController(root,[project],async()=>({classifier:'test_failure',results:[row],failures:[row]}),fp,(a,b)=>a.tree===b.tree?'same':'different',undefined,{otherTasks:()=>[next]})
+  const baseline=await controller.baseline(state,new AbortController().signal)
+  assert.equal(baseline.comparable,false)
+  assert.match(baseline.reason,/Existing RED crosses task boundary/)
+  assert.deepEqual(baseline.failures,['Parse'])
+  assert.equal(baseline.recoveryFailures,undefined)
+  assert.equal(readFileSync(join(root,tests),'utf8'),'existing suite')
+})

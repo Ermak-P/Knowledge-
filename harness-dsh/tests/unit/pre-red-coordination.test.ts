@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue} from '../../src/core/orchestration/pre-red-coordination.ts'
+import {missingScaffoldPaths,missingScaffoldTypeRoute,conflictScope,scopeExpansionIssue,plannedScaffoldClassIssue,futureRedScopeIssue} from '../../src/core/orchestration/pre-red-coordination.ts'
 import {extensionTestFindings} from '../../src/core/testing/extension-quality.ts'
 const task={id:'task-1',tdd:true,objective:'Extend Calculator by adding the modulo (%) operation. Add public Modulo.',codingFiles:['App/App.csproj','App/Engine.cs','App/Operations/Modulo.cs'],testFiles:['Tests/ModuloTests.cs'],criteria:[{kind:'build',target:'App/App.csproj'},{kind:'test',target:'Tests/Tests.csproj'}],testFramework:'nunit'}
 const missing='App/Operations/Modulo.cs'
@@ -37,4 +37,15 @@ test('explicit planned class must exist and be public before Testing',()=>{
  assert.ok(plannedScaffoldClassIssue(planned,missing,[{type:'Modulo',access:'internal'}]))
  assert.equal(plannedScaffoldClassIssue(planned,missing,[{type:'Modulo',access:'public'}]),null)
  assert.equal(plannedScaffoldClassIssue(task,missing,[]),null)
+})
+
+test('recovered RED cannot consume a later-only production stub; shared paths remain a semantic decision',()=>{
+  const first={codingFiles:['App/Operations.cs'],testFiles:['Tests/OperationsTests.cs']}
+  const later={codingFiles:['App/Parser.cs','App/Operations.cs']}
+  const row={name:'Parse',message:'System.NotImplementedException: stub',stackTrace:'at App.Parser.Parse() in C:/repo/App/Parser.cs:line 4\n at Checks.Parse() in C:/repo/Tests/ParserTests.cs:line 8'}
+  assert.match(futureRedScopeIssue(first,[later],[row]),/Parse fails in later-owned App\/Parser\.cs/)
+  assert.equal(futureRedScopeIssue(first,[later],[{...row,stackTrace:row.stackTrace.replace('App/Parser.cs','App/Operations.cs')}]),null)
+  assert.equal(futureRedScopeIssue({...first,codingFiles:[...first.codingFiles,'App/Parser.cs']},[later],[row]),null)
+  assert.equal(futureRedScopeIssue(first,[later],[{...row,message:'Expected value 1, found 0'}]),null)
+  assert.equal(futureRedScopeIssue(first,[later],[{...row,diagnosticTruncated:true}]),null)
 })
