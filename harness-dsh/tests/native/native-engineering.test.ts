@@ -138,7 +138,6 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     readFile(testFile),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,good),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
-    readFile(source),output({...pass,detail:'No justified refactoring change'}),
     readFile(source),readFile(testFile),output({...pass,issues:[]}),
   ]:wrongOracle?[
     readFile(testFile),codeFile(testFile,updatedTest),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output({verdict:'blocked',detail:'The exception oracle is defective; the required behavior is to return 16.'}),
@@ -148,6 +147,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     readFile(source),readFile(testFile),output(pass),
     readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass),
     ...externalCoding?[readFile(source),codeFile(source,updatedCode),['harness_run_check',{criterion_id:'build'}],['harness_run_check',{criterion_id:'test'}],output(pass)]:[],
+    readFile(source),readFile(testFile),output({...pass,issues:[],refactor:{taskId:'task-1',detail:'Simplify the special-case condition using a tuple pattern',productionPaths:[source]}}),
     readFile(source),codeFile(source,refactorRollback?refactored.replace('? 16 :','? 17 :'):refactored),output(pass),
     // A failed repair makes no changes: the host must restore and independently verify the checkpoint.
     ...refactorRollback?[readFile(source),output(pass)]:[],
@@ -323,7 +323,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
   }else{
     const tasks=dotnet||tdd?[{id:'dotnet',attempts:externalCoding?2:tdd?1:2}]:[{id:'value',attempts:repair?2:1},...two?[{id:'other',attempts:1}]:[]]
     assert.equal(outcome.status,'completed',outcome.reason)
-    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd?{refactoring:recovery?'no-change':refactorRollback?'rolled-back':'changed'}:{}),verification:'pass',review:'pass'})))
+    assert.deepEqual(outcome.tasks,tasks.map((task,i)=>({...task,id:'task-'+(i+1),tdd,redVerified:tdd?true:null,currentRedVerified:tdd?true:null,...(tdd&&!recovery?{refactoring:refactorRollback?'rolled-back':'changed'}:{}),verification:'pass',review:'pass'})))
     assert.deepEqual(outcome.plan.map(task=>task.id),tasks.map((task,i)=>'task-'+(i+1)))
     assert.equal(outcome.plan.every(task=>task.tdd===tdd),true)
     assert.equal(readFileSync(join(root,dotnet||tdd?source:'value.txt'),'utf8'),recovery?good:tdd?refactorRollback?updatedCode:refactored:dotnet?good:repair?'repaired':'first')

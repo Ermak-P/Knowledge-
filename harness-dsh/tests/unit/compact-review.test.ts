@@ -118,3 +118,15 @@ test('final regression can name an observed production dependency from another t
   other.task={...dependency,testFiles:['ConsumerTests.cs']}
   assert.deepEqual(observedRepairPaths(s,[s,other],review,['ConsumerTests.cs'],false,true),[])
 })
+
+test('optional refactor requires pass and exact observed production scope of a TDD task',()=>{
+  const task={id:'one',tdd:true,codingFiles:['App.cs'],testFiles:['Tests.cs']}
+  const extra={plan:[task],changes:{paths:['App.cs','Tests.cs']}}
+  const output={verdict:'pass',detail:'All requirements met',issues:[],refactor:{taskId:'one',detail:'Remove duplicated branch',productionPaths:['App.cs']}}
+  assert.equal(compactReviewIssue('final',extra,output,['App.cs','Tests.cs']),null)
+  assert.deepEqual(compactReviewHandoff('final',extra,output,['App.cs','Tests.cs']).structured,output)
+  for(const refactor of [{...output.refactor,productionPaths:['Tests.cs']},{...output.refactor,productionPaths:['Other.cs']},{...output.refactor,taskId:'unknown'},{...output.refactor,detail:''}])
+    assert.match(compactReviewIssue('final',extra,{...output,refactor},['App.cs','Tests.cs','Other.cs']),/Optional refactor/)
+  assert.match(compactReviewIssue('final',extra,{...output,verdict:'rework'},['App.cs','Tests.cs']),/Optional refactor/)
+  assert.match(compactReviewIssue('final',extra,output,['Tests.cs']),/Optional refactor/)
+})

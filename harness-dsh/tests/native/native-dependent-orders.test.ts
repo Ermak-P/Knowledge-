@@ -51,8 +51,7 @@ test('qualification: five dependent order tasks complete native RED, GREEN and o
       output({verdict:'rework',detail:'The over-limit case unexpectedly passed validation.'}),
       ...diagnose(task,'Validation accepts the over-limit order because the submitted implementation always returns true.')
     ]:[],
-    ...implementation(task,task===pricing?fragilePricing:task.implementation),
-    read(task.source),output({...pass,detail:'Inspected the assigned production source. No justified refactoring change.'})
+    ...implementation(task,task===pricing?fragilePricing:task.implementation)
   ])
   const catalogRepair=first.implementation.replace(/\n}\n$/,'\n    public override string ToString() => DisplayName();\n}\n')
   const script=new Script([

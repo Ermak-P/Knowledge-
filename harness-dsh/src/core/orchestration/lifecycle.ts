@@ -140,7 +140,6 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         recovery.finishGreenAttempt(s.task.id,true)
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=g.run?.fingerprint
-        if(!s.regressionCodingPaths)greenSnapshot=await runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,progress,check,child,settleReview,taskPrompt,rememberGreen})
       }
       let gate
       try{gate=await verify(s,undefined,greenSnapshot)}catch(error){
@@ -355,6 +354,18 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         }
         check()
         settleReview(reviewed,'pass',r.detail)
+        // A quality suggestion is optional, never a prerequisite for GREEN.
+        // Admit one exact, observed, eligible refactor per task, against the
+        // same freshly accepted workspace. Re-review any resulting changes.
+        if(r.refactor){
+          const s=book.tasks.get(r.refactor.taskId)
+          const paths=observedProductionRepairPaths(s?[s.task]:[],r.refactor.productionPaths,reviewed.observedPaths)
+          if(s?.red?.valid&&s.greenPassed&&!s.refactored&&paths.length&&paths.every(p=>(host.refactorPaths?.(s)??[]).includes(p))){
+            activeState=s
+            await runPostGreenRefactoring(s,reviewed.fingerprint,{host,book,signal,progress,check,child,settleReview,taskPrompt,rememberGreen},r.refactor)
+            continue finalRounds
+          }
+        }
         if(host.afterKnowledgeDiscovery){
           progress('knowledge-after',null)
           try{await host.afterKnowledgeDiscovery(reviewed.fingerprint,reviewed.knowledgeSuggestions,reviewed.observedPaths);check()}catch(error){

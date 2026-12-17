@@ -63,7 +63,6 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
     // Independent read-only test review follows actual RED, before Coding.
     read(source),read(engine),read(testSource),output(pass),
     read(source),read(engine),write(source,implementation),write(engine,engineImpl),check('build'),check('test'),output(pass),
-    read(source),read(engine),output({verdict:'pass',detail:'Program owns console interaction and Engine owns addition. The assigned sources are already small and cohesive.'}),
     read(app),read(source),read(engine),read(testSource),output(pass),
     // Final Reviewing must inspect all changed planned files, including both new projects.
     read(app),read(project),read(source),read(engine),read(testSource),output({...pass,issues:[]})
@@ -95,7 +94,7 @@ for(const scaffoldBroken of [false,true])test('qualification: greenfield multi-c
   assert.ok(testChecks.includes(registrations[0].id),'same Testing activation registers scope and runs RED')
   assert.ok(testChecks.some(id=>id!==registrations[0].id),'Coding runs its own GREEN test check')
   assert.equal(failedBuilds.some(run=>run.compileErrors?.some(error=>error.code==='CS0029'&&error.path===source)),scaffoldBroken,'expected exact scaffold compiler diagnostic')
-  assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,currentRedVerified:true,refactoring:'no-change',verification:'pass',review:'pass'}])
+  assert.deepEqual(result.tasks,[{id:'task-1',attempts:1,tdd:true,redVerified:true,currentRedVerified:true,verification:'pass',review:'pass'}])
   assert.equal(script.steps.length,0)
   assert.equal(readFileSync(join(root,source),'utf8'),implementation)
   assert.equal(readFileSync(join(root,engine),'utf8'),engineImpl)

@@ -5,7 +5,7 @@ export const compactReviewSchema={
   type:'object',properties:{verdict:{type:'string',enum:['pass','rework','blocked']},detail:{type:'string'}},
   required:['verdict','detail'],additionalProperties:false
 }
-export const compactFinalReviewSchema={...compactReviewSchema,properties:{...compactReviewSchema.properties,issues:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},regressionTestPath:{type:'string'},productionPaths:{type:'array',items:{type:'string'}}},required:['taskId','detail'],additionalProperties:false}}}}
+export const compactFinalReviewSchema={...compactReviewSchema,properties:{...compactReviewSchema.properties,issues:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},regressionTestPath:{type:'string'},productionPaths:{type:'array',items:{type:'string'}}},required:['taskId','detail'],additionalProperties:false}},refactor:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},productionPaths:{type:'array',items:{type:'string'}}},required:['taskId','detail','productionPaths'],additionalProperties:false}}}
 export const learningFinalReviewSchema={...compactFinalReviewSchema,properties:{...compactFinalReviewSchema.properties,
   learning:{type:'object',properties:{
     user:{type:'array',items:{type:'object',properties:{eventRef:{type:'string'},quote:{type:'string'}},required:['eventRef','quote'],additionalProperties:false}},
@@ -19,9 +19,13 @@ export function compactReviewKind(role,mode){
 }
 const nonempty=(v)=>typeof v==='string'&&v.trim().length>0
 export function compactReviewIssue(kind,extra,output,observedPaths){
-  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!nonempty(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a nonempty detail (issues only for final multi-task repair).'
+  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!nonempty(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues','refactor',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a nonempty detail (issues only for final multi-task repair).'
   if(kind==='final'){
     const issues=output.issues??[]
+    if(output.refactor!==undefined){
+      const r=output.refactor,owner=extra.plan?.find(t=>t.id===r?.taskId)
+      if(extra.mode==='scaffold-conflict'||output.verdict!=='pass'||!owner?.tdd||!r||Object.keys(r).some(k=>!['taskId','detail','productionPaths'].includes(k))||!nonempty(r.detail)||!observedProductionRepairPaths([owner],r.productionPaths,observedPaths).length)return 'Optional refactor must name one accepted TDD task, a concrete quality improvement and its exact observed owned production C# paths.'
+    }
     if(!Array.isArray(issues)||issues.length>32||issues.some(i=>!i||Object.keys(i).some(k=>!['taskId','detail','regressionTestPath','productionPaths'].includes(k))||!extra.plan?.some(t=>t.id===i.taskId)||!nonempty(i.detail)))return 'Final review issues must name an existing task and a concrete defect.'
     if(issues.some(i=>i.regressionTestPath!==undefined&&(!extra.plan.some(t=>t.id===i.taskId&&t.tdd&&t.testFiles.includes(i.regressionTestPath))||typeof i.regressionTestPath!=='string'||!/\.cs$/i.test(i.regressionTestPath)||!observedPaths?.includes(i.regressionTestPath))))return 'A regression test path must be an observed assigned C# test source of the affected TDD task.'
     if(extra.mode==='scaffold-conflict'){
