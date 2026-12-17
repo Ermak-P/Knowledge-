@@ -123,7 +123,7 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
 // has not demonstrated RED. Never treat this diagnostic as a coverage pass.
 export function completedWithoutRed(options){
   const {task,mode,output,receipts,baselineCompileRepair,interrupted=false}=options
-  if(mode!=='RED'||!task.tdd||baselineCompileRepair||(!interrupted&&output?.verdict!=='pass'))return null
+  if(mode!=='RED'||!task.tdd||baselineCompileRepair||(!interrupted&&!['pass','blocked','rework'].includes(output?.verdict)))return null
   const tests=task.criteria.filter(c=>c.kind==='test')
   if(!tests.length)return null
   let count=0
@@ -133,7 +133,7 @@ export function completedWithoutRed(options){
     count+=run.results.length
   }
   if(testingSelfCheckIssue({...options,task:{...task,tdd:false},output:{verdict:'pass'},quality:()=>[]}))return null
-  return {structured:{verdict:'blocked',detail:'RED requires actual failing tests; test_pass: '+count+' passed, 0 failed. '+(interrupted?'Testing was interrupted after current successful checks; coverage was not accepted.':'The submitted suite already passes on current production.')+' Reassess the task boundary or existing implementation; do not manufacture RED.',expectedFailures:[]}}
+  return {noRedCandidate:true,structured:{verdict:'blocked',detail:'RED requires actual failing tests; test_pass: '+count+' passed, 0 failed. '+(interrupted?'Testing was interrupted after current successful checks; coverage was not accepted.':'The submitted suite already passes on current production.')+' Reassess the task boundary or existing implementation; do not manufacture RED.',expectedFailures:[]}}
 }
 
 /** Coding must obtain its own successful receipts on the final implementation.

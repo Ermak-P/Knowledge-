@@ -54,16 +54,20 @@ export function refactorWriteAuthorized(a,path){
   const permit=a?.run?.refactorPermit
   return !!(a?.role==='refactoring'&&a.mode==='refactor'&&a.state?.red?.valid&&permit?.state===a.state&&permit.red===a.state.red&&Array.isArray(a.writablePaths)&&a.writablePaths.includes(path)&&permit.paths.includes(path)&&a.observed?.has(path)&&/\.cs$/i.test(path))
 }
+// An independently accepted existing-behavior suite freezes its inputs, but
+// never becomes a RED receipt or grants permission to implement production.
+export const frozenTestEvidence=state=>state?.red?.valid?state.red:state?.satisfied?.kind==='already-satisfied'?state.satisfied:null
 export function frozenTestPath(states,path,caseInsensitive=process.platform==='win32'){
   const key=p=>caseInsensitive?p.toLowerCase():p
-  return [...states].some(state=>state.red?.valid&&[...state.task.testFiles,...(state.task.sharedFiles??[]),...(state.red.testProject?.inputs??[])].some(p=>key(p)===key(path)))
+  return [...states].some(state=>{const evidence=frozenTestEvidence(state);return !!evidence&&[...state.task.testFiles,...(state.task.sharedFiles??[]),...(evidence.testProject?.inputs??[])].some(p=>key(p)===key(path))})
 }
 export function frozenRegistrationInput(states,path,caseInsensitive=process.platform==='win32'){
   const key=p=>caseInsensitive?p.toLowerCase():p
   return [...states].some(state=>{
-    if(!state.red?.valid)return false
-    const observed=(state.red.semanticCompilation?.observedInputs?.entries??[]).filter(e=>e.id.startsWith('workspace:')).map(e=>e.id.slice('workspace:'.length))
-    return [...state.task.testFiles,...(state.red.testProject?.inputs??[]),...observed].some(p=>key(p)===key(path))
+    const evidence=frozenTestEvidence(state)
+    if(!evidence)return false
+    const observed=(evidence.semanticCompilation?.observedInputs?.entries??[]).filter(e=>e.id.startsWith('workspace:')).map(e=>e.id.slice('workspace:'.length))
+    return [...state.task.testFiles,...(evidence.testProject?.inputs??[]),...observed].some(p=>key(p)===key(path))
   })
 }
 export function formatHarnessSummary(result){

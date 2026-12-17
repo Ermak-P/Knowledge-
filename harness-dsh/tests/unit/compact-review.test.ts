@@ -170,3 +170,12 @@ test('automatic replan preserves the accepted prefix, authority and requirement 
   assert.match(replanArchitectureIssue(old,old,1,conflict),/First replacement/)
   assert.match(replanArchitectureIssue(old,[prefix],1,conflict),/nonempty/)
 })
+
+test('already-satisfied review must inspect both source sides before any positive handoff',()=>{
+  const task={id:'a',tdd:true,codingFiles:['App/A.cs'],testFiles:['Tests/A.cs']}
+  const extra={task,mode:'already-satisfied',executedCaseInventory:['actual case']}
+  const pass={verdict:'pass',detail:'All requirements and meaningful coverage verified'}
+  assert.equal(compactReviewKind('verification','already-satisfied'),'coverage')
+  assert.match(compactReviewIssue('coverage',extra,pass,['Tests/A.cs']),/App\/A.cs/)
+  assert.equal(compactReviewIssue('coverage',extra,pass,['Tests/A.cs','App/A.cs']),null)
+})

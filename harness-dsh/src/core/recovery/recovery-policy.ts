@@ -250,6 +250,7 @@ export function recoveryActivation(role,extra,state){
   if(mode==='semantic-correction'||mode==='RED-contract')return {kind:'repair',signature:mode}
   if(role==='planning'&&extra.correction)return {kind:'repair',signature:'plan validation:'+String(extra.correction.diagnostic?.code??'scope')}
   if(mode==='scaffold'&&extra.scaffoldRepair)return {kind:'repair',signature:'scaffold compilation or API'}
+  if(role==='testing'&&mode==='RED'&&extra.coverageIssues)return {kind:'repair',signature:'already-satisfied coverage'}
   if(mode==='RED-repair')return {kind:'repair',signature:extra.compileRepair?'test compilation:'+JSON.stringify([...new Set(extra.compileRepair.errors.map(e=>e.code))].sort()):extra.qualityIssues?'test quality:'+JSON.stringify([...new Set(extra.qualityIssues.map(e=>e.kind))].sort()):extra.coverageIssues?'coverage':'RED outcome'}
   if(mode==='refactor'&&extra.repairEvidence)return {kind:'repair',signature:'refactor regression'}
   if(role==='coding'&&mode==='repair'&&(state?.attempts>1||state?.lastGreenFailure?.source==='GREEN'||state?.red?.recovered===true))return {kind:'repair',signature:state.lastGreenFailure?.recoverySignature??state.lastGreenFailure?.signature??'implementation or review'}

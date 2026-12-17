@@ -14,6 +14,7 @@ import {compactPlanReviewSchema,acceptCompactPlanReview,replanArchitectureIssue}
 import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '../planning/architecture-plan.ts'
 import {freeze,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {activationPhase} from './activation-phase.ts'
+import {frozenTestEvidence} from './role-policy.ts'
 // Host-neutral task policy. All production evidence/oracles are supplied by the reviewed upstream packages.
 import {PlanScopeError,planningDiagnostic} from '../planning/planning-boundary.ts'
 
@@ -53,6 +54,9 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       let greenSnapshot,qualifiedGreen
       book.beginAttempt(s)
       if(s.attempts>1)progress('repair-attempt',s.task,String(s.attempts))
+      // A late defect in an already-satisfied task cannot authorize Coding
+      // without a newly established genuine RED.
+      if(s.satisfied)throw Error('Previously accepted existing behavior requires a new genuine RED for repair: '+s.task.id)
       const restartingTesting=!!s.testingRepair
       if(restartingTesting){
         if(s.scaffoldOwnerRepair)throw Error('Scaffold dependency repair cannot change frozen tests')
@@ -63,6 +67,13 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         s.registrationBaseline=s.redBaseline;s.lastTestingCheck=undefined;s.resumedTestReview=undefined
       }
       if(s.task.tdd&&!s.red)await prepareRed(s,{host,book,request,signal,progress,check,child,settleReview,taskPrompt,recoverScaffold})
+      if(s.satisfied){
+        if(host.apiContractIssues?.(s)?.length)throw Error('Already-satisfied API contract mismatch; a genuine RED is required for implementation')
+        const gate=await verify(s,undefined,s.satisfied.workspaceFingerprint)
+        check()
+        if(gate.status!=='pass'||!host.checkTdd?.(s,s.satisfied))throw Error('Already-satisfied acceptance unverified: '+JSON.stringify(gate.details))
+        s.lastAcceptedSnapshot=gate.fingerprint;recovery.verified(s.task.id);progress('accepted',s.task,'already-satisfied; no Coding or RED claimed');return
+      }
       if(restartingTesting){
         if(s.testingRepair.regression){await host.attestRegression?.(s,s.testingRepair,signal);check()}
         else reason=''
@@ -291,7 +302,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       try{await execute(s,'');i++}catch(error){
         // Only a Host-proven pre-RED cross-task baseline conflict can replace
         // the unfinished suffix. Model prose and post-freeze failures cannot.
-        if(replanned||error.code!=='PLAN_CROSS_TASK_RED'||!error.planConflict||!host.prepareReplan||!host.acceptReplan||signal.aborted||states.slice(i).some(t=>t.red?.valid)||states.slice(0,i).some(t=>!t.lastAcceptedSnapshot?.available))throw error
+        if(replanned||error.code!=='PLAN_CROSS_TASK_RED'||!error.planConflict||!host.prepareReplan||!host.acceptReplan||signal.aborted||states.slice(i).some(t=>frozenTestEvidence(t))||states.slice(0,i).some(t=>!t.lastAcceptedSnapshot?.available))throw error
         replanned=true
         const context=await host.prepareReplan(architecture,i,s,error.planConflict)
         check();progress('planning-recovery',s.task,error.message)
@@ -334,7 +345,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
     // repair still consumes one of the original per-task attempts.
     finalRounds:for(let round=0;round<=2*maxAttempts*states.length;round++){
       check();progress('final-verification',null)
-      for(const s of states)if(s.red&&host.checkTdd&&!host.checkTdd(s,s.red))throw Error('frozen TDD inputs changed: '+s.task.id)
+      for(const s of states){const seal=frozenTestEvidence(s);if(seal&&host.checkTdd&&!host.checkTdd(s,seal))throw Error('frozen test inputs changed: '+s.task.id)}
       // Fast path: all tasks already have fresh independent acceptance evidence.
       // If any task needs work, refresh each affected task and recheck the whole
       // group afterward. Never retain a pass across a check or repair.
@@ -392,7 +403,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(invalid.length)throw Error('final verification evidence changed during refresh: '+JSON.stringify(invalid).slice(0,4000))
       }
       let reviewed
-      try{reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),changes:await host.changes(),...(host.knowledgeTeaching?{knowledgeTeaching:host.knowledgeTeaching}:{}),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)}catch(error){
+      try{reviewed=await child('reviewing',null,{request,plan,attempts:states.map(s=>({taskId:s.task.id,attempts:s.attempts})),...(states.some(s=>s.satisfied)?{alreadySatisfiedTasks:states.filter(s=>s.satisfied).map(s=>s.task.id)}:{}),changes:await host.changes(),...(host.knowledgeTeaching?{knowledgeTeaching:host.knowledgeTeaching}:{}),...(host.apiAdvisories?{apiAdvisories:states.flatMap(s=>host.apiAdvisories(s))}:{})},reviewSchema)}catch(error){
         if(error.workspaceBefore&&host.refreshFinalWorkspace&&await host.refreshFinalWorkspace(error.workspaceBefore,signal)){progress('workspace-recovery',null,'Refresh final checks and review');continue}
         throw error
       }
@@ -426,7 +437,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
             throw error
           }
         }
-        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
+        progress('completed',null);return {status:'completed',planningMetrics,plan:acceptedPlan,tasks:states.map(s=>({id:s.task.id,attempts:s.attempts,tdd:s.task.tdd,redVerified:s.task.tdd?!!s.red?.valid:null,currentRedVerified:s.task.tdd?!!s.red?.valid:null,...(s.satisfied?{satisfaction:'already-satisfied'}:{}),...(s.refactorOutcome?{refactoring:s.refactorOutcome}:{}),verification:'pass',review:'pass'}))}
       }
       if(r.verdict!=='rework'||!Array.isArray(r.issues)||!r.issues.length){settleReview(reviewed,r.verdict==='blocked'?'blocked':'rejected',r.detail);throw Error('review blocked: '+r.detail)}
       const affected=new Map()
@@ -438,7 +449,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
         if(issue.regressionTestPath!==undefined){
           const paths=observedRepairPaths(s,states,reviewed,[...new Set([...(repair.testingRepair?.paths??[]),issue.regressionTestPath])],undefined,true)
           const explicit=issue.productionPaths===undefined?undefined:observedProductionRepairPaths(states.map(state=>state.task),issue.productionPaths,reviewed.observedPaths)
-          if(explicit&&(!explicit.length||explicit.some(p=>states.some(state=>state.red?.valid&&(state.red.testProject?.inputs??[]).includes(p)))))throw Error('controlled production regression repair unavailable: '+s.task.id)
+          if(explicit&&(!explicit.length||explicit.some(p=>states.some(state=>frozenTestEvidence(state)&&(frozenTestEvidence(state).testProject?.inputs??[]).includes(p)))))throw Error('controlled production regression repair unavailable: '+s.task.id)
           const productionPaths=explicit||repair.testingRepair?.productionPaths?[...new Set([...(repair.testingRepair?.productionPaths??[]),...(explicit??s.task.codingFiles.filter(p=>/\.cs$/i.test(p)))])]:undefined
           if(!paths.length||!host.restartTesting||!host.coverageReview?.(s)||!reviewed.fingerprint?.available)throw Error('controlled regression test repair unavailable: '+s.task.id)
           repair.testingRepair={red:s.red,paths,...(productionPaths?{productionPaths}:{}),diagnosis:{detail:repair.detail},reviewSnapshot:reviewed.fingerprint,regression:true}

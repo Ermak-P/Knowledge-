@@ -1,3 +1,4 @@
+import {frozenTestEvidence} from '../orchestration/role-policy.ts'
 // Scope validation for a diagnostic proposal. Never grants write authority.
 export function diagnosedRepairPaths(state,states,review,caseInsensitive=process.platform==='win32'){
   const d=review?.structured
@@ -15,7 +16,7 @@ export function observedRepairPaths(state,states,review,paths,caseInsensitive=pr
   const all=[...states]
   for(const p of paths){
     if(!task.testFiles.includes(p)||!/\.cs$/i.test(p)||task.codingFiles.some(x=>key(x)===key(p))||!review.observedPaths?.includes(p))return []
-    if(all.some(s=>s!==state&&s.red?.valid&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(x=>key(x)===key(p))||(!regression||s.red.semanticCompilation?.compilerProvenance)&&(s.red.testProject?.inputs??[]).some(x=>key(x)===key(p)))))return []
+    if(all.some(s=>s!==state&&frozenTestEvidence(s)&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(x=>key(x)===key(p))||(!regression||frozenTestEvidence(s).semanticCompilation?.compilerProvenance||s.satisfied)&&(frozenTestEvidence(s).testProject?.inputs??[]).some(x=>key(x)===key(p)))))return []
   }
   return [...paths]
 }

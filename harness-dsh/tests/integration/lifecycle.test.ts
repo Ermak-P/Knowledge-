@@ -127,7 +127,7 @@ async function lifecycleCases(core,check,t){
     let executionPlan
     let reviewedDraft=opts.initialArchitecture??architecture
     const qualify=async state=>{const task=executionPlan.find(t=>t.id===state.task.id);await f.book.qualify(state,task,'r','root',[{kind:'user-message',eventRef:'root:1',seq:1,text:'request'}]);return task}
-    let redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0,refactorRequested=false
+    let satisfactionChecks=0,satisfactionReviews=0,redChecks=0,scaffoldChecks=0,apiRepairs=0,qualityFixed=false,qualityRepairs=0,compileRepairs=0,testVersion=0,baselineChecks=0,refactorRequested=false
     const host={
       ...(opts.trackCoding?{codingInputDigest:()=>f.fingerprint().tree}:{}),
       hasFailedCodingCheck:s=>opts.failedCodingCheck?.(s,counts.get('coding:'+s.task.id))??false,
@@ -138,7 +138,13 @@ async function lifecycleCases(core,check,t){
         if(opts.testingRestart==='rollback-conflict')throw Error('task-local rollback conflict')
         if(repair.regression){check.ok(opts.reviewRegression);s.redBaseline={comparable:true,failures:[],baselineInventory:[{key:'original',outcome:'Passed'}]};repair.originalSources=[{path:repair.paths[0],source:'original tests'}]}
       }}:{}),
-      coverageReview:()=>!!opts.coverage,
+      coverageReview:()=>!!opts.coverage||!!opts.satisfaction,
+      ...(opts.satisfaction?{qualifySatisfied:async s=>{
+        satisfactionChecks++;calls.push('qualify-satisfied:'+s.task.id)
+        if(opts.satisfaction==='unverified')return {reason:'No complete current test evidence'}
+        await f.capture(s,'pass',{role:'host'})
+        return {valid:false,satisfaction:{kind:'already-satisfied',workspaceFingerprint:f.fingerprint(),caseInventory:['actual case'],results:['T']},originalSources:[]}
+      }}:{}),
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
       refactorPaths:s=>opts.autoRefactor&&s.task.tdd?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
       async runRefactor(s,red,paths,snapshot,action,signal,recovery){
@@ -198,6 +204,12 @@ async function lifecycleCases(core,check,t){
           const structured=extra.compactDiagnosis?{classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}:{classification,detail:'Independent interpretation',analyses:extra.diagnosticInventory.map((row,i)=>{const owner=opts.greenOwners?.[i]??classification;return {failureIds:[row.id],diagnostic:row.diagnostic,classification:owner,criterionIds:s.task.criteria.filter(c=>c.kind==='test').map(c=>c.id),anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:owner==='test-defect'?s.task.testFiles[0]:'',detail:'Independent case interpretation'}})}
           return {structured,observedPaths:opts.diagnosisMissingRead?s.task.testFiles:paths,fingerprint:opts.diagnosisStale?{available:true,tree:'old'}:f.fingerprint(),producer:{agentId:'v',sessionId:'v'}}
         }
+        if(role==='verification'&&extra.mode==='already-satisfied'){
+          satisfactionReviews++;calls.push('already-satisfied-review:'+s.task.id)
+          check.deepEqual(extra.executedCaseInventory,['actual case'])
+          const verdict=opts.satisfaction==='gap'&&satisfactionReviews===1||opts.satisfaction==='persistent-gap'?'rework':opts.satisfaction==='blocked'?'blocked':'pass'
+          return {structured:{verdict,detail:'Independent existing behavior and test coverage review'},observedPaths:opts.satisfaction==='missing-reads'?[]:[...s.task.testFiles,...s.task.codingFiles],fingerprint:opts.satisfaction==='stale'?{available:true,tree:'stale'}:f.fingerprint()}
+        }
         if(role==='verification'&&extra.mode==='test-coverage'){
           calls.push('test-coverage:'+s.task.id)
           if(opts.checkActualRed){check.equal(extra.actualRedFailures.groups[0].message,'actual exception');check.equal(Object.hasOwn(extra.expectedFailures[0],'message'),false)}
@@ -218,6 +230,7 @@ async function lifecycleCases(core,check,t){
            if(verdict.verdict==='pass'&&opts.autoRefactor&&opts.requestRefactor!==false&&owner&&!refactorRequested){refactorRequested=true;verdict={...verdict,refactor:{taskId:owner.id,detail:'Remove a concrete duplicated production branch',productionPaths:owner.codingFiles.filter(p=>/\.cs$/i.test(p))}}}
            return {structured:verdict,fingerprint:f.fingerprint(),observedPaths:tasks.flatMap(t=>[...t.testFiles,...t.codingFiles]),producer:{agentId:'reviewer',sessionId:'reviewer'}}
          }
+        if(role==='testing'&&extra.mode==='RED'&&opts.satisfaction&&s.task.id==='a'&&(opts.satisfaction!=='gap'||!satisfactionReviews))return {noRedCandidate:true,structured:{verdict:'blocked',detail:'Actual complete passing suite; independent review required',expectedFailures:[]}}
         if(role==='testing'&&extra.mode==='RED'&&opts.selectorScenario)return {structured:{verdict:'pass',detail:'incorrect class selector',expectedFailures:opts.selectorScenario.expected}}
         return {structured:{verdict:'pass',detail:'ok',expectedFailures:role==='testing'&&opts.missingContract&&(opts.persistentContract||counts.get(key)===1)?[]:[{name:'T'}]}}
       },
@@ -345,6 +358,23 @@ async function lifecycleCases(core,check,t){
     check.equal(x.counts.get('coding:a'),1);check.ok(x.calls.lastIndexOf('verification:root')<x.calls.indexOf('coding:a'))
     const ungrounded=scenario({tasks:[task],initialArchitecture:initial,planAuditContext:ctx,planAudit:()=>({verdict:'pass',findings:[]})})
     const blocked=await ungrounded.execute();check.equal(blocked.status,'blocked');check.match(blocked.reason,/Plan review evidence unavailable/);check.equal(ungrounded.counts.get('coding:a'),undefined)
+  })
+  await run('fault injection: already passing tests require independent coverage before skipping Coding',async()=>{
+    const f=fixture(core),task=f.task('a','test',true)
+    for(const variant of ['complete','gap','persistent-gap','blocked','missing-reads','stale','unverified']){
+      const x=scenario({tasks:[task],satisfaction:variant,coverage:()=> 'pass',captureGreen:true,trackCoding:true})
+      const result=await x.execute()
+      check.equal(result.status,['complete','gap'].includes(variant)?'completed':'blocked',variant+': '+result.reason)
+      check.equal(x.calls.filter(c=>c==='coding:a').length,variant==='gap'?1:0,variant)
+      if(variant==='complete'){
+        check.equal(x.calls.filter(c=>c==='actual-red').length,0)
+        check.equal(result.tasks[0].redVerified,false);check.equal(result.tasks[0].satisfaction,'already-satisfied')
+        check.equal(x.f.book.tasks.get('a').red,null);check.equal(x.counts.get('reviewing:root'),1)
+      }else if(variant==='gap'){
+        check.equal(x.calls.filter(c=>c==='actual-red').length,1);check.equal(result.tasks[0].redVerified,true);check.equal(result.tasks[0].satisfaction,undefined)
+        check.ok(x.calls.indexOf('already-satisfied-review:a')<x.calls.lastIndexOf('testing:a'))
+      }else check.equal(x.counts.get('reviewing:root'),undefined)
+    }
   })
   await run('fault injection: cross-task RED replans only the unfinished suffix and completes with accepted prefix intact',async()=>{
     const f=fixture(core),tasks=['a','b','c'].map(id=>({...f.task(id,'test',true),criteria:[{id:'ac',desc:'expected result',kind:'test',target:'Tests/'+id+'/Tests.csproj'}]}))

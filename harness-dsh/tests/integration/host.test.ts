@@ -907,7 +907,7 @@ test('Host replan prepends immutable accepted architecture and rematerializes on
   assert.equal(run.book.tasks.get('task-1'),first)
   assert.equal(run.replan,undefined)
   assert.equal(run.replanTestScope.target,'Tests/Tests.csproj')
-  const wrong=await host.prepareExecutionTask(proposed.plan[1],{verdict:'pass',detail:'wrong project',testFiles:[],testTarget:'Tests/Other.csproj',buildTargets:['App/App.csproj']},[],proposed.plan,fresh())
+  const wrong=await host.prepareExecutionTask(proposed.plan[1],{verdict:'pass',detail:'wrong project',testFiles:['Tests/BTests.cs'],testTarget:'Tests/Other.csproj',buildTargets:['App/App.csproj']},[],proposed.plan,fresh())
   assert.equal(wrong.valid,false)
   assert.match(wrong.diagnostics.map(d=>d.reason).join(' '),/original failing test project|test project/i)
 })

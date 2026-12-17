@@ -16,7 +16,7 @@ import {createControlledCheckService} from './controlled-check-service.ts'
 import {resolveEngineeringConfig} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
-import {roles,commandTool,frozenTestPath,formatHarnessSummary} from './role-policy.ts'
+import {roles,commandTool,frozenTestPath,frozenTestEvidence,formatHarnessSummary} from './role-policy.ts'
 export {testingTaskView,testingScopeTool,canRegisterTesting,testingScopeReady,readOnlyToolNames,planAuditToolAllowed,canCheck,reserveCodingCheck,refactorInspectionIssue,refactorWriteAuthorized,frozenTestPath,frozenRegistrationInput,formatHarnessSummary} from './role-policy.ts'
 import {rolePrompt} from './role-prompts.ts'
 export {rolePrompt} from './role-prompts.ts'
@@ -251,8 +251,9 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         log(run,{phase:'sandbox-plan-preflight',detail:JSON.stringify(result)})
       },
       async check(state,c,checkSignal){
-        if(state.red&&c.kind==='test'){
-          const g=await greenCheck(state,state.red,checkSignal)
+        const seal=frozenTestEvidence(state)
+        if(seal&&c.kind==='test'){
+          const g=await greenCheck(state,seal,checkSignal)
           return {...g.run,outcome:g.status==='blocked'?'unverified':g.status,reason:g.reason,...(g.failure?{failure:g.failure}:{})}
         }
         return captureTrusted(state,c,await checkCurrent(state,c,checkSignal))
@@ -299,7 +300,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       },
       async scaffoldRecoveryGuard(state,snapshot,checkSignal,owner){
         await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned();checkSignal.throwIfAborted()
-        if(run.teardownFailed||[...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('Scaffold dependency repair requires settled processes and frozen tests')
+        if(run.teardownFailed||[...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('Scaffold dependency repair requires settled processes and frozen tests')
         const tx=run.scaffoldTransactions.get(state)
         if(!tx)throw Error('Scaffold dependency repair requires an active transaction')
         tx.assertRestorable();run.assertShared()
@@ -331,7 +332,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!external)throw Error('Coding workspace changed or fingerprint unavailable: cannot distinguish owned and external changes')
         record.transaction?.assertRestorable()
         if(!external.length){state.codingHandoffSnapshot=candidate;return false}
-        if(!canRetry||record.repairOnly||state.workspaceRecoveryUsed||!record.transaction||[...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('Coding workspace changed; safe frozen RED requalification unavailable: '+JSON.stringify(external))
+        if(!canRetry||record.repairOnly||state.workspaceRecoveryUsed||!record.transaction||[...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('Coding workspace changed; safe frozen RED requalification unavailable: '+JSON.stringify(external))
         const accepted=await reconcilePlanWorkspace(run,record.workspace,candidate,'Coding',{plan:run.architectureTasks,queries:[]},{ownedPaths:record.paths,execution:true})
         await run.refreshKnowledgeCheckout?.()
         const outside=fresh(record.paths.map(p=>'./'+p),state.task.id)
@@ -354,7 +355,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         lock.assertOwned();checkSignal.throwIfAborted()
         const current=fresh()
         if(s.compareFingerprints(before,current)==='same')return false
-        if([...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('frozen TDD inputs changed during final verification')
+        if([...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('frozen TDD inputs changed during final verification')
         const accepted=await reconcilePlanWorkspace(run,before,current,'final verification/review',{plan:run.architectureTasks,queries:[]},{refreshEvidence:true})
         await run.refreshKnowledgeCheckout?.()
         assertUnchanged(run,accepted,fresh(),'final verification recovery')
@@ -373,7 +374,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!repair.reviewSnapshot?.available||s.compareFingerprints(repair.reviewSnapshot,fresh([],state.task.id))!=='same')throw Error('controlled test repair unavailable: diagnosis snapshot changed')
         let restored=[]
         if(repair.regression){
-          if([...run.book.tasks.values()].some(task=>task.red?.valid&&(!task.greenPassed||!tdd.checkTdd(task,task.red))))throw Error('regression repair requires all prior frozen GREEN inputs')
+          if([...run.book.tasks.values()].some(task=>frozenTestEvidence(task)&&(!task.greenPassed||!tdd.checkTdd(task,frozenTestEvidence(task)))))throw Error('regression repair requires all prior frozen GREEN inputs')
           const base=await tdd.baseline(state,checkSignal)
           if(!base.comparable||base.failures.length||!base.baselineInventory?.length||base.baselineInventory.some(r=>r.outcome!=='Passed')||!preservesTestInventory(base.baselineCaseInventory,state.red.redCaseInventory??[]))throw Error('regression repair requires current GREEN baseline')
           repair.originalSources=repair.paths.map(path=>({path,source:host.readReviewSource(path)}))
@@ -428,7 +429,15 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         log(run,{taskId:state.task.id,phase:'workspace-recovery',detail:'Reproduced frozen RED; repeat independent coverage review'})
         return qualified
       },
-      baseline:tdd.baseline,async red(state,base,expected,signal){
+      baseline:tdd.baseline,
+      async qualifySatisfied(state,base,checkSignal){
+        run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
+        if(run.teardownFailed||checkSignal.aborted)throw Error('Already-satisfied qualification requires settled checks')
+        const result=await tdd.red(state,base,null,checkSignal)
+        if(result.satisfaction)await captureTrusted(state,state.task.criteria.find(c=>c.kind==='test'),result.run)
+        return result
+      },
+      async red(state,base,expected,signal){
         run.assertShared();checkMembership(state.task,'coding');checkMembership(state.task,'testing')
         const firstCheck=retainedEvidence?.stats().checks
         redDiagnostics.delete(state)

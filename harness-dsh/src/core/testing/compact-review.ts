@@ -16,7 +16,7 @@ export function compactReviewKind(role,mode){
   if(role==='reviewing')return 'final'
   if(role!=='verification')return null
   if(mode==='scaffold-conflict')return 'final'
-  return mode==='plan-coverage'?'plan':['test-coverage','test-repair-review'].includes(mode)?'coverage':mode==='green-diagnosis'?null:'semantic'
+  return mode==='plan-coverage'?'plan':['test-coverage','test-repair-review','already-satisfied'].includes(mode)?'coverage':mode==='green-diagnosis'?null:'semantic'
 }
 const nonempty=(v)=>typeof v==='string'&&v.trim().length>0
 export function compactReviewIssue(kind,extra,output,observedPaths){

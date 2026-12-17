@@ -144,12 +144,12 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       if(a.sharedPending)throw Error('shared solution mutation not settled at handoff')
       if(a.state?.task.sharedFiles?.length&&['coding','testing'].includes(role)&&result.structured.verdict==='pass'){run.assertShared();checkMembership(state.task,role)}
       if(role==='testing'&&result.structured.verdict==='pass'&&(state?.architecturePending||!testingScopeReady(a)))throw Error('Testing passed without qualified scope and baseline')
-      let trustedTesting
+      let trustedTesting,noRedCandidate=false
       if(a.authorChecks){
         if(role==='testing'){
           const derived=authorTestingResult(a,result.structured)
           if(derived.reason)throw Error('Testing self-check failed: '+derived.reason)
-          trustedTesting=derived.structured
+          trustedTesting=derived.structured;noRedCandidate=derived.noRedCandidate===true
         }else{
           const issue=authorCodingIssue(a,result.structured)
           if(issue)throw Error('Coding self-check failed: '+issue)
@@ -179,7 +179,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       if(trustedTesting?.verdict==='blocked'&&result.structured.verdict==='pass')handoffOutcome={status:'blocked',detail:trustedTesting.detail}
       if(role==='testing'&&extra.compileRepair&&result.structured.verdict==='pass')handoffOutcome={status:'completed',detail:'Agent edit completed; compiler verification pending (not a verified pass)'}
       const structured=confirmed?confirmed.structured:trustedTesting??compactReviewed??result.structured
-      return {structured,...(a.reviewKind==='final'&&extra.knowledgeTeaching?{knowledgeSuggestions:result.structured.learning}:{}),...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
+      return {structured,...(noRedCandidate?{noRedCandidate:true}:{}),...(a.reviewKind==='final'&&extra.knowledgeTeaching?{knowledgeSuggestions:result.structured.learning}:{}),...(confirmed?{authorDraft:confirmed.draft}:{}),observedPaths:[...a.observed],fingerprint:after,producer:{agentId:id,sessionId:id}}
     }catch(error){
       if(error?.cleanupUnconfirmed){run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000);run.abort.abort(error)}
       retainPlanningEvidence()

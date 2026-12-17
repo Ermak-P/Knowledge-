@@ -78,8 +78,8 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const missingRoute=s.pendingScaffoldRepair??(baselineRoute?{...baselineRoute,errors:baseline.compileErrors}:null)
     if(s.testingScopeExpanded)s.expandedBaselineConsumed=true
     if(missingRoute){baseline=await recoverMissingScaffold(baseline,missingRoute);initialTesting=null}
-    if(baseline.comparable&&initialTesting&&initialTesting.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
-    if(initialTesting&&baseline.comparable&&host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);s.registrationBaseline=baseline}
+    if(baseline.comparable&&initialTesting&&initialTesting.structured.verdict!=='pass'&&!initialTesting.noRedCandidate)throw Error('Testing did not prepare RED: '+initialTesting.structured.detail)
+    if(initialTesting&&!initialTesting.noRedCandidate&&baseline.comparable&&host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);s.registrationBaseline=baseline}
     if(!baseline.comparable)initialTesting=null // existing baseline repair route below
   }else if(!baseline){
     progress('tdd-baseline',s.task)
@@ -90,7 +90,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(route)baseline=await recoverMissingScaffold(baseline,{...route,errors:baseline.compileErrors})
   }
   let contractCorrectionUsed=false,qualityRepairCount=0,lastQuality=null,outcomeRepairUsed=false,scaffoldRecoveryUsed=false,lastCompileOwner=null,expectedAfterScaffold,requiredInventory=[...(restart?.red.redResults??[])],requiredExpected=[],coverageRepairUsed=false,coverageCheckedDigest,selectorCorrectionUsed=false,requiredCaseInventory=[...(restart?.red.redCaseInventory??[])]
-  if(initialTesting)expectedAfterScaffold=initialTesting.structured.expectedFailures
+  if(initialTesting)expectedAfterScaffold=initialTesting.noRedCandidate?null:initialTesting.structured.expectedFailures
   let compileRepairs=0,pendingCompileRepair
   const compileHistory=createCompileRepairHistory()
   const registerCompile=errors=>{
@@ -168,18 +168,43 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
     expectedAfterScaffold=repaired.structured.expectedFailures
   }
-  let requalifiedRed
+  let requalifiedRed,satisfactionRepairUsed=false,satisfactionRepairDetail
   redAttempts:for(let attempt=0;attempt<10;attempt++){
     check()
     let expected=expectedAfterScaffold
     expectedAfterScaffold=undefined
-    if(!expected){
-      const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
+    if(expected===undefined){
+      const tested=await child('testing',s,{...taskPrompt(s),mode:'RED',...(satisfactionRepairDetail?{coverageIssues:satisfactionRepairDetail,instruction:'Correct only the independently identified missing or incorrect tests. Preserve valid cases and assertions; run all assigned checks. If actual behavior already satisfies the corrected tests, report blocked with observed pass; otherwise obtain a genuine RED.'}:{}),baseline:{comparable:baseline.comparable,newProject:baseline.newProject===true,failures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]},baselineFailureRows:baseline.baselineFailureRows,},testingSchema)
       if(s.pendingScaffoldRepair){baseline=await recoverMissingScaffold(s.registrationBaseline??baseline,s.pendingScaffoldRepair);continue}
-      if(tested.structured.verdict!=='pass')throw Error('Testing did not prepare RED: '+tested.structured.detail)
+      if(tested.structured.verdict!=='pass'&&!tested.noRedCandidate)throw Error('Testing did not prepare RED: '+tested.structured.detail)
       if(s.testingScopeExpanded&&s.registrationBaseline&&s.registrationBaseline!==baseline&&!s.expandedBaselineConsumed){baseline=s.registrationBaseline;s.expandedBaselineConsumed=true}
-      if(host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);if(s.registrationRequired)s.registrationBaseline=baseline}
-      expected=tested.structured.expectedFailures
+      if(!tested.noRedCandidate&&host.rebaselineExtensionRecovery){baseline=await host.rebaselineExtensionRecovery(s,baseline,signal);if(s.registrationRequired)s.registrationBaseline=baseline}
+      expected=tested.noRedCandidate?null:tested.structured.expectedFailures
+    }
+    if(expected===null){
+      if(restart||!host.qualifySatisfied||!host.coverageReview?.(s)||!host.confirmReviewSnapshot||!host.checkTdd)throw Error('Already-satisfied qualification unavailable; actual RED required')
+      progress('already-satisfied-check',s.task)
+      const candidate=await host.qualifySatisfied(s,baseline,signal)
+      check()
+      const seal=candidate.satisfaction
+      if(!seal||seal.kind!=='already-satisfied'||!seal.workspaceFingerprint?.available||!seal.caseInventory?.length||!host.checkTdd(s,seal))throw Error('Already-satisfied qualification failed: '+candidate.reason)
+      const productionReviewPaths=host.reviewProductionPaths?.(s)??s.task.codingFiles.filter(p=>/\.cs$/i.test(p))
+      const payload={...taskPrompt(s),mode:'already-satisfied',request,productionReviewPaths,executedCaseInventory:seal.caseInventory,originalSources:candidate.originalSources??[]}
+      const reviewed=await child('verification',s,payload,compactReviewSchema)
+      const invalid=compactReviewIssue('coverage',payload,reviewed.structured,reviewed.observedPaths)
+      if(invalid||!reviewed.fingerprint?.available||book.lib.s.compareFingerprints(seal.workspaceFingerprint,reviewed.fingerprint)!=='same'||!host.confirmReviewSnapshot(reviewed.fingerprint,s.task.id)||!host.checkTdd(s,seal)){
+        settleReview(reviewed,'rejected',invalid??'Already-satisfied evidence stale');throw Error('Already-satisfied review unverified: '+(invalid??'snapshot or test inputs changed'))
+      }
+      settleReview(reviewed,reviewed.structured.verdict,reviewed.structured.detail)
+      if(reviewed.structured.verdict==='pass'){
+        s.satisfied=seal;s.greenPassed=true;s.redBaseline=baseline
+        progress('already-satisfied',s.task,'Independent coverage and existing behavior accepted; no production implementation or RED claimed.')
+        return
+      }
+      if(reviewed.structured.verdict!=='rework'||satisfactionRepairUsed)throw Error('Already-satisfied review blocked: '+reviewed.structured.detail)
+      satisfactionRepairUsed=true;satisfactionRepairDetail=reviewed.structured.detail
+      progress('red-test-coverage-repair',s.task,satisfactionRepairDetail)
+      continue
     }
     const quality=host.testQuality?.(s)??[]
     if(quality.length){

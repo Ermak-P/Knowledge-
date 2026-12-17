@@ -199,6 +199,8 @@ test('completed all-green Testing cannot claim RED or trigger manufactured failu
   const args=options(new Map([['build',build],['test',green]]))
   const result=completedWithoutRed(args)
   assert.equal(result.structured.verdict,'blocked')
+  assert.equal(result.noRedCandidate,true)
+  assert.equal(completedWithoutRed({...args,output:{verdict:'blocked',detail:'all passed'}}).noRedCandidate,true)
   assert.match(result.structured.detail,/1 passed, 0 failed/)
   assert.deepEqual(result.structured.expectedFailures,[])
   assert.equal(completedWithoutRed({...args,fresh:()=>({available:true,tree:'stale'})}),null)

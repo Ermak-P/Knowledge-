@@ -2,7 +2,7 @@ import { realpathSync, lstatSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { safePath, isControlFile, isTestPath } from '../../dotnet/index.ts'
 import { registrationProjects } from '../../dotnet/discovery/shared-solution.ts'
-import { readOnlyRole, testingScopeReady, refactorWriteAuthorized, frozenRegistrationInput, frozenTestPath } from '../orchestration/role-policy.ts'
+import { readOnlyRole, testingScopeReady, refactorWriteAuthorized, frozenRegistrationInput, frozenTestPath, frozenTestEvidence } from '../orchestration/role-policy.ts'
 
 // Common write authorization. The host still owns the native tool gate and mutation transaction.
 export function authorizeWorkspaceWrite(root,a,cwd,args,hostRegistration=false){
@@ -18,8 +18,8 @@ export function authorizeWorkspaceWrite(root,a,cwd,args,hostRegistration=false){
     // source even when another task's evaluated project includes that source.
     // Never unfreeze another task's owned test, shared file, or compiler seal.
     const samePath=p=>process.platform==='win32'?p.toLowerCase()===path.toLowerCase():p===path
-    const regression=a.role==='testing'&&a.mode==='RED-repair'&&a.state.testingRepair?.regression&&a.state.testingRepair.originalSources?.some(r=>r.path===path)&&/\.cs$/i.test(path)&&!isControlFile(path)&&!states.some(s=>s!==a.state&&s.red?.valid&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(samePath)||s.red.semanticCompilation?.compilerProvenance&&(s.red.testProject?.inputs??[]).some(samePath)))
-    if(!additive&&!regression&&(frozenTestPath(states,path)||isControlFile(path)&&states.some(s=>s.red?.valid)))return false
+    const regression=a.role==='testing'&&a.mode==='RED-repair'&&a.state.testingRepair?.regression&&a.state.testingRepair.originalSources?.some(r=>r.path===path)&&/\.cs$/i.test(path)&&!isControlFile(path)&&!states.some(s=>s!==a.state&&frozenTestEvidence(s)&&([...s.task.testFiles,...(s.task.sharedFiles??[])].some(samePath)||frozenTestEvidence(s).semanticCompilation?.compilerProvenance&&(frozenTestEvidence(s).testProject?.inputs??[]).some(samePath)))
+    if(!additive&&!regression&&(frozenTestPath(states,path)||isControlFile(path)&&states.some(s=>frozenTestEvidence(s))))return false
     if(a.state.task.sharedFiles?.includes(path)){
       if(!a.run.approvedControls.has(path)||a.role==='coding'&&a.state.task.tdd&&a.mode!=='scaffold'||a.role==='testing'&&!['RED','test and assess coverage'].includes(a.mode)||a.writablePaths&&!a.writablePaths.includes(path))return false
       return registrationProjects(a.state.task,a.role).length>0

@@ -2,6 +2,7 @@ import {handoffJournal} from '../ui/handoff-state.ts'
 import {recoveryActivation} from '../recovery/recovery-policy.ts'
 import {recoverableAgentStop,activationRecoveryObjective} from '../recovery/agent-progress.ts'
 import {testingRoleRetry} from './pre-red-coordination.ts'
+import {frozenTestEvidence} from './role-policy.ts'
 
 // Restart only after disposal, settlement and the same workspace lock.
 export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log}){
@@ -44,7 +45,7 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
           if(record?.transaction&&record.red===state.red&&(before!==undefined&&before!==tdd.codingInputDigest(state)||run.failedCodingChecks.has(state))){
             record.transaction.assertRestorable()
             run.assertShared()
-            if([...run.book.tasks.values()].some(t=>t.red?.valid&&!tdd.checkTdd(t,t.red)))throw Error('interrupted Coding: frozen TDD inputs changed')
+            if([...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('interrupted Coding: frozen TDD inputs changed')
             const detail='Interrupted Coding ('+error.agentStop+'); qualify settled implementation with independent GREEN before any restart.'
             log(run,{taskId,phase:'coding-recovery',detail})
             return {structured:{verdict:'rework',detail},interruptedCoding:true}

@@ -755,3 +755,38 @@ test('baseline does not recover a genuine failure from a later-owned production 
   assert.equal(baseline.planConflict.path,'Parser.cs');assert.equal(baseline.planConflict.testTarget,project);assert.deepEqual(baseline.planConflict.fingerprint,fp())
   assert.equal(readFileSync(join(root,tests),'utf8'),'existing suite')
 })
+
+test('already-satisfied evidence is a real passing suite, never a RED, and preserves baseline cases and frozen inputs',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'dsh-already-satisfied-'));t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  mkdirSync(join(root,'App'));mkdirSync(join(root,'Tests'))
+  const target='Tests/Tests.csproj',source='Tests/Check.cs',prod='App/Value.cs'
+  writeFileSync(join(root,target),'<Project/>');writeFileSync(join(root,source),'// original source');writeFileSync(join(root,prod),'public class Value {}')
+  const state={task:{id:'task-1',tdd:true,codingFiles:[prod],testFiles:[source],criteria:[{kind:'test',target}]}}
+  const fp=()=>({available:true,tree:'current'}),compare=(a,b)=>a?.tree===b?.tree?'same':'different',signal=new AbortController().signal
+  const row={name:'Existing',method:'Tests.Existing',source:'tests.dll',outcome:'Passed'}
+  const project={inputs:[target,source],targets:['net10.0']}
+  const success={kind:'test',classifier:'test_pass',outcome:'pass',exitCode:0,fingerprint:fp(),results:[row],failures:[],passed:1,failed:0,skipped:0,testProject:project}
+  let run=success
+  const controller=tddController(root,[target],async()=>run,fp,compare)
+  const baseline=await controller.baseline(state,signal)
+  assert.ok(baseline.passingBaseline)
+  for(const bad of [{...success,skipped:1},{...success,results:[],passed:0},{...success,results:[{...row,name:'Replacement'}]},{...success,cleanupIncomplete:true},{...success,testProject:{...project,inputs:[target]}},{...success,classifier:'test_failure',outcome:'fail'}]){
+    run=bad
+    const candidate=await controller.red(state,baseline,null,signal)
+    assert.equal(candidate.valid,false);assert.equal(candidate.satisfaction,undefined,candidate.reason)
+  }
+  run=success
+  writeFileSync(join(root,source),'// original source\n// additional meaningful case')
+  const candidate=await controller.red(state,baseline,null,signal)
+  assert.equal(candidate.valid,false);assert.equal(candidate.satisfaction.kind,'already-satisfied')
+  assert.deepEqual(candidate.originalSources,[{path:source,source:'// original source'}])
+  state.satisfied=candidate.satisfaction
+  assert.equal(controller.checkTdd(state,state.satisfied),true)
+  assert.equal((await controller.green(state,state.satisfied,signal)).status,'pass')
+  run={...success,results:[{...row,name:'Replacement'}]}
+  assert.equal((await controller.green(state,state.satisfied,signal)).status,'blocked')
+  run=success;writeFileSync(join(root,source),'changed after acceptance')
+  assert.equal(controller.checkTdd(state,state.satisfied),false)
+  assert.equal((await controller.green(state,state.satisfied,signal)).status,'blocked')
+})
