@@ -1,6 +1,6 @@
 import {realpathSync,statSync} from 'node:fs'
 import {resolve} from 'node:path'
-import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,canNavigateLsp,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,authorCheckCriteria,refactorInspectionIssue} from './role-policy.ts'
+import {readTools,discoveryTools,commandTool,redDiagnosticTool,canReadRedDiagnostic,canNavigateLsp,planTool,canExpandTesting,readOnlyRole,testingScopeTool,canRegisterTesting,testingScopeReady,planAuditToolAllowed,canCheck,authorCheckCriteria,refactorInspectionIssue,frozenTestEvidence} from './role-policy.ts'
 import {knowledgeTool,knowledgeUnavailable} from './host-protocol.ts'
 import {workspaceDiscoveryIssue} from '../workspace/discovery-scope.ts'
 import {safePath} from '../../dotnet/discovery/workspace-paths.ts'
@@ -18,7 +18,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
   runtime.onAgentCreated(({agent})=>{
     const a=assignment(agent)
     if(!a){hideRootAgentTools(agent);return}
-    const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing','refactoring'].includes(a.role)&&!(a.role==='testing'&&a.state.red?.valid)
+    const allowWrite=!!a.state&&!readOnlyRole(a.role,a.mode)&&['coding','testing','refactoring'].includes(a.role)&&!(a.role==='testing'&&frozenTestEvidence(a.state))
     if(a.mode==='plan-coverage'){
       runtime.restrictPlanAudit(agent)
     }else runtime.restrictReadOnly(agent,trustedReads,canCheck(a)||canRegisterTesting(a),allowWrite,a.focusedRepair,a.correcting,a.role==='planning',canRegisterTesting(a)||canExpandTesting(a),name=>name!=='lsp'||canNavigateLsp(a,trustedReads),canReadRedDiagnostic(a))

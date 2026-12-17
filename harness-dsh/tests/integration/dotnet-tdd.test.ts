@@ -787,7 +787,8 @@ test('already-satisfied evidence is a real passing suite, never a RED, and prese
   const target='Tests/Tests.csproj',source='Tests/Check.cs',prod='App/Value.cs'
   writeFileSync(join(root,target),'<Project/>');writeFileSync(join(root,source),'// original source');writeFileSync(join(root,prod),'public class Value {}')
   const state={task:{id:'task-1',tdd:true,codingFiles:[prod],testFiles:[source],criteria:[{kind:'test',target}]}}
-  const fp=()=>({available:true,tree:'current'}),compare=(a,b)=>a?.tree===b?.tree?'same':'different',signal=new AbortController().signal
+  let version='current'
+  const fp=()=>({available:true,tree:version}),compare=(a,b)=>a?.tree===b?.tree?'same':'different',signal=new AbortController().signal
   const row={name:'Existing',method:'Tests.Existing',source:'tests.dll',outcome:'Passed'}
   const project={inputs:[target,source],targets:['net10.0']}
   const success={kind:'test',classifier:'test_pass',outcome:'pass',exitCode:0,fingerprint:fp(),results:[row],failures:[],passed:1,failed:0,skipped:0,testProject:project}
@@ -810,18 +811,18 @@ test('already-satisfied evidence is a real passing suite, never a RED, and prese
   assert.equal((await controller.green(state,state.satisfied,signal)).status,'pass')
   run={...success,results:[{...row,name:'Replacement'}]}
   assert.equal((await controller.green(state,state.satisfied,signal)).status,'blocked')
+  const originalSeal=state.satisfied
+  version='regressed';writeFileSync(join(root,prod),'public class Value { /* regression */ }')
   const failedRow={...row,outcome:'Failed',message:'FluentAssertions assertion failed'}
-  const failed={...success,classifier:'test_failure',outcome:'fail',exitCode:1,results:[failedRow],failures:[failedRow],passed:0,failed:1}
+  const failed={...success,fingerprint:fp(),classifier:'test_failure',outcome:'fail',exitCode:1,results:[failedRow],failures:[failedRow],passed:0,failed:1}
   run=failed
   const failure=await controller.green(state,state.satisfied,signal)
   assert.equal(failure.status,'fail');assert.equal(failure.failure.classifier,'test_failure')
   const qualified=await controller.qualifySatisfiedRegression(state,state.satisfied,failed,signal)
   assert.equal(qualified.red.valid,true);assert.equal(qualified.red.redExpected[0],row.name)
   state.red=qualified.red;state.satisfied=undefined
-  run=success;assert.equal((await controller.green(state,state.red,signal)).status,'pass')
-  // Re-establish the original no-RED case to exercise freeze rejection.
-  const requalified=await controller.red(state,baseline,null,signal)
-  state.red=null;state.satisfied=requalified.satisfaction
+  version='repaired';writeFileSync(join(root,prod),'public class Value {}');run={...success,fingerprint:fp()};assert.equal((await controller.green(state,state.red,signal)).status,'pass')
+  state.red=null;state.satisfied=originalSeal
   run=success;writeFileSync(join(root,source),'changed after acceptance')
   assert.equal(controller.checkTdd(state,state.satisfied),false)
   assert.equal((await controller.green(state,state.satisfied,signal)).status,'blocked')

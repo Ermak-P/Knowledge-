@@ -1,12 +1,13 @@
 import {conflictScope,scopeExpansionIssue,autoProjectReferenceIssue} from './pre-red-coordination.ts'
 import {registrationProjects} from '../../dotnet/discovery/shared-solution.ts'
+import {frozenTestEvidence} from './role-policy.ts'
 
 // Register and expand Testing scope through the same architecture and freshness gates.
 export function installTestingScope({run,host,tdd,fresh,assertUnchanged,existingTestHints,extensionFindings,lock,sessionId,parent,basis,resumed}){
   const previousTasks=state=>[...run.book.tasks.values()].filter(s=>s!==state&&!s.architecturePending&&s.attempts>0).map(s=>s.task)
   run.expandTesting=async(state,proposal,checkSignal)=>{
     const architecture=state.registeredArchitecture,base=state.registrationBaseline
-    if(!architecture||!base?.comparable||state.red?.valid||state.testingScopeExpanded||checkSignal.aborted)throw Error('Testing expansion unavailable')
+    if(!architecture||!base?.comparable||frozenTestEvidence(state)||state.testingScopeExpanded||checkSignal.aborted)throw Error('Testing expansion unavailable')
     const findings=conflictScope(architecture,proposal,existingTestHints(architecture),path=>extensionFindings(architecture,path)).findings
     const issue=scopeExpansionIssue(state.task,proposal,findings.map(f=>f.path))
     if(issue)return {valid:false,diagnostics:[{code:'TEST_SCOPE_EXPANSION',reason:issue}]}
@@ -27,7 +28,7 @@ export function installTestingScope({run,host,tdd,fresh,assertUnchanged,existing
   }
   run.registerTesting=async(state,proposal,checkSignal,automatic=false)=>{
     const architecture=state.architecturePending
-    if(!architecture||state.red||checkSignal.aborted)throw Error('invalid Testing scope transition')
+    if(!architecture||frozenTestEvidence(state)||checkSignal.aborted)throw Error('invalid Testing scope transition')
     if(proposal.verdict!=='pass')return {valid:false,diagnostics:[{code:'TEST_SCOPE',reason:'Select an executable scope or return blocked to Harness.'}]}
     lock.assertOwned();run.assertShared()
     const snapshot=fresh([],state.task.id)

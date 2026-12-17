@@ -7,7 +7,7 @@ import { readOnlyRole, testingScopeReady, refactorWriteAuthorized, frozenRegistr
 // Common write authorization. The host still owns the native tool gate and mutation transaction.
 export function authorizeWorkspaceWrite(root,a,cwd,args,hostRegistration=false){
     if(!a.state||readOnlyRole(a.role,a.mode)||a.run.teardownFailed||a.run.signal.aborted||a.attemptSignal.aborted||!['coding','testing','refactoring'].includes(a.role)||!args||typeof args.file_path!=='string'||args.sandbox_permissions!==undefined)return false
-    if(a.role==='testing'&&(a.state.red?.valid||a.state.architecturePending||a.registeringTesting||!testingScopeReady(a))||a.greenCheckRunning||a.greenCheckFailed)return false
+    if(a.role==='testing'&&(frozenTestEvidence(a.state)||a.state.architecturePending||a.registeringTesting||!testingScopeReady(a))||a.greenCheckRunning||a.greenCheckFailed)return false
     a.run.lock.assertOwned()
     const path=safePath(root,resolve(realpathSync.native(cwd()),args.file_path))
     if(a.role==='testing'&&a.state.testingRepair&&!a.state.testingRepair.paths.includes(path))return false

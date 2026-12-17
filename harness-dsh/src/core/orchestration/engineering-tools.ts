@@ -1,7 +1,7 @@
 import {defineTool} from '../../contracts/engineering-runtime.ts'
 import {createCheckReceipt} from '../../contracts/execution-contract.ts'
 import {object} from './host-protocol.ts'
-import {redDiagnosticTool,canReadRedDiagnostic,planTool,testingScopeTool,canRegisterTesting,canExpandTesting,testingTaskView,commandTool,canCheck,authorCheckCriteria,reserveCodingCheck} from './role-policy.ts'
+import {redDiagnosticTool,canReadRedDiagnostic,planTool,testingScopeTool,canRegisterTesting,canExpandTesting,testingTaskView,commandTool,canCheck,authorCheckCriteria,reserveCodingCheck ,frozenTestEvidence} from './role-policy.ts'
 import {readRedDiagnostic} from '../evidence/red-evidence.ts'
 import {architecturePlanSchema,testingScopeSchema} from '../planning/architecture-plan.ts'
 import {handoffJournal} from '../ui/handoff-state.ts'
@@ -76,7 +76,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
     if(a.sharedPending)throw Error('shared solution mutation not settled')
     const criteria=authorCheckCriteria(a.state.task,a.role,a.mode),c=criteria.find(x=>x.id===args.criterion_id)
     if(!c)throw Error('unknown deterministic criterion; executable IDs: '+(criteria.map(x=>x.id).join(', ')||'(none)')+'. Semantic review is not a runnable check.')
-    if(a.role==='testing'&&a.state.red?.valid)throw Error('frozen tests are not writable or author-checkable')
+    if(a.role==='testing'&&frozenTestEvidence(a.state))throw Error('frozen tests are not writable or author-checkable')
     const signal=AbortSignal.any([exec.signal,a.run.signal,a.attemptSignal])
     if(signal.aborted)throw Error('check cancelled')
     if(a.role==='testing'){
@@ -134,7 +134,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
       value=await pending
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(a.run.id,{kind:'check',agentId:exec.agent.id,taskId:a.state.task.id,phase:a.mode,criterion:c.id,check:value,detail:'Agent-controlled check; not a final acceptance verdict'})
       if(a.role==='testing'){
-        const route=value.classifier==='compile_failure'&&!a.state.red?.valid?a.run.missingScaffoldRoute?.(a.state,value.compileErrors):null
+        const route=value.classifier==='compile_failure'&&!frozenTestEvidence(a.state)?a.run.missingScaffoldRoute?.(a.state,value.compileErrors):null
         if(route){a.state.pendingScaffoldRepair={...route,errors:value.compileErrors};a.greenCheckFailed=true;handoffJournal.diagnostic(a.run.id,{kind:'validation',taskId:a.state.task.id,phase:'testing',detail:route.reason});return JSON.stringify({outcome:'fail',classifier:'compile_failure',compileErrors:value.compileErrors,handoffRequired:true,nextAction:'Missing approved production type; return blocked immediately. Harness will route to Scaffold. Do not edit production or change tests to evade the missing type.'})}
         causes=c.kind==='test'?classifyRedFailures(value.failures??[],a.state.task,path=>a.run.readAuthorSource(path)):[]
         const stalled=a.testingCheckProgress.after(c.id,testingDigest,value,causes,a.state.task.tdd&&!a.baselineCompileRepair)

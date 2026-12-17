@@ -145,6 +145,11 @@ async function lifecycleCases(core,check,t){
         await f.capture(s,'pass',{role:'host'})
         return {valid:false,satisfaction:{kind:'already-satisfied',workspaceFingerprint:f.fingerprint(),caseInventory:['actual case'],results:['T']},originalSources:[]}
       }}:{}),
+      ...(opts.satisfiedRegression?{qualifySatisfiedRegression:async(s,seal,failed)=>{
+        calls.push('qualify-regression:'+s.task.id);check.equal(s.satisfied,seal);check.equal(failed.classifier,'test_failure')
+        if(opts.satisfiedRegression==='unverified')return {red:{valid:false}}
+        return {red:{valid:true,workspaceFingerprint:f.fingerprint(),redCaseInventory:seal.caseInventory,redResults:seal.results,redExpected:['T']},baseline:{comparable:true,failures:[]}}
+      }}:{}),
       apiContractIssues:s=>opts.apiContractIssues?.(s)??[],
       refactorPaths:s=>opts.autoRefactor&&s.task.tdd?s.task.codingFiles.filter(p=>/\.cs$/i.test(p)):[],
       async runRefactor(s,red,paths,snapshot,action,signal,recovery){
@@ -189,7 +194,11 @@ async function lifecycleCases(core,check,t){
       ...(opts.replan?{prepareReplan:async(previous,i,state,conflict)=>{calls.push('prepare-replan');check.equal(i,opts.replan.prefix);check.equal(state.red,null);return {acceptedArchitecture:previous.slice(0,i),remainingArchitecture:previous.slice(i),conflict,requiredPlanReads:[conflict.path],instruction:'replace suffix'}},acceptReplan:async(plan,fp)=>{calls.push('accept-replan');check.ok(fp?.available);executionPlan=opts.replan.execution;return executionPlan.slice(opts.replan.prefix).map(t=>({...t,testFiles:[],criteria:[{id:'provisional-build',kind:'build',desc:'Build production',target:'App.csproj'}]}))}}:{}),
       autoRegisterTesting:async state=>{await qualify(state);state.registrationBaseline=await host.baseline(state,signal);return {valid:true,task:state.task}},
       changes:async()=>({paths:[],diff:''}),scaffoldPaths:()=>opts.scaffold?opts.scaffoldPaths??['a.cs']:[],
-      async check(s,c){calls.push('check:'+s.task.id);const outcome=opts.checkOutcome?.(s)??'pass';await f.capture(s,outcome,{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome,fingerprint:f.fingerprint()}},
+      async check(s,c){calls.push('check:'+s.task.id);if(opts.satisfiedRegression&&s.satisfied&&counts.get('coding:b')){
+        const row={name:'T',method:'Tests.T',source:'tests.dll',outcome:'Failed',message:'dependency regression'}
+        await f.capture(s,'fail',{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}})
+        return {outcome:'fail',classifier:'test_failure',fingerprint:f.fingerprint(),failed:1,passed:0,skipped:0,results:[row],failures:[row],failure:{classifier:'test_failure',signature:'regression'},reason:row.message}
+      }const outcome=opts.checkOutcome?.(s)??'pass';await f.capture(s,outcome,{role:'host',args:{criterion_id:c.id},value:{kind:c.kind}});if(opts.checkSnapshot)return {outcome,fingerprint:f.fingerprint()}},
       async spawn(role,s,extra){
         calls.push(role+':'+(s?.task.id??'root'))
         if(extra.mode==='scaffold'){calls.push('scaffold:'+s.task.id);const original=opts.scaffoldPaths??['a.cs'];const expected=opts.scaffoldCompile&&scaffoldChecks===1?[...new Set((opts.scaffoldErrors??[{path:'a.cs'}]).map(e=>e.path))]:opts.accessIssues&&scaffoldChecks===1?[...new Set(opts.accessIssues(1).map(i=>i.path))]:original;check.deepEqual(extra.writablePaths,expected);check.deepEqual(extra.task.codingFiles,expected);check.equal(extra.task.criteria.some(c=>c.kind==='review'),false);check.deepEqual(extra.apiRequirements,s.task.criteria.filter(c=>['file','review'].includes(c.kind)&&original.includes(c.target)))}
@@ -205,7 +214,7 @@ async function lifecycleCases(core,check,t){
         if(role==='coding'||role==='refactoring'){codingCalls.push(extra);if(extra.mode==='scaffold'&&opts.scaffoldBlocked){s.lastScaffoldFailure=opts.scaffoldBlocked;return {structured:{verdict:'blocked',detail:'agent could not repair project'}}}if(opts.cancel){abort.abort();return {structured:{verdict:'pass',detail:'cancelled'}}}if(!opts.noChange?.(extra,s))f.edit();if(opts.captureCodingBuild&&extra.mode==='implementation')await f.capture(s,'pass',{args:{criterion_id:'build'},value:{kind:'build'}});if(extra.mode==='refactor'&&opts.refactorVerdict)return {structured:{verdict:opts.refactorVerdict,detail:'refactor decision'}};if(role==='coding'&&extra.mode!=='scaffold'&&opts.interruptedCoding&&counts.get(key)===1)return {structured:{verdict:'rework',detail:'interrupted Coding candidate'},interruptedCoding:true};if(extra.mode!=='scaffold'&&extra.mode!=='refactor'&&opts.codingVerdict)return {structured:{verdict:opts.codingVerdict(extra,counts.get(key)),detail:'coding verdict'}}}
         if(role==='verification'&&extra.mode==='green-diagnosis'){
           calls.push('green-diagnosis:'+s.task.id)
-          const paths=[...s.task.testFiles,...s.task.codingFiles]
+          const paths=[...s.task.testFiles,...(opts.satisfiedRegression&&s.satisfied?extra.task.codingFiles.filter(p=>p==='b.cs'):s.task.codingFiles)]
           const fault=opts.strictGreenFault?.(counts.get(key),extra)
           const classification=opts.greenClassification?.(counts.get(key),extra)??opts.independentDiagnosis??'production-defect'
           const structured=extra.compactDiagnosis?{classification,detail:'Independent interpretation',locations:paths.map(path=>({path,line:1})),...(classification==='test-defect'?{repairPath:s.task.testFiles[0]}:{}),...(fault==='message'?{diagnostic:'invented diagnostic'}:{})}:{classification,detail:'Independent interpretation',analyses:extra.diagnosticInventory.map((row,i)=>{const owner=opts.greenOwners?.[i]??classification;return {failureIds:[row.id],diagnostic:row.diagnostic,classification:owner,criterionIds:s.task.criteria.filter(c=>c.kind==='test').map(c=>c.id),anchors:paths.map(path=>({path,line:1,excerpt:'source witness'})),repairPath:owner==='test-defect'?s.task.testFiles[0]:'',detail:'Independent case interpretation'}})}
@@ -382,6 +391,21 @@ async function lifecycleCases(core,check,t){
         check.equal(x.calls.filter(c=>c==='actual-red').length,1);check.equal(result.tasks[0].redVerified,true);check.equal(result.tasks[0].satisfaction,undefined)
         check.ok(x.calls.indexOf('already-satisfied-review:a')<x.calls.lastIndexOf('testing:a'))
       }else check.equal(x.counts.get('reviewing:root'),undefined)
+    }
+  })
+  await run('fault injection: regression of accepted passing suite is diagnosed and re-RED before scoped dependency repair',async()=>{
+    const f=fixture(core),tasks=['a','b'].map(id=>({...f.task(id,'test',true),criteria:[{id:'ac',desc:'expected result',kind:'test',target:'Tests/'+id+'/Tests.csproj'}]}))
+    for(const variant of ['reproduced','unverified']){
+      const x=scenario({tasks,satisfaction:'complete',satisfiedRegression:variant,coverage:()=> 'pass',captureGreen:true,trackCoding:true})
+      const result=await x.execute()
+      check.equal(result.status,variant==='reproduced'?'completed':'blocked',result.reason)
+      check.equal(x.calls.filter(c=>c==='coding:b').length,1)
+      check.equal(x.calls.filter(c=>c==='qualify-regression:a').length,1)
+      check.equal(x.calls.filter(c=>c==='coding:a').length,variant==='reproduced'?1:0)
+      if(variant==='reproduced'){
+        check.deepEqual(x.codingCalls.at(-1).writablePaths,['b.cs']);check.equal(result.tasks[0].redVerified,true)
+        check.ok(x.calls.indexOf('green-diagnosis:a')<x.calls.indexOf('qualify-regression:a')&&x.calls.indexOf('qualify-regression:a')<x.calls.indexOf('coding:a'))
+      }
     }
   })
   await run('fault injection: cross-task RED replans only the unfinished suffix and completes with accepted prefix intact',async()=>{

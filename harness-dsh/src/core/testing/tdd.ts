@@ -174,14 +174,14 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     },
     expandTestingBaseline(s,base,nextTask,signal){
       const additions=nextTask.testFiles.filter(p=>!s.task.testFiles.includes(p))
-      if(signal.aborted||!base.comparable||s.red?.valid||!additions.length||additions.some(p=>!base.baselineTestProject?.inputs?.includes(p))||compare(base.productionFingerprint,production(s))!=='same')throw Error('Testing expansion cannot preserve original production baseline or evaluated test inventory')
+      if(signal.aborted||!base.comparable||frozenTestEvidence(s)||!additions.length||additions.some(p=>!base.baselineTestProject?.inputs?.includes(p))||compare(base.productionFingerprint,production(s))!=='same')throw Error('Testing expansion cannot preserve original production baseline or evaluated test inventory')
       const next={...s,task:nextTask},productionFingerprint=production(next)
       if(!productionFingerprint?.available||!productionFingerprint.tree||compare(base.productionFingerprint,production(s))!=='same')throw Error('Testing expansion source seal unavailable')
       return {...base,productionFingerprint}
     },
     async repairMissingScaffold(s,base,route,repair,signal){
       const paths=route.paths??[],same=(a,b)=>a?.available&&a.tree&&b?.available&&b.tree&&compare(a,b)==='same'
-      if(signal.aborted||s.red?.valid||!paths.length||route.owner!=='coding'||paths.some(p=>!s.task.codingFiles.includes(p)||!/\.cs$/i.test(p)||isTestPath(p,testProjects)||existsSync(resolve(root,p))||gitContainsPath(root,p))||!same(base.productionFingerprint,production(s)))throw Error('Missing scaffold repair cannot preserve original baseline')
+      if(signal.aborted||frozenTestEvidence(s)||!paths.length||route.owner!=='coding'||paths.some(p=>!s.task.codingFiles.includes(p)||!/\.cs$/i.test(p)||isTestPath(p,testProjects)||existsSync(resolve(root,p))||gitContainsPath(root,p))||!same(base.productionFingerprint,production(s)))throw Error('Missing scaffold repair cannot preserve original baseline')
       const outside=()=>fingerprint(paths.map(p=>'./'+p)),before=outside(),testHash=testDigest(s,base.baselineTestProject),friends=friendGrantDigest(s)
       if(!before?.available||!before.tree)throw Error('Missing scaffold outside scope seal unavailable')
       await repair()
@@ -386,7 +386,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     async repairScaffold(s,base,red,paths,repair,signal){
       // A pre-RED rebase is permitted only for new-project stubs. Guard the
       // original test patch and all workspace inputs except those exact files.
-      if(signal.aborted||s.red?.valid||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||red.compileRoute?.owner!=='coding'||paths.some(p=>!red.compileRoute.paths?.includes(p))||!red.compileErrors.every(e=>['CS0117','CS0122'].includes(e.code)&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
+      if(signal.aborted||frozenTestEvidence(s)||!base.newProject||!paths.length||paths.some(p=>!s.task.codingFiles.includes(p)||!(/\.cs$/i.test(p))||isControlFile(p)||isTestPath(p,testProjects))||!red.compileErrors?.length||red.compileRoute?.owner!=='coding'||paths.some(p=>!red.compileRoute.paths?.includes(p))||!red.compileErrors.every(e=>['CS0117','CS0122'].includes(e.code)&&s.task.testFiles.includes(e.path)))throw Error('scaffold API repair not eligible')
       const route=routeCompile(s,red.compileErrors)
       if(route.owner!=='coding'||paths.some(p=>!route.paths?.includes(p)))throw Error('scaffold API repair cause no longer established')
       const same=(a,b)=>a?.available&&b?.available&&compare(a,b)==='same'
@@ -500,7 +500,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
     async qualifySatisfiedRegression(s,seal,failed,signal){
       // A historically passing suite can now provide a genuine RED, but only
       // by reproducing the current complete failure on unchanged frozen inputs.
-      if(signal.aborted||seal!==s.satisfied||seal.kind!=='already-satisfied'||!this.checkTdd(s,seal)||failed.classifier!=='test_failure'||failed.cleanupIncomplete||compare(failed.fingerprint,fingerprint())!=='same'||!sameProject(seal.testProject,failed.testProject)&&!additiveProject(seal.testProject,failed.testProject,attestedProjectSources(s)))throw Error('Existing regression evidence is stale or incomplete')
+      if(signal.aborted||seal!==s.satisfied||seal.kind!=='already-satisfied'||!this.checkTdd(s,seal)||failed.classifier!=='test_failure'||failed.cleanupIncomplete||compare(seal.workspaceFingerprint,failed.fingerprint)==='same'||compare(failed.fingerprint,fingerprint())!=='same'||!sameProject(seal.testProject,failed.testProject)&&!additiveProject(seal.testProject,failed.testProject,attestedProjectSources(s)))throw Error('Existing regression evidence is stale or incomplete')
       if(!includesResults(methodInventory(failed),seal.caseInventory)||!includesResults(resultNames(failed),seal.results))throw Error('Existing regression omitted frozen cases')
       const derived=observedRedSelectors(failed)
       if(derived.reason)throw Error('Existing regression cannot establish RED: '+derived.reason)
