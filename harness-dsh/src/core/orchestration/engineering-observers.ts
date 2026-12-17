@@ -67,7 +67,7 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
       rejectTestingOutput(a,exec,issue)
     }
     if(['write','edit'].includes(exec.name)){
-      const transaction=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):['coding','refactoring'].includes(a.role)?a.run.codingTransactions?.get(a.state)?.transaction:undefined
+      const transaction=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):a.role==='refactoring'?a.run.refactorPermit?.transaction:a.role==='coding'?a.run.codingTransactions?.get(a.state)?.transaction:undefined
       transaction?.settle(exec.token??exec.callId,!result.isError)
     }
     if(a.sharedPending&&a.sharedPending.key!=null&&a.sharedPending.key===(exec.token??exec.callId)){

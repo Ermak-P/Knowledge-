@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { gitFiles, testInputFiles, summarizeTrx, newTestLayoutIssues, testOwnershipIssues, productionProjectsForTask, testDiagnosticSummary, safePath, hashFiles, validateTaskPaths, runCheck } from '../../src/dotnet/index.ts'
+import {createScaffoldTransaction} from '../../src/core/workspace/scaffold-transaction.ts'
 import { tddController, redMismatch, greenFailure, greenFailureReason } from '../../src/core/testing/tdd.ts'
 import { buildRedEvidence } from '../../src/core/evidence/red-evidence.ts'
 import { compilerComparison } from '../../src/dotnet/compiler/compiler-provenance.ts'
@@ -534,6 +535,12 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     {name:'compiler regression repaired',recovery:'repair',changed:true},
     {name:'two failed repairs restore exact checkpoint',recovery:'rollback',changed:true},
     {name:'infrastructure failure rolls back without agent repair',recovery:'infra',changed:true},
+    {name:'interrupted author restores settled changes',recovery:'interrupted',changed:true},
+    {name:'interrupted repair restores settled changes',recovery:'repair-interrupted',changed:true},
+    {name:'verification exception restores settled changes',recovery:'check-interrupted',changed:true},
+    {name:'unconfirmed cleanup prevents restoration',recovery:'cleanup',error:/cleanup unconfirmed/},
+    {name:'external edit within assigned scope prevents restoration',recovery:'external',error:/rollback conflict/},
+    {name:'unsettled write prevents restoration',recovery:'pending',error:/unsettled mutations/},
     {name:'scope drift during repair blocks rollback',recovery:'scope',error:/outside refactor scope/},
     {name:'rollback cannot accept a failed fresh GREEN',recovery:'rollback-fail',error:/rollback verification failed/}
   ]
@@ -555,11 +562,16 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     scenario.prepare?.(context);scenario.before?.(context)
     let calls=0,repairs=0,checks=0
     const original=readFileSync(join(root,app)),untouched=readFileSync(join(root,'App/Program.cs'))
+    const tx=scenario.recovery?createScaffoldTransaction(root,paths,()=>{},{captureAll:true}):undefined
+    let seq=0,unsafe=false
+    const ownedWrite=content=>{const key=++seq;tx.begin(app,key,{name:'write',args:{content}});write(app,content);tx.settle(key,true)}
     const recovery=scenario.recovery?{
+      transaction:tx,assertSettled:()=>{if(unsafe)throw Error('cleanup unconfirmed')},
       verify:async(expectedSnapshot)=>{
         checks++
         assert.deepEqual(expectedSnapshot,fp(),'verification must receive the current transaction snapshot')
-        if(checks===1)assert.notEqual(expectedSnapshot.tree,snapshot.tree,'first refactor verification must not use the old Coding snapshot')
+        if(checks===1&&scenario.recovery!=='interrupted')assert.notEqual(expectedSnapshot.tree,snapshot.tree,'first refactor verification must not use the old Coding snapshot')
+        if(checks===1&&scenario.recovery==='check-interrupted')throw Error('SDK check interrupted')
         const value=readFileSync(join(root,app),'utf8')
         if(scenario.recovery==='accept'||scenario.recovery!=='rollback-fail'&&(value==='fixed'||value===original.toString()))return {status:'pass',run:{classifier:'test_pass',fingerprint:fp()}}
         if(scenario.recovery==='infra')return {status:'blocked',reason:'test host unavailable',run:{classifier:'infra_failure',fingerprint:fp()}}
@@ -569,11 +581,22 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
         repairs++
         assert.equal(evidence.compileErrors[0].code,'CS0177')
         if(scenario.recovery==='scope')write('Other/Unrelated.cs','do not overwrite')
-        write(app,scenario.recovery==='repair'?'fixed':'still broken '.repeat(repairs+1))
+        ownedWrite(scenario.recovery==='repair'?'fixed':'still broken '.repeat(repairs+1))
+        if(scenario.recovery==='repair-interrupted')throw Error('repair output budget exhausted')
         return {structured:{verdict:'pass'}}
       }
     }:undefined
-    const action=()=>controller.runRefactor(state,red,paths,snapshot,async()=>{calls++;scenario.edit?.(context);if(recovery)write(app,'broken source longer than original '.repeat(5));return {structured:{verdict:'pass'}}},abort.signal,recovery)
+    const action=()=>controller.runRefactor(state,red,paths,snapshot,async()=>{
+      calls++;scenario.edit?.(context)
+      if(recovery){
+        ownedWrite('broken source longer than original '.repeat(5))
+        if(scenario.recovery==='cleanup'){unsafe=true;throw Error('agent interrupted')}
+        if(scenario.recovery==='external'){write(app,'external user edit');throw Error('agent interrupted')}
+        if(scenario.recovery==='pending'){tx.begin(app,++seq,{name:'write',args:{content:'unsettled'}});throw Error('agent interrupted')}
+        if(scenario.recovery==='interrupted')throw Error('output budget exhausted')
+      }
+      return {structured:{verdict:'pass'}}
+    },abort.signal,recovery)
     if(scenario.error){await assert.rejects(action,scenario.error);assert.equal(calls,scenario.notCalled?0:1)}
     else {
       const result=await action();assert.equal(result.changed,scenario.changed);assert.equal(calls,1);assert.equal(controller.checkTdd(state,red),true)
@@ -582,7 +605,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
         assert.deepEqual(readFileSync(join(root,'App/Program.cs')),untouched)
         if(scenario.recovery==='accept'){assert.equal(repairs,0);assert.equal(checks,1);assert.notEqual(result.verifiedGreen.run.fingerprint.tree,snapshot.tree);assert.equal(result.rolledBack,undefined)}
         else if(scenario.recovery==='repair'){assert.equal(repairs,1);assert.equal(checks,2);assert.equal(readFileSync(join(root,app),'utf8'),'fixed')}
-        else {assert.equal(result.rolledBack,true);assert.equal(repairs,scenario.recovery==='infra'?0:2);assert.equal(checks,scenario.recovery==='infra'?2:4);assert.deepEqual(readFileSync(join(root,app)),original)}
+        else {assert.equal(result.rolledBack,true);assert.equal(repairs,['infra','interrupted','check-interrupted'].includes(scenario.recovery)?0:scenario.recovery==='repair-interrupted'?1:2);assert.equal(checks,scenario.recovery==='interrupted'?1:['infra','repair-interrupted','check-interrupted'].includes(scenario.recovery)?2:4);assert.deepEqual(readFileSync(join(root,app)),original)}
       }
     }
   })

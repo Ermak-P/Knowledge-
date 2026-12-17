@@ -38,8 +38,8 @@ export async function runPostGreenRefactoring(s,greenSnapshot,{host,book,signal,
         if(refined.verifiedGreen.status!=='pass')throw Error('refactor transaction returned unverified GREEN')
         s.greenPassed=true;s.lastGreenFailure=null;greenSnapshot=refined.verifiedGreen.run?.fingerprint
         if(refined.rolledBack){
-          settleReview(lastRefactor,'rejected','Refactoring rolled back; original GREEN independently restored.')
-          s.refactorOutcome='rolled-back';progress('refactor-rollback',s.task,'Restored checkpoint and verified GREEN again.')
+          settleReview(lastRefactor,'rejected','Refactoring rolled back; original GREEN independently restored. '+String(refined.reason??''))
+          s.refactorOutcome='rolled-back';progress('refactor-rollback',s.task,'Restored checkpoint and verified GREEN again. '+String(refined.reason??''))
         }else{settleReview(lastRefactor,'pass','Refactoring accepted after independent GREEN.');s.refactorOutcome='changed'}
       }else if(!refined.changed){
         settleReview(lastRefactor,refined.result?.structured?.verdict==='pass'?'pass':'rejected','No changes; current GREEN retained. '+String(refined.result?.structured?.detail??''))

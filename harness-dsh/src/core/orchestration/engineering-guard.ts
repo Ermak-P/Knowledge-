@@ -138,7 +138,7 @@ export function installEngineeringGuard({runtime,assignment,hideRootAgentTools,t
         const path=safePath(root,resolve(realpathSync.native(cwdOf(exec.agent)),exec.arguments.file_path))
         const pending=a.state.task.sharedFiles?.includes(path)?proposedSharedWrite(a,path,exec):null
         a.authorChecks?.clear();a.authorRevision=(a.authorRevision??0)+1
-        const transaction=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):['coding','refactoring'].includes(a.role)?a.run.codingTransactions?.get(a.state)?.transaction:undefined
+        const transaction=a.mode==='scaffold'?a.run.scaffoldTransactions.get(a.state):a.role==='refactoring'?a.run.refactorPermit?.transaction:a.role==='coding'?a.run.codingTransactions?.get(a.state)?.transaction:undefined
         transaction?.begin(path,exec.token??exec.callId,{name:exec.name,args:exec.arguments})
         if(pending)a.sharedPending=pending
         return undefined

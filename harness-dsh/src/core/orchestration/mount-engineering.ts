@@ -453,18 +453,26 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       refactorPaths:state=>tdd.refactorPaths(state).filter(p=>!frozenTestPath(run.book.tasks.values(),p)),
       async runRefactor(state,red,paths,snapshot,action,checkSignal,recovery){
         if(run.refactorPermit)throw Error('nested refactor transaction')
-        const permit={state,red,paths:[...paths]}
+        lock.assertOwned();checkSignal.throwIfAborted()
+        const transaction=createScaffoldTransaction(root,paths,lock.assertOwned,{captureAll:true})
+        const permit={state,red,paths:[...paths],transaction}
         run.refactorPermit=permit
         try{
           const result=await tdd.runRefactor(state,red,paths,snapshot,action,checkSignal,recovery&&{
-            ...recovery,verify:async(expectedSnapshot)=>{
+            ...recovery,transaction,assertSettled:async()=>{
+              await Promise.allSettled([...run.checks]);await run.book.drain()
+              lock.assertOwned();checkSignal.throwIfAborted()
+              if(run.teardownFailed)throw Error('Refactoring cleanup unconfirmed')
+              run.assertShared()
+              if([...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('Refactoring changed frozen tests')
+            },verify:async(expectedSnapshot)=>{
               run.checkReceipts.delete(state)
               permit.verificationSnapshot=expectedSnapshot
               try{return await recovery.verify()}finally{delete permit.verificationSnapshot}
             }
           })
           if(result.changed)run.checkReceipts.delete(state)
-          if(result.rolledBack)run.codingTransactions.set(state,{reason:'independent Refactoring rollback changed file identities'})
+          if(result.changed)run.codingTransactions.set(state,{reason:'Independent Refactoring changed the original Coding mutation journal; a new RED is required for subsequent test repair'})
           return result
         }finally{run.refactorPermit=null}
       },

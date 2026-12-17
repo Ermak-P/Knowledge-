@@ -1,9 +1,8 @@
 import {sameOwnedRollbackContent} from '../../dotnet/workspace-fingerprint.ts'
-import { createHash } from 'node:crypto'
 import { verifyRed, redExpectationError, resolveRedSelectors, redRowKey } from '../../reprolab/red-verifier.ts'
 import { verifyGreen } from '../../reprolab/green-verifier.ts'
 import { verifyRegression } from '../../reprolab/regression-verifier.ts'
-import { existsSync, statSync, readFileSync, lstatSync, openSync, closeSync, fstatSync, ftruncateSync, writeSync } from 'node:fs'
+import { existsSync, statSync, readFileSync } from 'node:fs'
 import { publicApiFacts, compileOwner, friendAssemblyFacts, explicitApiModifierIssues, scaffoldDefaultStubIssues } from '../../dotnet/compiler/compile-routing.ts'
 import { inspectAssignedTests } from './test-quality.ts'
 import {productionAssertionFindings} from './test-assertion-boundary.ts'
@@ -402,100 +401,83 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const outside=()=>fingerprint(paths.map(p=>'./'+p))
       const before=outside(),beforeFiles=hashFiles(root,paths),beforeFriends=friendGrantDigest(s)
       if(!before?.available||!before.tree)throw Error('refactor scope fingerprint unavailable')
-      // A bounded, in-memory checkpoint contains only the approved existing sources.
-      // Never reset Git, modify frozen tests, or overwrite files outside this transaction.
-      const snapshotFile=p=>{
-        const target=resolve(root,safePath(root,p,'hash')),st=lstatSync(target)
-        if(!st.isFile()||st.nlink!==1||st.size>8*1024*1024)throw Error('unsafe refactor checkpoint source: '+p)
-        return {path:p,target,bytes:readFileSync(target),mode:st.mode,dev:st.dev,ino:st.ino}
-      }
-      const saved=recovery?paths.map(snapshotFile):[]
-      if(saved.reduce((n,f)=>n+f.bytes.length,0)>32*1024*1024)throw Error('refactor checkpoint exceeds budget')
-      if(recovery){
-        const digest=createHash('sha256')
-        for(const file of [...saved].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0))digest.update(JSON.stringify(file.path)).update(createHash('sha256').update(file.bytes).digest())
-        if(digest.digest('hex')!==beforeFiles)throw Error('refactor checkpoint inputs changed while capturing')
-      }
-      // Establish current GREEN after capturing, not before a potentially
-      // long outside-scope fingerprint and checkpoint read.
+      // Reuse the exact owned mutation journal used by Scaffold/Coding.
+      // No restoration is allowed after an unconfirmed tool write, process
+      // teardown, cancellation, or unrelated workspace change.
+      const transaction=recovery?.transaction
+      if(recovery&&!transaction)throw Error('refactor rollback transaction unavailable')
       if(!same(greenSnapshot,fingerprint()))throw Error('refactor requires current trusted GREEN')
-      const guard=()=>{
+      const guard=async(owned=true)=>{
+        await recovery?.assertSettled?.()
         if(signal.aborted||!this.checkTdd(s,red)||!same(before,outside()))throw Error('inputs outside refactor scope or frozen tests changed')
         if(paths.some(p=>!existsSync(resolve(root,p)))||friendGrantDigest(s)!==beforeFriends)throw Error('refactor deleted assigned source or changed friend-assembly declarations')
+        if(owned)transaction?.assertRestorable()
       }
-      const result=await refactor()
-      guard()
+      await guard()
+      // Exceptions from an optional author or a bounded repair are not
+      // engineering defects. Qualify the settled owned state before deciding
+      // whether it can be safely discarded.
+      let result,failure
+      const activate=async action=>{
+        try{return await action()}catch(error){
+          if(error?.cleanupUnconfirmed||signal.aborted||!recovery)throw error
+          failure=String(error).slice(0,2000)
+          return {structured:{verdict:'blocked',detail:failure}}
+        }
+      }
+      result=await activate(refactor)
+      await guard()
       let knownDigest=hashFiles(root,paths)
       const changed=beforeFiles!==knownDigest
-      if(!recovery||!changed)return {result,changed}
+      if(!recovery||!changed){
+        transaction?.commit()
+        return {result,changed}
+      }
       const verify=async()=>{
         const snapshot=fingerprint()
         if(!snapshot?.available||!snapshot.tree)throw Error('refactor verification snapshot unavailable')
-        return recovery.verify(snapshot)
+        const verified=await recovery.verify(snapshot)
+        if(verified.status==='pass'&&!same(snapshot,verified.run?.fingerprint))throw Error('refactor GREEN evidence stale or unavailable')
+        return verified
       }
       let verdict=result,verified
       for(let attempt=0;attempt<=2;attempt++){
         if(verdict?.structured?.verdict!=='pass')break
         const beforeCheck=hashFiles(root,paths)
         if(beforeCheck!==knownDigest)throw Error('refactor sources changed before verification')
-        verified=await verify()
-        guard()
+        try{verified=await verify()}catch(error){
+          if(error?.cleanupUnconfirmed||signal.aborted)throw error
+          failure=String(error).slice(0,2000)
+          await guard()
+          if(hashFiles(root,paths)!==knownDigest)throw Error('refactor verification changed assigned sources')
+          break
+        }
+        await guard()
         if(hashFiles(root,paths)!==beforeCheck)throw Error('refactor verification changed assigned sources')
-        if(verified.status==='pass')return {result:verdict,changed:true,verifiedGreen:verified}
-        // Only complete, scoped compiler evidence or trusted failing tests
-        // permit another agent activation. Infrastructure failures are not repairs.
+        if(verified.status==='pass'){transaction.commit();return {result:verdict,changed:true,verifiedGreen:verified}}
+        failure=verified.reason
         const errors=scopedCompileRepair(verified.run?.compileErrors,paths)
         const repairable=verified.status==='fail'&&(verified.run?.classifier==='test_failure'||(verified.run?.classifier==='compile_failure'&&errors.length>0))
         if(!repairable||attempt===2)break
         if(!same(verified.run?.fingerprint,fingerprint()))throw Error('refactor failure evidence is stale; rollback not authorized')
         const digest=hashFiles(root,paths)
         if(digest!==knownDigest)throw Error('refactor sources changed before repair')
-        verdict=await recovery.repair({attempt:attempt+1,reason:verified.reason,compileErrors:errors,failures:verified.failure?.failures??[]})
-        guard()
+        verdict=await activate(()=>recovery.repair({attempt:attempt+1,reason:verified.reason,compileErrors:errors,failures:verified.failure?.failures??[]}))
+        await guard()
         knownDigest=hashFiles(root,paths)
         if(digest===knownDigest)break
       }
-      // Re-establish the outside seal immediately before rollback, not
-      // merely at the earlier check boundary. Never roll back on scope drift.
-      guard()
+      await guard()
       if(hashFiles(root,paths)!==knownDigest)throw Error('refactor sources changed before rollback')
-      const rollbackFrom=fingerprint()
-      if(!rollbackFrom?.available||!rollbackFrom.tree)throw Error('refactor rollback snapshot unavailable')
-      const current=saved.map(f=>snapshotFile(f.path))
-      if(hashFiles(root,paths)!==knownDigest||!same(rollbackFrom,fingerprint()))throw Error('refactor rollback inputs changed')
-      for(let i=0;i<saved.length;i++){
-        const original=saved[i],now=snapshotFile(original.path),expected=current[i]
-        if(now.target!==expected.target||now.dev!==expected.dev||now.ino!==expected.ino||now.mode!==expected.mode||!now.bytes.equals(expected.bytes))throw Error('refactor rollback source changed: '+original.path)
-        if(now.mode!==original.mode)throw Error('refactor changed file mode: '+original.path)
-      }
-      for(let i=0;i<saved.length;i++){
-        const original=saved[i],expected=current[i]
-        if(original.bytes.equals(expected.bytes))continue // do not touch unchanged sources
-        const fd=openSync(original.target,'r+')
-        try{
-          const st=fstatSync(fd)
-          if(!st.isFile()||st.nlink!==1||st.dev!==expected.dev||st.ino!==expected.ino||st.mode!==expected.mode||!readFileSync(fd).equals(expected.bytes))throw Error('refactor rollback source changed: '+original.path)
-          // Read advances the descriptor; truncate and use an explicit offset.
-          ftruncateSync(fd,0)
-          let offset=0
-          while(offset<original.bytes.length){
-            const written=writeSync(fd,original.bytes,offset,original.bytes.length-offset,offset)
-            if(written<=0)throw Error('refactor rollback write failed: '+original.path)
-            offset+=written
-          }
-        }finally{closeSync(fd)}
-      }
-      for(const original of saved){
-        const now=snapshotFile(original.path)
-        if(!now.bytes.equals(original.bytes))throw Error('refactor checkpoint restoration mismatch: '+original.path)
-      }
-      guard()
+      const restored=transaction.rollback()
+      if(restored.status!=='restored')throw Error('refactor rollback conflict: '+JSON.stringify(restored.conflicts))
+      await guard(false)
       if(hashFiles(root,paths)!==beforeFiles)throw Error('refactor checkpoint digest mismatch')
       verified=await verify()
-      guard()
+      await guard(false)
       if(hashFiles(root,paths)!==beforeFiles)throw Error('refactor rollback verification changed assigned sources')
       if(verified.status!=='pass')throw Error('refactor rollback verification failed: '+verified.reason)
-      return {result,changed:true,verifiedGreen:verified,rolledBack:true}
+      return {result:verdict,changed:true,verifiedGreen:verified,rolledBack:true,reason:failure??verdict?.structured?.detail??'Optional refactoring not accepted'}
     },
     async green(s,red,signal,checkGreen=check){
       if(signal.aborted||frozenDigest(s,red)!==red.testPatchHash||hash(testCriterion(s))!==red.commandHash)return {status:'blocked',reason:'frozen tests or command changed after RED'}
