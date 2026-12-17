@@ -130,7 +130,11 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     check()
     host.recordCompileRepairOutcome?.(s,repaired,baseline.comparable?{status:'pass',detail:'Baseline compiler and test execution verified'}:{status:'rework',detail:baseline.reason??'Baseline not verified'})
   }
-  if(!baseline.comparable)throw Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
+  if(!baseline.comparable){
+    const error=Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
+    if(baseline.planConflict&&!s.red?.valid&&!restart){error.code='PLAN_CROSS_TASK_RED';error.planConflict=baseline.planConflict}
+    throw error
+  }
   compileHistory.reset()
   // A moved line is not a new defect. Permit one further repair only
   // if the earlier findings made measurable progress and new findings

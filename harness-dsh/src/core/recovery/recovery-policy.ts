@@ -21,7 +21,7 @@ const stable=v=>JSON.stringify(v)
 const nonblank=v=>typeof v==='string'&&v.trim().length>0
 // Route only a verified corrective phase, never a model's proposed write scope.
 // All corrections still pass the existing role, transaction and evidence guards.
-const repairOwners=Object.freeze({planning:'planning',scaffold:'coding','scaffold-conflict':'verification','RED-repair':'testing','RED-contract':'testing','test-coverage':'verification','green-diagnosis':'verification','semantic-correction':'verification',repair:'coding',refactor:'refactoring'})
+const repairOwners=Object.freeze({planning:'planning',scaffold:'coding','scaffold-conflict':'verification','RED-repair':'testing','RED-contract':'testing','test-coverage':'verification','plan-coverage':'verification','green-diagnosis':'verification','semantic-correction':'verification',repair:'coding',refactor:'refactoring'})
 const greenRepairMode=Object.freeze({'production-defect':'repair','test-defect':'RED-repair'})
 const exhausted=(limit,id)=>Object.assign(Error('recovery '+limit+' budget exhausted: '+id),{code:'BUDGET_EXHAUSTED'})
 // Retain error codes, exception types and actual values. Strip only known
@@ -243,6 +243,7 @@ export function createRecoveryPolicy(overrides={}, {clock=Date.now,signal,onEven
 export function recoveryActivation(role,extra,state){
   const mode=extra.mode??role
   if(Object.hasOwn(repairOwners,mode)&&repairOwners[mode]!==role)throw Error('recovery role differs from responsible stage: '+mode)
+  if(mode==='plan-coverage'&&extra.replan)return {kind:'diagnosis',signature:'PLAN_CROSS_TASK_RED'}
   if(mode==='scaffold-conflict')return {kind:'diagnosis',signature:'scaffold compilation ownership'}
   if(mode==='green-diagnosis')return {kind:extra.reviewCorrection?'diagnosis-correction':'diagnosis',signature:extra.executionContext?.commandHash??'green'}
   if(mode==='test-coverage'&&extra.reviewCorrection)return {kind:'diagnosis-correction',signature:'RED coverage evidence'}

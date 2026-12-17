@@ -58,3 +58,17 @@ export function planAuditReadIssue(requiredPaths,verdict,observedPaths){
   const missing=requiredPaths.filter(p=>!observed.has(p))
   return missing.length?'Read existing test and shared production evidence before approving these TDD increments: '+JSON.stringify(missing).slice(0,3000):null
 }
+
+// Automatic replanning may redistribute the unaccepted work, never widen or
+// silently discard its existing authority, accepted tasks, or expectations.
+export function replanArchitectureIssue(previous,candidate,acceptedCount,conflict){
+  if(!Array.isArray(previous)||!Array.isArray(candidate)||!Number.isSafeInteger(acceptedCount)||acceptedCount<0||acceptedCount>=previous.length||candidate.length<=acceptedCount||candidate.length>previous.length)return 'Replanning requires a nonempty replacement of the unfinished delivery suffix without increasing its task count.'
+  if(JSON.stringify(previous.slice(0,acceptedCount))!==JSON.stringify(candidate.slice(0,acceptedCount)))return 'Accepted architecture prefix is immutable.'
+  const before=previous.slice(acceptedCount),after=candidate.slice(acceptedCount)
+  const union=(tasks,field)=>[...new Set(tasks.flatMap(t=>t[field]??[]))].sort()
+  for(const field of ['codingFiles','testRoots','sharedFiles'])if(JSON.stringify(union(before,field))!==JSON.stringify(union(after,field)))return 'Replanning must preserve the exact unfinished '+field+' scope.'
+  const requirements=after.flatMap(t=>t.requirements??[])
+  for(const r of before.flatMap(t=>t.requirements??[]))if(!requirements.some(n=>n.quote===r.quote&&n.kind===r.kind&&n.description.includes(r.description)))return 'Replanning omitted an approved requirement expectation: '+r.quote
+  if(!after[0].codingFiles.includes(conflict.path)||!after[0].testRoots.some(root=>conflict.testTarget.toLowerCase().startsWith(root.toLowerCase()+'/')))return 'First replacement task must own the proven missing production dependency and preserve the failing test project.'
+  return null
+}

@@ -2,7 +2,7 @@ import {observedRepairPaths} from '../../src/core/testing/repair-scope.ts'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {compactReviewSchema,compactFinalReviewSchema,compactReviewKind,compactReviewIssue,compactReviewHandoff} from '../../src/core/testing/compact-review.ts'
-import {acceptCompactPlanReview,planReviewProtocolIssue,planAuditScope} from '../../src/core/planning/requirement-trace.ts'
+import {acceptCompactPlanReview,planReviewProtocolIssue,planAuditScope,replanArchitectureIssue} from '../../src/core/planning/requirement-trace.ts'
 import {PlanScopeError} from '../../src/core/planning/planning-boundary.ts'
 import {createHandoffJournal,handoffStage} from '../../src/core/ui/handoff-state.ts'
 import {buildActivationPrompt} from '../../src/core/orchestration/activation-prompt.ts'
@@ -154,4 +154,19 @@ test('shared existing suite requires source evidence before approval but legitim
   assert.deepEqual(planAuditScope([plan[0]],hints,()=>true),{})
   assert.deepEqual(planAuditScope(plan,t=>[{project:t.id+'/Tests.csproj',sources:tests}],()=>true),{})
   assert.deepEqual(planAuditScope([plan[0],{...plan[1],codingFiles:['App/Parser.cs','App/NewParser.cs']}],hints,()=>true),{})
+})
+
+test('automatic replan preserves the accepted prefix, authority and requirement expectations',()=>{
+  const req=(description)=>({quote:'request',kind:'behavior',description})
+  const task=(id,path,description)=>({id,objective:description,codingFiles:[path],testRoots:['Tests'],sharedFiles:[],requirements:[req(description)]})
+  const prefix=task('task-1','Accepted.cs','accepted'),a=task('task-2','Operations.cs','operations'),b=task('task-3','Parser.cs','parse')
+  const old=[prefix,a,b],conflict={path:'Parser.cs',testTarget:'Tests/Checks.csproj'}
+  const merged={...a,codingFiles:['Operations.cs','Parser.cs'],requirements:[req('operations\nparse')]}
+  const next=[prefix,merged]
+  assert.equal(replanArchitectureIssue(old,next,1,conflict),null)
+  assert.match(replanArchitectureIssue(old,[{...prefix,objective:'changed'},merged],1,conflict),/immutable/)
+  for(const field of ['codingFiles','testRoots','sharedFiles'])assert.match(replanArchitectureIssue(old,[prefix,{...merged,[field]:[...merged[field],'New']}],1,conflict),/exact unfinished/)
+  assert.match(replanArchitectureIssue(old,[prefix,{...merged,requirements:a.requirements}],1,conflict),/omitted/)
+  assert.match(replanArchitectureIssue(old,old,1,conflict),/First replacement/)
+  assert.match(replanArchitectureIssue(old,[prefix],1,conflict),/nonempty/)
 })

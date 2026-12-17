@@ -145,7 +145,7 @@ export function futureRedScopeIssue(task,futureTasks,failures){
   for(const row of failures){
     if(redFailureCause(row,{codingFiles:later,testFiles:task.testFiles??[]})!=='not-implemented')continue
     const path=compactFailureLocation(row,{codingFiles:later}).production?.path
-    if(path)return 'Existing RED crosses task boundary: '+row.name+' fails in later-owned '+path+'. Replan the inseparable recovery increment; preserve and execute the whole test project.'
+    if(path)return {path,testName:row.name,reason:'Existing RED crosses task boundary: '+row.name+' fails in later-owned '+path+'. Replan the inseparable recovery increment; preserve and execute the whole test project.'}
   }
   return null
 }

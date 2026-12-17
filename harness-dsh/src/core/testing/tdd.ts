@@ -136,7 +136,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
       if(recovery){
         const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!t.red?.valid&&!(t.attempts>0)).map(t=>t.task),failures)
-        if(issue)return {comparable:false,failures:failures.map(f=>f.name),reason:issue,productionFingerprint:production(s)}
+        if(issue)return {comparable:false,failures:failures.map(f=>f.name),reason:issue.reason,productionFingerprint:production(s),...(run.fingerprint?.available&&run.fingerprint.tree?{planConflict:{...issue,fingerprint:run.fingerprint,testTarget:target}}:{})}
       }
       let resumeAuthorGuard
       if(recovery&&s.resumeTestAuthoring===true&&!s.resumeAuthorRefresh){

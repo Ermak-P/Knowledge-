@@ -154,7 +154,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       lock.assertOwned()
       for(const [path,expected] of run.sharedSeals)if(!expected.equals(readShared(path)))throw Error('shared solution changed outside a verified registration: '+path)
     }
-    const {existingTestHints,extensionFindings,rememberConventions,controlConventions,confirmedConventions}=createDiscoveryService({root,run,readReviewSource:path=>host.readReviewSource(path)})
+    const {existingTestHints,extensionFindings,rememberConventions,controlConventions,confirmedConventions,refreshTestSourceInventory}=createDiscoveryService({root,run,readReviewSource:path=>host.readReviewSource(path)})
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
@@ -232,10 +232,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       return g
     }
     const host={
-      ...createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace,log,resumed,pending,root,baseline,readShared,readReviewSource:path=>host.readReviewSource(path),existingTestHints,extensionFindings,qualifyExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})}),
+      ...createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace,log,resumed,pending,root,baseline,readShared,readReviewSource:path=>host.readReviewSource(path),existingTestHints,extensionFindings,refreshTestSourceInventory,checkFrozenTdd:(state,red)=>tdd.checkTdd(state,red),qualifyExecutionContracts:createExecutionContractQualification({run,fresh,assertUnchanged,qualifiedProjectFacts,evaluateProjectFact,s})}),
       recordCompileRepairOutcome:(state,result,outcome)=>handoffJournal.verifyCompileRepair(run.id,result.producer?.agentId,state.task.id,outcome),
       assertSupportedJsonSchema:libs.schemaValidator,
-      planReady:plan=>handoffJournal.planReady(run.id,plan),
+      planReady:(plan,replacement)=>handoffJournal.planReady(run.id,plan,replacement),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       recoveryPolicy:run.recovery,
       ...(knowledgeStep?{knowledgeTeaching:basis.filter(b=>b.kind==='user-message').slice(-6).map(b=>({eventRef:b.eventRef,text:b.text.slice(0,4000)})),

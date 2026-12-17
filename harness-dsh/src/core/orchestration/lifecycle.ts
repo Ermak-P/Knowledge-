@@ -10,7 +10,7 @@ export {authorTestingSchema,assertDshSchema,assertEngineeringSchemas} from './ro
 export {deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {EvidenceBook} from '../evidence/evidence-book.ts'
 export {semanticVerdictError} from '../evidence/evidence-book.ts'
-import {compactPlanReviewSchema,acceptCompactPlanReview} from '../planning/requirement-trace.ts'
+import {compactPlanReviewSchema,acceptCompactPlanReview,replanArchitectureIssue} from '../planning/requirement-trace.ts'
 import {architecturePlanSchema,planConfirmationSchema,needsTestingScope} from '../planning/architecture-plan.ts'
 import {freeze,planError,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {activationPhase} from './activation-phase.ts'
@@ -276,7 +276,7 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       await host.acceptPlan?.(plan);acceptedPlan=plan
     }
     host.planReady?.(plan)
-    const architecture=plan
+    let architecture=plan
     const provisional=await host.beginArchitectureExecution(architecture)
     if(!Array.isArray(provisional)||provisional.length!==architecture.length||provisional.some((t,i)=>t.id!==architecture[i].id||t.architectureOnly===true))throw Error('Host did not materialize the approved architecture')
     if(host.preflightPlan){progress('sandbox-plan-preflight',null);await host.preflightPlan(provisional);check()}
@@ -285,7 +285,48 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       if(needsTestingScope(architecture[i])){state.architecturePending=architecture[i];state.registrationRequired=true}
       return state
     })
-    for(const s of states)await execute(s,'')
+    let replanned=false
+    for(let i=0;i<states.length;){
+      const s=states[i]
+      try{await execute(s,'');i++}catch(error){
+        // Only a Host-proven pre-RED cross-task baseline conflict can replace
+        // the unfinished suffix. Model prose and post-freeze failures cannot.
+        if(replanned||error.code!=='PLAN_CROSS_TASK_RED'||!error.planConflict||!host.prepareReplan||!host.acceptReplan||signal.aborted||states.slice(i).some(t=>t.red?.valid)||states.slice(0,i).some(t=>!t.lastAcceptedSnapshot?.available))throw error
+        replanned=true
+        const context=await host.prepareReplan(architecture,i,s,error.planConflict)
+        check();progress('planning-recovery',s.task,error.message)
+        planningMetrics.activations++;planningMetrics.corrections++
+        const revised=await child('planning',null,{request,replan:context,correction:{reason:error.message,diagnostic:{code:'PLAN_CROSS_TASK_RED'},instruction:context.instruction}},planConfirmationSchema)
+        planningMetrics.formalAttempts++
+        const checked=await host.validateDraft(revised.structured,revised.fingerprint)
+        if(!checked.valid||checked.clarification)throw planError(checked.diagnostics??[])
+        const candidate=checked.plan
+        const issue=replanArchitectureIssue(architecture,candidate,i,error.planConflict)
+        if(issue)throw Error(issue)
+        planningMetrics.auditAttempts++
+        const auditContext=host.planAuditContext?.(candidate)??{}
+        const requiredPlanReads=[...new Set([...(auditContext.requiredPlanReads??[]),...(context.requiredPlanReads??[])])]
+        const audit=await child('verification',null,{mode:'plan-coverage',request,plan:candidate,...auditContext,requiredPlanReads,replan:context},compactPlanReviewSchema)
+        try{acceptCompactPlanReview(candidate,audit.structured,requiredPlanReads,audit.observedPaths)}catch(e){planningMetrics.auditRejected++;settleReview(audit,'rejected',String(e));throw e}
+        settleReview(audit,'pass','Independent review accepted the replacement unfinished architecture')
+        const replacement=await host.acceptReplan(candidate,audit.fingerprint??revised.fingerprint)
+        if(!Array.isArray(replacement)||replacement.length!==candidate.length-i||replacement.some((t,j)=>t.id!==candidate[i+j].id||t.architectureOnly===true))throw Error('Host did not materialize the replacement architecture')
+        if(host.preflightPlan){await host.preflightPlan(replacement);check()}
+        await book.drain()
+        const old=states.slice(i),attempts=new Map(old.map(t=>[t.task.id,t.attempts]))
+        for(const t of old)book.tasks.delete(t.task.id)
+        architecture=freeze(candidate);acceptedPlan=architecture
+        states.splice(i,states.length-i,...replacement.map((t,j)=>{
+          const state=book.add(t,runId,sessionId,basis)
+          state.attempts=attempts.get(t.id)??0
+          if(needsTestingScope(architecture[i+j])){state.architecturePending=architecture[i+j];state.registrationRequired=true}
+          return state
+        }))
+        activeState=states[i]
+        host.planReady?.(architecture,true)
+        progress('planning-recovered',states[i].task,'Replaced only unfinished tasks; retained accepted task contracts and existing test files.')
+      }
+    }
     if(states.some(s=>s.architecturePending))throw Error('unqualified Testing contract cannot enter final verification')
     plan=freeze(states.map(s=>s.task));acceptedPlan=plan
     let pendingReviewRepairs=new Map()

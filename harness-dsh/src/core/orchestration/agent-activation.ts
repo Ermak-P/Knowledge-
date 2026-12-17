@@ -16,7 +16,7 @@ import {buildActivationPrompt} from './activation-prompt.ts'
 // One reserved child, one native activation, one finally-owned cleanup.
 export function createAgentActivation({runtime,run,host,root,parent,request,fresh,assertUnchanged,reconcilePlanWorkspace=async(run,before,after,boundary,scope)=>{assertUnchanged(run,before,after,boundary,scope);return after},redDiagnostics,agentTextLimit,assignments,outputLimits,presets,subagentReasoningEffort,tdd,confirmedConventions,controlConventions,existingTestHints,extensionFindings,rememberConventions,checkMembership,authorTestingResult,authorCodingIssue}){
   return async function spawnOnce(role,state,extra,schema,childSignal,onUsage,previousReadOnly){
-    if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>3)throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
+    if(role==='planning'&&(run.planningActivations=(run.planningActivations??0)+1)>(extra.replan&&run.replan?4:3))throw Error('Planning activation limit reached; return a concrete unresolved architecture diagnostic')
     if(!roles.includes(role)||childSignal.aborted)throw Error('invalid or cancelled role')
     await run.refreshKnowledgeCheckout?.()
     childSignal.throwIfAborted()

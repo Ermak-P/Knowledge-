@@ -7,16 +7,52 @@ import {planApprovalResponse} from '../planning/planning-boundary.ts'
 import {validateFormalPlan,deduplicateIdenticalTasks} from '../planning/plan-validator.ts'
 import {validateArchitecture,materializeExecutionTask,provisionalProductionTask,needsTestingScope} from '../planning/architecture-plan.ts'
 import {automaticTestingProposal,conflictScope} from './pre-red-coordination.ts'
-import {planAuditScope} from '../planning/requirement-trace.ts'
+import {planAuditScope,replanArchitectureIssue} from '../planning/requirement-trace.ts'
 import {frozenTestPath} from './role-policy.ts'
 
 // Own the approved architecture and the materialization of execution contracts.
-export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace=async(run,before,after,boundary,scope)=>{assertUnchanged(run,before,after,boundary,scope);return after},log,resumed,pending,root,baseline,readShared,readReviewSource,existingTestHints,extensionFindings,qualifyExecutionContracts}){
+export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,basis,requireApproval,approved,approval,lock,fresh,assertUnchanged,reconcilePlanWorkspace=async(run,before,after,boundary,scope)=>{assertUnchanged(run,before,after,boundary,scope);return after},log,resumed,pending,root,baseline,readShared,readReviewSource,existingTestHints,extensionFindings,qualifyExecutionContracts,refreshTestSourceInventory,checkFrozenTdd}){
   const planHost={
     preparePlan:raw=>applyKnownProjectFacts(raw,run.discoveredFacts),
     validateDraft(raw){return run.validateArchitecture(raw,true)},
     validateExecutionContracts:qualifyExecutionContracts,
-    planAuditContext:plan=>planAuditScope(plan,existingTestHints,path=>existsSync(resolve(root,path))),
+    planAuditContext:plan=>{
+      const context=planAuditScope(plan,existingTestHints,path=>existsSync(resolve(root,path)))
+      return run.replan?{...context,requiredPlanReads:[...new Set([...(context.requiredPlanReads??[]),...run.replan.requiredPlanReads])]}:context
+    },
+    async prepareReplan(previous,acceptedCount,state,conflict){
+      await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned();signal.throwIfAborted()
+      if(run.teardownFailed||run.replan||run.replanUsed||state.red?.valid||!conflict.fingerprint?.available||!conflict.fingerprint.tree)throw Error('Automatic replanning unavailable: unsettled or already frozen execution')
+      const states=[...run.book.tasks.values()],prefix=states.slice(0,acceptedCount),suffix=states.slice(acceptedCount)
+      if(suffix[0]!==state||prefix.some(s=>!s.lastAcceptedSnapshot?.available||s.task.tdd&&(!s.red?.valid||!s.greenPassed||!checkFrozenTdd(s,s.red)))||suffix.some(s=>s.red?.valid||run.scaffoldTransactions.has(s)||run.codingTransactions.has(s)))throw Error('Automatic replanning cannot preserve accepted work or outstanding transactions')
+      const snapshot=fresh()
+      assertUnchanged(run,conflict.fingerprint,snapshot,'automatic replanning from trusted failing baseline')
+      run.assertShared()
+      const testFiles=state.task.testFiles.filter(p=>existsSync(resolve(root,p)))
+      const requiredPlanReads=[...new Set([conflict.path,...testFiles.filter(p=>/\.cs$/i.test(p))])]
+      run.replan={previous,acceptedCount,conflict,testFiles,requiredPlanReads}
+      run.replanUsed=true
+      // Old discovery observations describe a pre-implementation workspace.
+      // Do not reuse them or stale evaluated facts as current evidence.
+      run.discoverySnapshot=snapshot;run.planningSnapshot=snapshot;run.planningReads=[];run.planningReferences=[];run.planningWorkspaceQueries=[];run.auditedWorkspaceQueries=[];run.discoveredFacts=[]
+      refreshTestSourceInventory?.()
+      return {acceptedArchitecture:previous.slice(0,acceptedCount),remainingArchitecture:previous.slice(acceptedCount),conflict:{path:conflict.path,testName:conflict.testName,testTarget:conflict.testTarget,reason:conflict.reason},existingTestFiles:testFiles,requiredPlanReads,instruction:'Submit ONLY the replacement unfinished tasks to harness_validate_plan. Harness prepends the immutable accepted prefix. Preserve the union of production, test-root and shared scopes, all requirement expectations and the failing test project; group the inseparable behavior into its first replacement task. Do not edit files.'}
+    },
+    async acceptReplan(plan,snapshot){
+      lock.assertOwned();signal.throwIfAborted()
+      const replan=run.replan
+      if(!replan)throw Error('No active automatic replanning transaction')
+      const issue=replanArchitectureIssue(replan.previous,plan,replan.acceptedCount,replan.conflict)
+      if(issue)throw Error(issue)
+      assertUnchanged(run,snapshot,fresh(),'replanned architecture after independent review')
+      run.assertShared()
+      for(const s of [...run.book.tasks.values()].slice(0,replan.acceptedCount))if(s.red?.valid&&!checkFrozenTdd(s,s.red))throw Error('Accepted frozen TDD inputs changed during replanning')
+      run.approvedArchitectureSnapshot=snapshot
+      run.replanTestScope={taskId:plan[replan.acceptedCount].id,target:replan.conflict.testTarget,files:replan.testFiles}
+      const replacement=await planHost.beginArchitectureExecution(plan,replan.acceptedCount)
+      run.replan=undefined
+      return replacement
+    },
     ...(resumed?.planConflict?{priorPlanConflict:resumed.planConflict}:{}),
     async planningDecision(raw,plan,plannedFingerprint){
       if(signal.aborted)throw Error('cancelled')
@@ -89,6 +125,8 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       proposal=augmented.proposal
       const selected=materializeExecutionTask(task,proposal,{productionTargets:productionProjectsForTask(task,run.projectPaths,run.testProjects),requireRequirements:true,isNewTestTarget:p=>{try{return safePath(root,resolve(root,p))===p&&!existsSync(resolve(root,p))&&!gitContainsPath(root,p)}catch{return false}}})
       if(!selected.valid)return selected
+      const retained=run.replanTestScope
+      if(retained?.taskId===task.id&&(selected.task.criteria.find(c=>c.kind==='test')?.target!==retained.target||retained.files.some(p=>!selected.task.testFiles.includes(p))))return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:task.id,reason:'Replanned task must retain the original failing test project and existing assigned test files'}]}
       const frozen=selected.task.testFiles.find(p=>frozenTestPath(run.book.tasks.values(),p))
       if(frozen)return {valid:false,diagnostics:[{code:'TEST_SCOPE',path:frozen,reason:'Test source belongs to an earlier frozen RED; cannot expand scope'}]}
       const candidate=[...previous,selected.task]
@@ -107,17 +145,17 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       const checked=await planHost.validateExecutionContracts({tasks:candidate},snapshot,true)
       return checked.valid?{valid:true,task:checked.plan.at(-1),diagnostics:[],extensionFindings:augmented.findings}:checked
     },
-    async beginArchitectureExecution(architecture){
+    async beginArchitectureExecution(architecture,acceptedCount=0){
       let snapshot=run.approvedArchitectureSnapshot??run.planningSnapshot
       if(!snapshot?.available||!snapshot.tree)throw Error('approved architectural snapshot unavailable')
       snapshot=await reconcilePlanWorkspace(run,snapshot,fresh(),'approved architecture before execution',{plan:architecture,queries:run.auditedWorkspaceQueries})
       run.approvedArchitectureSnapshot=snapshot
       run.architectureTasks=architecture
-      if(architecture.length>1)run.approvedTestRoots=[...new Set(architecture.flatMap(task=>task.testRoots))]
+      run.approvedTestRoots=architecture.length>1?[...new Set(architecture.flatMap(task=>task.testRoots))]:[]
       const firstTdd=architecture.findIndex(task=>task.tdd)
       run.additiveSolutions=new Set(firstTdd<0?[]:architecture.slice(firstTdd+1).flatMap(task=>task.sharedFiles))
       const provisional=[],knownProjects=[...run.projectPaths]
-      for(const task of architecture){
+      for(const task of architecture.slice(acceptedCount)){
         if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,knownProjects,run.testProjects)))
         else{
           const selected=materializeExecutionTask(task,null,{requireRequirements:true})
@@ -142,7 +180,17 @@ export function installPlanValidation({run,lock,root,request,tddMode,preparePlan
   run.requireRequirements=true
   run.validateArchitecture=(raw,internal)=>{
     lock.assertOwned()
-    return validateArchitecture(raw,{request,internal,tddMode,requireRequirements:true,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
+    const replan=run.replan
+    if(replan&&!internal&&Array.isArray(raw?.tasks)&&!raw.questions?.length){
+      const prefix=replan.previous.slice(0,replan.acceptedCount).map(({objective,codingFiles,testRoots,sharedFiles,context,requirements})=>({objective,codingFiles,testRoots,sharedFiles,...(context?{context}:{}),requirements:requirements.map(({quote,description,kind})=>({quote,expected:description,kind}))}))
+      raw={...raw,tasks:[...prefix,...raw.tasks]}
+    }
+    const result=validateArchitecture(raw,{request,internal,tddMode,requireRequirements:true,scope:plan=>validateTaskPaths(root,plan,run.testProjects,run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{architectureOnly:true})})
+    if(replan&&result.valid){
+      const issue=result.clarification?'Automatic replanning cannot change the user request or request clarification.':replanArchitectureIssue(replan.previous,result.plan,replan.acceptedCount,replan.conflict)
+      if(issue)return {valid:false,diagnostics:[{code:'PLAN_REPLAN_SCOPE',path:'tasks',reason:issue}]}
+    }
+    return result
   }
   run.readAuthorSource=readReviewSource
   run.validateExecutionContracts=(raw,deferFacts=true)=>{

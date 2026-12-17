@@ -34,7 +34,7 @@ export function createDiscoveryService({root,run,readReviewSource}){
     if(!include(p))return []
     try{const target=resolve(root,safePath(root,p));return existsSync(target)&&statSync(target).size<=65536&&readFileSync(target,'utf8')===v.content?[v.facts]:[]}catch{return []}
   })
-  return {existingTestHints,extensionFindings,rememberConventions,controlConventions,confirmedConventions}
+  return {existingTestHints,extensionFindings,rememberConventions,controlConventions,confirmedConventions,refreshTestSourceInventory:()=>{testSourceInventory=undefined}}
 }
 
 export async function initializeProjectFacts({run,approved,pending,config,request,root,parent,runtime,signal,s,xml,timeoutMs,fresh,assertUnchanged,log,failProcessCleanup}){

@@ -60,11 +60,12 @@ export function createHandoffJournal({maxRuns=8,maxSteps=256,maxDiagnostics=60,c
       publish()
     },
     phase(id,p){const r=runs.get(id);if(!r)return;r.phase=text(p.phase,80);if(!['blocked','cancelled','completed'].includes(r.phase)){r.lastWorkPhase=r.phase;r.lastWorkTaskId=p.taskId??null}r.taskId=p.taskId??null;if(r.taskId&&r.phase==='accepted'&&!r.acceptedTaskIds.includes(r.taskId))r.acceptedTaskIds.push(r.taskId);if(r.taskId&&['repair','repair-attempt','green-failure','frozen-test-recovery'].includes(r.phase))r.acceptedTaskIds=r.acceptedTaskIds.filter(id=>id!==r.taskId);r.detail=text(p.detail);changed(r)},
-    // Publish the entire accepted plan once, not partial Testing registrations.
-    planReady(id,plan){
-      const r=runs.get(id);if(!r||r.plannedTasks.length||!Array.isArray(plan)||!plan.length)return
+    // Replace the display plan only for an explicitly Host-approved replan.
+    planReady(id,plan,replacement=false){
+      const r=runs.get(id);if(!r||r.plannedTasks.length&&!replacement||!Array.isArray(plan)||!plan.length)return
       const tasks=plan.map(t=>({id:t.id,objective:text(t.objective,300)}))
       if(tasks.some(t=>typeof t.id!=='string'||!t.id)||new Set(tasks.map(t=>t.id)).size!==tasks.length)return
+      if(replacement&&r.acceptedTaskIds.some(id=>!tasks.some(t=>t.id===id&&t.objective===r.plannedTasks.find(p=>p.id===id)?.objective)))return
       r.plannedTasks=tasks;changed(r)
     },
     diagnostic(id,v){

@@ -43,7 +43,9 @@ test('recovered RED cannot consume a later-only production stub; shared paths re
   const first={codingFiles:['App/Operations.cs'],testFiles:['Tests/OperationsTests.cs']}
   const later={codingFiles:['App/Parser.cs','App/Operations.cs']}
   const row={name:'Parse',message:'System.NotImplementedException: stub',stackTrace:'at App.Parser.Parse() in C:/repo/App/Parser.cs:line 4\n at Checks.Parse() in C:/repo/Tests/ParserTests.cs:line 8'}
-  assert.match(futureRedScopeIssue(first,[later],[row]),/Parse fails in later-owned App\/Parser\.cs/)
+  const conflict=futureRedScopeIssue(first,[later],[row])
+  assert.match(conflict.reason,/Parse fails in later-owned App\/Parser\.cs/)
+  assert.equal(conflict.path,'App/Parser.cs');assert.equal(conflict.testName,'Parse')
   assert.equal(futureRedScopeIssue(first,[later],[{...row,stackTrace:row.stackTrace.replace('App/Parser.cs','App/Operations.cs')}]),null)
   assert.equal(futureRedScopeIssue({...first,codingFiles:[...first.codingFiles,'App/Parser.cs']},[later],[row]),null)
   assert.equal(futureRedScopeIssue(first,[later],[{...row,message:'Expected value 1, found 0'}]),null)
