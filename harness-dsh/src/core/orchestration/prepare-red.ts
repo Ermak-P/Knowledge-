@@ -113,7 +113,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     const repair=()=>child('testing',s,{...taskPrompt(s),mode:'RED-repair',...extra},testingSchema)
     const before=extra.qualityIssues?host.testSourceDigest?.(s):undefined
     const result=await (host.repairTests?host.repairTests(s,repair,signal,paths?[...new Set(paths)]:undefined):repair())
-    if(extra.qualityIssues&&result.structured.verdict==='pass'&&before!==undefined&&before===host.testSourceDigest?.(s))throw Error('RED test quality failed: repair made no source changes; tests not repeated')
+    if(extra.qualityIssues&&(result.structured.verdict==='pass'||result.noRedCandidate)&&before!==undefined&&before===host.testSourceDigest?.(s))throw Error('RED test quality failed: repair made no source changes; tests not repeated')
     return result
   }
   // Do not confuse a broken existing test project with a new project.
@@ -169,6 +169,12 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     expectedAfterScaffold=repaired.structured.expectedFailures
   }
   let requalifiedRed,priorPassingTestSources=[]
+  const retainOriginalSources=()=>{
+    if(!host.readReviewSource)throw Error('Coverage correction requires original source evidence')
+    const sources=s.task.testFiles.filter(p=>/\.cs$/i.test(p)).map(path=>({path,source:host.readReviewSource(path)}))
+    if(sources.some(row=>typeof row.source!=='string')||sources.reduce((n,row)=>n+Buffer.byteLength(row.source),0)>64000)throw Error('Coverage correction original source evidence unavailable')
+    return sources
+  }
   const replanCandidates=()=>[...book.tasks.values()].filter(t=>t!==s&&!t.attempts&&!t.red&&!t.satisfied).map(t=>({id:t.task.id,codingFiles:t.task.codingFiles,requirements:(t.architecturePending??t.task).requirements??[]}))
   const planConflictError=(conflict,fingerprint)=>Object.assign(Error('TDD plan conflict: '+conflict.detail),{code:'PLAN_CROSS_TASK_RED',planConflict:{...conflict,reason:conflict.detail,testTarget:s.task.criteria.find(c=>c.kind==='test')?.target,fingerprint}})
   redAttempts:for(let attempt=0;attempt<10;attempt++){
@@ -217,9 +223,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       coverageRepairUsed=true
       preserveInventory(seal.results.map(name=>({name})))
       requiredCaseInventory=[...new Set([...requiredCaseInventory,...seal.caseInventory])]
-      if(!host.readReviewSource)throw Error('Already-satisfied coverage correction requires original source evidence')
-      priorPassingTestSources=s.task.testFiles.filter(p=>/\.cs$/i.test(p)).map(path=>({path,source:host.readReviewSource(path)}))
-      if(priorPassingTestSources.some(row=>typeof row.source!=='string')||priorPassingTestSources.reduce((n,row)=>n+Buffer.byteLength(row.source),0)>64000)throw Error('Already-satisfied coverage correction original source evidence unavailable')
+      priorPassingTestSources=retainOriginalSources()
       const digest=host.testSourceDigest?.(s)
       progress('red-test-coverage-repair',s.task,reviewed.structured.detail)
       const repaired=await repairTests({coverageIssues:reviewed.structured.detail,expectedFailures:[],baselineFailures:baseline.failures??[],allowAlreadySatisfied:true})
@@ -328,11 +332,13 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
             if(Array.isArray(red.redCaseInventory))requiredCaseInventory=[...red.redCaseInventory]
             const coverageDetail=reviewed.structured.detail
             progress('red-test-coverage-repair',s.task,coverageDetail)
-            const repaired=await repairTests({coverageIssues:coverageDetail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[]})
-            if(repaired.structured.verdict!=='pass'||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
+            const allowAlreadySatisfied=!restart&&!baseline.failures?.length&&!!host.qualifySatisfied&&(baseline.newProject||!!baseline.passingBaseline)
+            if(allowAlreadySatisfied)priorPassingTestSources=retainOriginalSources()
+            const repaired=await repairTests({coverageIssues:coverageDetail,expectedFailures:expected,baselineFailures:baseline.failures??[],recoveryFailures:baseline.recoveryFailures??[],allowAlreadySatisfied})
+            if(repaired.structured.verdict!=='pass'&&!repaired.noRedCandidate||digest!==undefined&&digest===host.testSourceDigest?.(s))throw Error('RED test quality failed: coverage repair made no valid changes')
             if(host.rebaselineAfterQualityRepair)baseline=await host.rebaselineAfterQualityRepair(s,baseline,signal)
             if(s.registrationRequired)s.registrationBaseline=baseline
-            expectedAfterScaffold=requalifyChangedContract?host.correctedRedSelectors(baseline,repaired.structured.expectedFailures):repaired.structured.expectedFailures
+            expectedAfterScaffold=repaired.noRedCandidate?null:requalifyChangedContract?host.correctedRedSelectors(baseline,repaired.structured.expectedFailures):repaired.structured.expectedFailures
             // All original executed identities remain mandatory; a
             // reviewed correction can make a prior failed case pass.
             continue

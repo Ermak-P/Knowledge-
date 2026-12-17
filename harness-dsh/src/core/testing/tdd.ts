@@ -504,7 +504,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(!includesResults(methodInventory(failed),seal.caseInventory)||!includesResults(resultNames(failed),seal.results))throw Error('Existing regression omitted frozen cases')
       const derived=observedRedSelectors(failed)
       if(derived.reason)throw Error('Existing regression cannot establish RED: '+derived.reason)
-      const base={comparable:true,failures:[],baselineTestProject:failed.testProject,baselineResults:resultNames(failed),baselineCaseInventory:methodInventory(failed),productionFingerprint:production(s)}
+      const base={comparable:true,failures:[],baselineTestProject:failed.testProject,baselineResults:resultNames(failed),baselineCaseInventory:methodInventory(failed),baselineInventory:failed.results.map(r=>({key:redRowKey(r),outcome:r.outcome})),productionFingerprint:production(s)}
       const red=await this.red(s,base,derived.expectedFailures,signal)
       if(!red.valid||red.redDiagnostic?.signature!==failureDigest(failed.failures)||hash(red.redCaseInventory)!==hash(base.baselineCaseInventory)||compare(red.workspaceFingerprint,failed.fingerprint)!=='same')throw Error('Existing regression RED not reproduced: '+String(red.reason??'failure changed'))
       return {red,baseline:base}

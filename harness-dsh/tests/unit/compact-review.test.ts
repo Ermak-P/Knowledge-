@@ -167,7 +167,7 @@ test('automatic replan preserves the accepted prefix, authority and requirement 
   assert.match(replanArchitectureIssue(old,[{...prefix,objective:'changed'},merged],1,conflict),/immutable/)
   for(const field of ['codingFiles','testRoots','sharedFiles'])assert.match(replanArchitectureIssue(old,[prefix,{...merged,[field]:[...merged[field],'New']}],1,conflict),/exact unfinished/)
   assert.match(replanArchitectureIssue(old,[prefix,{...merged,requirements:a.requirements}],1,conflict),/omitted/)
-  assert.match(replanArchitectureIssue(old,old,1,conflict),/First replacement/)
+  assert.match(replanArchitectureIssue(old,old,1,conflict),/change the diagnosed/)
   assert.match(replanArchitectureIssue(old,[prefix],1,conflict),/nonempty/)
 })
 
@@ -190,4 +190,16 @@ test('already-satisfied test seal has the same assigned and evaluated input prot
   assert.equal(frozenRegistrationInput([s],'Tests/External.cs'),true)
   assert.equal(frozenTestPath([s],'App/Value.cs'),false)
   assert.equal(s.red,null)
+})
+
+test('pre-freeze coverage can prove a shared-file architecture defect without granting writes',()=>{
+  const task={id:'a',tdd:true,codingFiles:['App/Shared.cs'],testFiles:['Tests/A.cs']}
+  const later={id:'b',codingFiles:['App/Shared.cs'],requirements:[{quote:'request',kind:'behavior',description:'second behavior'}]}
+  const extra={task,mode:'test-coverage',replanCandidates:[later]},conflict={path:'App/Shared.cs',testPath:'Tests/A.cs',laterTaskId:'b',detail:'Current test requires the deferred contract'}
+  const blocked={verdict:'blocked',detail:'incompatible increment',planConflict:conflict}
+  assert.equal(compactReviewIssue('coverage',extra,blocked,['App/Shared.cs','Tests/A.cs']),null)
+  assert.match(compactReviewIssue('coverage',extra,blocked,['Tests/A.cs']),/observed/)
+  assert.match(compactReviewIssue('coverage',extra,{...blocked,verdict:'pass'},['App/Shared.cs','Tests/A.cs']),/Plan conflict/)
+  assert.match(compactReviewIssue('coverage',{...extra,replanCandidates:[]},blocked,['App/Shared.cs','Tests/A.cs']),/Plan conflict/)
+  assert.match(compactReviewIssue('coverage',extra,{...blocked,planConflict:{...conflict,path:'Unplanned.cs'}},['Unplanned.cs','Tests/A.cs']),/Plan conflict/)
 })

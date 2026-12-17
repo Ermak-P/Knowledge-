@@ -45,7 +45,7 @@ function diagnosisAnchors(d){
 }
 function newStrategy(previous,current){
   const before=diagnosisAnchors(previous),after=diagnosisAnchors(current)
-  return before.length>0&&after.length>0&&after.some(a=>!before.some(b=>a.path===b.path&&a.excerpt===b.excerpt))
+  return nonblank(current?.detail)&&current.detail!==previous?.detail&&before.length>0&&after.length>0&&after.some(a=>!before.some(b=>a.path===b.path&&(a.line===b.line||a.excerpt===b.excerpt)))
 }
 const exhausted=(limit,id)=>Object.assign(Error('recovery '+limit+' budget exhausted: '+id),{code:'BUDGET_EXHAUSTED'})
 // Retain error codes, exception types and actual values. Strip only known

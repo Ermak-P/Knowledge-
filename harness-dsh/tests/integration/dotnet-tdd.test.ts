@@ -536,6 +536,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     {name:'two failed repairs restore exact checkpoint',recovery:'rollback',changed:true},
     {name:'infrastructure failure rolls back without agent repair',recovery:'infra',changed:true},
     {name:'interrupted author restores settled changes',recovery:'interrupted',changed:true},
+    {name:'owned forbidden friend grant is safely rolled back',recovery:'friend-rollback',changed:true},
     {name:'interrupted repair restores settled changes',recovery:'repair-interrupted',changed:true},
     {name:'verification exception restores settled changes',recovery:'check-interrupted',changed:true},
     {name:'unconfirmed cleanup prevents restoration',recovery:'cleanup',error:/cleanup unconfirmed/},
@@ -570,7 +571,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
       verify:async(expectedSnapshot)=>{
         checks++
         assert.deepEqual(expectedSnapshot,fp(),'verification must receive the current transaction snapshot')
-        if(checks===1&&scenario.recovery!=='interrupted')assert.notEqual(expectedSnapshot.tree,snapshot.tree,'first refactor verification must not use the old Coding snapshot')
+        if(checks===1&&!['interrupted','friend-rollback'].includes(scenario.recovery))assert.notEqual(expectedSnapshot.tree,snapshot.tree,'first refactor verification must not use the old Coding snapshot')
         if(checks===1&&scenario.recovery==='check-interrupted')throw Error('SDK check interrupted')
         const value=readFileSync(join(root,app),'utf8')
         if(scenario.recovery==='accept'||scenario.recovery!=='rollback-fail'&&(value==='fixed'||value===original.toString()))return {status:'pass',run:{classifier:'test_pass',fingerprint:fp()}}
@@ -589,7 +590,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
     const action=()=>controller.runRefactor(state,red,paths,snapshot,async()=>{
       calls++;scenario.edit?.(context)
       if(recovery){
-        ownedWrite('broken source longer than original '.repeat(5))
+        ownedWrite(scenario.recovery==='friend-rollback'?'[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Tests")]':'broken source longer than original '.repeat(5))
         if(scenario.recovery==='cleanup'){unsafe=true;throw Error('agent interrupted')}
         if(scenario.recovery==='external'){write(app,'external user edit');throw Error('agent interrupted')}
         if(scenario.recovery==='pending'){tx.begin(app,++seq,{name:'write',args:{content:'unsettled'}});throw Error('agent interrupted')}
@@ -605,7 +606,7 @@ test('post-GREEN refactor guard seals real Git inputs and admits only existing p
         assert.deepEqual(readFileSync(join(root,'App/Program.cs')),untouched)
         if(scenario.recovery==='accept'){assert.equal(repairs,0);assert.equal(checks,1);assert.notEqual(result.verifiedGreen.run.fingerprint.tree,snapshot.tree);assert.equal(result.rolledBack,undefined)}
         else if(scenario.recovery==='repair'){assert.equal(repairs,1);assert.equal(checks,2);assert.equal(readFileSync(join(root,app),'utf8'),'fixed')}
-        else {assert.equal(result.rolledBack,true);assert.equal(repairs,['infra','interrupted','check-interrupted'].includes(scenario.recovery)?0:scenario.recovery==='repair-interrupted'?1:2);assert.equal(checks,scenario.recovery==='interrupted'?1:['infra','repair-interrupted','check-interrupted'].includes(scenario.recovery)?2:4);assert.deepEqual(readFileSync(join(root,app)),original)}
+        else {assert.equal(result.rolledBack,true);assert.equal(repairs,['infra','interrupted','check-interrupted','friend-rollback'].includes(scenario.recovery)?0:scenario.recovery==='repair-interrupted'?1:2);assert.equal(checks,['interrupted','friend-rollback'].includes(scenario.recovery)?1:['infra','repair-interrupted','check-interrupted'].includes(scenario.recovery)?2:4);assert.deepEqual(readFileSync(join(root,app)),original)}
       }
     }
   })
@@ -809,6 +810,18 @@ test('already-satisfied evidence is a real passing suite, never a RED, and prese
   assert.equal((await controller.green(state,state.satisfied,signal)).status,'pass')
   run={...success,results:[{...row,name:'Replacement'}]}
   assert.equal((await controller.green(state,state.satisfied,signal)).status,'blocked')
+  const failedRow={...row,outcome:'Failed',message:'FluentAssertions assertion failed'}
+  const failed={...success,classifier:'test_failure',outcome:'fail',exitCode:1,results:[failedRow],failures:[failedRow],passed:0,failed:1}
+  run=failed
+  const failure=await controller.green(state,state.satisfied,signal)
+  assert.equal(failure.status,'fail');assert.equal(failure.failure.classifier,'test_failure')
+  const qualified=await controller.qualifySatisfiedRegression(state,state.satisfied,failed,signal)
+  assert.equal(qualified.red.valid,true);assert.equal(qualified.red.redExpected[0],row.name)
+  state.red=qualified.red;state.satisfied=undefined
+  run=success;assert.equal((await controller.green(state,state.red,signal)).status,'pass')
+  // Re-establish the original no-RED case to exercise freeze rejection.
+  const requalified=await controller.red(state,baseline,null,signal)
+  state.red=null;state.satisfied=requalified.satisfaction
   run=success;writeFileSync(join(root,source),'changed after acceptance')
   assert.equal(controller.checkTdd(state,state.satisfied),false)
   assert.equal((await controller.green(state,state.satisfied,signal)).status,'blocked')

@@ -108,7 +108,7 @@ export function createTaskVerification({host,book,request,signal,progress,check,
     // Deterministic work is executed by the trusted host only when missing or stale.
     // Fresh failed evidence is not retried until Coding repairs it.
     if(host.check){
-      const checks=s.task.criteria.filter(c=>gate.details.some(d=>d.id===c.id&&d.recheck))
+      const checks=s.task.criteria.filter(c=>gate.details.some(d=>d.id===c.id&&(d.recheck||s.satisfied&&c.kind==='test'&&d.reason==='actual check failed')))
       // A failed build can prevent tests from running at all. Repair it first.
       if(gate.details.some(d=>d.reason==='actual check failed'&&s.task.criteria.some(c=>c.id===d.id&&c.kind==='build')))return {...gate,status:'fail'}
       let lastCheckSnapshot

@@ -6,13 +6,14 @@ import {createActivationRecovery} from '../../src/core/orchestration/activation-
 const make=(tree,errors,kind='compile_failure')=>({status:'fail',run:{classifier:kind,fingerprint:{available:true,tree},failed:kind==='test_failure'?errors.length:0,passed:0,results:errors,failures:errors},failure:{classifier:kind,compileErrors:errors}})
 const error=(code,message)=>({path:'App.cs',code,message})
 const reserve=(p,kind='repair',signature='defect')=>p.reserve({taskId:'task',kind,stage:'GREEN',role:'coding',signature})
-test('all recovery attempts are reserved before execution and share one task budget',()=>{
+test('execution attempts share one task budget; read-only diagnosis has a separate allowance',()=>{
   const p=createRecoveryPolicy({maxTaskRecoveryAttempts:3,maxRepairAttemptsPerDefect:2})
   const a=reserve(p);p.settle(a,{inputTokens:4,outputTokens:3,settledAttempts:1},'failed')
   assert.throws(()=>p.settle(a,null,'failed'),/already settled/)
   reserve(p);assert.throws(()=>reserve(p),/defect budget/)
-  reserve(p,'restart');assert.throws(()=>reserve(p,'diagnosis'),/attempt budget/)
-  const s=p.snapshot()[0];assert.equal(s.attempts,3);assert.equal(s.tokens,7);assert.equal(s.restarts,1)
+  reserve(p,'restart');assert.throws(()=>reserve(p,'repair','other defect'),/attempt budget/)
+  p.settle(reserve(p,'diagnosis'),'no-model','completed')
+  const s=p.snapshot()[0];assert.equal(s.attempts,4);assert.equal(s.executionAttempts,3);assert.equal(s.tokens,7);assert.equal(s.restarts,1)
 })
 test('additional diagnosis, restart and transient budgets cannot bypass the total',()=>{
   const p=createRecoveryPolicy({maxTaskRecoveryAttempts:10,maxAgentRestarts:1,maxAdditionalDiagnoses:1,maxTransientRetries:1})
@@ -350,8 +351,8 @@ test('recovery routing is deterministic and never overrides unsafe or unavailabl
 test('same responsible role is allowed once with materially different independently bound source evidence',()=>{
   const p=createRecoveryPolicy()
   p.beginGreenDiagnosis('task','review')
-  const prior={anchors:[{path:'App.cs',line:1,excerpt:'old implementation'}]}
-  const diagnosis={anchors:[{path:'App.cs',line:2,excerpt:'different responsible branch'}]}
+  const prior={detail:'repair initial branch',anchors:[{path:'App.cs',line:1,excerpt:'old implementation'}]}
+  const diagnosis={detail:'repair distinct branch',anchors:[{path:'App.cs',line:2,excerpt:'different responsible branch'}]}
   assert.equal(p.resolveGreenRepair('task','production-defect',{previousClassification:'production-defect',previousDiagnosis:prior,diagnosis}),'coding')
   const q=createRecoveryPolicy();q.beginGreenDiagnosis('task','review')
   assert.throws(()=>q.resolveGreenRepair('task','production-defect',{previousClassification:'production-defect',previousDiagnosis:prior,diagnosis:{detail:'different words',anchors:[{...prior.anchors[0],line:9}]}}),/repair strategy/)
