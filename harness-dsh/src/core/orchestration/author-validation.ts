@@ -24,7 +24,7 @@ export function createAuthorValidation({s,fresh}){
   const authorTestingResult=(a,output,deferCurrentWorkspaceCheck=false)=>{
     const current=a.state.registrationBaseline?.resumeAuthorGuard&&!a.baselineCompileRepair?a.authorChecks?.get(a.state.task.criteria.find(c=>c.kind==='test')?.id):null
     const actual=current?.classifier==='test_failure'&&current.failures?.length?current.failures:null
-    const options={task:a.state.task,mode:a.mode,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:actual?actual.map(r=>r.name):a.baselineFailures,recoveryFailures:actual??a.recoveryFailures,baselineRows:actual??a.baselineRows,output,receipts:a.authorChecks}
+    const options={task:a.state.task,mode:a.mode,allowAlreadySatisfied:a.allowAlreadySatisfied,baselineCompileRepair:a.baselineCompileRepair,baselineFailures:actual?actual.map(r=>r.name):a.baselineFailures,recoveryFailures:actual??a.recoveryFailures,baselineRows:actual??a.baselineRows,output,receipts:a.authorChecks}
     if(output?.verdict==='pass'){
       const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
       if(preflight)return {reason:'Fix test quality findings before claiming pass: '+JSON.stringify(preflight.qualityIssues).slice(0,3500)}

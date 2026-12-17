@@ -148,7 +148,7 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
       if(earlier.some(task=>{const seal=frozenTestEvidence(task);return !task.greenPassed||frozenDigest(task,seal)!==seal.testPatchHash||run.classifier!=='test_pass'||!additiveProject(seal.testProject,run.testProject,attestedProjectSources(task))||!includesResults(methodInventory(run),frozenCases(seal))||!includesResults(resultNames(run),frozenResults(seal))}))return {comparable:false,failures:[],reason:'Shared test project baseline must preserve every previous GREEN test and evaluated input',productionFingerprint:production(s)}
       const recovery=run.classifier==='test_failure'&&!signal.aborted&&beforeTestHash===testDigest(s)&&baselineCommandHash===hash(testCriterion(s))&&failures.length>0&&failures.length<=256&&new Set(failures.map(f=>f.name)).size===failures.length&&failures.every(f=>typeof f.name==='string'&&f.name.length<=1000&&typeof f.message==='string'&&f.message.trim())
       if(recovery){
-        const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!t.red?.valid&&!(t.attempts>0)).map(t=>t.task),failures)
+        const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!frozenTestEvidence(t)&&!(t.attempts>0)).map(t=>t.task),failures)
         if(issue)return {comparable:false,failures:failures.map(f=>f.name),reason:issue.reason,productionFingerprint:production(s),...(run.fingerprint?.available&&run.fingerprint.tree?{planConflict:{...issue,fingerprint:run.fingerprint,testTarget:target}}:{})}
       }
       let resumeAuthorGuard
@@ -321,6 +321,10 @@ export function tddController(root,testProjects,check,fingerprint,compare,semant
         return {valid:false,reason:'RED requires actual failing tests; '+String(run.classifier??run.outcome??'unverified')+': '+String(run.summary??'no trusted TRX result').slice(0,1500),...(compileErrors.length?{compileErrors,testPatchHash,testProject,compileRoute:routeCompile(s,compileErrors)}:{})}
       }
       const failures=run.failures??[]
+      if(!s.testingRepair&&run.fingerprint?.available&&run.fingerprint.tree){
+        const issue=futureRedScopeIssue(s.task,otherTasks(s).filter(t=>!frozenTestEvidence(t)&&!t.attempts).map(t=>t.task),failures)
+        if(issue)return {valid:false,reason:issue.reason,planConflict:{...issue,fingerprint:run.fingerprint,testTarget:testCriterion(s).target}}
+      }
       if(!includesResults(resultNames(run),base.baselineResults??[])||!includesResults(methodInventory(run),base.baselineCaseInventory??[]))return {valid:false,reason:'RED removed previously executed baseline tests'}
       if(s.testingRepair?.regression||sharedProject){
         const issue=resumedInventoryIssue(base.baselineInventory,(run.results??[]).map(r=>({key:redRowKey(r),outcome:r.outcome})))

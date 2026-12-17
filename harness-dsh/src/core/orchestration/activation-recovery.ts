@@ -1,5 +1,5 @@
 import {handoffJournal} from '../ui/handoff-state.ts'
-import {recoveryActivation} from '../recovery/recovery-policy.ts'
+import {recoveryActivation,recoveryRoute} from '../recovery/recovery-policy.ts'
 import {recoverableAgentStop,activationRecoveryObjective} from '../recovery/agent-progress.ts'
 import {testingRoleRetry} from './pre-red-coordination.ts'
 import {frozenTestEvidence} from './role-policy.ts'
@@ -38,7 +38,7 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
         // useful, settled Coding changes to the ordinary Host GREEN path,
         // even when the agent restart allowance is exhausted. Never infer
         // success from the interrupted author's response or tool summaries.
-        if(evidenceEligible&&['max-tokens','agent-no-progress','unexpected-agent-termination'].includes(error.agentStop)&&!childSignal.aborted&&!run.signal.aborted&&!run.teardownFailed&&!error.cleanupUnconfirmed){
+        if(recoveryRoute('interrupted-coding',{verified:evidenceEligible&&['max-tokens','agent-no-progress','unexpected-agent-termination'].includes(error.agentStop),safe:!childSignal.aborted&&!run.signal.aborted&&!run.teardownFailed&&!error.cleanupUnconfirmed}).action==='qualify'){
           await Promise.allSettled([...run.checks]);await run.book.drain();lock.assertOwned()
           if(childSignal.aborted||run.signal.aborted||run.teardownFailed)throw error
           const record=run.codingTransactions?.get(state)

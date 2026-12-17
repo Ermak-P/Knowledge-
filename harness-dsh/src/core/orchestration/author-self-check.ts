@@ -122,8 +122,8 @@ export function testingSelfCheckIssue({task,mode,baselineCompileRepair=false,bas
 // A completed or generation-interrupted author with a current passing suite
 // has not demonstrated RED. Never treat this diagnostic as a coverage pass.
 export function completedWithoutRed(options){
-  const {task,mode,output,receipts,baselineCompileRepair,interrupted=false}=options
-  if(mode!=='RED'||!task.tdd||baselineCompileRepair||(!interrupted&&!['pass','blocked','rework'].includes(output?.verdict)))return null
+  const {task,mode,output,receipts,baselineCompileRepair,interrupted=false,allowAlreadySatisfied=false}=options
+  if(mode!=='RED'&&!(mode==='RED-repair'&&allowAlreadySatisfied)||!task.tdd||baselineCompileRepair||(!interrupted&&!['pass','blocked','rework'].includes(output?.verdict)))return null
   const tests=task.criteria.filter(c=>c.kind==='test')
   if(!tests.length)return null
   let count=0

@@ -3,7 +3,7 @@ import {observedProductionRepairPaths} from './repair-scope.ts'
 // Ordinary model handoffs carry semantic disposition only. Runner inventory,
 // observation paths, source bytes and snapshot identities remain host-owned.
 export const compactReviewSchema={
-  type:'object',properties:{verdict:{type:'string',enum:['pass','rework','blocked']},detail:{type:'string'}},
+  type:'object',properties:{verdict:{type:'string',enum:['pass','rework','blocked']},detail:{type:'string'},planConflict:{type:'object',properties:{path:{type:'string'},testPath:{type:'string'},laterTaskId:{type:'string'},detail:{type:'string'}},required:['path','testPath','laterTaskId','detail'],additionalProperties:false}},
   required:['verdict','detail'],additionalProperties:false
 }
 export const compactFinalReviewSchema={...compactReviewSchema,properties:{...compactReviewSchema.properties,issues:{type:'array',items:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},regressionTestPath:{type:'string'},productionPaths:{type:'array',items:{type:'string'}}},required:['taskId','detail'],additionalProperties:false}},refactor:{type:'object',properties:{taskId:{type:'string'},detail:{type:'string'},productionPaths:{type:'array',items:{type:'string'}}},required:['taskId','detail','productionPaths'],additionalProperties:false}}}
@@ -20,7 +20,11 @@ export function compactReviewKind(role,mode){
 }
 const nonempty=(v)=>typeof v==='string'&&v.trim().length>0
 export function compactReviewIssue(kind,extra,output,observedPaths){
-  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!nonempty(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='final'?['issues','refactor',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a nonempty detail (issues only for final multi-task repair).'
+  if(!output||typeof output!=='object'||Array.isArray(output)||!['pass','rework','blocked'].includes(output.verdict)||!nonempty(output.detail)||Object.keys(output).some(k=>!['verdict','detail',...(kind==='coverage'?['planConflict']:[]),...(kind==='final'?['issues','refactor',...(extra.knowledgeTeaching?['learning']:[])]:[])].includes(k)))return 'Return only verdict and a nonempty detail (issues only for final multi-task repair).'
+  if(output.planConflict!==undefined){
+    const c=output.planConflict,later=extra.replanCandidates?.find(t=>t.id===c?.laterTaskId)
+    if(kind!=='coverage'||output.verdict!=='blocked'||!later||!nonempty(c.detail)||Object.keys(c).some(k=>!['path','testPath','laterTaskId','detail'].includes(k))||!later.codingFiles.includes(c.path)||!/\.cs$/i.test(c.path)||!extra.task?.testFiles.includes(c.testPath)||!/\.cs$/i.test(c.testPath)||![c.path,c.testPath].every(p=>observedPaths?.includes(p)))return 'Plan conflict requires an observed assigned test, observed later-owned production source, exact later task ID and concrete blocked diagnosis.'
+  }
   if(kind==='plan')return planAuditReadIssue(extra.requiredPlanReads,output.verdict,observedPaths)
   if(kind==='final'){
     const issues=output.issues??[]

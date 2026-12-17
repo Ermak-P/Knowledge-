@@ -76,6 +76,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       a.qualityPreflightGuard=createAuthorOutputGuard({sameLimit:3,totalLimit:8})
       a.stopAuthor=reason=>localAbort.abort(Error(reason))
       a.baselineCompileRepair=extra.baselineCompileRepair===true
+      a.allowAlreadySatisfied=extra.allowAlreadySatisfied===true
       a.baselineFailures=extra.baseline?.failures??extra.baselineFailures??state?.registrationBaseline?.failures??[]
       a.recoveryFailures=extra.baseline?.recoveryFailures??extra.recoveryFailures??state?.registrationBaseline?.recoveryFailures??[]
       a.baselineRows=extra.baselineFailureRows??state?.registrationBaseline?.baselineFailureRows
@@ -123,7 +124,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
         // budget was exhausted on a currently passing, fully executed suite.
         // This is a blocker, never a coverage attestation or accepted GREEN.
         if(role==='testing'&&['max-tokens','agent-no-progress'].includes(stoppage.code)&&!state?.architecturePending&&testingScopeReady(a)&&a.authorChecks&&!a.sharedPending&&!a.greenCheckRunning&&!a.greenCheckFailed&&!run.teardownFailed){
-          const blocked=completedWithoutRed({task:state.task,mode:a.mode,receipts:a.authorChecks,baselineCompileRepair:a.baselineCompileRepair,compare:run.book.lib.s.compareFingerprints,fresh:()=>fresh([],taskId),interrupted:true})
+          const blocked=completedWithoutRed({task:state.task,mode:a.mode,allowAlreadySatisfied:a.allowAlreadySatisfied,receipts:a.authorChecks,baselineCompileRepair:a.baselineCompileRepair,compare:run.book.lib.s.compareFingerprints,fresh:()=>fresh([],taskId),interrupted:true})
           if(blocked){
             run.assertShared?.()
             handoffOutcome={status:'blocked',detail:blocked.structured.detail}

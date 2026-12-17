@@ -65,10 +65,15 @@ export function replanArchitectureIssue(previous,candidate,acceptedCount,conflic
   if(!Array.isArray(previous)||!Array.isArray(candidate)||!Number.isSafeInteger(acceptedCount)||acceptedCount<0||acceptedCount>=previous.length||candidate.length<=acceptedCount||candidate.length>previous.length)return 'Replanning requires a nonempty replacement of the unfinished delivery suffix without increasing its task count.'
   if(JSON.stringify(previous.slice(0,acceptedCount))!==JSON.stringify(candidate.slice(0,acceptedCount)))return 'Accepted architecture prefix is immutable.'
   const before=previous.slice(acceptedCount),after=candidate.slice(acceptedCount)
+  if(JSON.stringify(before)===JSON.stringify(after))return 'Replacement must change the diagnosed unfinished architecture.'
   const union=(tasks,field)=>[...new Set(tasks.flatMap(t=>t[field]??[]))].sort()
   for(const field of ['codingFiles','testRoots','sharedFiles'])if(JSON.stringify(union(before,field))!==JSON.stringify(union(after,field)))return 'Replanning must preserve the exact unfinished '+field+' scope.'
   const requirements=after.flatMap(t=>t.requirements??[])
   for(const r of before.flatMap(t=>t.requirements??[]))if(!requirements.some(n=>n.quote===r.quote&&n.kind===r.kind&&n.description.includes(r.description)))return 'Replanning omitted an approved requirement expectation: '+r.quote
+  if(conflict.laterTaskId){
+    const later=before.find(t=>t.id===conflict.laterTaskId)
+    if(!later||!(later.requirements??[]).every(r=>after[0].requirements?.some(n=>n.quote===r.quote&&n.kind===r.kind&&n.description.includes(r.description))))return 'Replacement must bring the independently diagnosed dependent behavior into the first unfinished increment.'
+  }
   if(!after[0].codingFiles.includes(conflict.path)||!after[0].testRoots.some(root=>conflict.testTarget.toLowerCase().startsWith(root.toLowerCase()+'/')))return 'First replacement task must own the proven missing production dependency and preserve the failing test project.'
   return null
 }
