@@ -702,8 +702,8 @@ test('shared test project accepts only independently frozen additive test source
   const runFor=(inputs,rows)=>({classifier:rows.some(r=>r.outcome==='Failed')?'test_failure':'test_pass',testProject:{targets,inputs},results:rows,failures:rows.filter(r=>r.outcome==='Failed')})
   const fp=(ignore=[])=>({available:true,tree:hashFiles(root,gitFiles(root).filter(p=>!ignore.includes('./'+p)))})
   const signal=new AbortController().signal
-  let run
-  const controller=tddController(root,[project],async()=>run,fp,(x,y)=>x.tree===y.tree?'same':'different',undefined,{otherTasks:s=>[s===first?second:first]})
+  let run,checks=0
+  const controller=tddController(root,[project],async()=>{checks++;return run},fp,(x,y)=>x.tree===y.tree?'same':'different',undefined,{otherTasks:s=>[first,second].filter(t=>t!==s)})
   write(app,'stub')
   const base=await controller.baseline(first,signal)
   write(project,'<Project/>');write(a,'first tests')
@@ -715,6 +715,31 @@ test('shared test project accepts only independently frozen additive test source
   assert.equal((await controller.green(first,first.red,signal)).status,'pass')
   first.greenPassed=true
   write(app2,'stub')
+  // Archive regression: a new type can shadow a namespace in a previously
+  // GREEN test file. The old baseline gate used to discard CS0426 before
+  // evaluating the compilation evidence. Preserve the frozen file verbatim.
+  const originalPass=run
+  const error={path:a,line:12,column:24,code:'CS0426',message:'The type name Program does not exist in the type Calculator'}
+  run={classifier:'compile_failure',outcome:'unverified',exitCode:1,summary:'No fresh TRX; compiler failed',fingerprint:fp(),compileErrors:[error]}
+  const blocked=await controller.baseline(second,signal)
+  assert.equal(blocked.comparable,false)
+  assert.match(blocked.reason,/CS0426/)
+  assert.deepEqual(blocked.diagnostic.compileErrors,[error])
+  assert.equal(blocked.compileErrors,undefined,'diagnostics in frozen tests are not a Testing write grant')
+  const conflict=await controller.scaffoldGreen(second,signal)
+  assert.equal(conflict.status,'fail',conflict.reason)
+  assert.deepEqual(conflict.diagnostic.compileErrors,[error])
+  assert.equal(readFileSync(join(root,a),'utf8'),'first tests')
+  // Unknown, infrastructure, or missing compiler evidence must not be routed
+  // to a speculative repair.
+  for(const untrusted of [{...run,compileErrors:[]},{...run,compileErrors:[{...error,path:'Unknown.cs'}]},{...run,cleanupIncomplete:true},{...run,fingerprint:{available:false}}]){
+    run=untrusted
+    assert.equal((await controller.scaffoldGreen(second,signal)).status,'blocked')
+  }
+  write(app2,'non-conflicting stub')
+  run={...originalPass,outcome:'pass',exitCode:0,fingerprint:fp(),passed:1,failed:0,skipped:0}
+  assert.equal((await controller.scaffoldGreen(second,signal)).status,'pass')
+  assert.equal(controller.checkTdd(first,first.red),true)
   const nextBase=await controller.baseline(second,signal)
   assert.equal(nextBase.comparable,true,nextBase.reason)
   write(b,'second tests')
@@ -730,6 +755,15 @@ test('shared test project accepts only independently frozen additive test source
   assert.equal((await controller.green(second,second.red,signal)).status,'pass')
   assert.equal((await controller.green(first,first.red,signal)).status,'pass')
   second.greenPassed=true
+  const third={task:{codingFiles:['App/Third.cs'],testFiles:[],criteria:[]}}
+  const bothPassed={...run,outcome:'pass',exitCode:0,fingerprint:fp(),passed:2,failed:0,skipped:0}
+  run=bothPassed
+  const beforeChecks=checks
+  assert.equal((await controller.scaffoldGreen(third,signal)).status,'pass')
+  assert.equal(checks-beforeChecks,1,'one run per shared test project, not per earlier task')
+  run={...bothPassed,results:[bothPassed.results[0]],passed:1}
+  assert.equal((await controller.scaffoldGreen(third,signal)).status,'blocked','missing previous identity is not a repair grant')
+  run=bothPassed
   const repair={regression:true,paths:[a],originalSources:[{path:a,source:'first tests'}]}
   first.testingRepair=repair
   const regressionBase=await controller.baseline(first,signal)

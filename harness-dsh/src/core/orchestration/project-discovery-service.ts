@@ -3,6 +3,7 @@ import {existsSync,statSync,lstatSync,readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {safePath,gitFiles} from '../../dotnet/discovery/workspace-paths.ts'
 import {existingTestSourceHints} from './resume-contract.ts'
+import {frozenTestPath} from './role-policy.ts'
 import {extensionTestFindings} from '../testing/extension-quality.ts'
 import {projectConventionFacts} from '../recovery/agent-progress.ts'
 import {nearestProjectControls,verifiedTestIdentity,selectProjectFactPaths,existingTestFactTargets,testIdentityDiagnostic} from '../../dotnet/discovery/project-facts.ts'
@@ -10,13 +11,21 @@ import {nearestProjectControls,verifiedTestIdentity,selectProjectFactPaths,exist
 // One run-scoped repository discovery service. Cached conventions are
 // advisory and must match freshly read bytes before inclusion in prompts.
 export function createDiscoveryService({root,run,readReviewSource}){
-  let testSourceInventory
+  let testSourceInventory,inventorySnapshots=[]
   const existingTestHints=task=>{
     if(!task?.testRoots?.length)return []
-    testSourceInventory??=gitFiles(root)
+    // The planning inventory predates new tests written by accepted tasks.
+    // Invalidate once when accepted evidence changes, not on every hint read.
+    const snapshots=[...(run.book?.tasks.values()??[])].map(s=>s.lastAcceptedSnapshot).filter(Boolean)
+    if(!testSourceInventory||snapshots.length!==inventorySnapshots.length||snapshots.some((snapshot,i)=>snapshot!==inventorySnapshots[i])){
+      testSourceInventory=gitFiles(root);inventorySnapshots=snapshots
+    }
     return existingTestSourceHints(task,run.projectPaths,testSourceInventory,p=>{try{const path=resolve(root,p);return safePath(root,path)===p&&lstatSync(path).isFile()&&lstatSync(path).nlink===1}catch{return false}})
   }
   const extensionFindings=(task,path)=>{
+    // Newly discovered prior GREEN sources are visible as hints, but cannot
+    // be automatically appended to the current writable Testing scope.
+    if(frozenTestPath(run.book?.tasks.values()??[],path))return []
     try{return extensionTestFindings(readReviewSource(path),task).map(({index,...finding})=>finding)}catch{return []}
   }
   const conventionFacts=new Map()

@@ -8,6 +8,7 @@ import {validateFormalPlan} from '../../src/core/planning/plan-validator.ts'
 import {sdkFailureDiagnostics,compileInventoryDiagnosis} from '../../src/dotnet/index.ts'
 import {createAgentProgress} from '../../src/core/recovery/agent-progress.ts'
 import {failureClass} from '../../src/core/recovery/run-failure.ts'
+import {prepareRed} from '../../src/core/orchestration/prepare-red.ts'
 
 test('execution contract rejects fabricated quotes, review-only behavior and unknown requirement links',()=>{
   const request='Store records atomically. Reject duplicate identifiers.'
@@ -138,4 +139,39 @@ test('scaffold total tool budget does not treat ordinary failed discovery as a s
   assert.deepEqual(stopped,[])
   for(let i=0;i<22;i++)monitor.tool('read',true,'source-'+i)
   assert.deepEqual(stopped,['tool call budget exceeded'])
+})
+
+
+test('scaffold GREEN regression is repaired before commit, without Testing or prior writes',async()=>{
+  const path='App/Calculator.cs',testPath='Tests/ScaffoldTests.cs'
+  const state={task:{id:'next',tdd:true,codingFiles:[path],testFiles:[],criteria:[]}}
+  const signal=new AbortController().signal,events=[],stop=Error('qualified baseline reached')
+  const diagnostic={classifier:'compile_failure',compileErrors:[{path:testPath,code:'CS0426',message:'Program not found in Calculator'}]}
+  let revision=0
+  const host={
+    scaffoldPaths:()=>[path],beginScaffold:()=>events.push('begin'),
+    scaffoldRepairDigest:()=>String(revision),friendGrantDigest:()=>'',scaffoldCheck:async()=>({outcome:'pass'}),
+    scaffoldGreen:async()=>{events.push('green');return revision===1?{status:'fail',reason:'Previous GREEN: CS0426',diagnostic}:{status:'pass'}},
+    commitScaffold:()=>events.push('commit'),
+    baseline:async()=>{events.push('baseline');throw stop}
+  }
+  const child=async(role,_state,extra)=>{
+    assert.equal(role,'coding');assert.equal(extra.mode,'scaffold');assert.deepEqual(extra.writablePaths,[path])
+    if(revision===1){assert.equal(extra.scaffoldRepair,true);assert.match(extra.repair,/CS0426/);assert.match(extra.repair,/Never edit tests/)}
+    revision++;events.push('coding')
+    return {structured:{verdict:'pass'}}
+  }
+  await assert.rejects(prepareRed(state,{host,signal,progress:()=>{},check:()=>{},child}),error=>error===stop)
+  assert.deepEqual(events,['begin','coding','green','coding','green','commit','baseline'])
+})
+test('unverified scaffold GREEN never grants repair, commits, or starts Testing',async()=>{
+  const state={task:{id:'next',tdd:true,codingFiles:['App/New.cs'],testFiles:[],criteria:[]}}
+  let activations=0
+  const host={
+    scaffoldPaths:()=>state.task.codingFiles,beginScaffold:()=>{},scaffoldCheck:async()=>({outcome:'pass'}),
+    scaffoldGreen:async()=>({status:'blocked',reason:'test process cleanup unconfirmed'}),
+    commitScaffold:()=>assert.fail('commit'),baseline:()=>assert.fail('baseline')
+  }
+  await assert.rejects(prepareRed(state,{host,signal:new AbortController().signal,progress:()=>{},child:async()=>{activations++;return {structured:{verdict:'pass'}}}}),/cleanup unconfirmed/)
+  assert.equal(activations,1)
 })

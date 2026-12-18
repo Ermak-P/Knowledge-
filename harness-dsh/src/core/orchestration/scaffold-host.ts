@@ -53,6 +53,8 @@ export function createScaffoldHost({root,lock,run,tdd,readReviewSource,sharedTex
         if(built.outcome!=='pass')throw Error('Missing scaffold repair build failed: '+built.summary)
         const issues=[...scaffold.scaffoldApiIssues(state),...scaffold.scaffoldStubIssues(state,route.paths)]
         if(issues.length)throw Error('Missing scaffold repair API invalid: '+JSON.stringify(issues))
+        const green=await scaffold.scaffoldGreen(state,checkSignal)
+        if(green.status!=='pass')throw Error(green.reason)
       },checkSignal)
       await scaffold.commitScaffold(state)
       return result
@@ -65,6 +67,14 @@ export function createScaffoldHost({root,lock,run,tdd,readReviewSource,sharedTex
       const registrations=[...new Set(missingSolutionProjects(task,'coding',sharedText).map(row=>row.solution))]
       state.newScaffoldPaths=missing
       return [...new Set([...task.codingFiles.filter(p=>isControlFile(p)),...missing,...registrations])]
+    },
+    async scaffoldGreen(state,checkSignal){
+      const result=await tdd.scaffoldGreen(state,checkSignal)
+      if(result.status!=='pass'){
+        state.lastScaffoldFailure={...result.diagnostic,source:'Scaffold',classifier:result.diagnostic?.classifier??'infra_failure',outcome:result.status==='fail'?'fail':'unverified',summary:result.reason}
+        log(run,{taskId:state.task.id,phase:'scaffold-green-failure',detail:JSON.stringify(state.lastScaffoldFailure)})
+      }else state.lastScaffoldFailure=undefined
+      return result
     },
     async scaffoldCheck(state,paths,checkSignal){
       run.assertShared();checkMembership(state.task,'coding')

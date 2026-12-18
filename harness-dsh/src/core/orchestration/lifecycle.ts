@@ -199,6 +199,8 @@ async function runEngineering(host,book,request,basis,runId,sessionId,signal,max
       const issues=[...(host.scaffoldApiIssues?.(current)??[]),...(host.scaffoldStubIssues?.(current,paths)??[])]
       if(verified.outcome!=='pass'||issues.length)throw Error('Scaffold dependency repair did not establish a valid build and API: '+(verified.summary??JSON.stringify(issues)))
       await host.scaffoldRecoveryGuard(current,owner.lastAcceptedSnapshot,signal,owner)
+      const green=await host.scaffoldGreen?.(current,signal)
+      if(green&&green.status!=='pass')throw Error(green.reason)
       await host.commitScaffold(current)
       return true
     }catch(error){

@@ -29,7 +29,19 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
       const built=await host.scaffoldCheck?.(s,scaffoldPaths,signal)
       if(!built||built.outcome==='pass'){
         const issues=[...(host.scaffoldApiIssues?.(s)??[]),...(host.scaffoldStubIssues?.(s,scaffoldPaths)??[])]
-        if(!issues.length){await host.commitScaffold?.(s);break}
+        if(!issues.length){
+          const green=await host.scaffoldGreen?.(s,signal)
+          if(!green||green.status==='pass'){await host.commitScaffold?.(s);break}
+          const paths=scaffoldPaths.filter(p=>/\.cs$/i.test(p)&&s.task.codingFiles.includes(p))
+          if(attempt!==0||green.status!=='fail'||!paths.length)throw Error(green.reason)
+          // Repair the still-open current scaffold, not already accepted tests
+          // or earlier owners. Activation recovery retains the same budget and
+          // transaction; the next host check must reproduce the entire GREEN.
+          writable=paths;accessRepair=true
+          progress('scaffold-green-repair',s.task,green.reason)
+          scaffoldRepair='The new scaffold broke a previously accepted test suite. Correct ONLY the authorized current scaffold C# declarations; prior tests and production are frozen. Inspect the observed diagnostics, including namespace/type-name shadowing. Preserve all explicit public API and user requirements; avoid conflicting declarations or use a non-conflicting namespace when the contract permits. Keep stubs behavior-free. Never edit tests, project files or earlier tasks. '+JSON.stringify(green.diagnostic)
+          continue
+        }
         progress('scaffold-api-validation',s.task,JSON.stringify(issues))
         const paths=[...new Set(issues.map(i=>i.path))]
         if(attempt!==0||issues.some(i=>!i.repairable)||paths.some(p=>!scaffoldPaths.includes(p)||!/\.cs$/i.test(p)))throw Error('inaccessible scaffold test API: '+JSON.stringify(issues))
@@ -131,6 +143,7 @@ export async function prepareRed(s,{host,book,request,signal,progress,check,chil
     host.recordCompileRepairOutcome?.(s,repaired,baseline.comparable?{status:'pass',detail:'Baseline compiler and test execution verified'}:{status:'rework',detail:baseline.reason??'Baseline not verified'})
   }
   if(!baseline.comparable){
+    if(baseline.diagnostic)s.lastTestingFailure={source:'Testing',...baseline.diagnostic,reason:baseline.reason}
     const error=Error('TDD baseline unavailable'+(baseline.reason?': '+baseline.reason:''))
     if(baseline.planConflict&&!s.red?.valid&&!restart){error.code='PLAN_CROSS_TASK_RED';error.planConflict=baseline.planConflict}
     throw error
