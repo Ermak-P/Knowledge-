@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {testingQualityPreflight,testingCompilationObservation,recordTestingAudit} from '../../src/core/testing/testing-author-policy.ts'
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {hashFiles} from '../../src/dotnet/discovery/workspace-paths.ts'
+import {registerEngineeringTools} from '../../src/core/orchestration/engineering-tools.ts'
+import {createAuthorOutputGuard} from '../../src/core/orchestration/author-self-check.ts'
+import {testingQualityPreflight,testingQualityRecovery,testingCompilationObservation,recordTestingAudit} from '../../src/core/testing/testing-author-policy.ts'
 import {inspectTestSource} from '../../src/core/testing/test-quality.ts'
 import {authorTestingSchema} from '../../src/core/orchestration/lifecycle.ts'
+import {createAgentActivation} from '../../src/core/orchestration/agent-activation.ts'
+import {createActivationRecovery} from '../../src/core/orchestration/activation-recovery.ts'
+import {createRecoveryPolicy,recoveryDefaults} from '../../src/core/recovery/recovery-policy.ts'
+import {canExpandTesting} from '../../src/core/orchestration/role-policy.ts'
 import {rolePrompt} from '../../src/core/orchestration/role-prompts.ts'
 
 test('Testing output has only disposition and detail',()=>{
@@ -60,4 +70,114 @@ test('first audit metric distinguishes true first-pass acceptance from protocol 
   assert.equal(later.protocolAttempts,2)
   assert.equal(recordTestingAudit(undefined,{accepted:true,attempts:2,verdict:'pass'}).firstAuditAccepted,false)
   assert.equal(recordTestingAudit(undefined,{accepted:true,attempts:1,verdict:'pass'}).firstAuditAccepted,true)
+})
+
+
+test('interrupted Testing re-inspects qualified sources and resumes the actual quality repair',async()=>{
+  const path='Tests/ProgramInteractionTests.cs'
+  const task={id:'task-5',testFiles:[path,'Tests/OtherTests.cs'],codingFiles:['App/Program.cs'],criteria:[{id:'build',kind:'build'},{id:'test',kind:'test'}]}
+  const state={task,registrationRequired:true,registrationBaseline:{comparable:true}}
+  const bad='using NUnit.Framework;\n[Test] public void Result(){ var output = Run(); output.Should().Contain("42"); }\n'
+  let current=bad,inspections=0,digest='before',locks=0,activations=0
+  const quality=[{path,line:2,kind:'numeric-substring',detail:'Compare the numeric value, not a substring.'}]
+  const signal=new AbortController().signal
+  const run={id:'quality-recovery-regression',signal,checks:new Set(),book:{drain:async()=>{}},recovery:createRecoveryPolicy({}, {signal}),authorTestQuality:()=>{inspections++;return current===bad?quality:[]}}
+  const host={testSourceDigest:()=>digest,async spawnOnce(role,actual,extra,schema,attemptSignal,onUsage){
+    assert.equal(role,'testing')
+    assert.equal(actual,state)
+    activations++
+    onUsage({inputTokens:10,outputTokens:10,cacheReadTokens:0})
+    if(activations===1){
+      const e=Error('testing failed: max-tokens: output-token budget exhausted')
+      e.agentStop='max-tokens';e.qualityCriterion='build';throw e
+    }
+    assert.equal(extra.mode,'RED')
+    assert.equal(extra.registerTesting,false)
+    assert.equal(extra.task,task)
+    const repair=extra.agentRecovery.qualityRepair
+    assert.deepEqual(repair.qualityIssues,quality)
+    assert.deepEqual(repair.paths,[path])
+    assert.equal(repair.criterionId,'build')
+    assert.match(extra.agentRecovery.instruction,/edit immediately/)
+    // A duplicate preflight on unchanged inputs uses the retained rejection.
+    const blocked=testingQualityPreflight({role:'testing',recovered:repair,currentDigest:digest,inspect:()=>{throw Error('duplicate quality inspection')}})
+    assert.equal(blocked.outcome,'not-run')
+    assert.deepEqual(blocked.qualityIssues,quality)
+    current='corrected';digest='after'
+    assert.equal(testingQualityPreflight({role:'testing',recovered:repair,currentDigest:digest,inspect:()=>run.authorTestQuality(state)}),null)
+    return {structured:{verdict:'pass',detail:'author checks ready for independent RED'}}
+  }}
+  const spawn=createActivationRecovery({run,host,recoveryConfig:recoveryDefaults,lock:{assertOwned(){locks++}},tdd:{},log(){}})
+  const result=await spawn('testing',state,{mode:'RED',task:{id:'task-5',testFiles:[]},registerTesting:true},null,signal)
+  assert.equal(result.structured.verdict,'pass')
+  assert.equal(activations,2)
+  assert.equal(inspections,2)
+  assert.equal(locks,1)
+})
+test('quality recovery never widens scope or qualifies stale, frozen or unregistered sources',()=>{
+  const state={task:{id:'task-5',testFiles:['Tests/Test.cs'],criteria:[{id:'build',kind:'build'}]},registrationRequired:true,registrationBaseline:{comparable:true}}
+  const finding={path:'Tests/Test.cs',kind:'assertion-in-test-helper',line:9}
+  const inspect=()=>[finding]
+  const recovery=testingQualityRecovery({state,mode:'RED',inspect,digest:()=> 'current'})
+  assert.deepEqual(recovery.paths,['Tests/Test.cs'])
+  assert.equal(recovery.digest,'current')
+  assert.equal(testingQualityRecovery({state,mode:'RED',inspect:()=>[]}),null)
+  assert.equal(testingQualityRecovery({state,mode:'RED',inspect:()=>[{...finding,path:'App/Program.cs'}]}),null)
+  for(const candidate of [{...state,architecturePending:{}},{...state,red:{valid:true}},{...state,satisfied:{kind:'already-satisfied'}},{...state,registrationBaseline:null}]){
+    assert.equal(testingQualityRecovery({state:candidate,mode:'RED',inspect:()=>{throw Error('unsafe inspection')}}),null)
+  }
+  assert.equal(testingQualityRecovery({state,mode:'RED-repair',inspect}),null)
+  assert.equal(canExpandTesting({role:'testing',mode:'RED',state,focusedRepair:true}),false)
+})
+
+
+test('quality recovery activation limits writes and supplies fresh findings without unrelated discovery',async()=>{
+  const path='Tests/ProgramInteractionTests.cs',other='Tests/OtherTests.cs'
+  const task={id:'task-5',objective:'Console interaction',codingFiles:['App/Program.cs'],testFiles:[path,other],criteria:[{id:'build',kind:'build',target:'App/App.csproj'},{id:'test',kind:'test',target:'Tests/Tests.csproj'}],requirements:[{id:'R1',kind:'behavior',description:'Print the result'}],sharedFiles:[]}
+  const state={task,registrationRequired:true,registrationBaseline:{comparable:true}}
+  const assignments=new Map(),signal=new AbortController().signal
+  let captured
+  const run={id:'focused-quality-activation',signal,approvedControls:new Set(),planningReferences:['Unrelated.csproj'],projectPaths:['Unrelated.csproj'],testProjects:[],discoveredFacts:[],book:{lib:{s:{compareFingerprints:()=>true}}}}
+  const runtime={async reasoningEffort(_parent,effort){assert.equal(effort,'recovery');return 'low'},async startAgent(request){
+    captured=request
+    const a=assignments.get(request.childId)
+    assert.equal(a.focusedRepair,true)
+    assert.deepEqual(a.writablePaths,[path])
+    assert.equal(canExpandTesting(a),false)
+    assert.equal(a.qualityRecovery.criterionId,'build')
+    return {childId:request.childId,result:Promise.resolve({stopReason:'completed',structured:{verdict:'blocked',detail:'test-only transport fixture'}}),dispose:async()=>{}}
+  },getAgent:()=>({}),agentEvents:()=>[]}
+  const activate=createAgentActivation({runtime,run,host:{},root:process.cwd(),parent:{},request:'implement calculator',fresh:()=>({available:true,tree:'snapshot'}),assertUnchanged(){},redDiagnostics:new Map(),agentTextLimit:131072,assignments,outputLimits:{testing:16384},presets:{},subagentReasoningEffort:'high',tdd:{apiFacts:()=>[],friendFacts:()=>[]},confirmedConventions:()=>[],controlConventions:()=>[],existingTestHints:()=>[],extensionFindings:()=>[],rememberConventions(){},checkMembership(){},authorTestingResult:(_a,out)=>({structured:out})})
+  const qualityRepair={qualityIssues:[{path,kind:'numeric-substring',line:27}],omitted:0,paths:[path],criterionId:'build',digest:'private-source-digest'}
+  const result=await activate('testing',state,{mode:'RED',task,agentRecovery:{reason:'agent-no-progress',diagnostic:'Testing quality preflight repeated without progress',qualityRepair}},null,signal,()=>{})
+  assert.equal(result.structured.verdict,'blocked')
+  assert.equal(assignments.size,0)
+  assert.equal(captured.reasoningEffort,'low')
+  assert.match(captured.prompt,/apply the minimal edit/)
+  assert.match(captured.prompt,/numeric-substring/)
+  assert.doesNotMatch(captured.prompt,/Unrelated\.csproj|private-source-digest/)
+})
+
+
+test('controlled check returns a retained quality rejection without running compiler or test, even after an agent restart',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'harness-quality-retry-'))
+  try{
+    const path='Tests/ProgramInteractionTests.cs'
+    mkdirSync(join(root,'Tests'))
+    writeFileSync(join(root,path),'[Test] public void Result(){ var output=Run(); output.Should().Contain("42"); }')
+    const digest=hashFiles(root,[path]),signal=new AbortController().signal
+    const issue={path,line:1,kind:'numeric-substring'}
+    const a={role:'testing',mode:'RED',state:{task:{id:'task-5',testFiles:[path],codingFiles:[],criteria:[{id:'build',kind:'build'}]}},run:{signal,authorTestQuality(){throw Error('must use retained rejection')}},attemptSignal:signal,qualityRecovery:{digest,qualityIssues:[issue],omitted:0},qualityPreflightGuard:createAuthorOutputGuard({sameLimit:3,totalLimit:8}),authorRevision:0,authorChecks:new Map(),testingMetrics:{qualityBlocks:0}}
+    const tools=new Map(),stops=[]
+    registerEngineeringTools({runtime:{registerTool(tool){tools.set(tool.name,tool)}},assignment:()=>a,stopAuthor:(_a,reason)=>stops.push(reason),referenceIssues:()=>[],autoRegisterShared(){},checkMembership(){},root,controlledCheck(){throw Error('compiler must not run')}})
+    for(let i=0;i<3;i++){
+      const args={criterion_id:'build'}
+      const result=JSON.parse(await tools.get('harness_run_check').execute(args,{agent:{id:'retry'},signal,arguments:args,callId:String(i)}))
+      assert.equal(result.classifier,'test_quality_failure')
+      assert.deepEqual(result.qualityIssues,[issue])
+    }
+    assert.equal(a.lastQualityCriterion,'build')
+    assert.equal(a.qualityPreflightExhausted,true)
+    assert.equal(stops.length,1)
+  }finally{rmSync(root,{recursive:true,force:true})}
 })

@@ -1,9 +1,22 @@
 // Early deterministic feedback. No extra agent invocation.
-export function testingQualityPreflight({role,baselineCompileRepair=false,inspect}){
+export function testingQualityPreflight({role,baselineCompileRepair=false,inspect,recovered,currentDigest}){
   if(role!=='testing'||baselineCompileRepair)return null
+  if(recovered?.digest!==undefined&&currentDigest===recovered.digest)return {outcome:'not-run',classifier:'test_quality_failure',qualityIssues:recovered.qualityIssues,omitted:recovered.omitted,nextAction:'These findings were retained for these unchanged sources. Edit the affected test sources before repeating this check; no build or test was executed.'}
   const issues=inspect()??[]
   if(!issues.length)return null
   return {outcome:'not-run',classifier:'test_quality_failure',qualityIssues:issues.slice(0,16),omitted:Math.max(0,issues.length-16),nextAction:'Fix listed test-source defects in this activation; rerun the same assigned check. No build or test was executed. Preserve scenarios and requirements.'}
+}
+// A stopped author is not a failed test verdict. Re-inspect only its current,
+// qualified test sources and prepare the existing focused repair route.
+export function testingQualityRecovery({state,mode,baselineCompileRepair=false,criterionId,inspect,digest}){
+  if(!state||state.architecturePending||state.red?.valid||state.satisfied?.kind==='already-satisfied'||!['RED','test and assess coverage'].includes(mode)||baselineCompileRepair||state.registrationRequired&&state.registrationBaseline?.comparable!==true)return null
+  const issues=inspect()??[]
+  if(!issues.length)return null
+  const allowed=(state.task.testFiles??[]).filter(p=>/\.cs$/i.test(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p)))
+  if(issues.some(q=>!allowed.includes(q.path)))return null
+  const criteria=(state.task.criteria??[]).filter(c=>['build','test'].includes(c.kind))
+  if(!criteria.length)return null
+  return {qualityIssues:issues.slice(0,16),omitted:Math.max(0,issues.length-16),paths:[...new Set(issues.map(q=>q.path))],criterionId:criteria.find(c=>c.id===criterionId)?.id??criteria[0]?.id,digest:digest?.()}
 }
 export function testingCompilationObservation(value){
   if(value?.classifier==='compile_failure')return false

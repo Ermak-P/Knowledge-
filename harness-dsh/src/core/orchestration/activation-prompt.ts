@@ -55,6 +55,12 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
   }
   if(['testing','coding'].includes(role)&&payload.task)payload.task=testingTaskView(payload.task,role,extra.mode)
   if(compactTesting)payload=compactRegisteredTestingPayload(payload)
+  if(a.qualityRecovery){
+    const {qualityRepair,...recovery}=payload.agentRecovery
+    const {digest,...finding}=qualityRepair
+    const {referencePaths,confirmedProjectConventions,discoveredFacts,publicApiFacts,friendAssemblyCandidates,remainingArchitecture,priorSuccessfulDiscovery,retainedDiscoveryOmitted,...scoped}=payload
+    payload={...scoped,agentRecovery:{...recovery,qualityRepair:finding}}
+  }
   // Keep one GREEN inventory and no raw stacks in either review prompt.
   // The host still validates against the unchanged complete evidence in extra.
   if(extra.mode==='green-diagnosis'&&extra.actualGreenFailures){
@@ -84,6 +90,7 @@ export function buildActivationPrompt({role,state,extra,run,root,request,a,writa
     +(assignedContract?' Follow assigned requirements; run only task.criteria IDs, never nonExecutableCriteria.':'')
     +(registration?' Register scope using harness_register_testing_scope before edits or checks; reuse supplied facts, read only missing project or source metadata needed for registration, and register as soon as the required fields are known. Do not draft test bodies or analyze individual test cases before registration. Use the returned task and baseline; then create tests and run the assigned checks in this activation. If baseline is not comparable or handoffRequired is reported, return blocked.':'')
     +(correcting?' Planning correction: repair all supplied diagnostics and dependent fields using the previous plan and retained facts. External MCP discovery is disabled. Read a specific local file only if necessary.':'')
+    +(a.qualityRecovery?' Recover the existing test authoring work. Use the supplied qualityRepair as the next action: read the listed source, apply the minimal edit, then call harness_run_check. Do not redesign the tests or repeat the failed preflight before editing.':'')
     +(focusedRepair?' Focused test-source repair: ONLY affected test sources are writable; assigned production contracts and other assigned test files are read-only. No discovery, no friend lookup, no production changes. Apply all supplied findings together and preserve tests. Run the controlled check to verify corrections before structured_output.':'')
     +(role==='verification'&&extra.mode==='test-coverage'&&extra.resumedTestReview?' Verify each listed Passed-to-Failed transition against the original sources and explicit user requirements; reject lost coverage or weakened assertions.':'')
     +(a.redDiagnostics&&extra.actualRedFailures?' Actual RED groups retain every failed case; assess a common diagnostic once, then check each distinct case and oracle. identityRef indexes the shared identity table. passingCaseInventory, when present, contains all other executed cases. Production/test locations are observed stack locations, not a model diagnosis.':'')

@@ -3,6 +3,7 @@ import {recoveryActivation} from '../recovery/recovery-policy.ts'
 import {recoverableAgentStop,activationRecoveryObjective} from '../recovery/agent-progress.ts'
 import {testingRoleRetry} from './pre-red-coordination.ts'
 import {frozenTestEvidence} from './role-policy.ts'
+import {testingQualityRecovery} from '../testing/testing-author-policy.ts'
 
 // Restart only after disposal, settlement and the same workspace lock.
 export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log}){
@@ -83,7 +84,14 @@ export function createActivationRecovery({run,host,recoveryConfig,lock,tdd,log})
         }
         handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:state?.task.id,role,phase:'agent-recovery',detail:diagnostic})
         log(run,{taskId:state?.task.id,phase:'agent-recovery',detail:role+': '+diagnostic})
-        extra={...extra,agentRecovery:{reason:roleViolation?'testing-production-write-no-progress':error.agentStop,diagnostic,objective:activationRecoveryObjective(error.agentStop,diagnostic),completed:{redVerified:state?.red?.valid===true,testingScopeRegistered:state?.registrationBaseline?.comparable===true},instruction:state?.architecturePending&&role==='testing'?'Use retained discovery. Inspect only missing facts required for registration; call harness_register_testing_scope before drafting tests, or report the exact missing registration prerequisite. Do not repeat the prior deliberation.':previousReadOnly?'Use retained observations; inspect only missing evidence.':'Continue from completed work within the same scope.'}}
+        const qualityRepair=role==='testing'&&!roleViolation&&typeof run.authorTestQuality==='function'?testingQualityRecovery({state,mode:extra.mode,baselineCompileRepair:extra.baselineCompileRepair,criterionId:error.qualityCriterion,inspect:()=>run.authorTestQuality(state),digest:()=>host.testSourceDigest?.(state)}):null
+        if(qualityRepair){
+          extra={...extra,task:state.task,registerTesting:false}
+          const detail='Resume qualified test-source repair: '+JSON.stringify(qualityRepair.qualityIssues).slice(0,2000)
+          handoffJournal.diagnostic(run.id,{kind:'recovery',taskId:state.task.id,role,phase:'agent-recovery',detail})
+          log(run,{taskId:state.task.id,phase:'agent-recovery',detail})
+        }
+        extra={...extra,agentRecovery:{...(qualityRepair?{qualityRepair}:{}),reason:roleViolation?'testing-production-write-no-progress':error.agentStop,diagnostic,objective:activationRecoveryObjective(error.agentStop,diagnostic),completed:{redVerified:state?.red?.valid===true,testingScopeRegistered:state?.registrationBaseline?.comparable===true},instruction:qualityRepair?'Repair the current host-observed quality findings in the listed test sources. Read the affected files, edit immediately, then run the assigned check; do not rediscover the project or rerun a rejected check without changing its inputs. Preserve every case and assertion intention.':state?.architecturePending&&role==='testing'?'Use retained discovery. Inspect only missing facts required for registration; call harness_register_testing_scope before drafting tests, or report the exact missing registration prerequisite. Do not repeat the prior deliberation.':previousReadOnly?'Use retained observations; inspect only missing evidence.':'Continue from completed work within the same scope.'}}
       }
     }
   }

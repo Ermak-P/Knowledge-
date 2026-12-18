@@ -91,14 +91,18 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
     autoRegisterShared(a,exec.agent)
     if(a.state.task.sharedFiles?.length)checkMembership(a.state.task,a.role)
     if(a.role==='testing'){
-      const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
+      const recovered=a.qualityRecovery
+      const currentDigest=recovered?.digest===undefined?undefined:hashFiles(root,a.state.task.testFiles.filter(p=>/\.cs$/i.test(p)))
+      const preflight=testingQualityPreflight({role:a.role,baselineCompileRepair:a.baselineCompileRepair,recovered,currentDigest,inspect:()=>a.run.authorTestQuality?.(a.state)??[]})
       if(preflight){
         a.authorChecks?.delete(c.id)
         a.testingMetrics.qualityBlocks++
         const rejected=a.qualityPreflightGuard.reject(JSON.stringify(preflight.qualityIssues),a.authorRevision)
-        if(rejected.exhausted)stopAuthor(a,'Testing quality preflight repeated without progress: '+JSON.stringify(preflight.qualityIssues).slice(0,2000))
+        a.lastQualityCriterion=c.id
+        if(rejected.exhausted){a.qualityPreflightExhausted=true;stopAuthor(a,'Testing quality preflight repeated without progress: '+JSON.stringify(preflight.qualityIssues).slice(0,2000))}
         return JSON.stringify(preflight)
       }
+      a.lastQualityCriterion=undefined
     }
     const testingDigest=a.role==='testing'?hashFiles(root,[...a.state.task.codingFiles,...a.state.task.testFiles,...(a.state.task.sharedFiles??[])]):null
     if(testingDigest){

@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {resolve} from 'node:path'
-import {roles,readOnlyRole,testingScopeReady,refactorInspectionIssue} from './role-policy.ts'
+import {roles,readOnlyRole,testingScopeReady,refactorInspectionIssue,frozenTestEvidence} from './role-policy.ts'
 import {safePath,isControlFile} from '../../dotnet/discovery/workspace-paths.ts'
 import {compactDiscoveryContext,createAgentProgress,agentUsage,interruptedAgentError,reasoningRecovery} from '../recovery/agent-progress.ts'
 import {planningReadKey,rememberPlanningSessionReads} from '../planning/planning-boundary.ts'
@@ -30,7 +30,8 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     if((readOnly||scopePending)&&(!before?.available||!before.tree))throw Error(role+' fingerprint unavailable: '+(before?.reason??'no tree'))
     if(role==='planning'&&run.discoverySnapshot)assertUnchanged(run,run.discoverySnapshot,before,'planning project facts')
     if(extra.mode==='plan-coverage'&&run.planningSnapshot)before=await reconcilePlanWorkspace(run,run.planningSnapshot,before,'before plan coverage',previousReadOnly?undefined:{plan:extra.plan,queries:run.planningWorkspaceQueries})
-    const writablePaths=role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))):undefined
+    const qualityRecovery=role==='testing'&&state&&!state.architecturePending&&!frozenTestEvidence(state)?extra.agentRecovery?.qualityRepair:undefined
+    const writablePaths=qualityRecovery?state.task.testFiles.filter(p=>qualityRecovery.paths.includes(p)&&/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))):role==='refactoring'?run.refactorPermit.paths:role==='testing'&&extra.mode==='RED-repair'?state.task.testFiles.filter(p=>/\.cs$/i.test(p)&&!isControlFile(p)&&(!state.testingRepair||state.testingRepair.paths.includes(p))&&(!extra.compileRepair||extra.compileRepair.errors?.some(e=>e.path===p))&&(!extra.qualityIssues||extra.qualityIssues.some(e=>e.path===p))):role==='coding'&&state?.task.tdd?(['scaffold','refactor'].includes(extra.mode)?extra.writablePaths:(state.regressionCodingPaths??state.task.codingFiles).filter(p=>!isControlFile(p))):undefined
     const correcting=role==='planning'&&!!extra.correction
     if(previousReadOnly)assertUnchanged(run,previousReadOnly.snapshot,before,role+' interrupted discovery')
     else if(role==='planning'&&(correcting||extra.agentRecovery)&&run.planningSnapshot)assertUnchanged(run,run.planningSnapshot,before,'planning correction')
@@ -40,9 +41,9 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     let interrupted=null,usage=null,subject=null
     // Temporarily allow repetitive deliberation and tool calls; keep hard budgets and role guards.
     const monitor=createAgentProgress(role,reason=>{interrupted=reason;localAbort.abort(Error(reason))},{detectRepetition:false,textLimit:agentTextLimit,...(role==='planning'?{toolLimit:80,failureLimit:16}:{}),...(extra.mode==='scaffold'?{toolLimit:Math.min(80,Math.max(32,12+6*(writablePaths?.length??0)))}:{})})
-    const focusedRepair=role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
+    const focusedRepair=!!qualityRecovery||role==='testing'&&extra.mode==='RED-repair'&&(!!extra.qualityIssues||extra.compileRepair?.exactEditsComplete===true)
     if(role==='testing'&&state){state.lastTestingCheck=undefined;state.pendingScaffoldRepair=undefined}
-    const a={role,state,run,mode:extra.mode,correcting,focusedRepair,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
+    const a={role,state,run,mode:extra.mode,correcting,focusedRepair,qualityRecovery,stopFocusedRepair:reason=>{interrupted=reason;localAbort.abort(Error(reason))},monitor,attemptSignal,observed:new Set(),receipts:new Map(),discovery:new Set(compactDiscovery.observations.map(x=>planningReadKey(x.name,x.args))),deniedDiscovery:new Set(),planningReads:[...(reusable??[])],writablePaths,startedAt:performance.now(),toolResults:0,discoveryResults:0,discoveryChars:0,checkCalls:0,testCalls:0}
     if(role==='planning'||extra.mode==='plan-coverage')a.workspaceQueries=previousReadOnly||role==='planning'&&(correcting||extra.agentRecovery)&&!Array.isArray(run.planningWorkspaceQueries)?null:[...(role==='planning'&&(correcting||extra.agentRecovery)?run.planningWorkspaceQueries:[])]
     if(previousReadOnly&&['verification','reviewing'].includes(role))for(const row of compactDiscovery.observations)if(row.name==='read'){
       try{a.observed.add(safePath(root,resolve(root,row.args.file_path)))}catch{}
@@ -108,7 +109,7 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
       promptChars=prompt.length
       const outputSchema=a.reviewKind==='final'?(extra.knowledgeTeaching?learningFinalReviewSchema:compactFinalReviewSchema):a.reviewKind?compactReviewSchema:role==='testing'&&a.authorChecks?authorTestingSchema:schema
       schemaChars=JSON.stringify(outputSchema??null).length
-      activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,reasoningRecovery(extra.agentRecovery?.reason,extra.agentRecovery?.diagnostic)?'recovery':subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
+      activation=await runtime.startAgent({childId:id,parent,cwd:root,label:(state?state.task.id+' ':'')+role,role,signal:attemptSignal,prompt,outputSchema,preset:presets[role]===null?undefined:presets[role]??'standard',reasoningEffort:await runtime.reasoningEffort(parent,qualityRecovery||reasoningRecovery(extra.agentRecovery?.reason,extra.agentRecovery?.diagnostic)?'recovery':subagentReasoningEffort,attemptSignal),maxTokens:reviewBudget})
       if(String(activation.childId)!==id)throw Error('native child did not preserve reserved identity')
       attemptSignal.addEventListener('abort',cancel,{once:true})
       if(attemptSignal.aborted)cancel()
@@ -184,8 +185,9 @@ export function createAgentActivation({runtime,run,host,root,parent,request,fres
     }catch(error){
       if(error?.cleanupUnconfirmed){run.teardownFailed=true;run.teardownReason=String(error).slice(0,2000);run.abort.abort(error)}
       retainPlanningEvidence()
-      if(a.authorFailure&&!childSignal.aborted){error=Error(a.authorFailure);if(a.invalidOutput)error.agentStop='invalid-structured-output'}
+      if(a.authorFailure&&!childSignal.aborted){error=Error(a.authorFailure);if(a.invalidOutput)error.agentStop='invalid-structured-output';else if(a.qualityPreflightExhausted)error.agentStop='agent-no-progress'}
       else if(interrupted&&!childSignal.aborted&&!error.agentStop){const stopped=Error(role+' failed: agent-no-progress: '+interrupted);stopped.agentStop='agent-no-progress';error=stopped}
+      if(error.agentStop&&a.lastQualityCriterion)error.qualityCriterion=a.lastQualityCriterion
       if(error.agentStop&&(readOnly||scopePending&&state?.architecturePending)){error.readOnlySnapshot=before;if(role==='planning'){error.planningReads=a.planningReads;error.planningReferences=[...a.observed].filter(p=>/\.(csproj|props|targets)$/i.test(p)).slice(0,16)}else if(['verification','reviewing','testing'].includes(role))error.reviewReads=a.planningReads}
       handoffOutcome={status:childSignal.aborted?'cancelled':'blocked',detail:String(error)}
       throw error
