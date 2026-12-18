@@ -159,7 +159,7 @@ export function createExecutionPlanHost({run,signal,pendingPlans,sid,request,bas
       for(const task of architecture.slice(acceptedCount)){
         if(needsTestingScope(task))provisional.push(provisionalProductionTask(task,productionProjectsForTask(task,knownProjects,run.testProjects)))
         else{
-          const selected=materializeExecutionTask(task,null,{requireRequirements:true})
+          const selected=materializeExecutionTask(task,null,{requireRequirements:true,productionTargets:productionProjectsForTask(task,knownProjects,run.testProjects)})
           if(!selected.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(selected.diagnostics))
           const checked=await planHost.validateExecutionContracts({tasks:[selected.task]},snapshot)
           if(!checked.valid)throw Error('non-test execution contract invalid: '+JSON.stringify(checked.diagnostics))
@@ -201,7 +201,11 @@ export function installPlanValidation({run,lock,root,request,tddMode,preparePlan
         // Internal execution qualification may name an existing nonstandard
         // test project. Its provisional identity never grants writes.
         const candidates=deferFacts?existingTestFactTargets(plan,run.projectPaths):[]
-        validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths)
+        // Build targets owned by an earlier approved architecture task may
+        // not exist yet during qualification of a later structural increment.
+        const first=run.approvedArchitectureSnapshot?run.architectureTasks?.findIndex(t=>t.id===plan[0]?.id):-1
+        const priorProductionProjects=first>0?run.architectureTasks.slice(0,first).flatMap(t=>t.codingFiles.filter(p=>/\.csproj$/i.test(p))):[]
+        validateTaskPaths(root,plan,[...new Set([...run.testProjects,...candidates])],run.approvedArchitectureSnapshot?[...run.approvedControls]:controlFiles(plan),run.projectPaths,{priorProductionProjects})
       }})
   }
 }

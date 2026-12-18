@@ -224,7 +224,7 @@ export function reasoningRecovery(code,diagnostic=''){
 }
 export function activationRecoveryObjective(code,diagnostic){
   if(code==='invalid-structured-output')return 'Submit the required structured result after correcting the reported schema or evidence issue.'
-  if(reasoningRecovery(code,diagnostic))return 'The previous generation budget was exhausted. Retry with less reasoning: use confirmed facts, avoid repeating the analysis, perform the next required tool action promptly, and submit the required result with all assigned checks or report a concrete blocker.'
+  if(reasoningRecovery(code,diagnostic))return 'The previous generation budget was exhausted. Resume with the configured reasoning effort: use confirmed facts, avoid repeating the analysis, perform the next required tool action promptly, and submit the required result with all assigned checks or report a concrete blocker.'
   if(code==='agent-no-progress'&&/\b(?:read|reads|tool-call cycle)\b/i.test(diagnostic))return 'Use the discovered evidence. Read a meaningful range only for a specific unanswered question, then resolve the assigned objective.'
   if(code==='agent-no-progress'&&/deliberation|reasoning|continuous text/i.test(diagnostic))return 'Stop repeating the analysis. Resolve each distinct defect or requirement once and submit the required structured result; report insufficient evidence rather than rephrasing the same reasoning.'
   return 'Resolve the reported failure and continue the current stage, preserving completed work.'

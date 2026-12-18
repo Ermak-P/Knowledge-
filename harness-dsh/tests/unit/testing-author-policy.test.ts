@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {hashFiles} from '../../src/dotnet/discovery/workspace-paths.ts'
@@ -14,6 +14,7 @@ import {createActivationRecovery} from '../../src/core/orchestration/activation-
 import {createRecoveryPolicy,recoveryDefaults} from '../../src/core/recovery/recovery-policy.ts'
 import {canExpandTesting} from '../../src/core/orchestration/role-policy.ts'
 import {rolePrompt} from '../../src/core/orchestration/role-prompts.ts'
+import {buildActivationPrompt} from '../../src/core/orchestration/activation-prompt.ts'
 
 test('Testing output has only disposition and detail',()=>{
   assert.deepEqual(Object.keys(authorTestingSchema.properties),['verdict','detail'])
@@ -138,7 +139,7 @@ test('quality recovery activation limits writes and supplies fresh findings with
   const assignments=new Map(),signal=new AbortController().signal
   let captured
   const run={id:'focused-quality-activation',signal,approvedControls:new Set(),planningReferences:['Unrelated.csproj'],projectPaths:['Unrelated.csproj'],testProjects:[],discoveredFacts:[],book:{lib:{s:{compareFingerprints:()=>true}}}}
-  const runtime={async reasoningEffort(_parent,effort){assert.equal(effort,'recovery');return 'low'},async startAgent(request){
+  const runtime={async reasoningEffort(_parent,effort){assert.equal(effort,'high');return 'high'},async startAgent(request){
     captured=request
     const a=assignments.get(request.childId)
     assert.equal(a.focusedRepair,true)
@@ -152,7 +153,7 @@ test('quality recovery activation limits writes and supplies fresh findings with
   const result=await activate('testing',state,{mode:'RED',task,agentRecovery:{reason:'agent-no-progress',diagnostic:'Testing quality preflight repeated without progress',qualityRepair}},null,signal,()=>{})
   assert.equal(result.structured.verdict,'blocked')
   assert.equal(assignments.size,0)
-  assert.equal(captured.reasoningEffort,'low')
+  assert.equal(captured.reasoningEffort,'high')
   assert.match(captured.prompt,/apply the minimal edit/)
   assert.match(captured.prompt,/numeric-substring/)
   assert.doesNotMatch(captured.prompt,/Unrelated\.csproj|private-source-digest/)
@@ -180,4 +181,67 @@ test('controlled check returns a retained quality rejection without running comp
     assert.equal(a.qualityPreflightExhausted,true)
     assert.equal(stops.length,1)
   }finally{rmSync(root,{recursive:true,force:true})}
+})
+
+test('interrupted registered Testing continues from actual criteria and last observed failure',async()=>{
+ const task={id:'task-5',testFiles:['Tests/Test.cs'],codingFiles:['App/Program.cs'],criteria:[{id:'build',kind:'build'},{id:'test',kind:'test'}]}
+ const state={task,registrationRequired:true,registrationBaseline:{comparable:true}}
+ const signal=new AbortController().signal
+ const compileErrors=[{code:'CS0122',path:'Tests/Test.cs',line:2,message:'inaccessible member'}]
+ const run={id:'registered-recovery',signal,checks:new Set(),book:{drain:async()=>{}},recovery:createRecoveryPolicy({}, {signal}),authorTestQuality:()=>[]}
+ let calls=0
+ const host={async spawnOnce(role,actual,extra,schema,attemptSignal,onUsage){
+   calls++
+   onUsage({inputTokens:1,outputTokens:1,cacheReadTokens:0})
+   if(calls===1){
+     state.lastTestingCheck={criterionId:'test',kind:'test',outcome:'fail',classifier:'compile_failure',summary:'Actual compiler failure',compileErrors}
+     const e=Error('output-token budget exhausted');e.agentStop='max-tokens';throw e
+   }
+   assert.equal(extra.task,task)
+   assert.equal(extra.registerTesting,false)
+   assert.equal(extra.agentRecovery.completed.testingScopeRegistered,true)
+   assert.equal(extra.agentRecovery.lastCheck.criterionId,'test')
+   assert.deepEqual(extra.agentRecovery.lastCheck.compileErrors,compileErrors)
+   assert.match(extra.agentRecovery.instruction,/Do not repeat registration/)
+   return {structured:{verdict:'pass',detail:'Resume existing work'}}
+ }}
+ const spawn=createActivationRecovery({run,host,recoveryConfig:recoveryDefaults,lock:{assertOwned(){}},tdd:{},log(){}})
+ const result=await spawn('testing',state,{mode:'RED',registerTesting:true,task:{id:task.id,testFiles:[]}},null,signal)
+ assert.equal(result.structured.verdict,'pass')
+ assert.equal(calls,2)
+})
+
+test('Testing registration has no provisional check contract and recovery supplies only current scoped sources',t=>{
+ const root=mkdtempSync(join(tmpdir(),'testing-contract-'))
+ t.after(()=>rmSync(root,{recursive:true,force:true}))
+ for(const dir of ['App','Tests','Other'])mkdirSync(join(root,dir))
+ const app='App/App.csproj',testProject='Tests/Tests.csproj',source='Tests/Test.cs',unrelated='Other/Other.csproj'
+ for(const path of [app,testProject,unrelated])writeFileSync(join(root,path),'<Project/>')
+ writeFileSync(join(root,source),'old source')
+ const requirement={id:'R1',quote:'Implement',description:'current required behavior',kind:'behavior'}
+ const task={id:'task-1',objective:'Implement',tdd:true,codingFiles:['App/Program.cs'],testFiles:[],requirements:[requirement],criteria:[{id:'build',kind:'build',target:app}]}
+ const state={task,architecturePending:{...task,testRoots:['Tests']},registrationRequired:true}
+ const run={planningReferences:[app,testProject,unrelated],projectPaths:[app,testProject,unrelated],testProjects:[testProject],discoveredFacts:[],approvedControls:new Set(),architectureTasks:[task,{id:'task-2',objective:'Later',codingFiles:['App/Later.cs'],requirements:[{description:'future detailed requirement'}]}],readAuthorSource:p=>readFileSync(join(root,p),'utf8')}
+ let discoveryCalls=0
+ const params={role:'testing',state,extra:{mode:'RED',task,registerTesting:true},run,root,request:'Implement',a:{role:'testing',mode:'RED',state},reusable:[],tdd:{apiFacts:()=>[],friendFacts:()=>[]},confirmedConventions:filter=>[app,testProject,unrelated].filter(filter).map(path=>({path})),controlConventions:paths=>paths.map(path=>({path})),existingTestHints:()=>{discoveryCalls++;return [{project:testProject,sources:[source]}]},extensionFindings:()=>[]}
+ const payload=p=>JSON.parse(p.split('\n').at(-1))
+ const first=payload(buildActivationPrompt(params))
+ assert.equal(first.task.criteria,undefined)
+ assert.equal(first.task.nonExecutableCriteria,undefined)
+ assert.deepEqual(first.registrationChecks.productionBuilds,[app])
+ assert.equal(first.registrationChecks.addsTestCriterion,true)
+ assert.deepEqual(first.task.requirements,[requirement])
+ assert.deepEqual(first.referencePaths,[app,testProject])
+ assert.deepEqual(first.confirmedProjectConventions.map(f=>f.path).sort(),[app,testProject])
+ assert.equal(first.remainingArchitecture[0].requirements,undefined)
+ state.architecturePending=undefined
+ state.registrationBaseline={comparable:true}
+ state.task={...task,testFiles:[source],criteria:[...task.criteria,{id:'test',kind:'test',target:testProject}]}
+ writeFileSync(join(root,source),'fresh source')
+ const resumed=payload(buildActivationPrompt({...params,extra:{mode:'RED',task:state.task,registerTesting:false,agentRecovery:{reason:'max-tokens'}}}))
+ assert.equal(resumed.registeredScope,true)
+ assert.deepEqual(resumed.task.criteria,state.task.criteria)
+ assert.deepEqual(resumed.currentAuthorSources,[{path:source,source:'fresh source'}])
+ assert.equal(resumed.registrationChecks,undefined)
+ assert.equal(discoveryCalls,1)
 })

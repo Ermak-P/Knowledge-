@@ -36,7 +36,7 @@ export function createDiscoveryService({root,run,readReviewSource}){
       try{const target=resolve(root,safePath(root,p));if(!existsSync(target)||statSync(target).size>65536)continue;const content=readFileSync(target,'utf8'),facts=projectConventionFacts(p,content);if(facts)conventionFacts.set(p,{content,facts})}catch{}
     }
   }
-  const controlConventions=projects=>nearestProjectControls(projects,p=>{try{return safePath(root,p,'hash')===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}}).slice(0,16).flatMap(p=>{
+  const controlConventions=projects=>[...new Set([...projects,...nearestProjectControls(projects,p=>{try{return safePath(root,p,'hash')===p&&existsSync(resolve(root,p))&&lstatSync(resolve(root,p)).isFile()}catch{return false}}).slice(0,16)])].flatMap(p=>{
     try{const path=resolve(root,safePath(root,p,'hash'));if(statSync(path).size>65536)return [];const facts=projectConventionFacts(p,readFileSync(path,'utf8'));return facts?[facts]:[]}catch{return []}
   })
   const confirmedConventions=(include=()=>true)=>[...conventionFacts].flatMap(([p,v])=>{

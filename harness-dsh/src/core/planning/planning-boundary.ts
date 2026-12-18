@@ -24,6 +24,10 @@ export function validateQuestions(raw) {
   return questions
 }
 
+// Explicitly structural, independently reviewed work without an authorized test
+// scope. Undefined/empty requirements never opt C# behavior out of testing.
+export const structuralOnlyTask=task=>!!task?.requirements?.length&&task.requirements.every(r=>r.kind==='structural')&&!task.testRoots?.length&&!task.testFiles?.length&&!task.criteria?.some(c=>c.kind==='test')
+
 /** Native glob's basename-only patterns already search recursively. */
 export function planningReadKey(name,args) {
   if(typeof args==='string')try{args=JSON.parse(args)}catch{args={}}

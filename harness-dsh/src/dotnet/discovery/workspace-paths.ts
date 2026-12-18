@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {existsSync,lstatSync,statSync,readFileSync,realpathSync} from 'node:fs'
 import {resolve,relative,dirname,isAbsolute,sep,join} from 'node:path'
 import {isTestPath,createTestPathMatcher} from '../testing/test-inventory.ts'
-import {PlanScopeError} from '../../core/planning/planning-boundary.ts'
+import {PlanScopeError,structuralOnlyTask} from '../../core/planning/planning-boundary.ts'
 
 export function safePath(root: string, value: string, purpose: 'command'|'hash'='command') {
   // Hashing existing Git paths uses filesystem APIs, never a shell. Legal names containing apostrophes, %, & etc must not block the entire TDD seal. Command/write paths retain the stricter policy.
@@ -127,7 +127,7 @@ export function testOwnershipIssues(plan){
   }
   return issues
 }
-export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = [], {architectureOnly=false}={}) {
+export function validateTaskPaths(root: string, plan, testProjects: string[], approvedControls: string[] = [], knownProjects: string[] = [], {architectureOnly=false,priorProductionProjects=[]}={}) {
   const diagnostics=[],add=(code,path,detail)=>diagnostics.push({code,path,reason:detail})
   const reject=()=>{
     if(!diagnostics.length)return
@@ -136,7 +136,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
     throw error
   }
   const authorized=new Set(approvedControls),discovered=new Set(testProjects)
-  const availableBuilds=new Set<string>(),availableTests=new Set<string>(),availableFiles=new Set<string>()
+  const availableBuilds=new Set<string>(priorProductionProjects),availableTests=new Set<string>(),availableFiles=new Set<string>()
   const planned=plannedTestProjects(plan),allTests=[...new Set([...testProjects,...planned])]
   const paths=[...new Set(plan.flatMap(task=>[...task.codingFiles,...task.testFiles,...(task.sharedFiles??[]),...(task.testRoots??[]),...task.criteria.map(c=>c.target)]))]
   for(const path of paths)try{if(safePath(root,path)!==path)throw Error('plan paths must be canonical repo-relative: '+path)}catch(error){add('PLAN_PATH','tasks.files',String(error))}
@@ -182,7 +182,7 @@ export function validateTaskPaths(root: string, plan, testProjects: string[], ap
     }
     if(!architectureOnly&&owned.some(p=>/\.(cs|csproj)$/i.test(p))){
       if(!task.criteria.some(c=>c.kind==='build'))add('PLAN_BUILD_REQUIRED',field,'C# changes require a build criterion (task '+task.id+')')
-      if(!task.criteria.some(c=>c.kind==='test'))add('PLAN_TEST_REQUIRED',field,'C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
+      if(!task.criteria.some(c=>c.kind==='test')&&!(task.tdd===false&&structuralOnlyTask(task)&&task.requirements.every(r=>task.criteria.some(c=>c.kind==='review'&&c.covers?.includes(r.id)))))add('PLAN_TEST_REQUIRED',field,'C# changes require an actual discovered or planned test project; no-test success is not supported (task '+task.id+')')
     }
   }
   reject()

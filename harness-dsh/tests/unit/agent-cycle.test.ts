@@ -205,10 +205,10 @@ test('distinct reasoning and completed tool actions do not accumulate recurrence
 })
 
 
-test('generation-budget recovery requests less reasoning for any role, not arbitrary interruptions',()=>{
+test('generation-budget recovery preserves reasoning effort while focusing on concrete actions, not arbitrary interruptions',()=>{
   for(const [code,diagnostic] of [['max-tokens','output-token budget exhausted'],['agent-no-progress','planning failed: continuous text/reasoning budget exceeded']]){
     assert.equal(reasoningRecovery(code,diagnostic),true)
-    assert.match(activationRecoveryObjective(code,diagnostic),/less reasoning.*next required tool action/)
+    assert.match(activationRecoveryObjective(code,diagnostic),/configured reasoning effort.*next required tool action/)
   }
   for(const diagnostic of ['recurring reasoning without concrete action','repeated tool failure','tool argument generation inactivity timeout'])assert.equal(reasoningRecovery('agent-no-progress',diagnostic),false)
   assert.equal(reasoningRecovery('invalid-structured-output'),false)

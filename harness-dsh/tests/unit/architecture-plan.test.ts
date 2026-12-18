@@ -122,3 +122,34 @@ test('architecture context above the old limit survives approval and execution m
  assert.equal(materializeExecutionTask(result.plan[0],prepare).task.context,context)
  assert.equal(validate({...architecture,context:'x'.repeat(8001)}).valid,false)
 })
+
+test('pure structural setup skips Testing but requires real builds and independent structural review',()=>{
+ const raw={...architecture,testRoots:[],requirements:[architecture.requirements[0]]}
+ const checked=validate(raw)
+ assert.equal(checked.valid,true,JSON.stringify(checked))
+ const task=checked.plan[0]
+ assert.equal(task.tdd,false)
+ assert.equal(needsTestingScope(task),false)
+ assert.equal(validateArchitecture({tasks:[task]},{request,internal:true}).valid,true)
+ const qualified=materializeExecutionTask(task,null)
+ assert.equal(qualified.valid,true,JSON.stringify(qualified))
+ assert.deepEqual(qualified.task.criteria.map(c=>[c.kind,c.target,c.covers]),[
+  ['build','App/App.csproj',undefined],['review','App/App.csproj',['R1']]])
+ // An explicit regression suite keeps the original executable verification.
+ const regression=validate({...raw,testRoots:['Tests']}).plan[0]
+ assert.equal(needsTestingScope(regression),true)
+ assert.equal(regression.tdd,true)
+ assert.equal(materializeExecutionTask(regression,prepare).valid,true)
+ // Behavioral tasks must never take the structural shortcut.
+ assert.equal(validate({...architecture,testRoots:[]}).valid,false)
+})
+
+test('registration without a legacy build list derives all mandatory production checks',()=>{
+ const task=validate().plan[0],{buildTargets,...proposal}=prepare
+ const qualified=materializeExecutionTask(task,proposal,{productionTargets:['App/App.csproj','Core/Core.csproj']})
+ assert.equal(qualified.valid,true,JSON.stringify(qualified))
+ assert.deepEqual(qualified.task.criteria.map(c=>[c.kind,c.target]),[
+  ['build','App/App.csproj'],['build','Core/Core.csproj'],['test',prepare.testTarget],['review','App/App.csproj']])
+ assert.equal(materializeExecutionTask(task,{...proposal,buildTargets:[]}).valid,false)
+ assert.equal(materializeExecutionTask(task,{...proposal,buildTargets:['Other/Other.csproj']}).valid,false)
+})

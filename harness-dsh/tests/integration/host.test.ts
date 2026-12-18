@@ -46,8 +46,7 @@ async function exerciseHost(mount,root,libs,files,signal,config={}){
       assert.equal(shown.steps.at(-1).id,spec.childId)
       assert.equal(shown.steps.at(-1).status,'running')
       assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller');assert.equal(spec.parent,parent)
-      const adaptiveRecovery=payload.agentRecovery?.reason==='max-tokens'||payload.agentRecovery?.reason==='agent-no-progress'&&payload.agentRecovery?.diagnostic.includes('continuous text/reasoning budget exceeded')
-      assert.deepEqual(spec.agentOptions,{...(config.fixtureNoReasoning||config.subagentReasoningEffort==='inherit'&&!adaptiveRecovery?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
+      assert.deepEqual(spec.agentOptions,{...(config.fixtureNoReasoning||config.subagentReasoningEffort==='inherit'?{}:{reasoningEffort:'off'}),maxTokens:config.roleOutputLimits?.[role]??roleOutputLimits[role]})
       const child={id:spec.childId,session:{id:spec.childId,header:{cwd:root}}};agents.set(child.id,child)
       for(const name of ['bash','pwsh','run_code','apply_patch','update_goal','subagent','workflow','mcp__knowledge__knowledge_submit_candidates'])assert.equal(deny(child,name),true,role+' '+name)
       assert.equal(deny(child,'mcp__knowledge__knowledge_context'),planAudit)
@@ -910,4 +909,31 @@ test('Host replan prepends immutable accepted architecture and rematerializes on
   const wrong=await host.prepareExecutionTask(proposed.plan[1],{verdict:'pass',detail:'wrong project',testFiles:['Tests/BTests.cs'],testTarget:'Tests/Other.csproj',buildTargets:['App/App.csproj']},[],proposed.plan,fresh())
   assert.equal(wrong.valid,false)
   assert.match(wrong.diagnostics.map(d=>d.reason).join(' '),/original failing test project|test project/i)
+})
+
+test('approved structural increments qualify mandatory builds without test scope, including a project owned by a prior increment',async t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'dsh-structural-plan-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  execFileSync('git',['init','-q'],{cwd:root})
+  const app='App/App.csproj',request='Create project. Declare API. Implement behavior.'
+  const tasks=[
+    {objective:'Create project',codingFiles:[app],testRoots:[],sharedFiles:[],requirements:[{quote:'Create project.',expected:'Project exists',kind:'structural'}]},
+    {objective:'Declare API',codingFiles:['App/Api.cs'],testRoots:[],sharedFiles:[],requirements:[{quote:'Declare API.',expected:'Public API exists',kind:'structural'}]},
+    {objective:'Implement behavior',codingFiles:['App/Implementation.cs'],testRoots:['Tests'],sharedFiles:[],requirements:[{quote:'Implement behavior.',expected:'Behavior implemented',kind:'behavior'}]}
+  ]
+  const snapshot={available:true,tree:'current'},fresh=()=>snapshot,lock={assertOwned(){}}
+  const run={approvedArchitectureSnapshot:snapshot,approvedControls:new Set([app]),projectPaths:[],testProjects:[],book:{tasks:new Map()},sharedSeals:new Map(),discoveredFacts:[]}
+  installPlanValidation({run,lock,root,request,tddMode:'auto',preparePlan:r=>r,readReviewSource:p=>readFileSync(join(root,p),'utf8')})
+  const validated=run.validateArchitecture({tasks},false)
+  assert.equal(validated.valid,true,JSON.stringify(validated))
+  const host=createExecutionPlanHost({root,run,request,baseline:new Map(),fresh,assertUnchanged:(_run,before,after)=>assert.equal(before,after),readReviewSource:p=>readFileSync(join(root,p),'utf8'),existingTestHints:()=>[],extensionFindings:()=>[],qualifyExecutionContracts:async raw=>run.validateExecutionContracts(raw)})
+  const plan=await host.beginArchitectureExecution(validated.plan)
+  assert.deepEqual(plan.map(t=>t.tdd),[false,false,true])
+  assert.deepEqual(plan.map(t=>t.criteria.map(c=>c.kind)),[['build','review'],['build','review'],['build']])
+  assert.deepEqual(plan.map(t=>t.criteria.find(c=>c.kind==='build').target),[app,app,app])
+  assert.deepEqual(plan[1].criteria.find(c=>c.kind==='review').covers,['R1'])
+  const bypass={...plan[1],requirements:[{...plan[1].requirements[0],kind:'behavior'}]}
+  assert.equal(run.validateExecutionContracts({tasks:[bypass]}).valid,false)
+  const noReview={...plan[1],criteria:plan[1].criteria.filter(c=>c.kind!=='review')}
+  assert.equal(run.validateExecutionContracts({tasks:[noReview]}).valid,false)
 })

@@ -37,7 +37,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
     if(result.exhausted)stopAuthor(a,'Planning self-check failed: '+(result.duplicate?'identical rejected architecture repeated without progress; ':'10 correction attempts exhausted; ')+JSON.stringify(result.diagnostics).slice(0,7000))
     return JSON.stringify({valid:result.valid,diagnostics:result.diagnostics,remainingChecks:result.remainingChecks,...(result.clarification?{clarification:true}:{}),...(result.valid?{planId:result.planId,note:'Plan saved. Return only {"planId":"'+result.planId+'"} via structured_output. Independent semantic review remains mandatory.'}:{})})
   }),{when:({agent})=>assignment(agent)?.role==='planning'})
-  runtime.registerTool(defineTool(testingScopeTool,'Select exact test files, project/framework and controlled build targets. Harness qualifies scope and obtains the pre-edit baseline; only then may this same Testing activation write or run checks.',testingScopeSchema,async(args,exec)=>{
+  runtime.registerTool(defineTool(testingScopeTool,'Select exact test files and one test project. Harness derives production builds, adds the test criterion and obtains the pre-edit baseline. Then use the returned task.criteria to write and check tests.',testingScopeSchema,async(args,exec)=>{
     const a=assignment(exec.agent)
     if(!(canRegisterTesting(a)||canExpandTesting(a))||a.registeringTesting||a.attemptSignal.aborted||a.run.signal.aborted)throw Error('Testing scope registration is unavailable')
     const expanding=!a.state.architecturePending
@@ -50,11 +50,11 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
       const result=await pending
       if(!result.valid){
         const rejection=a.scopeRejections.reject(result.diagnostics)
-        const absent=['verdict','detail','testFiles','testTarget','buildTargets'].filter(k=>!Object.hasOwn(args??{},k))
+        const absent=['verdict','detail','testFiles','testTarget'].filter(k=>!Object.hasOwn(args??{},k))
         const actual={missing:absent,testFramework:args?.testFramework??'host-default:nunit',testTarget:args?.testTarget??null,testFiles:Array.isArray(args?.testFiles)?args.testFiles.length:null,buildTargets:Array.isArray(args?.buildTargets)?args.buildTargets.length:null}
         handoffJournal.diagnostic(a.run.id,{kind:'validation',agentId:exec.agent.id,taskId:a.state.task.id,tool:testingScopeTool,diagnostics:result.diagnostics,detail:'Testing scope rejected; submitted '+JSON.stringify(actual)+'; rejection '+rejection.total+'; remaining '+rejection.remaining})
         if(rejection.exhausted)stopAuthor(a,'Testing scope registration failed without progress: '+JSON.stringify(result.diagnostics).slice(0,4000)+'; submitted '+JSON.stringify(actual))
-        return JSON.stringify({...result,remainingChecks:rejection.remaining,submittedFields:actual,nextAction:'Correct the diagnosed fields only. NUnit is supplied by Host; do not resubmit unchanged defects.'})
+        return JSON.stringify({...result,remainingChecks:rejection.remaining,submittedFields:actual,nextAction:'Correct the diagnosed fields only. NUnit and mandatory builds are supplied by Host; do not resubmit unchanged defects.'})
       }
       if(result.valid){
         a.authorChecks.clear();a.authorRevision++
@@ -149,7 +149,7 @@ export function registerEngineeringTools({runtime,assignment,stopAuthor,referenc
           if(compilation!==null&&!value.reused)a.testingMetrics.testCompilationAttempts++
         }
         if(value.reused)a.testingMetrics.reusedChecks++
-        a.state.lastTestingCheck={kind:c.kind,classifier:value.classifier??(c.kind==='build'&&value.outcome==='fail'?'compile_failure':undefined),outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis}
+        a.state.lastTestingCheck={criterionId:c.id,kind:c.kind,classifier:value.classifier??(c.kind==='build'&&value.outcome==='fail'?'compile_failure':undefined),outcome:value.outcome,summary:value.summary,compileErrors:value.compileErrors??[],sdkDiagnostics:value.sdkDiagnostics??[],buildDiagnosis:value.buildDiagnosis}
       }
       if(codingDigest){
         const causes=(value.failures??[]).map(f=>({name:f.name,cause:'green-failure:'+String(f.message??'').slice(0,1000)}))

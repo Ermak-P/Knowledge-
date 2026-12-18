@@ -13,7 +13,7 @@ export function installTestingScope({run,host,tdd,fresh,assertUnchanged,existing
     if(issue)return {valid:false,diagnostics:[{code:'TEST_SCOPE_EXPANSION',reason:issue}]}
     const snapshot=fresh([],state.task.id)
     const previous=previousTasks(state)
-    const selected=await host.prepareExecutionTask(architecture,proposal,previous,run.architectureTasks,snapshot)
+    const selected=await host.prepareExecutionTask(architecture,{...proposal,buildTargets:proposal.buildTargets??state.task.criteria.filter(c=>c.kind==='build').map(c=>c.target)},previous,run.architectureTasks,snapshot)
     if(!selected.valid)return selected
     if(state.task.testFiles.some(p=>!selected.task.testFiles.includes(p))||JSON.stringify(state.task.criteria)!==JSON.stringify(selected.task.criteria))throw Error('Testing expansion changed frozen criteria or removed scope')
     await host.preflightPlan([selected.task]);assertUnchanged(run,snapshot,fresh([],state.task.id),'Testing scope expansion qualification')

@@ -36,10 +36,10 @@ export function conflictScope(task,proposal,hints,inspect){
   return {proposal:{...proposal,testFiles:[...new Set([...proposal.testFiles,...paths])]},findings}
 }
 export function scopeExpansionIssue(task,proposal,allowed){
-  if(!task||!proposal||proposal.verdict!=='pass'||!Array.isArray(proposal.testFiles)||!Array.isArray(proposal.buildTargets))return 'Submit the complete current scope and additional exact test sources.'
+  if(!task||!proposal||proposal.verdict!=='pass'||!Array.isArray(proposal.testFiles)||proposal.buildTargets!==undefined&&!Array.isArray(proposal.buildTargets))return 'Submit the complete current scope and additional exact test sources.'
   const target=task.criteria.find(c=>c.kind==='test')?.target
   const builds=task.criteria.filter(c=>c.kind==='build').map(c=>c.target)
-  if(proposal.testTarget!==target||JSON.stringify(proposal.buildTargets)!==JSON.stringify(builds)||proposal.testFramework!==undefined&&proposal.testFramework!==task.testFramework)return 'Do not change the selected project, framework or build checks.'
+  if(proposal.testTarget!==target||proposal.buildTargets!==undefined&&JSON.stringify(proposal.buildTargets)!==JSON.stringify(builds)||proposal.testFramework!==undefined&&proposal.testFramework!==task.testFramework)return 'Do not change the selected project, framework or build checks.'
   if(task.testFiles.some(p=>!proposal.testFiles.includes(p)))return 'Existing test sources cannot be removed from scope.'
   const additions=proposal.testFiles.filter(p=>!task.testFiles.includes(p))
   if(!additions.length||additions.some(p=>!allowed.includes(p)))return 'Only host-confirmed conflicting existing test sources may be added.'
