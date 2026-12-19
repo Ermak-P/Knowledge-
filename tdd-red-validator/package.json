@@ -1,0 +1,38 @@
+{
+  "name": "tdd-red-validator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fail-closed VSTest transition gate for tdd-enforcer on DSH 0.3",
+  "main": "./index.js",
+  "exports": "./index.js",
+  "files": [
+    "index.js",
+    "config.js",
+    "trx.js",
+    "validate.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:dotnet": "node --test integration/dotnet.mjs"
+  },
+  "dependencies": {
+    "fast-xml-parser": "5.12.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-subprocess-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-testkit": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "tdd-enforcer": "0.7.0"
+  }
+}
