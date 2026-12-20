@@ -2,8 +2,10 @@
 
 Standalone native **DeepSeek Harness 0.3.0-rc.1** plugin for automatic Knowledge.
 It has no runtime npm dependencies and does not import or load `harness-dsh`.
-The Python Knowledge package and the separate readonly `knowledge-mcp` server
-remain the only storage/retrieval implementation.
+The plugin provides both automatic updates and the existing five readonly
+`mcp__knowledge__…` tools. They share the Python MCP adapter's implementation
+and schema (no duplicate retrieval logic). No separate MCP entry or static
+project path is required in DSH.
 
 ## Install on Windows
 
@@ -13,18 +15,28 @@ Use the installed Python 3.12 environment, not a Python in the agent's project.
 ```powershell
 Set-Location C:\LLM\Plugins\Knowledge
 $Python = Join-Path (Get-Location).Path '.venv\Scripts\python.exe'
-& $Python -m pip install --no-build-isolation .
-Set-Location dsh
-& $Dsh plugin --profile desktop add (Get-Location).Path
-& $Dsh plugin --profile desktop list --depth 0
+& $Python -m pip install --no-build-isolation '.[mcp]'
 ```
+
+Register a single entry in the profile's `cordis.patch.yml`:
+
+```yaml
+- insert:
+    - id: knowledge-dsh
+      name: 'C:/LLM/Plugins/Knowledge/dsh/index.js'
+      config:
+        python: 'C:/LLM/Plugins/Knowledge/.venv/Scripts/python.exe'
+```
+
+Alternatively add the local `dsh` bundle with the DSH plugin CLI; do not use
+both installation methods. Remove the old separate `knowledge-mcp` profile
+entry before starting (the native tools intentionally keep its names).
 
 If the checkout has no Python environment, create `.venv` using Python 3.12
 and install `requirements-dev.lock` before the package. Restart DSH. Keep
 `harness-dsh-engineering` disabled, or disable its old automatic Knowledge
-configuration; otherwise both lifecycle owners can run. Keep the existing
-`knowledge-mcp` registration in readonly mode. No change to Superpowers or
-TDD Enforcer is necessary.
+configuration; otherwise both lifecycle owners can run. No change to
+Superpowers or TDD Enforcer is necessary.
 
 Run an ordinary DSH task from the project root with an existing
 `.knowledge/store.sqlite3`. There is no new initialization command or mandatory
@@ -47,6 +59,30 @@ subprocess service (no agent shell/tool approval or arbitrary command). Install
 only in a trusted profile. It acts on the current local workspace root only;
 uninitialized projects and non-local execution hosts are skipped.
 
+## Readonly tools
+
+The native registry resolves tools for each Agent from its actual current
+local workspace. There is no global selected-project state. The five tool
+names and argument/result contracts remain compatible with the former MCP
+connection. Each call runs the same Python MCP readonly handler through a
+managed one-shot subprocess; the project root comes only from the host.
+A workspace switch invalidates the previous tool definitions and in-flight
+results, and a workspace with no database exposes no Knowledge tools. This
+does not start an MCP connection per project or allow a model to pass a
+project root. The external fixed-root MCP server remains supported for
+other clients and explicitly authorized maintenance. Its MCP resources
+are not separately mounted by this native plugin.
+
+The checked-in `read-tools.json` is generated from the Python adapter; the
+Python tests enforce exact parity. After changing its public readonly
+schemas, regenerate it from the Knowledge directory:
+
+```sh
+python -m knowledge.adapters.dsh.native_read --root . --catalog
+```
+
+Save the UTF-8 JSON output as `dsh/read-tools.json`.
+
 ## Lifecycle
 
 - **Discovery**: before the first model call of each root turn with direct user
@@ -58,8 +94,8 @@ uninitialized projects and non-local execution hosts are skipped.
   rules using the actual task, and deliver them through DSH's native runtime
   context before the first model request. A steering message refreshes context.
   Children working in the same project can use this advisory context without
-  triggering duplicate scans. The MCP remains available for targeted, fresh
-  retrieval after source edits.
+  triggering duplicate scans. Native readonly tools remain available for
+  targeted, fresh retrieval after source edits.
 - **Learning**: at the serial root turn-stopping boundary, persist explicit
   durable user instructions with their original quotation. A single optional
   independent review uses the current model route, no tools, no entire

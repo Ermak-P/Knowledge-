@@ -26,7 +26,7 @@ python -m unittest discover -s tests -v
 Run the separate load suite explicitly: `python -m unittest discover -s tests -p "load_*.py" -v`. This includes the 1,000-page inventory, large snapshot cache, transaction-validation reuse, worker process counts, and source-walk checks. CI executes this suite separately from functional tests.
 
 Functional tests cover public behavior and durable recovery; schema corruption, graph integrity, source drift, and exact approval remain mandatory. Internal call counts are not part of the functional contract. The public commands remain `knowledge`, `knowledge-mcp`, `knowledge-maintain` and `knowledge-update-cr`.
-For the read-only MCP, launch `knowledge-mcp --root <project>` using DSH's stdio MCP configuration, or invoke `python -m knowledge.adapters.dsh.mcp --root <project>` with the same Python environment.
+In DSH, use the [standalone native Knowledge plugin](dsh/README.md) without a project path or separate MCP registration. For other MCP clients, launch the fixed-root read-only server with `knowledge-mcp --root <project>`, or invoke `python -m knowledge.adapters.dsh.mcp --root <project>` with the same Python environment.
 
 For maintenance, explicitly select a separate existing state directory (outside the project):
 
@@ -110,8 +110,10 @@ Receipt validation checks the complete set of committed/acknowledged plans and t
 
 ## Automatic Knowledge in DSH (standalone plugin)
 
-Install [Knowledge DSH](dsh/README.md) alongside the existing readonly MCP.
-This plugin owns Discovery, context delivery and Learning; **DSH-Harness is
+Install [Knowledge DSH](dsh/README.md) as the only Knowledge entry in the DSH
+profile. It resolves the current project for every session, exposes the same
+readonly tools as the original MCP connection, and owns Discovery, context
+delivery and Learning; **DSH-Harness is
 not required**. Keep its former automatic Knowledge setting disabled to avoid
 two owners.
 

@@ -24,13 +24,13 @@ function cli(root,args,input) {
   return JSON.parse(command(root,python,['-I','-B','-X','utf8','-m','knowledge.core.cli',...args,'--root',root],input));
 }
 const git = (root,...args) => command(root,'git',args);
-function fixture(t) {
+function fixture(t, className='Existing') {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(),'knowledge-native-')));
   t.after(()=>rmSync(temp,{recursive:true,force:true}));
   const seed = join(temp,'seed'), origin = join(temp,'origin.git'), project = join(temp,'project');
   mkdirSync(seed);
   git(seed,'init','-b','main');git(seed,'config','user.name','Fixture');git(seed,'config','user.email','fixture@example.invalid');
-  writeFileSync(join(seed,'Existing.cs'),'public class Existing {}\n');
+  writeFileSync(join(seed,'Existing.cs'),`public class ${className} {}\n`);
   git(seed,'add','.');git(seed,'commit','-m','baseline');git(temp,'clone','--bare','--no-hardlinks',seed,origin);
   git(temp,'clone','--no-hardlinks','-c','core.autocrlf=false',origin,project);
   git(project,'checkout','-b','feature');
@@ -47,6 +47,7 @@ const prompt = text => createUserMessage({content:[{type:'text',text}],source:{k
 class Model extends LlmAdapter {
   calls = [];
   read = false;
+  knowledge = false;
   reviewResponse = {user:[],observations:[]};
   async resolveModel(provider,model) { return {provider,id:model,name:model}; }
   providerInfo(provider) { return {id:provider,name:provider}; }
@@ -54,6 +55,14 @@ class Model extends LlmAdapter {
     this.calls.push(request);
     if (request.purpose === 'knowledge-learning') {
       yield* message(JSON.stringify(this.reviewResponse));return;
+    }
+    if (this.knowledge) {
+      this.knowledge=false;
+      const name='mcp__knowledge__knowledge_capabilities';
+      yield {type:'block-start',index:0,blockType:'tool-call'};
+      yield {type:'tool-call-delta',index:0,id:'knowledge-caps',name,argumentsDelta:'{}'};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id:'knowledge-caps',name,arguments:'{}'}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};return;
     }
     if (this.read) {
       this.read=false;
@@ -199,4 +208,110 @@ test('concurrent root turns share project serialization and unchanged source is 
   await r.fiber.dispose();
   await r.send('Запомни: этот плагин выключен.');
   assert.equal(cli(f.project,['memory-inspect']).records.length,0);
+});
+
+const capsTool = 'mcp__knowledge__knowledge_capabilities';
+const contextTool = 'mcp__knowledge__knowledge_context';
+async function callKnowledge(ctx,agent,name,args={}) {
+  const result = await ctx.tools.execute({agent,signal:AbortSignal.timeout(15000),
+    calls:[{type:'tool-call',id:'test-knowledge',name,arguments:JSON.stringify(args)}]});
+  return result.results[0].result;
+}
+function payload(result) {
+  assert.equal(result.isError,false,JSON.stringify(result));
+  return JSON.parse(result.content[0].text);
+}
+
+test('native Knowledge tools select isolated current projects, switch workspace and disappear without a store', {timeout:60000}, async t=>{
+  const a=fixture(t,'AlphaProject'), b=fixture(t,'BetaProject'), r=await runtime(t,a.project);
+  const other=await r.harness.create('other-project',{provider:'fixture',model:'fixture'},{cwd:b.project});
+  const absent=join(a.temp,'absent');mkdirSync(absent);
+  const empty=await r.harness.create('empty-project',{provider:'fixture',model:'fixture'},{cwd:absent});
+  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,5);
+  assert.equal(r.ctx.tools.getAll(empty).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,0);
+  // The actual model-facing tool and committed tool result, not just a direct backend call.
+  r.model.knowledge=true;
+  await r.send('Read Knowledge capabilities');
+  assert.ok(r.model.calls[0].tools.some(tool=>tool.name===capsTool));
+  const resultEvent=r.agent.session.snapshotEvents().find(e=>e.type==='tool/result');
+  assert.ok(resultEvent);
+  assert.ok(JSON.stringify(resultEvent.data).includes('knowledge-machine-v2'));
+  const [first,second]=await Promise.all([callKnowledge(r.ctx,r.agent,capsTool),callKnowledge(r.ctx,other,capsTool)]);
+  assert.equal(payload(first).root,a.project);
+  assert.equal(payload(second).root,b.project);
+  // Materially different approved claims prove the tools read the two separate databases.
+  cli(b.project,['scan','--automatic']);
+  function approveAndId(root,label) {
+    const plan=cli(root,['prepare']);
+    cli(root,['apply','--plan',plan.fingerprint,'--approve',plan.fingerprint]);
+    const claim=cli(root,['export']).records.claims.find(row=>row.statement.includes(label));
+    assert.ok(claim, label);
+    return claim.id;
+  }
+  const alpha=approveAndId(a.project,'AlphaProject'), beta=approveAndId(b.project,'BetaProject');
+  const claimTool='mcp__knowledge__knowledge_get_claim';
+  assert.notEqual(alpha,beta);
+  const [ownA,ownB,foreignA,foreignB]=await Promise.all([
+    callKnowledge(r.ctx,r.agent,claimTool,{identifier:alpha}),
+    callKnowledge(r.ctx,other,claimTool,{identifier:beta}),
+    callKnowledge(r.ctx,r.agent,claimTool,{identifier:beta}),
+    callKnowledge(r.ctx,other,claimTool,{identifier:alpha})
+  ]);
+  assert.equal(payload(ownA).result,'found');
+  assert.equal(payload(ownB).result,'found');
+  assert.equal(payload(foreignA).result,'no-match');
+  assert.equal(payload(foreignB).result,'no-match');
+
+  // A model cannot choose a different repository through tool arguments.
+  assert.equal((await callKnowledge(r.ctx,r.agent,capsTool,{root:b.project})).isError,true);
+  assert.equal((await callKnowledge(r.ctx,undefined,capsTool)).isError,true);
+  assert.equal((await callKnowledge(r.ctx,empty,capsTool)).isError,true);
+  assert.equal((await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_plan')).isError,true);
+  const old=r.ctx.tools.get(capsTool,r.agent);
+  await r.ctx.workingDirectory.set(r.agent,b.project);
+  assert.notEqual(r.ctx.tools.get(capsTool,r.agent),old);
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).root,b.project);
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'BetaProject'})).ok,true);
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,claimTool,{identifier:beta})).result,'found');
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,claimTool,{identifier:alpha})).result,'no-match');
+  assert.equal(payload(await callKnowledge(r.ctx,other,capsTool)).root,b.project);
+  await r.ctx.workingDirectory.set(r.agent,absent);
+  assert.equal(r.ctx.tools.get(capsTool,r.agent),undefined);
+  assert.equal((await callKnowledge(r.ctx,r.agent,capsTool)).isError,true);
+  await r.ctx.workingDirectory.set(r.agent,a.project);
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).root,a.project);
+  await r.fiber.dispose();
+  assert.equal(r.ctx.tools.get(capsTool,r.agent),undefined);
+});
+
+test('in-flight readonly call never publishes results from a workspace that changed', {timeout:60000}, async t=>{
+  const a=fixture(t), b=fixture(t), r=await runtime(t,a.project);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let started, release;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  let intercept=true;
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    const handle=spawn(spec);
+    if (intercept && spec.argv.includes('knowledge.adapters.dsh.native_read')) {
+      intercept=false;
+      started();
+      return {
+        done: Promise.all([handle.done,gate]).then(([outcome])=>outcome),
+        waitForExit: handle.waitForExit.bind(handle),
+        terminate: handle.terminate.bind(handle),
+        collected: handle.collected
+      };
+    }
+    return handle;
+  });
+  const pending=callKnowledge(r.ctx,r.agent,capsTool);
+  await ready;
+  try {
+    await r.ctx.workingDirectory.set(r.agent,b.project);
+    await r.ctx.workingDirectory.set(r.agent,a.project);
+  } finally { release(); }
+  const result=await pending;
+  assert.equal(result.isError,true,JSON.stringify(result));
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).root,a.project);
 });

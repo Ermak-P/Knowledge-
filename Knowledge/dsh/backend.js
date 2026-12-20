@@ -38,16 +38,25 @@ export function workspace(ctx, agent) {
 export async function invoke(subprocess, config, root, command, payload, callerSignal) {
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
     command === 'memory-learn' ? ['--native-review'] : [];
+  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, 65536, true);
+}
+
+export function invokeRead(subprocess, config, root, tool, args, signal) {
+  return execute(subprocess, config, root, ['knowledge.adapters.dsh.native_read','--root',root],
+    {tool,arguments:args}, signal, 1000016, false);
+}
+
+async function execute(subprocess, config, root, argv, payload, callerSignal, maxBytes, lifecycle) {
   const input = payload === undefined ? undefined : JSON.stringify(payload);
   if (input && Buffer.byteLength(input, 'utf8') > 65536) throw Error('Knowledge input too large');
   const timeout = AbortSignal.timeout(config.timeoutMs);
   const signal = AbortSignal.any([callerSignal, timeout]);
   signal.throwIfAborted();
   const handle = subprocess.spawn({
-    argv: [config.python, '-I', '-B', '-X', 'utf8', '-m', 'knowledge.core.cli', command, '--root', root, ...flags],
+    argv: [config.python, '-I', '-B', '-X', 'utf8', '-m', ...argv],
     cwd: root, signal, graceMs: 2000,
     stdio: { stdin: input === undefined ? 'ignore' : { data: input },
-      stdout: { maxBytes: 65536 }, stderr: { maxBytes: 4096 } }
+      stdout: { maxBytes }, stderr: { maxBytes: 4096 } }
   });
   let outcome, settled = false;
   try {
@@ -66,6 +75,11 @@ export async function invoke(subprocess, config, root, command, payload, callerS
   if (stdout.lossy || outcome.signal) throw Error('Incomplete Knowledge result');
   let value;
   try { value = JSON.parse(stdout.text.replace(/^\uFEFF/, '')); } catch {}
+  if (outcome.exitCode === 0 && !lifecycle && typeof value?.ok === 'boolean') {
+    // Preserve the readonly MCP result contract, including its bounded error text.
+    if (!value.ok) throw Error(stdout.text.trim());
+    return stdout.text.trim();
+  }
   if (outcome.exitCode !== 0 || value?.ok !== true ||
       !['SKIPPED','COMPLETED','COMPLETED_WITH_GAPS'].includes(value.state)) {
     // No raw stdout/stderr or user text in host logs.

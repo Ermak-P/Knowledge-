@@ -1,0 +1,165 @@
+[
+  {
+    "name": "knowledge_context",
+    "description": "Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. No mutation.",
+    "inputSchema": {
+      "properties": {
+        "task": {
+          "title": "Task",
+          "type": "string"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        },
+        "max_items": {
+          "default": 10,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "include_unconfirmed": {
+          "default": false,
+          "title": "Include Unconfirmed",
+          "type": "boolean"
+        },
+        "source_paths": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Paths"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "title": "knowledge_contextArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_get_claim",
+    "description": "Read a stable claim or its lifecycle history.",
+    "inputSchema": {
+      "properties": {
+        "identifier": {
+          "title": "Identifier",
+          "type": "string"
+        },
+        "history": {
+          "default": false,
+          "title": "History",
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "identifier"
+      ],
+      "title": "knowledge_get_claimArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_get_evidence",
+    "description": "Read evidence without changing canonical knowledge.",
+    "inputSchema": {
+      "properties": {
+        "identifier": {
+          "title": "Identifier",
+          "type": "string"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "identifier"
+      ],
+      "title": "knowledge_get_evidenceArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_instructions",
+    "description": "List packaged help with no arguments, get a tool overview by tool, or look up a named project instruction.",
+    "inputSchema": {
+      "properties": {
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "max_bytes": {
+          "default": 12000,
+          "title": "Max Bytes",
+          "type": "integer"
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Environment"
+        }
+      },
+      "title": "knowledge_instructionsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_capabilities",
+    "description": "Preflight actual registered backend capabilities. Grants no tool permission.",
+    "inputSchema": {
+      "properties": {
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_capabilitiesArguments",
+      "type": "object"
+    }
+  }
+]

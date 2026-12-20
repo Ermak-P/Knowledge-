@@ -2,6 +2,7 @@ from datetime import timedelta
 from contextlib import asynccontextmanager
 import asyncio
 import hashlib
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -36,6 +37,31 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         async with self.readonly_session() as (_,_,session):
             tools=await session.list_tools()
             self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions','knowledge_capabilities'})
+
+    async def test_native_read_shares_mcp_catalog_and_contract(self):
+        from knowledge.adapters.dsh.native_read import call, catalog
+        async with self.readonly_session() as (s, root, session):
+            generated = json.loads((Path(__file__).resolve().parents[1] / 'dsh/read-tools.json').read_text(encoding='utf8'))
+            self.assertEqual(generated, await catalog(root))
+            requests = [
+                ('knowledge_capabilities', {}),
+                ('knowledge_context', {'task': 'synthetic.root0'}),
+                ('knowledge_get_claim', {'identifier': 'synthetic.root0'}),
+                ('knowledge_get_evidence', {'identifier': 'evidence.synthetic.root0'}),
+                ('knowledge_instructions', {}),
+                ('knowledge_context', {'task': 'synthetic.root0', 'root': 'other'}),
+                ('knowledge_plan', {}),
+            ]
+            before = s.export()
+            for tool, args in requests:
+                with self.subTest(tool=tool, args=args):
+                    native = await call(root, {'tool': tool, 'arguments': args})
+                    external = await session.call_tool(tool, args)
+                    self.assertEqual(native.isError, external.isError)
+                    self.assertEqual(loads(native.content[0].text)['ok'], loads(external.content[0].text)['ok'])
+                    if not native.isError:
+                        self.assertEqual(native.content[0].text, external.content[0].text)
+            self.assertEqual(before, s.export())
 
     async def test_stdio_matches_backend(self):
         async with self.readonly_session() as (s,_,session):
