@@ -1,0 +1,76 @@
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { lstatSync, realpathSync } from 'node:fs';
+
+const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
+  ? '../.venv/Scripts/python.exe' : '../.venv/bin/python', import.meta.url));
+
+export function settings(config = {}) {
+  const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 60000,
+    semanticLearning = true } = config ?? {};
+  if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
+  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs })) {
+    if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
+  }
+  if (typeof semanticLearning !== 'boolean') throw Error('Invalid Knowledge semanticLearning');
+  return { python, timeoutMs, reviewTimeoutMs, semanticLearning };
+}
+
+export function workspace(ctx, agent) {
+  // Never use the host cwd, another Session's initial cwd or a remote filesystem.
+  if (!agent?.session || ctx.workingDirectory.host(agent.session)) return;
+  const cwd = ctx.workingDirectory.get(agent.session);
+  if (typeof cwd !== 'string' || !isAbsolute(cwd)) return;
+  const root = realpathSync.native(cwd);
+  const base = join(root, '.knowledge'), db = join(base, 'store.sqlite3');
+  try {
+    const folder = lstatSync(base), file = lstatSync(db);
+    if (!folder.isDirectory() || folder.isSymbolicLink() || !file.isFile() ||
+        file.isSymbolicLink() || file.nlink !== 1 || realpathSync.native(base) !== base) return;
+    return root;
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
+  }
+}
+
+// No temporary input files, shell quoting, or provider credentials.
+// Managed range covers Python and its Git children on Windows and Linux.
+export async function invoke(subprocess, config, root, command, payload, callerSignal) {
+  const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
+    command === 'memory-learn' ? ['--native-review'] : [];
+  const input = payload === undefined ? undefined : JSON.stringify(payload);
+  if (input && Buffer.byteLength(input, 'utf8') > 65536) throw Error('Knowledge input too large');
+  const timeout = AbortSignal.timeout(config.timeoutMs);
+  const signal = AbortSignal.any([callerSignal, timeout]);
+  signal.throwIfAborted();
+  const handle = subprocess.spawn({
+    argv: [config.python, '-I', '-B', '-X', 'utf8', '-m', 'knowledge.core.cli', command, '--root', root, ...flags],
+    cwd: root, signal, graceMs: 2000,
+    stdio: { stdin: input === undefined ? 'ignore' : { data: input },
+      stdout: { maxBytes: 65536 }, stderr: { maxBytes: 4096 } }
+  });
+  let outcome, settled = false;
+  try {
+    outcome = await handle.done;
+    settled = await handle.waitForExit(AbortSignal.timeout(2000));
+  } finally {
+    if (!settled) {
+      handle.terminate();
+      if (!await handle.waitForExit(AbortSignal.timeout(10000))) throw Error('Knowledge process range did not settle');
+    }
+  }
+  if (!settled) throw Error('Knowledge left running child processes');
+  if (callerSignal.aborted) throw Error('Knowledge cancelled');
+  if (timeout.aborted) throw Error('Knowledge timed out');
+  const stdout = handle.collected.stdout.readFrom(0);
+  if (stdout.lossy || outcome.signal) throw Error('Incomplete Knowledge result');
+  let value;
+  try { value = JSON.parse(stdout.text.replace(/^\uFEFF/, '')); } catch {}
+  if (outcome.exitCode !== 0 || value?.ok !== true ||
+      !['SKIPPED','COMPLETED','COMPLETED_WITH_GAPS'].includes(value.state)) {
+    // No raw stdout/stderr or user text in host logs.
+    const code = typeof value?.error === 'string' && /^[a-z0-9-]{1,100}$/.test(value.error) ? value.error : 'backend-failed';
+    throw Error('Knowledge: ' + code);
+  }
+  return value;
+}

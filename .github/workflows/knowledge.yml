@@ -48,3 +48,16 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 5
         run: python tests/mutate_safety.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Expose installed Python to native DSH tests
+        shell: pwsh
+        run: |
+          $python = python -c "import sys; print(sys.executable)"
+          "KNOWLEDGE_TEST_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Native DSH 0.3 lifecycle tests
+        working-directory: Knowledge/dsh
+        run: |
+          npm ci --no-audit --no-fund
+          npm test

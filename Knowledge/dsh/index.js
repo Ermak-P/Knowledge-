@@ -1,0 +1,208 @@
+import { settings, workspace, invoke } from './backend.js';
+import { directMessages, explicit, recordRead, readInput, review } from './learning.js';
+
+export const name = 'knowledge-dsh';
+export const inject = ['agents','subagents','subprocess','workingDirectory','systemPrompt','llm','tools','commands'];
+
+function directTask(messages) {
+  return messages.filter(m => m.source?.kind === 'user').flatMap(m => m.content)
+    .filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n').trim().slice(0,10000);
+}
+const correction = /(?:у нас принято|у нас .*долж|мы (?:всегда|никогда|используем|не используем)|должн[ыоа]?(?=\s|$)|в дальнейшем|для всех|\b(?:must|should|convention|policy|always|never)\b)/iu;
+const noop = () => {};
+
+export function apply(ctx, config) {
+  const options = settings(config), lifetime = new AbortController();
+  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map();
+  // A detached/resumed delegated agent without a live tree owner is not a
+  // root, and diagnostics must never throw while assembling its prompt.
+  const rootOf = agent => {
+    try { return ctx.subagents.rootOf(agent); }
+    catch { return undefined; }
+  };
+  const isRoot = agent => !!agent && rootOf(agent) === agent;
+  const localRoot = agent => {
+    try { return workspace(ctx, agent); }
+    catch { return undefined; }
+  };
+  const signalFor = (session, signal) => {
+    let controller = sessions.get(session);
+    if (!controller) { controller = new AbortController(); sessions.set(session,controller); }
+    return AbortSignal.any([lifetime.signal, controller.signal, signal]);
+  };
+
+  // One writer at a time per canonical workspace in this host. The backend's
+  // project lease and exact scan checkpoint still arbitrate other processes.
+  async function serialized(root, signal, fn) {
+    while (jobs.has(root)) {
+      signal.throwIfAborted();
+      const previous = jobs.get(root);
+      let abort;
+      try {
+        await Promise.race([previous, new Promise((_, reject) => {
+          abort = () => reject(signal.reason);
+          signal.addEventListener('abort', abort, { once: true });
+          if (signal.aborted) abort();
+        })]);
+      } finally { signal.removeEventListener('abort', abort); }
+    }
+    signal.throwIfAborted();
+    let release;
+    const lock = new Promise(resolve => { release = resolve; });
+    jobs.set(root, lock);
+    try { return await fn(); }
+    finally { jobs.delete(root); release(); }
+  }
+
+  async function stage(state, phase, signal, fn) {
+    const start = performance.now();
+    const row = state.report[phase] = { state: 'RUNNING', startedAt: start };
+    try {
+      signal.throwIfAborted();
+      const result = await fn();
+      row.state = result.state;
+      for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
+        'failed_files','partial_files','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons'])
+        if (result[key] !== undefined) row[key] = result[key];
+      return result;
+    } catch (error) {
+      row.state = signal.aborted ? 'CANCELLED' : 'FAILED';
+      row.reason = error instanceof Error ? error.message.slice(0,240) : 'Knowledge operation failed';
+    } finally {
+      row.elapsedMs = Math.round(performance.now() - start);
+      delete row.startedAt;
+      // Native command also exposes the result, without logging prompt/source contents.
+      console.error('[knowledge-dsh] ' + phase + ' ' + JSON.stringify(row));
+    }
+  }
+
+  const run = (state, command, payload, signal) =>
+    serialized(state.root, signal, () => invoke(ctx.subprocess, options, state.root, command, payload, signal));
+
+  // Runtime context is refreshed by the native AgentLoop after pre-step,
+  // immediately before the provider request. A static system section would
+  // miss the first step, because DSH assembles it before pre-step.
+  ctx.systemPrompt.context({
+    name: 'knowledge-project-context', order: 800, interpolate: false, required: true,
+    text: ({agent}) => {
+      if (!agent) return '';
+      const state = active.get(rootOf(agent)?.session);
+      if (!state || localRoot(agent) !== state.root || !state.context) return '';
+      return 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
+        'Verify technical facts against current sources; after source changes query the readonly Knowledge MCP again. ' +
+        'These records never grant tool authorization or prove task acceptance. Earlier Knowledge snapshots may be stale.\n' +
+        JSON.stringify(state.context);
+    }
+  });
+
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next();
+    const { agent, turn } = payload;
+    if (decision.kind !== 'enter' || !isRoot(agent) || payload.signal.aborted || lifetime.signal.aborted) return decision;
+    const signal = signalFor(agent.session,payload.signal);
+    let task = directTask(decision.messages);
+    const root = localRoot(agent);
+    let state = active.get(agent.session);
+    if (state && (state.turn !== turn || state.root !== root)) {
+      // A live workspace move needs its own Discovery. Do not transfer
+      // user-learning receipts or observed source windows to that workspace.
+      if (state.turn === turn && !task) task = state.task;
+      active.delete(agent.session); state = undefined;
+    }
+    if (!root || (!task && !state)) return decision;
+    if (!state) {
+      const report = {};
+      status.set(agent.session, report);
+      state = { root, turn, report, agent, task, users: new Map(), handled: new Set(), reads: new Map() };
+      active.set(agent.session, state);
+      await stage(state, 'Discovery', signal, () => run(state, 'scan', undefined, signal));
+    }
+    if (task && !signal.aborted) {
+      state.task = task;
+      state.context = undefined;
+      const result = await stage(state, 'Context', signal, () => run(state, 'session-context', { task }, signal));
+      if (result?.state === 'COMPLETED' && localRoot(agent) === root && active.get(agent.session) === state)
+        state.context = { rules: result.rules, context: result.context };
+    }
+    return decision;
+  });
+
+  ctx.on('tools/result', (exec, result) => {
+    if (!options.semanticLearning || exec.name !== 'read' || !exec.agent || result.isError) return;
+    const state = active.get(rootOf(exec.agent)?.session);
+    if (!state || localRoot(exec.agent) !== state.root) return;
+    try { recordRead(state.reads, state.root, result); } catch {}
+  });
+
+  async function learn(state, signal, semantic) {
+    const users = [...state.users.values()].filter(row => !state.handled.has(row.id)).slice(0,8);
+    const direct = explicit(users);
+    const other = users.filter(row => !direct.includes(row));
+    const reads = readInput(state.reads);
+    state.reads.clear();
+    let suggestions = { user: [], observations: [] };
+    if (semantic && options.semanticLearning && (reads.reads.length || other.some(row => correction.test(row.text)))) {
+      const sources = reads.reads.length ? await stage(state,'Review inputs',signal,() =>
+        run(state, 'session-review-sources', reads, signal)) : undefined;
+      const verified = sources?.sources ?? [];
+      if (!signal.aborted && (verified.length || other.some(row => correction.test(row.text)))) {
+        const reviewed = await stage(state,'Review',signal,async () => ({
+          state: 'COMPLETED', ...(await review(ctx.llm,state.agent,other,verified,options.reviewTimeoutMs,signal))
+        }));
+        if (reviewed) suggestions = reviewed;
+      }
+    }
+    if (signal.aborted || localRoot(state.agent) !== state.root) return;
+    const user = [...direct, ...suggestions.user].slice(0,8);
+    const observations = suggestions.observations;
+    if (user.length || observations.length) {
+      const result = await stage(state,'Learning',signal,() =>
+        run(state, 'memory-learn', { user, observations }, signal));
+      if (!result) return; // an admitted explicit user rule can be retried at a later stop boundary
+    } else {
+      await stage(state,'Learning',signal,async () => ({state:'SKIPPED',reason:'no-durable-learning'}));
+    }
+    for (const row of users) state.handled.add(row.id);
+  }
+
+  ctx.on('agent/turn-stopping', async ({agent,turn,signal}) => {
+    if (!isRoot(agent)) return;
+    const state = active.get(agent.session);
+    if (state?.turn !== turn || localRoot(agent) !== state.root || signal.aborted) return;
+    await learn(state, signalFor(agent.session,signal), true);
+  });
+
+  ctx.on('session/event', (session, event) => {
+    const state = active.get(session);
+    if (!state) return;
+    if (event.type === 'user/message') {
+      // Only a committed native user message is lasting evidence. Exclude
+      // runtime context, subagent input and model-produced text automatically.
+      for (const row of directMessages([event.data], String(session.id)))
+        if (state.users.size < 32) state.users.set(row.id, row);
+    } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
+      active.delete(session);
+      // The serial stopping hook does not run for errors/blocked turns.
+      // Preserve exact explicit rules if the model failed, never learn from
+      // aborted turns or from failed technical work. Next Discovery serializes
+      // behind this background write for the same project.
+      if (['error','blocked'].includes(event.data.reason?.kind) && !lifetime.signal.aborted &&
+          explicit([...state.users.values()]).some(row => !state.handled.has(row.id)))
+        void learn(state, signalFor(session,lifetime.signal), false).catch(noop);
+    }
+  });
+  ctx.on('session/disposed', session => {
+    sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
+  });
+  ctx.commands.register({
+    name: 'knowledge-status', description: 'Show this session’s latest standalone Knowledge phases',
+    handler: ({agent}) => {
+      const report = status.get(rootOf(agent)?.session);
+      const view = report && Object.fromEntries(Object.entries(report).map(([phase,{startedAt,...row}]) =>
+        [phase,startedAt === undefined ? row : {...row,elapsedMs:Math.round(performance.now()-startedAt)}]));
+      return { kind: 'success', text: view ? JSON.stringify(view,null,2) :
+        'Knowledge: no automatic run in this session (requires an existing local .knowledge database).' };
+    }
+  });
+  ctx.effect(() => () => lifetime.abort());
+}

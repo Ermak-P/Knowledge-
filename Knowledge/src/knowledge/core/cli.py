@@ -8,9 +8,10 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-review-sources','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
+    p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
     p.add_argument('--plan')
     p.add_argument('--approve')
     p.add_argument('--task')
@@ -36,7 +37,23 @@ def parser():
     return p
 
 
+def session_input(a):
+    raw=read_text(a.input) if a.input else sys.stdin.buffer.read(65537).decode('utf-8')
+    if len(raw.encode('utf-8'))>65536:raise KnowledgeError('memory-input-too-large')
+    return loads(raw)
+
+
 def execute(a):
+    if a.native_review and a.command!='memory-learn':
+        raise KnowledgeError('native-review-controls-conflict')
+    if a.command in ('session-context','session-review-sources'):
+        from .access import consumer_scope
+        from . import session_knowledge
+        with consumer_scope():
+            store=Store(a.root)
+            value=session_input(a)
+            if a.command=='session-context':return session_knowledge.context(store,value)
+            return session_knowledge.review_sources(store,value)
     if a.command not in ('version', 'validate', 'context', 'lookup', 'status', 'export', 'reconcile', 'history',
                          'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history'):
         from .access import require_maintainer
@@ -48,12 +65,10 @@ def execute(a):
             return {'ok':True,**op.OperationalStore(a.root,a.scope,a.shared_root).records(),'transfers':intents(a.root)}
         if a.command=='memory-history':return {'ok':True,'history':op.OperationalStore(a.root,a.scope,a.shared_root).history(a.id)}
         if a.command=='memory-retire':return op.retire(a.root,a.id,scope=a.scope,shared=a.shared_root,expected_revision=a.expected_revision)
-        raw=read_text(a.input) if a.input else sys.stdin.buffer.read(65537).decode('utf-8')
-        if len(raw)>65536:raise KnowledgeError('memory-input-too-large')
-        value=loads(raw)
+        value=session_input(a)
         if a.command=='memory-learn':
             from .learning import learn
-            return learn(Store(a.root),value)
+            return learn(Store(a.root),value,native=a.native_review)
         if a.command=='memory-teach':
             if not isinstance(value,dict) or set(value)-{'text','source','binding','applicability'}:
                 raise KnowledgeError('unsupported-memory-teaching-field')

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from fixtures import fixture, git, initialized, approve
-from knowledge.core import discovery as disc, discovery_source, operations
+from knowledge.core import discovery as disc, discovery_source, operations, session_knowledge
 from knowledge.core.learning import learn, project_rules
 from knowledge.core.util import KnowledgeError, canonical_json
 
@@ -122,6 +122,42 @@ class PrimaryTests(unittest.TestCase):
             with self.assertRaisesRegex(KnowledgeError,'source-changed-during-scan-restart'):
                 disc.automatic_scan(self.store)
         self.assertFalse(self.store.export()['queue'])
+
+    def test_standalone_review_uses_exact_observed_primary_lines_only(self):
+        disc.automatic_scan(self.store)
+        read={'path':'Tests/Independent.cs','lines':[{'number':1,'text':'public class Independent {}'},
+                                                     {'number':2,'text':'invented line'}]}
+        inputs=session_knowledge.review_sources(self.store,{'reads':[read]})
+        self.assertEqual(inputs['sources'][0]['lines'],[read['lines'][0]])
+        self.assertEqual(inputs['sources'][0]['hash'],self.lesson()['hashes'][0])
+        (self.root/read['path']).write_text('public class FeatureOnly {}\n')
+        self.assertEqual(session_knowledge.review_sources(self.store,{'reads':[read]})['sources'],[])
+        self.assertEqual(session_knowledge.review_sources(self.store,{'reads':[dict(read,path='../outside.cs')]})['sources'],[])
+
+    def test_native_review_refresh_and_historical_deduplication(self):
+        disc.automatic_scan(self.store)
+        value={'user':[],'observations':[self.lesson()]}
+        self.assertEqual(learn(self.store,value,native=True)['candidate_count'],1)
+        self.assertEqual(learn(self.store,value)['candidate_count'],0)
+        self.advance()
+        disc.automatic_scan(self.store)
+        self.assertEqual(learn(self.store,value,native=True)['candidate_count'],0)
+        approve(self.store)
+        claim=next(c for c in self.store.export()['records']['claims'] if c['statement']==value['observations'][0]['statement'])
+        self.assertEqual(claim['provenance']['actor'],'knowledge-dsh-review')
+
+    def test_native_context_does_not_expose_pending_or_stale_claims(self):
+        disc.automatic_scan(self.store)
+        value={'user':[],'observations':[self.lesson()]}
+        learn(self.store,value,native=True)
+        query={'task':'existing independent test fixture'}
+        self.assertFalse(session_knowledge.context(self.store,query)['context']['claims'])
+        approve(self.store)
+        self.assertTrue(any(c['statement']==value['observations'][0]['statement']
+                            for c in session_knowledge.context(self.store,query)['context']['claims']))
+        (self.root/'Tests/Independent.cs').write_text('public class Changed {}\n')
+        self.assertFalse(any(c['statement']==value['observations'][0]['statement']
+                             for c in session_knowledge.context(self.store,query)['context']['claims']))
 
     def test_reviewed_lesson_requires_explicit_approval(self):
         disc.automatic_scan(self.store)

@@ -1,0 +1,27 @@
+{
+  "name": "knowledge-dsh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Knowledge lifecycle for DeepSeek Harness 0.3",
+  "main": "./index.js",
+  "exports": "./index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-commands": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subprocess-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-fs": "0.3.0-rc.1"
+  }
+}

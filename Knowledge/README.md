@@ -6,6 +6,7 @@ Project-local evidence-backed knowledge (Python 3.12). DSH is the supported agen
 
 - `src/knowledge/core/`: storage, retrieval, source discovery, Confluence, change reviews, maintenance and CLI.
 - `src/knowledge/adapters/dsh/`: single stdio MCP server for DSH.
+- `dsh/`: standalone native DSH 0.3 lifecycle plugin; no dependency on DSH-Harness.
 - `src/knowledge/adapters/opencode/`: reserved namespace, no implementation or support.
 - `src/knowledge/schemas/`: packaged data contracts.
 - `tests/`: functional regressions (`test_*.py`) and opt-in load checks (`load_*.py`).
@@ -107,28 +108,28 @@ For an existing database without revision metadata, run the explicitly approved 
 
 Receipt validation checks the complete set of committed/acknowledged plans and the exact revision written by each current operation. Transaction-local revision reuse never bypasses write invalidation. Scan diagnostics use structured results and progress rather than synthetic stdout/stderr files.
 
-## Automatic Discovery from Harness (opt-in)
+## Automatic Knowledge in DSH (standalone plugin)
 
-The installed Python package supports `knowledge scan --root PROJECT --automatic`.
-It acquires the normal project writer lock, checks the exact source inventory
-against the latest verified scan on the current branch (or the latest scanned
-main baseline for a new branch), and reuses the normal durable scan checkpoints.
-For a non-main checkout it also reports bounded current C# path differences
-against local `refs/heads/main`, including untracked eligible sources, even
-when the branch snapshot itself has not changed.
-The first scan or an incompatible extraction configuration uses full coverage;
-subsequent scans extract changed files and missing exact identity-cache inputs.
-An identical snapshot is reported as skipped. An interrupted compatible
-automatic pass can resume on the next invocation. No implicit initialization,
-semantic provider call, plan preparation, approval or application is performed.
-On `refs/heads/main` positive source-bound observations enter the existing
-candidate queue; all other branches and detached HEAD record preview observations
-only, without changing the queue or main observation cache. A preview is not
-negative evidence. An absent store or failed scan must be reported separately
-from a successful engineering task. The scanner remains lexical; native LSP
-navigation in Planning is advisory, not automatic semantic coverage.
+Install [Knowledge DSH](dsh/README.md) alongside the existing readonly MCP.
+This plugin owns Discovery, context delivery and Learning; **DSH-Harness is
+not required**. Keep its former automatic Knowledge setting disabled to avoid
+two owners.
 
+The existing `knowledge scan --root PROJECT --automatic` command reads the
+committed remote-default branch resolved through `refs/remotes/origin/HEAD`,
+refreshing that ref when possible. It does not checkout branches or read
+dirty feature sources as primary evidence. It acquires the existing project
+writer lease, reuses durable checkpoints, skips identical revisions/policies,
+and performs full or incremental lexical extraction as appropriate. Neither
+automatic scanning nor learning applies a plan or initializes a missing store.
+An absent remote-default ref is skipped; a failed fetch may use the cached ref
+and reports this fact. Incomplete coverage does not prove absence.
 
-### Automatic learning from Harness
-
-The host can pass a bounded task JSON file to automatic scan to retrieve relevant passive user rules by role. `memory-learn` accepts direct user quotations and reviewed observations. Explicit user rules reuse `memory-teach` storage. Technical observations require an exact source line and byte hash in the verified remote-default snapshot and enter the normal candidate approval workflow. Feature-only observations are rejected. No additional database or agent is required.
+The plugin uses bounded readonly `session-context` and `session-review-sources`
+CLI operations and the existing `memory-learn` contract. Explicit durable
+user messages retain their exact quotation and stable event identity. An
+independent, tool-free review may select additional whole user quotations and
+technical observations from successful native source reads whose bytes and
+lines match the current primary snapshot. Observations still enter the normal
+candidate approval workflow. Historical Harness learning receipts and IDs
+remain valid. No automatic plan approval or executable instruction grants.

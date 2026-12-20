@@ -1,0 +1,202 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { Context } from '@deepseek-ai/cordis';
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit';
+import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local';
+import SubagentRuntime from '@deepseek-ai/dsh-subagent';
+import CommandRuntime from '@deepseek-ai/dsh-commands';
+import * as fileTools from '@deepseek-ai/dsh-tool-fs';
+import * as plugin from '../index.js';
+import { settings } from '../backend.js';
+
+const python = process.env.KNOWLEDGE_TEST_PYTHON ?? settings().python;
+function command(cwd, exe, args, input) {
+  const r = spawnSync(exe,args,{cwd,input,encoding:'utf8',windowsHide:true});
+  assert.equal(r.status,0,JSON.stringify({args,error:r.error,stdout:r.stdout,stderr:r.stderr}));
+  return r.stdout.trim();
+}
+function cli(root,args,input) {
+  return JSON.parse(command(root,python,['-I','-B','-X','utf8','-m','knowledge.core.cli',...args,'--root',root],input));
+}
+const git = (root,...args) => command(root,'git',args);
+function fixture(t) {
+  const temp = realpathSync.native(mkdtempSync(join(tmpdir(),'knowledge-native-')));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const seed = join(temp,'seed'), origin = join(temp,'origin.git'), project = join(temp,'project');
+  mkdirSync(seed);
+  git(seed,'init','-b','main');git(seed,'config','user.name','Fixture');git(seed,'config','user.email','fixture@example.invalid');
+  writeFileSync(join(seed,'Existing.cs'),'public class Existing {}\n');
+  git(seed,'add','.');git(seed,'commit','-m','baseline');git(temp,'clone','--bare','--no-hardlinks',seed,origin);
+  git(temp,'clone','--no-hardlinks','-c','core.autocrlf=false',origin,project);
+  git(project,'checkout','-b','feature');
+  cli(project,['init']);
+  return {temp,project,origin,seed};
+}
+function* message(text) {
+  yield {type:'block-start',index:0,blockType:'text'};
+  yield {type:'text-delta',index:0,text};
+  yield {type:'block-end',index:0,block:{type:'text',text}};
+  yield {type:'finish',reason:{kind:'stop'}};
+}
+const prompt = text => createUserMessage({content:[{type:'text',text}],source:{kind:'user'}});
+class Model extends LlmAdapter {
+  calls = [];
+  read = false;
+  reviewResponse = {user:[],observations:[]};
+  async resolveModel(provider,model) { return {provider,id:model,name:model}; }
+  providerInfo(provider) { return {id:provider,name:provider}; }
+  async *stream(request) {
+    this.calls.push(request);
+    if (request.purpose === 'knowledge-learning') {
+      yield* message(JSON.stringify(this.reviewResponse));return;
+    }
+    if (this.read) {
+      this.read=false;
+      yield {type:'block-start',index:0,blockType:'tool-call'};
+      yield {type:'tool-call-delta',index:0,id:'read-existing',name:'read',argumentsDelta:'{"file_path":"Existing.cs"}'};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id:'read-existing',name:'read',arguments:'{"file_path":"Existing.cs"}'}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};return;
+    }
+    yield* message('Task completed.');
+  }
+}
+async function runtime(t, root, options={}) {
+  const ctx = new Context();
+  t.after(()=>ctx.fiber.dispose());
+  await mountAgentLoopTestDependencies(ctx,{workingDirectory:true});
+  await ctx.plugin(LocalSubprocessRuntime);
+  await ctx.plugin(SubagentRuntime);
+  await ctx.plugin(CommandRuntime);
+  const fiber = ctx.plugin(plugin,{python,...options});await fiber;
+  const model = new Model();ctx.llm.registerAdapter(['fixture'],model);
+  await ctx.plugin(fileTools,{read:true,readImage:false,write:false,edit:false,applyPatch:false});
+  const harness=await mountAgentLoopTestHarness(ctx);
+  const agent=await harness.create('knowledge-root',{provider:'fixture',model:'fixture'},{cwd:root});
+  const send=async text=>{agent.followup(prompt(text));await agent.whenIdle();assert.equal(agent.session.snapshotEvents().findLast(e=>e.type==='turn/end')?.data.reason.kind,'completed');};
+  const report=async()=>JSON.parse((await ctx.commands.find(agent,'knowledge-status').handler({agent})).text);
+  return {ctx,agent,model,send,report,harness,fiber};
+}
+
+test('real DSH AgentLoop and Python: Discovery before first model call, learning after turn and context on next task', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  writeFileSync(join(f.project,'Feature.cs'),'public class FeatureOnly {}\n');
+  const rule='Запомни: интеграционные тесты должны использовать TestBase.';
+  await r.send(rule);
+  const first=await r.report();
+  assert.equal(first.Discovery.state,'COMPLETED',JSON.stringify(first));
+  assert.equal(first.Learning.saved_rules,1);
+  const queue=cli(f.project,['export']).queue;
+  assert.ok(queue.length);
+  assert.ok(!JSON.stringify(queue).includes('FeatureOnly'));
+  assert.equal(cli(f.project,['memory-inspect']).records[0].original,rule);
+  await r.send('Добавь интеграционные тесты');
+  const second=await r.report();
+  assert.equal(second.Discovery.reason,'unchanged-source');
+  assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present before model request');
+  assert.equal(cli(f.project,['memory-inspect']).records.length,1);
+  assert.equal(r.model.calls.filter(c=>c.purpose==='knowledge-learning').length,0);
+});
+
+test('native independent review uses only actual primary read evidence, never applies candidates', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  const fact='Existing implementation exposes the reusable Existing class.';
+  r.model.read=true;
+  r.model.reviewResponse={user:['forged-id'],observations:[
+    {path:'Existing.cs',line:1,statement:fact},
+    {path:'Feature.cs',line:1,statement:'Invented feature'},
+    {path:'Existing.cs',line:99,statement:'Invented anchor'}
+  ]};
+  await r.send('Inspect Existing');
+  const report=await r.report();
+  assert.equal(report.Review.state,'COMPLETED',JSON.stringify(report));
+  assert.equal(report.Learning.candidate_count,1);
+  const exported=cli(f.project,['export']);
+  assert.equal(exported.records.claims.length,0);
+  const lessons=exported.queue.filter(r=>r.payload.reason.startsWith('Reviewed Knowledge'));
+  assert.equal(lessons.length,1);
+  assert.ok(JSON.stringify(lessons).includes(fact));
+  assert.ok(!JSON.stringify(lessons).includes('Invented'));
+  assert.equal(cli(f.project,['memory-inspect']).records.length,0);
+  const plan=cli(f.project,['prepare']);
+  cli(f.project,['apply','--plan',plan.fingerprint,'--approve',plan.fingerprint]);
+  assert.ok(cli(f.project,['export']).records.claims.some(r=>r.statement===fact));
+  // Feature edit invalidates this otherwise identical path as new learning evidence.
+  writeFileSync(join(f.project,'Existing.cs'),'public class FeatureOnly {}\n');
+  r.model.read=true;r.model.reviewResponse={user:[],observations:[{path:'Existing.cs',line:1,statement:'Not a primary fact'}]};
+  await r.send('Inspect feature changes');
+  assert.equal((await r.report()).Learning.state,'SKIPPED');
+  assert.ok(!JSON.stringify(cli(f.project,['export']).queue).includes('Not a primary fact'));
+});
+
+test('missing store and backend failures never stop the normal DSH turn', {timeout:60000}, async t=>{
+  const f=fixture(t);
+  const absent=join(f.temp,'absent');mkdirSync(absent);
+  const r=await runtime(t,absent);
+  await r.send('Remember a rule');
+  assert.equal(r.model.calls.length,1);
+  assert.throws(()=>readFileSync(join(absent,'.knowledge','store.sqlite3')));
+  const broken=await runtime(t,f.project,{python:join(f.temp,'missing-python')});
+  await broken.send('Inspect existing code');
+  const report=await broken.report();
+  assert.equal(report.Discovery.state,'FAILED');
+  assert.equal(report.Context.state,'FAILED');
+  assert.equal(broken.model.calls.length,1);
+});
+
+test('cancelling native Discovery settles process, preserves engineering host and retries on next turn', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let started, child;
+  const ready=new Promise(resolve=>{started=resolve;});
+  let intercept=true;
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    if (intercept && spec.argv.includes('scan')) {
+      intercept=false;
+      child=spawn({...spec,argv:[process.execPath,'-e','setTimeout(()=>{},60000)']});
+      started();return child;
+    }
+    return spawn(spec);
+  });
+  r.agent.followup(prompt('Inspect project'));
+  await ready;
+  r.agent.cancel({kind:'user'});
+  await r.agent.whenIdle();
+  assert.equal(r.agent.session.snapshotEvents().findLast(e=>e.type==='turn/end').data.reason.kind,'aborted');
+  assert.equal(r.model.calls.length,0);
+  assert.equal(await child.waitForExit(AbortSignal.timeout(2000)),true);
+  assert.equal((await r.report()).Discovery.state,'CANCELLED');
+  await r.send('Inspect project again');
+  assert.equal((await r.report()).Discovery.state,'COMPLETED');
+  assert.equal(r.model.calls.length,1);
+});
+
+test('concurrent root turns share project serialization and unchanged source is not re-extracted', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  const second=await r.harness.create('knowledge-second',{provider:'fixture',model:'fixture'},{cwd:f.project});
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let running=0,maxRunning=0;
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    const handle=spawn(spec);
+    if (spec.argv.includes('scan')) {
+      running++;maxRunning=Math.max(maxRunning,running);
+      void handle.done.finally(()=>{running--;});
+    }
+    return handle;
+  });
+  r.agent.followup(prompt('Inspect Existing'));
+  second.followup(prompt('Inspect Existing'));
+  await Promise.all([r.agent.whenIdle(),second.whenIdle()]);
+  const reports=[await r.report(),JSON.parse((await r.ctx.commands.find(second,'knowledge-status').handler({agent:second})).text)];
+  assert.equal(maxRunning,1);
+  assert.deepEqual(reports.map(v=>v.Discovery.state).sort(),['COMPLETED','SKIPPED']);
+  assert.equal(reports.reduce((sum,v)=>sum+v.Discovery.processed_files,0),1);
+  assert.equal(r.model.calls.length,2);
+  await r.fiber.dispose();
+  await r.send('Запомни: этот плагин выключен.');
+  assert.equal(cli(f.project,['memory-inspect']).records.length,0);
+});

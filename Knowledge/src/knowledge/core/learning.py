@@ -8,9 +8,12 @@ from .util import canonical_json, digest, require, KnowledgeError
 METHOD='harness-reviewed-source-v1'
 PROVENANCE={'actor':'harness-review','method':METHOD}
 REASON='Reviewed Harness observation of existing primary source; explicit approval required'
+DSH_REASON='Reviewed Knowledge observation of existing primary source; explicit approval required'
+DSH_PROVENANCE={'actor':'knowledge-dsh-review','method':'dsh-reviewed-source-v1'}
+REVIEW_PROVENANCES={REASON:PROVENANCE,DSH_REASON:DSH_PROVENANCE}
 
 
-def project_rules(root,task):
+def project_rules(root,task,*,standalone=False):
     require(isinstance(task,str) and len(task)<=10000,'invalid-learning-task')
     roles={'planning':'architecture project structure plan requirements planning',
            'testing':'test tests testing fixture assertion integration unit framework',
@@ -18,6 +21,7 @@ def project_rules(root,task):
            'verification':'test verification validation check requirements',
            'reviewing':'review test architecture implementation requirements',
            'refactoring':'refactoring code architecture duplication'}
+    if standalone:roles={'agent':''}
     rows=[r for r in operations.OperationalStore(root).records()['records']
           if r['kind']=='instruction' and r['status']=='unbound' and not r['applicability']
           and r['provenance'].get('type')=='user-message' and not r.get('trigger')]
@@ -40,10 +44,11 @@ def project_rules(root,task):
 
 
 def reviewed_proof(root,item,snapshot):
-    if item['reason']!=REASON or len(item['operations'])!=2:return False
+    provenance=REVIEW_PROVENANCES.get(item['reason'])
+    if provenance is None or len(item['operations'])!=2:return False
     evidence,claim=item['operations']
     if (evidence['kind'],claim['kind'])!=('evidence','claims') or any(
-            op['action']!='add' or op['expected']!=0 or op['payload']['provenance']!=PROVENANCE for op in (evidence,claim)):
+            op['action']!='add' or op['expected']!=0 or op['payload']['provenance']!=provenance for op in (evidence,claim)):
         return False
     e,c=evidence['payload'],claim['payload']
     if c['type']!='technical_fact' or c['status']!='CONFIRMED' or e['type']!='direct-technical':return False
@@ -62,7 +67,20 @@ def reviewed_proof(root,item,snapshot):
         return False
 
 
-def learn(store,payload):
+def primary_scan(store):
+    root=store.project.root
+    ref,revision,_=discovery_source.primary_head(root)
+    if revision is None:return None
+    with store.connection() as db:
+        scan=next((old for _,old in discovery_history.scan_rows(db,revision=revision,extractor=discovery_source.VERSION,newest=True)
+                   if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
+        if scan:
+            discovery_source._validate_snapshot(scan['snapshot'])
+            if discovery_source.primary_current(root,scan['snapshot']):return scan
+    return None
+
+
+def learn(store,payload,*,native=False):
     require(isinstance(payload,dict) and set(payload)=={'user','observations'}
             and all(isinstance(v,list) and len(v)<=8 for v in payload.values()),'invalid-learning-input')
     result={'ok':True,'state':'COMPLETED','saved_rules':0,'duplicate_rules':0,'candidate_count':0,'rejected':0,'reasons':[]}
@@ -82,16 +100,11 @@ def learn(store,payload):
 
     if payload['observations']:
         root=store.project.root
-        ref,revision,_=discovery_source.primary_head(root)
-        scan=None
-        if revision is not None:
-            with store.connection() as db:
-                scan=next((old for _,old in discovery_history.scan_rows(db,revision=revision,extractor=discovery_source.VERSION,newest=True)
-                           if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
-                if scan:
-                    snapshot=scan['snapshot']
-                    discovery_source._validate_snapshot(snapshot)
-                    if not discovery_source.primary_current(root,snapshot):scan=None
+        scan=primary_scan(store)
+        if scan:
+            snapshot=scan['snapshot'];revision=snapshot['revision']
+        provenance=DSH_PROVENANCE if native else PROVENANCE
+        reason=DSH_REASON if native else REASON
         for row in payload['observations']:
             try:
                 require(scan is not None,'primary-snapshot-unavailable')
@@ -108,15 +121,24 @@ def learn(store,payload):
                 eid='evidence.'+digest([identifier,path,entry['hash'],row['line'],row['anchor']])
                 evidence=dict(id=eid,type='direct-technical',status='active',source=path,location=path+'#L'+str(row['line']),
                               content_hash=entry['hash'],description=row['anchor'],substantiates=[identifier],
-                              captured_at=scan['captured_at'],provenance=PROVENANCE)
+                              captured_at=scan['captured_at'],provenance=provenance)
                 claim=dict(id=identifier,statement=statement,type='technical_fact',status='CONFIRMED',evidence=[eid],
-                           provenance=PROVENANCE,last_verified=scan['captured_at'][:10],depends_on=[],conflicts_with=[])
-                value=life.batch([life.op('add','evidence',eid,0,evidence),life.op('add','claims',identifier,0,claim)],REASON,
+                           provenance=provenance,last_verified=scan['captured_at'][:10],depends_on=[],conflicts_with=[])
+                value=life.batch([life.op('add','evidence',eid,0,evidence),life.op('add','claims',identifier,0,claim)],reason,
                                  {'identity':snapshot['identity'],'revision':revision,'kind':'primary-commit'})
                 require(reviewed_proof(root,value,snapshot),'lesson-evidence-unverified')
                 with store.connection() as db:
                     if any(c['id']==identifier or normalized(c['statement'])==normalized(statement) for c in store._records(db)['claims']):continue
-                    if equivalent_candidate(db,value,CandidateIndex(db,store._queue_rows(db))):continue
+                    queue=store._queue_rows(db)
+                    index=CandidateIndex(db,queue)
+                    if equivalent_candidate(db,value,index):continue
+                    # The old Harness and independent DSH reviewer share the
+                    # lesson identity, not the provenance of their receipts.
+                    if any(prior['version']==2 and prior['reason'] in REVIEW_PROVENANCES
+                           and any(op['kind']=='claims' and op['id']==identifier for op in prior['operations'])
+                           and (status in ('rejected','deferred','imported') or
+                                (status=='pending' and cid not in index.links and prior['source']==value['source']))
+                           for cid,status,_,prior in queue):continue
                 saved=store.submit(value)
                 if saved['result']=='submitted':result['candidate_count']+=1
             except KnowledgeError as error:reject(error.code)
