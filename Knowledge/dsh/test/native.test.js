@@ -48,6 +48,7 @@ class Model extends LlmAdapter {
   calls = [];
   read = false;
   knowledge = false;
+  contextReads = 0;
   reviewResponse = {user:[],observations:[]};
   async resolveModel(provider,model) { return {provider,id:model,name:model}; }
   providerInfo(provider) { return {id:provider,name:provider}; }
@@ -56,12 +57,15 @@ class Model extends LlmAdapter {
     if (request.purpose === 'knowledge-learning') {
       yield* message(JSON.stringify(this.reviewResponse));return;
     }
-    if (this.knowledge) {
-      this.knowledge=false;
-      const name='mcp__knowledge__knowledge_capabilities';
+    if (this.knowledge || this.contextReads) {
+      const name=this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
+      const args=this.contextReads ? JSON.stringify({task:'Inspect Existing'}) : '{}';
+      if (this.contextReads) this.contextReads--;
+      else this.knowledge=false;
+      const id='knowledge-'+this.calls.length;
       yield {type:'block-start',index:0,blockType:'tool-call'};
-      yield {type:'tool-call-delta',index:0,id:'knowledge-caps',name,argumentsDelta:'{}'};
-      yield {type:'block-end',index:0,block:{type:'tool-call',id:'knowledge-caps',name,arguments:'{}'}};
+      yield {type:'tool-call-delta',index:0,id,name,argumentsDelta:args};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id,name,arguments:args}};
       yield {type:'finish',reason:{kind:'tool-calls'}};return;
     }
     if (this.read) {
@@ -91,24 +95,57 @@ async function runtime(t, root, options={}) {
   return {ctx,agent,model,send,report,harness,fiber};
 }
 
-test('real DSH AgentLoop and Python: Discovery before first model call, learning after turn and context on next task', {timeout:60000}, async t=>{
+test('ordinary messages never launch a Knowledge backend, even on a new initialized project', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  await r.send('Привет');
+  await r.send('Как дела?');
+  assert.equal(calls.length,0,JSON.stringify(calls));
+  assert.equal(r.model.calls.length,2);
+  assert.equal((await r.report()).Discovery,undefined);
+  assert.equal((await r.report()).Context,undefined);
+  // Capability inspection itself should not fetch or scan the project.
+  r.model.knowledge=true;
+  await r.send('Тебе доступен Knowledge?');
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].includes('knowledge.adapters.dsh.native_read'));
+  assert.equal((await r.report()).Discovery,undefined);
+});
+
+test('real DSH AgentLoop and Python: lazy Discovery, explicit learning and context after data access', {timeout:60000}, async t=>{
   const f=fixture(t), r=await runtime(t,f.project);
   writeFileSync(join(f.project,'Feature.cs'),'public class FeatureOnly {}\n');
   const rule='Запомни: интеграционные тесты должны использовать TestBase.';
   await r.send(rule);
   const first=await r.report();
-  assert.equal(first.Discovery.state,'COMPLETED',JSON.stringify(first));
+  assert.equal(first.Discovery,undefined);
   assert.equal(first.Learning.saved_rules,1);
-  const queue=cli(f.project,['export']).queue;
-  assert.ok(queue.length);
-  assert.ok(!JSON.stringify(queue).includes('FeatureOnly'));
   assert.equal(cli(f.project,['memory-inspect']).records[0].original,rule);
+
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  r.model.contextReads=2;
   await r.send('Добавь интеграционные тесты');
   const second=await r.report();
-  assert.equal(second.Discovery.reason,'unchanged-source');
-  assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present before model request');
+  assert.equal(second.Discovery.state,'COMPLETED',JSON.stringify(second));
+  assert.equal(second.Context.state,'COMPLETED',JSON.stringify(second));
+  assert.equal(calls.filter(a=>a.includes('scan')).length,1);
+  assert.equal(calls.filter(a=>a.includes('session-context')).length,1);
+  assert.equal(calls.filter(a=>a.includes('knowledge.adapters.dsh.native_read')).length,2);
+  assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present after data access');
+  assert.ok(cli(f.project,['export']).queue.length);
+  assert.ok(!JSON.stringify(cli(f.project,['export']).queue).includes('FeatureOnly'));
+
+  r.model.contextReads=1;
+  await r.send('Inspect again');
+  assert.equal((await r.report()).Discovery.reason,'unchanged-source');
   assert.equal(cli(f.project,['memory-inspect']).records.length,1);
   assert.equal(r.model.calls.filter(c=>c.purpose==='knowledge-learning').length,0);
+  calls.length=0;
+  await r.send('Как дела?');
+  assert.equal(calls.length,0,JSON.stringify(calls));
+  assert.equal((await r.report()).Discovery,undefined);
 });
 
 test('native independent review uses only actual primary read evidence, never applies candidates', {timeout:60000}, async t=>{
@@ -150,11 +187,12 @@ test('missing store and backend failures never stop the normal DSH turn', {timeo
   assert.equal(r.model.calls.length,1);
   assert.throws(()=>readFileSync(join(absent,'.knowledge','store.sqlite3')));
   const broken=await runtime(t,f.project,{python:join(f.temp,'missing-python')});
+  broken.model.contextReads=1;
   await broken.send('Inspect existing code');
   const report=await broken.report();
   assert.equal(report.Discovery.state,'FAILED');
   assert.equal(report.Context.state,'FAILED');
-  assert.equal(broken.model.calls.length,1);
+  assert.equal(broken.model.calls.length,2);
 });
 
 test('cancelling native Discovery settles process, preserves engineering host and retries on next turn', {timeout:60000}, async t=>{
@@ -171,17 +209,19 @@ test('cancelling native Discovery settles process, preserves engineering host an
     }
     return spawn(spec);
   });
+  r.model.contextReads=1;
   r.agent.followup(prompt('Inspect project'));
   await ready;
   r.agent.cancel({kind:'user'});
   await r.agent.whenIdle();
   assert.equal(r.agent.session.snapshotEvents().findLast(e=>e.type==='turn/end').data.reason.kind,'aborted');
-  assert.equal(r.model.calls.length,0);
+  assert.equal(r.model.calls.length,1);
   assert.equal(await child.waitForExit(AbortSignal.timeout(2000)),true);
   assert.equal((await r.report()).Discovery.state,'CANCELLED');
+  r.model.contextReads=1;
   await r.send('Inspect project again');
   assert.equal((await r.report()).Discovery.state,'COMPLETED');
-  assert.equal(r.model.calls.length,1);
+  assert.equal(r.model.calls.length,3);
 });
 
 test('concurrent root turns share project serialization and unchanged source is not re-extracted', {timeout:60000}, async t=>{
@@ -197,6 +237,7 @@ test('concurrent root turns share project serialization and unchanged source is 
     }
     return handle;
   });
+  r.model.contextReads=2;
   r.agent.followup(prompt('Inspect Existing'));
   second.followup(prompt('Inspect Existing'));
   await Promise.all([r.agent.whenIdle(),second.whenIdle()]);
@@ -204,7 +245,7 @@ test('concurrent root turns share project serialization and unchanged source is 
   assert.equal(maxRunning,1);
   assert.deepEqual(reports.map(v=>v.Discovery.state).sort(),['COMPLETED','SKIPPED']);
   assert.equal(reports.reduce((sum,v)=>sum+v.Discovery.processed_files,0),1);
-  assert.equal(r.model.calls.length,2);
+  assert.equal(r.model.calls.length,4);
   await r.fiber.dispose();
   await r.send('Запомни: этот плагин выключен.');
   assert.equal(cli(f.project,['memory-inspect']).records.length,0);
@@ -240,6 +281,7 @@ test('native Knowledge tools select isolated current projects, switch workspace 
   assert.equal(payload(first).root,a.project);
   assert.equal(payload(second).root,b.project);
   // Materially different approved claims prove the tools read the two separate databases.
+  cli(a.project,['scan','--automatic']);
   cli(b.project,['scan','--automatic']);
   function approveAndId(root,label) {
     const plan=cli(root,['prepare']);

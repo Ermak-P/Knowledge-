@@ -3,7 +3,7 @@ import { invokeRead } from './backend.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
-export function registerReadTools(ctx, options, localRoot, lifetime) {
+export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead) {
   const views = new WeakMap(), versions = new WeakMap();
   const version = session => versions.get(session) ?? 0;
   ctx.on('session/event', (session,event) => {
@@ -23,6 +23,12 @@ export function registerReadTools(ctx, options, localRoot, lifetime) {
           current !== expectedRoot || version(session) !== revision)
         throw Error('Knowledge: current local project is unavailable or has changed; retry in the current project');
       const signal = AbortSignal.any([exec.signal,lifetime]);
+      // Capability and help requests only describe tools; they never scan.
+      if (['knowledge_context','knowledge_get_claim','knowledge_get_evidence'].includes(name))
+        await prepareRead(exec.agent,current,signal);
+      signal.throwIfAborted();
+      if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)
+        throw Error('Knowledge: project changed during preparation; retry');
       const result = await invokeRead(ctx.subprocess,options,current,name,args,signal);
       // A host workspace switch during the read must not deliver old-project data.
       if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)

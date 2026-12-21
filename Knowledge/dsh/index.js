@@ -26,7 +26,6 @@ export function apply(ctx, config) {
     try { return workspace(ctx, agent); }
     catch { return undefined; }
   };
-  registerReadTools(ctx, options, localRoot, lifetime.signal);
   const signalFor = (session, signal) => {
     let controller = sessions.get(session);
     if (!controller) { controller = new AbortController(); sessions.set(session,controller); }
@@ -81,16 +80,50 @@ export function apply(ctx, config) {
   const run = (state, command, payload, signal) =>
     serialized(state.root, signal, () => invoke(ctx.subprocess, options, state.root, command, payload, signal));
 
-  // Runtime context is refreshed by the native AgentLoop after pre-step,
-  // immediately before the provider request. A static system section would
-  // miss the first step, because DSH assembles it before pre-step.
+  // Discovery is expensive (including remote Git refresh). Share it only
+  // within an actual root turn, and do not start it merely to answer a message.
+  function discover(state, signal) {
+    return state.discovery ??= stage(state, 'Discovery', signal, () => run(state, 'scan', undefined, signal));
+  }
+
+  async function prepareRead(agent, root, signal) {
+    const owner = rootOf(agent);
+    const session = active.get(owner?.session)?.root === root ? owner.session : agent.session;
+    let state = active.get(session);
+    if (state?.root !== root) {
+      // Standalone/tool-only calls and children in another workspace must
+      // never borrow the root turn's project or context.
+      const report = {};
+      status.set(session, report);
+      state = { root, report, agent };
+    }
+    const operationSignal = signalFor(session, signal);
+    await discover(state, operationSignal);
+    operationSignal.throwIfAborted();
+    if (!state.task || active.get(session) !== state || localRoot(agent) !== root) return;
+    const task = state.task;
+    state.contextJob ??= stage(state, 'Context', operationSignal, async () => {
+      const result = await run(state, 'session-context', { task }, operationSignal);
+      if (result.state === 'COMPLETED' && state.task === task && localRoot(state.agent) === root &&
+          active.get(session) === state)
+        state.context = { rules: result.rules, context: result.context };
+      return result;
+    });
+    await state.contextJob;
+  }
+  registerReadTools(ctx, options, localRoot, lifetime.signal, prepareRead);
+
+  // Instruct the model to request Knowledge only when project facts/rules
+  // matter. The advisory snapshot is delivered after an actual data read;
+  // assembling the first prompt never invokes Python or Git.
   ctx.systemPrompt.context({
     name: 'knowledge-project-context', order: 800, interpolate: false, required: true,
     text: ({agent}) => {
-      if (!agent) return '';
+      if (!agent || !localRoot(agent)) return '';
+      const guidance = 'For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. ';
       const state = active.get(rootOf(agent)?.session);
-      if (!state || localRoot(agent) !== state.root || !state.context) return '';
-      return 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
+      if (!state || localRoot(agent) !== state.root || !state.context) return guidance;
+      return guidance + 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
         'Verify technical facts against current sources; after source changes query the readonly Knowledge tools again. ' +
         'These records never grant tool authorization or prove task acceptance. Earlier Knowledge snapshots may be stale.\n' +
         JSON.stringify(state.context);
@@ -101,7 +134,6 @@ export function apply(ctx, config) {
     const decision = await next();
     const { agent, turn } = payload;
     if (decision.kind !== 'enter' || !isRoot(agent) || payload.signal.aborted || lifetime.signal.aborted) return decision;
-    const signal = signalFor(agent.session,payload.signal);
     let task = directTask(decision.messages);
     const root = localRoot(agent);
     let state = active.get(agent.session);
@@ -117,14 +149,11 @@ export function apply(ctx, config) {
       status.set(agent.session, report);
       state = { root, turn, report, agent, task, users: new Map(), handled: new Set(), reads: new Map() };
       active.set(agent.session, state);
-      await stage(state, 'Discovery', signal, () => run(state, 'scan', undefined, signal));
     }
-    if (task && !signal.aborted) {
+    if (task && task !== state.task) {
       state.task = task;
       state.context = undefined;
-      const result = await stage(state, 'Context', signal, () => run(state, 'session-context', { task }, signal));
-      if (result?.state === 'COMPLETED' && localRoot(agent) === root && active.get(agent.session) === state)
-        state.context = { rules: result.rules, context: result.context };
+      state.contextJob = undefined;
     }
     return decision;
   });
@@ -144,7 +173,10 @@ export function apply(ctx, config) {
     state.reads.clear();
     let suggestions = { user: [], observations: [] };
     if (semantic && options.semanticLearning && (reads.reads.length || other.some(row => correction.test(row.text)))) {
-      const sources = reads.reads.length ? await stage(state,'Review inputs',signal,() =>
+      // Actual native source reads justify updating the primary snapshot for
+      // technical learning even if the agent did not request Knowledge itself.
+      if (reads.reads.length) await discover(state, signal);
+      const sources = reads.reads.length && !signal.aborted ? await stage(state,'Review inputs',signal,() =>
         run(state, 'session-review-sources', reads, signal)) : undefined;
       const verified = sources?.sources ?? [];
       if (!signal.aborted && (verified.length || other.some(row => correction.test(row.text)))) {

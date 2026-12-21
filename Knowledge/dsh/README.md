@@ -51,7 +51,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `python` | Knowledge's sibling `.venv` Python | Absolute trusted installed executable; override if your installation uses a different location. |
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
 | `reviewTimeoutMs` | 60000 | Deadline for a single independent review. |
-| `semanticLearning` | true | When false, retain automatic Discovery, context and explicit user-rule learning but no additional model requests. |
+| `semanticLearning` | true | When false, retain on-demand Discovery, context and explicit user-rule learning but no additional model requests. |
 
 The plugin is a trusted host operation, like the previous automatic Knowledge
 stage. It launches the configured Python directly using the DSH managed
@@ -85,17 +85,22 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
 
 ## Lifecycle
 
-- **Discovery**: before the first model call of each root turn with direct user
-  input, refresh current committed remote-default source. In-process project
-  commands are serialized; identical revisions skip extraction in Python,
-  including concurrent sessions and feature checkouts. Backend writer leasing
-  applies across processes. A full first scan can take longer than later turns.
-- **Context**: read confirmed, currently valid claims and bounded passive user
-  rules using the actual task, and deliver them through DSH's native runtime
-  context before the first model request. A steering message refreshes context.
-  Children working in the same project can use this advisory context without
-  triggering duplicate scans. Native readonly tools remain available for
-  targeted, fresh retrieval after source edits.
+- **Discovery**: the root turn starts without Python or Git. The first
+  project-data tool call (`knowledge_context`, `knowledge_get_claim` or
+  `knowledge_get_evidence`) refreshes committed remote-default source.
+  Calls in the same root turn share Discovery; eligible technical Learning
+  also refreshes if it has not run yet. Capability/help requests, greetings
+  and other turns without project-data access or eligible source reads never
+  scan. In-process project commands are serialized; identical revisions skip
+  extraction in Python. Backend writer leasing applies across processes.
+- **Context**: a lightweight runtime instruction directs the agent to request
+  Knowledge before project-specific work. After the first project-data call,
+  confirmed claims and bounded passive user rules for the actual task become
+  available as advisory native runtime context. A steering message invalidates
+  that snapshot until the next project-data call. Children in the same project
+  share it, and native readonly tools remain available for fresh retrieval
+  after source edits. No automatic context query occurs before the initial
+  model request.
 - **Learning**: at the serial root turn-stopping boundary, persist explicit
   durable user instructions with their original quotation. A single optional
   independent review uses the current model route, no tools, no entire
@@ -107,8 +112,9 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
   rechecks primary proofs during submission and pending candidates still require
   explicit approval. Lexical scans are not semantic/runtime proof.
 - **Recovery**: cancellation stops the managed Python/Git process range.
-  Failures do not fail the engineering turn. A fresh turn retries Discovery,
-  reusing normal durable checkpoints and exact candidate deduplication.
+  Failures do not fail the engineering turn. The next turn with actual project-data
+  access or eligible technical learning retries Discovery, reusing normal
+  durable checkpoints and exact candidate deduplication.
   Unchanged source is not re-extracted. Model review failure does not prevent
   learning explicit direct instructions.
 
@@ -117,8 +123,9 @@ Technical suggestions are advisory and do not change task acceptance. The
 independent semantic pass only uses successful native `read` tool results
 (currently C#, .csproj, .props, .targets); other tool outputs remain ineligible
 rather than being guessed from an assistant summary. It is bounded to eight
-source windows and eight selected messages/observations. The read-only context
-is refreshed at direct-user boundaries, not every tool call.
+source windows and eight selected messages/observations. The read-only
+advisory context is refreshed on demand within a direct-user turn, not on
+every message or tool call.
 
 ## Tests
 
