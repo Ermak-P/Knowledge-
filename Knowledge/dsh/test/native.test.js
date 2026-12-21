@@ -24,7 +24,7 @@ function cli(root,args,input) {
   return JSON.parse(command(root,python,['-I','-B','-X','utf8','-m','knowledge.core.cli',...args,'--root',root],input));
 }
 const git = (root,...args) => command(root,'git',args);
-function fixture(t, className='Existing') {
+function fixture(t, className='Existing', initialize=true) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(),'knowledge-native-')));
   t.after(()=>rmSync(temp,{recursive:true,force:true}));
   const seed = join(temp,'seed'), origin = join(temp,'origin.git'), project = join(temp,'project');
@@ -34,7 +34,7 @@ function fixture(t, className='Existing') {
   git(seed,'add','.');git(seed,'commit','-m','baseline');git(temp,'clone','--bare','--no-hardlinks',seed,origin);
   git(temp,'clone','--no-hardlinks','-c','core.autocrlf=false',origin,project);
   git(project,'checkout','-b','feature');
-  cli(project,['init']);
+  if (initialize) cli(project,['init']);
   return {temp,project,origin,seed};
 }
 function* message(text) {
@@ -94,6 +94,42 @@ async function runtime(t, root, options={}) {
   const report=async()=>JSON.parse((await ctx.commands.find(agent,'knowledge-status').handler({agent})).text);
   return {ctx,agent,model,send,report,harness,fiber};
 }
+
+test('native init and update commands discover, import, compact and never call the model', {timeout:60000}, async t=>{
+  const f=fixture(t,'Existing',false), r=await runtime(t,f.project);
+  const names=r.ctx.commands.list(r.agent).map(row=>row.name);
+  assert.ok(names.includes('knowledge-init'));
+  assert.ok(names.includes('knowledge-update'));
+  const invoke=async name=>(await r.ctx.commands.execute(r.agent,'/'+name,[],new AbortController().signal)).result;
+  assert.equal((await invoke('knowledge-update')).kind,'error');
+  assert.equal((await invoke('knowledge-init extra')).kind,'error');
+  assert.throws(()=>readFileSync(join(f.project,'.knowledge','store.sqlite3')));
+  const first=await invoke('knowledge-init');
+  assert.equal(first.kind,'success',first.text);
+  const created=JSON.parse(first.text);
+  assert.equal(created.created,true);
+  assert.ok(created.import.imported>0,first.text);
+  let exported=cli(f.project,['export']);
+  assert.ok(exported.records.claims.some(row=>row.statement.includes('Existing')));
+  assert.ok(exported.queue.every(row=>row.status==='imported'));
+  const again=JSON.parse((await invoke('knowledge-init')).text);
+  assert.equal(again.created,false);
+  assert.equal(again.import.imported,0);
+
+  writeFileSync(join(f.seed,'New.cs'),'public class NewClass {}\n');
+  git(f.seed,'add','New.cs');git(f.seed,'commit','-m','New claim');git(f.seed,'push',f.origin,'main');
+  const second=await invoke('knowledge-update');
+  assert.equal(second.kind,'success',second.text);
+  const updated=JSON.parse(second.text);
+  assert.equal(updated.import.state,'ACKNOWLEDGED',second.text);
+  assert.ok(updated.import.imported>0);
+  assert.ok(updated.storage.ok);
+  exported=cli(f.project,['export']);
+  assert.ok(exported.records.claims.some(row=>row.statement.includes('NewClass')));
+  assert.ok(exported.queue.every(row=>row.status==='imported'));
+  assert.equal(r.model.calls.length,0);
+  assert.ok(cli(f.project,['validate']).ok);
+});
 
 test('ordinary messages never launch a Knowledge backend, even on a new initialized project', {timeout:60000}, async t=>{
   const f=fixture(t), r=await runtime(t,f.project);

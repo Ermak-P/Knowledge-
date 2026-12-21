@@ -6,22 +6,23 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
   ? '../.venv/Scripts/python.exe' : '../.venv/bin/python', import.meta.url));
 
 export function settings(config = {}) {
-  const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 60000,
+  const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 60000, maintenanceTimeoutMs = 1800000,
     semanticLearning = true } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
-  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs })) {
+  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
   if (typeof semanticLearning !== 'boolean') throw Error('Invalid Knowledge semanticLearning');
-  return { python, timeoutMs, reviewTimeoutMs, semanticLearning };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, semanticLearning };
 }
 
-export function workspace(ctx, agent) {
+export function workspace(ctx, agent, requireStore = true) {
   // Never use the host cwd, another Session's initial cwd or a remote filesystem.
   if (!agent?.session || ctx.workingDirectory.host(agent.session)) return;
   const cwd = ctx.workingDirectory.get(agent.session);
   if (typeof cwd !== 'string' || !isAbsolute(cwd)) return;
   const root = realpathSync.native(cwd);
+  if (!requireStore) return root;
   const base = join(root, '.knowledge'), db = join(base, 'store.sqlite3');
   try {
     const folder = lstatSync(base), file = lstatSync(db);
@@ -39,6 +40,11 @@ export async function invoke(subprocess, config, root, command, payload, callerS
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
     command === 'memory-learn' ? ['--native-review'] : [];
   return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, 65536, true);
+}
+
+export function invokeMaintenance(subprocess, config, root, command, signal) {
+  if (!['manual-init','manual-update'].includes(command)) throw Error('Invalid Knowledge maintenance command');
+  return invoke(subprocess, {...config,timeoutMs:config.maintenanceTimeoutMs}, root, command, undefined, signal);
 }
 
 export function invokeRead(subprocess, config, root, tool, args, signal) {

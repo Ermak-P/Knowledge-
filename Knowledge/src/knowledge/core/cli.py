@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -77,6 +77,9 @@ def execute(a):
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
     store=Store(a.root)
     from . import lifecycle as life, discovery
+    if a.command in ('manual-init','manual-update'):
+        from .manual_knowledge import run
+        return run(store,initialize=a.command=='manual-init')
     if a.command=='upgrade-preview':return life.upgrade_preview(store)
     if a.command=='upgrade-apply':return life.upgrade(store,a.approve)
     if a.command=='review':return life.dispose(store,a.id,a.disposition,a.reason)

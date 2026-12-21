@@ -40,6 +40,12 @@ SQLite backup API, keeping enough disk space for the backup and VACUUM temporary
 files. Do not copy the live database while a writer is active. Test the upgraded
 runtime and preview on a separate copy first.
 
+In native DSH, `/knowledge-update` explicitly authorizes a lossless repack plus
+VACUUM after discovery and candidate import. The command calculates and applies
+the exact selection under one exclusive maintenance lease. It reports bytes
+before and after; no historical rows are deleted. For a manually reviewed
+preview-only workflow, use the commands below.
+
 From the installed, upgraded Python environment:
 
 ```text

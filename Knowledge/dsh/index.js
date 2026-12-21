@@ -1,4 +1,4 @@
-import { settings, workspace, invoke } from './backend.js';
+import { settings, workspace, invoke, invokeMaintenance } from './backend.js';
 import { registerReadTools } from './read-tools.js';
 import { directMessages, explicit, recordRead, readInput, review } from './learning.js';
 
@@ -239,6 +239,39 @@ export function apply(ctx, config) {
   ctx.on('session/disposed', session => {
     sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
   });
+  for (const [name, command, description] of [
+    ['knowledge-init','manual-init','Create the project Knowledge database, discover primary source and import validated candidates'],
+    ['knowledge-update','manual-update','Refresh Knowledge, import validated candidates and compact the database without data loss']
+  ]) {
+    ctx.commands.register({
+      name, description,
+      handler: async ({agent, rawInput, signal}) => {
+        if (rawInput?.trim()) return {kind:'error',text:'Knowledge: this command takes no arguments.'};
+        let root;
+        try { root = workspace(ctx,agent,false); }
+        catch { return {kind:'error',text:'Knowledge: invalid local workspace.'}; }
+        if (!root) return {kind:'error',text:'Knowledge: a local project workspace is required.'};
+        const operationSignal = signalFor(agent.session,signal);
+        try {
+          const result = await serialized(root,operationSignal,() => {
+            if (workspace(ctx,agent,false) !== root) throw Error('Knowledge: workspace changed before start.');
+            return invokeMaintenance(ctx.subprocess,options,root,command,operationSignal);
+          });
+          // Never display a result from a previous workspace.
+          if (workspace(ctx,agent,false) !== root) return {kind:'error',text:'Knowledge: workspace changed; inspect the original project for the operation result.'};
+          const state = active.get(rootOf(agent)?.session);
+          if (state?.root === root) {
+            state.context = undefined;state.contextJob = undefined;state.discovery = undefined;
+          }
+          const error = result.import?.state === 'BLOCKED' || result.discovery?.reason === 'primary-branch-unavailable' || result.storage?.ok === false;
+          return {kind:error?'error':'success',text:JSON.stringify(result,null,2)};
+        } catch (error) {
+          return {kind:'error',text:operationSignal.aborted?'Knowledge: cancelled.':
+            error instanceof Error?error.message:'Knowledge operation failed.'};
+        }
+      }
+    });
+  }
   ctx.commands.register({
     name: 'knowledge-status', description: 'Show this session’s latest standalone Knowledge phases',
     handler: ({agent}) => {

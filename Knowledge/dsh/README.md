@@ -38,10 +38,28 @@ and install `requirements-dev.lock` before the package. Restart DSH. Keep
 configuration; otherwise both lifecycle owners can run. No change to
 Superpowers or TDD Enforcer is necessary.
 
-Run an ordinary DSH task from the project root with an existing
-`.knowledge/store.sqlite3`. There is no new initialization command or mandatory
-agent prompt. Use **`/knowledge-status`** to see the latest phases, elapsed
-milliseconds, remote revision, candidate counts and any failure/skip reason.
+Open the desired local project root in DSH. Two native human commands are available:
+
+| Command | Behavior |
+| --- | --- |
+| `/knowledge-init` | Create the database if absent, discover the configured remote default, validate and import eligible candidates. Safe to repeat; does not erase existing data. |
+| `/knowledge-update` | Refresh Discovery, recover interrupted acknowledgment, validate and import eligible candidates, then compact the database losslessly and VACUUM. Requires an existing store. |
+
+Both commands run directly in the current local workspace, without a model call.
+Invoking either explicitly authorizes applying the exact validated candidate plan
+for that run; stale/rejected/deferred candidates are not forced through checks.
+If the plan is blocked, no candidate from that plan is imported; Update can
+still compact the database. The result reports the Discovery state, import
+counts, skipped reasons, blocked codes, and bytes before and after maintenance.
+Failed compaction does not undo an already acknowledged import.
+Automatic Discovery and Learning continue to **collect** candidates only.
+Ordinary turns never approve a candidate plan. For recovery from older store
+formats use the existing explicit migration workflows. Before first compaction
+of an important legacy store, make a verified SQLite backup and upgrade every
+Knowledge consumer (see [storage guide](../docs/KNOWLEDGE-STORAGE.md)).
+
+Use **`/knowledge-status`** for the latest automatic phases, elapsed milliseconds,
+remote revision, candidate counts and failure/skip reasons.
 The same completions are logged to the DSH host log.
 
 Configuration keys of the native plugin (in the DSH plugin configuration):
@@ -50,6 +68,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | --- | --- | --- |
 | `python` | Knowledge's sibling `.venv` Python | Absolute trusted installed executable; override if your installation uses a different location. |
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
+| `maintenanceTimeoutMs` | 1800000 | Separate timeout for the explicit init/update commands (30 minutes by default). |
 | `reviewTimeoutMs` | 60000 | Deadline for a single independent review. |
 | `semanticLearning` | true | When false, retain on-demand Discovery, context and explicit user-rule learning but no additional model requests. |
 
@@ -57,7 +76,8 @@ The plugin is a trusted host operation, like the previous automatic Knowledge
 stage. It launches the configured Python directly using the DSH managed
 subprocess service (no agent shell/tool approval or arbitrary command). Install
 only in a trusted profile. It acts on the current local workspace root only;
-uninitialized projects and non-local execution hosts are skipped.
+uninitialized projects are skipped by automatic hooks; the explicit init command
+can create their store. Non-local execution hosts are not supported.
 
 ## Readonly tools
 

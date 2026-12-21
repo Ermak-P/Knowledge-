@@ -116,33 +116,48 @@ def preview(root,vacuum=False):
                 'file_bytes':store.path.stat().st_size}
 
 
-def apply(root,value,approval):
-    require(isinstance(value,dict) and approval==fingerprint(value)
-            and value.get('version')==1 and value.get('operation')=='storage-repack',
-            'exact-storage-repack-approval-required')
-    store=Store(root)
+def _rewrite(db,value,templates):
+    for dictionary,cost in templates.values():
+        if cost:put_template(db,dictionary)
+    changed=0
+    for table in value['tables']:
+        key,col,_=TABLES[table]
+        for identifier,text,stored_bytes in cells(db,table):
+            packed=repacked(table,text,templates)
+            if not isinstance(packed,bytes) or len(packed)>=stored_bytes:continue
+            db.execute(f'UPDATE {table} SET {col}=? WHERE {key}=?',(packed,identifier))
+            require(db.execute(f'SELECT {col} FROM {table} WHERE {key}=?',(identifier,)).fetchone()==(text,),
+                    'storage-repack-logical-mismatch')
+            changed+=1
+    require(changed==sum(row['rows'] for row in value['tables'].values()),'storage-repack-count-mismatch')
+    require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'storage-repack-integrity-failed')
+    return changed
+
+
+def _compact(store,vacuum,expected=None):
     with own(store):
         before=store.path.stat().st_size
         with store.connection(True) as db:
             templates=templates_for_repack(db)
-            require(selection(db,store.project.identity,value.get('vacuum'),templates)==value,'stale-storage-repack-preview')
-            for dictionary,cost in templates.values():
-                if cost:put_template(db,dictionary)
-            changed=0
-            for table in value['tables']:
-                key,col,_=TABLES[table]
-                for identifier,text,stored_bytes in cells(db,table):
-                    packed=repacked(table,text,templates)
-                    if not isinstance(packed,bytes) or len(packed)>=stored_bytes:continue
-                    db.execute(f'UPDATE {table} SET {col}=? WHERE {key}=?',(packed,identifier))
-                    require(db.execute(f'SELECT {col} FROM {table} WHERE {key}=?',(identifier,)).fetchone()==(text,),
-                            'storage-repack-logical-mismatch')
-                    changed+=1
-            require(changed==sum(row['rows'] for row in value['tables'].values()),'storage-repack-count-mismatch')
-            require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'storage-repack-integrity-failed')
+            value=selection(db,store.project.identity,vacuum,templates)
+            if expected is not None:
+                require(value==expected,'stale-storage-repack-preview')
+            changed=_rewrite(db,value,templates)
         if value['vacuum']:
             with closing(sqlite3.connect(store.path.as_uri()+'?mode=rw',uri=True,timeout=.15)) as db:
                 if db.execute('PRAGMA freelist_count').fetchone()[0]:db.execute('VACUUM')
         return {'ok':True,'rows_repacked':changed,'saved_payload_bytes':value['saved_payload_bytes'],
                 'file_bytes_before':before,'file_bytes_after':store.path.stat().st_size,
-                'approval':approval}
+                'approval':fingerprint(value)}
+
+
+def compact(store, *, vacuum=False):
+    """Direct operator-authorized lossless repack: seal and rewrite in one lease."""
+    return _compact(store,vacuum)
+
+
+def apply(root,value,approval):
+    require(isinstance(value,dict) and approval==fingerprint(value)
+            and value.get('version')==1 and value.get('operation')=='storage-repack',
+            'exact-storage-repack-approval-required')
+    return _compact(Store(root),value.get('vacuum'),value)
