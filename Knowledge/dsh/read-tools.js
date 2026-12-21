@@ -3,7 +3,7 @@ import { invokeRead } from './backend.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
-export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead) {
+export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext) {
   const views = new WeakMap(), versions = new WeakMap();
   const version = session => versions.get(session) ?? 0;
   ctx.on('session/event', (session,event) => {
@@ -33,6 +33,7 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       // A host workspace switch during the read must not deliver old-project data.
       if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)
         throw Error('Knowledge: project changed during read; retry');
+      if (name === 'knowledge_context') rememberContext(exec.agent,current,result);
       return {content:[{type:'text',text:result}]};
     }
   }));

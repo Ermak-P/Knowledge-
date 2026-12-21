@@ -21,6 +21,7 @@ from . import plan_receipts
 from .project import Project, safe_path, safe_tree
 from .util import canonical_json, digest, fingerprint, loads, require, KnowledgeError
 from .sqlite_snapshot import Connection, view
+from .storage_codec import pack, pack_candidate
 
 GROUPS = {'claims': 'knowledge/claims', 'evidence': 'evidence', 'relationships': 'knowledge/relationships'}
 GIT_BATCH_LIMIT = 100
@@ -146,6 +147,29 @@ class Store:
         with gate(self.project.root, readonly=readonly(), global_store=getattr(self.project, 'global_store', False)):
             with self._connection(write) as db:yield db
 
+    @contextmanager
+    def canonical_connection(self):
+        """Read the authoritative graph and verify committed ownership only.
+
+        Pending proposals, PREPARED plans and audit history cannot contribute
+        to canonical results. Full validation remains mandatory for writes,
+        recovery, export and explicit validate().
+        """
+        from .coordination import gate
+        from .access import readonly
+        with gate(self.project.root, readonly=readonly(), global_store=getattr(self.project, 'global_store', False)):
+            with self._connection(scope='canonical') as db:
+                yield db
+
+    @contextmanager
+    def observation_connection(self):
+        """Read a checksummed scan or independently validated passive memory."""
+        from .coordination import gate
+        from .access import readonly
+        with gate(self.project.root, readonly=readonly(), global_store=getattr(self.project, 'global_store', False)):
+            with self._connection(scope='observation') as db:
+                yield db
+
     def progress_connection(self):
         """Read-only source telemetry, never candidate or canonical validation.
 
@@ -173,7 +197,7 @@ class Store:
             try:
                 if readonly():
                     verify_readable_database(self.path)
-                db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=0.15)
+                db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=0.15,factory=Connection)
                 allowed=tables | {'metadata','sqlite_master'}
                 def authorize(action,table,column,database,trigger):
                     if action==sqlite3.SQLITE_READ:return sqlite3.SQLITE_OK if table in allowed else sqlite3.SQLITE_DENY
@@ -208,7 +232,7 @@ class Store:
             safe_tree(self.base)
             db = None
             try:
-                db = sqlite3.connect(self.path.as_uri()+'?mode=rw', uri=True, timeout=0.15)
+                db = sqlite3.connect(self.path.as_uri()+'?mode=rw', uri=True, timeout=0.15,factory=Connection)
                 db.execute('PRAGMA foreign_keys=ON')
                 db.execute('PRAGMA synchronous=FULL')
                 db.execute('BEGIN IMMEDIATE')
@@ -254,11 +278,12 @@ class Store:
                 yield db
 
     @contextmanager
-    def _connection(self, write=False, deferred=False):
+    def _connection(self, write=False, deferred=False, scope='full'):
+        require(scope in ('full', 'canonical', 'observation') and (not write or scope=='full'), 'invalid-connection-scope')
         from .access import require_maintainer, readonly, verify_readable_database
         if write:
             require_maintainer()
-        read_only = readonly()
+        read_only = readonly() or scope!='full'
         self._safe_database_paths(read_only)
         require(self.path.is_file(), 'knowledge-absent')
         db = None
@@ -270,8 +295,8 @@ class Store:
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA synchronous=FULL')
             db.execute('BEGIN IMMEDIATE' if write and not deferred else 'BEGIN')
-            require(db.execute('PRAGMA quick_check').fetchone() == ('ok',), 'corrupt-database')
-            metadata = dict(db.execute('SELECT key,value FROM metadata'))
+            if scope=='full':require(db.execute('PRAGMA quick_check').fetchone() == ('ok',), 'corrupt-database')
+            metadata = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('format','project','p1','migration')"))
             require(metadata.get('format') == 'knowledge-sqlite-v1', 'unsupported-store-format')
             require(metadata.get('project') == self.project.identity, 'project-identity-mismatch',
                     {'database':str(self.path),'expected_identity':self.project.identity,
@@ -283,7 +308,8 @@ class Store:
             extension=metadata.get('p1')
             require(extension in (None,'1'),'unsupported-extension-version')
             with validation_schemas():
-                self._check_control(db)
+                if scope=='full' or (scope=='canonical' and extension is None):self._check_control(db)
+                elif scope=='canonical':self._check_control(db, canonical_only=True)
                 yield db
                 if write:
                     checkpoint('before-commit')
@@ -306,7 +332,7 @@ class Store:
         else:
             safe_tree(self.base)
 
-    def _check_control(self, db):
+    def _check_control(self, db, *, canonical_only=False):
         """Validate the control records inside the store's current SQL snapshot."""
         from .confluence import validate_control,validate_candidate
         validate_control(db)
@@ -349,7 +375,8 @@ class Store:
 
         plans = {}
         fields={'version','project','base','candidates','included','skipped','blocked'}
-        for pid, payload, state in db.execute('SELECT id,payload,status FROM plans'):
+        plan_sql='SELECT id,payload,status FROM plans' + (" WHERE status!='PREPARED'" if canonical_only else '')
+        for pid, payload, state in db.execute(plan_sql):
             plan = loads(payload)
             require(isinstance(plan,dict) and set(plan)==(fields|{'resolved','deduplication'} if plan.get('version')==2 else fields), 'corrupt-plan')
             require(fingerprint(plan)==pid and state in ('PREPARED','COMMITTED','ACKNOWLEDGED') and
@@ -366,7 +393,20 @@ class Store:
             require(plan['included']==(list(plan['candidates']) if not plan['blocked'] else []), 'corrupt-plan-inclusion')
             plans[pid]=(plan,state)
         queue=[];queued={}
-        for cid, payload, status, binding in db.execute('SELECT id,payload,status,binding FROM queue'):
+        def queue_rows():
+            sql='SELECT id,payload,status,binding FROM queue'
+            if not canonical_only:
+                yield from db.execute(sql)
+                return
+            # Verify all imported rows (including corrupt extra bindings), plus
+            # pending rows owned by a COMMITTED plan before acknowledgment.
+            yield from db.execute(sql + " WHERE status='imported' OR binding IS NOT NULL")
+            owned=sorted({cid for plan,state in plans.values() for cid in plan['included']})
+            for offset in range(0,len(owned),500):
+                ids=owned[offset:offset+500]
+                yield from db.execute(sql + " WHERE status!='imported' AND binding IS NULL AND id IN ("+
+                                      ','.join('?' for _ in ids)+')',ids)
+        for cid, payload, status, binding in queue_rows():
             raw=loads(payload)
             item = deepcopy(validated(raw))
             validate_native(item)
@@ -378,14 +418,16 @@ class Store:
                         cid in bound[0]['included'] and bound[0]['candidates'][cid]==item, 'corrupt-queue-binding')
             queue.append((cid,status,payload,item))
             queued[cid]=(status,raw,binding)
-        for payload, in db.execute('SELECT payload FROM history'):
-            require(isinstance(loads(payload),dict),'corrupt-history')
+        if not canonical_only:
+            for payload, in db.execute('SELECT payload FROM history'):
+                require(isinstance(loads(payload),dict),'corrupt-history')
 
         if life.enabled(db):
-            from .discovery_reconciliation import validate_capture_receipts,candidate_refreshes
-            view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db)
-            from .providers import semantic_bindings
-            semantic_bindings(db)
+            if not canonical_only:
+                from .discovery_reconciliation import validate_capture_receipts,candidate_refreshes
+                view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db,{cid:row[1] for cid,row in queued.items()})
+                from .providers import semantic_bindings
+                semantic_bindings(db)
             revisions={};states={}
             for identifier,number,payload in db.execute('SELECT id,revision,payload FROM revisions ORDER BY id,revision'):
                 row=loads(payload);prior=states.get(identifier)
@@ -424,9 +466,10 @@ class Store:
                         'unowned-historical-revision')
             view(db,'historical-revisions',lambda:revisions)
             view(db,'receipt-plans',lambda:[(pid,plans[pid][0]) for pid in sorted(receipts)])
-        view(db,'validated-queue',lambda:queue)
-        from .confluence_sync import validate_relations
-        validate_relations(db,queue)
+        if not canonical_only:
+            view(db,'validated-queue',lambda:queue)
+            from .confluence_sync import validate_relations
+            validate_relations(db,queue)
         return queue
 
     def init(self):
@@ -506,7 +549,7 @@ class Store:
                     from .providers import semantic_bindings
                     require(semantic_bindings(db).get(row[0])==semantic_binding,'candidate-semantic-binding-conflict')
                 return {'ok':True,'candidate':row[0],'result':'duplicate','status':row[1]}
-            db.execute('INSERT INTO queue VALUES (?,?,?,NULL)', (cid,canonical_json(item),'pending'))
+            db.execute('INSERT INTO queue VALUES (?,?,?,NULL)', (cid,pack(canonical_json(item)),'pending'))
             from .confluence_sync import note_candidate
             note_candidate(db,cid,item)
             if semantic_binding is not None:
@@ -586,8 +629,9 @@ class Store:
                 for cid, _, item in pending:
                     refresh_pending(db,cid,item,index,staged=refreshes)
                 require(inventory(self.project.root)['identity']==identity, 'source-changed-before-candidate-batch')
+                replacements={row['replacement'] for row in refreshes}
                 db.executemany('INSERT INTO queue VALUES (?,?,?,NULL)',
-                               ((cid,raw,'pending') for cid,raw,_ in pending))
+                               ((cid,pack_candidate(db,raw,cid in replacements),'pending') for cid,raw,_ in pending))
                 _write_refreshes(db, refreshes)
                 checkpoint('queue-written')
         return receipts
@@ -677,7 +721,7 @@ class Store:
             payload = canonical_json(preview)
             pid = 'sha256:' + hashlib.sha256(payload.encode('utf-8')).hexdigest()
             tick('persisting-plan', total_candidates=len(preview['candidates']) + len(preview['skipped']))
-            db.execute('INSERT OR IGNORE INTO plans VALUES (?,?,?)',(pid,payload,'PREPARED'))
+            db.execute('INSERT OR IGNORE INTO plans VALUES (?,?,?)',(pid,pack(payload),'PREPARED'))
             if db.execute('SELECT status FROM plans WHERE id=?', (pid,)).fetchone() == ('PREPARED',):
                 from .plan_storage import PREPARED_PREFIX, SERIES_PREFIX
                 db.execute('INSERT OR IGNORE INTO metadata VALUES (?,?)',
@@ -789,7 +833,7 @@ class Store:
             # earlier preparation must not become active again by implication.
             from .confluence_sync import record_applied
             record_applied(db,plan,pid)
-            db.execute('INSERT INTO history(payload) VALUES (?)',(canonical_json({'event':'import','fingerprint':pid,'candidates':plan['included']}),))
+            db.execute('INSERT INTO history(payload) VALUES (?)',(pack(canonical_json({'event':'import','fingerprint':pid,'candidates':plan['included']})),))
         checkpoint('after-canonical-commit')
         return {'ok':True,'state':'COMMITTED','fingerprint':pid,'acknowledgment_required':True}
 
@@ -874,7 +918,7 @@ class Store:
 
     def lookup(self, kind, identifier):
         require(kind in GROUPS, 'unsupported-record-kind')
-        with self.connection() as db:
+        with self.canonical_connection() as db:
             records = self._records(db)
             item = next((r for r in records[kind] if r['id']==identifier),None)
             if life.enabled(db):

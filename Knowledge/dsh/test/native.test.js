@@ -131,7 +131,8 @@ test('real DSH AgentLoop and Python: lazy Discovery, explicit learning and conte
   assert.equal(second.Discovery.state,'COMPLETED',JSON.stringify(second));
   assert.equal(second.Context.state,'COMPLETED',JSON.stringify(second));
   assert.equal(calls.filter(a=>a.includes('scan')).length,1);
-  assert.equal(calls.filter(a=>a.includes('session-context')).length,1);
+  assert.equal(calls.filter(a=>a.includes('session-rules')).length,1);
+  assert.equal(calls.filter(a=>a.includes('session-context')).length,0);
   assert.equal(calls.filter(a=>a.includes('knowledge.adapters.dsh.native_read')).length,2);
   assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present after data access');
   assert.ok(cli(f.project,['export']).queue.length);

@@ -56,6 +56,10 @@ def _statistics(db):
         'candidates': groups('SELECT status,count(*),sum(length(CAST(payload AS BLOB))) FROM queue GROUP BY status'),
         'plans': groups('SELECT status,count(*),sum(length(CAST(payload AS BLOB))) FROM plans GROUP BY status'),
     }
+    pending,obsolete=db.execute(
+        "SELECT count(*),coalesce(sum(EXISTS(SELECT 1 FROM metadata WHERE key='candidate-refresh-v1:'||queue.id)),0) FROM queue WHERE status='pending'"
+    ).fetchone()
+    payload['pending_primary_refresh']={'total_pending':pending,'superseded_pending':obsolete,'unreplaced_pending':pending-obsolete}
     for table in ('receipts', 'revisions', 'scans', 'discovery_runs', 'discovery_chunks', 'discovery_snapshot_blocks'):
         if table in tables:
             columns = {column[1] for column in db.execute('PRAGMA table_info(' + table + ')')}

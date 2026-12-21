@@ -84,6 +84,8 @@ or automatic promotion of a claim.
 
 ## Maintenance boundary
 
+See [large Knowledge stores and lossless storage repack](docs/KNOWLEDGE-STORAGE.md) for scoped retrieval, compressed storage compatibility, preview, approval and safe backup.
+
 The [SQLite identity migration guide](src/knowledge/docs/SQLITE-IDENTITY-MIGRATION.md) is the single documentation source, also included in the installed package. The original documentation path links to it.
 
 Knowledge backups, restores and identity migration operate only on `.knowledge/`. They never migrate or archive `.harness/`. Legacy combined backups and unfinished combined maintenance/identity transactions require the original archived runtime; finish them before upgrading. Old Harness journal index commands are no longer supported.

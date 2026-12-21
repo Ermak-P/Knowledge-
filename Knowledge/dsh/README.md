@@ -96,7 +96,8 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
 - **Context**: a lightweight runtime instruction directs the agent to request
   Knowledge before project-specific work. After the first project-data call,
   confirmed claims and bounded passive user rules for the actual task become
-  available as advisory native runtime context. A steering message invalidates
+  available as advisory native runtime context. The rules query does not repeat
+  claim retrieval; the actual bounded readonly context result is reused. A steering message invalidates
   that snapshot until the next project-data call. Children in the same project
   share it, and native readonly tools remain available for fresh retrieval
   after source edits. No automatic context query occurs before the initial
@@ -115,7 +116,8 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
   Failures do not fail the engineering turn. The next turn with actual project-data
   access or eligible technical learning retries Discovery, reusing normal
   durable checkpoints and exact candidate deduplication.
-  Unchanged source is not re-extracted. Model review failure does not prevent
+  Unchanged source is not re-extracted; incomplete scans reuse only exactly
+  verified cached C# observations and still report gaps. Model review failure does not prevent
   learning explicit direct instructions.
 
 A DSH turn is a lifecycle boundary, not proof that an engineering task succeeded.

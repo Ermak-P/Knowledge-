@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import time
 from .util import digest, loads, require, KnowledgeError
+from .storage_codec import pack, pack_candidate
 from . import lifecycle as life
 from . import source_reader
 from . import discovery_source, discovery_freshness, discovery_reconciliation
@@ -307,6 +308,13 @@ class ScanSession:
         self.arguments = (base, head, incremental)
         self.index = {o['id']: o for o in state['observations']}
         self.pending = iter(self._pending())
+        self.reusable = {}
+        if automatic and not incremental:
+            with self.store.observation_connection() as db:
+                paths={p for p,e in state['coverage'].items() if p.endswith('.cs') and e['status']=='not-analyzed'}
+                if paths:
+                    self.reusable=file_cache.compatible(db,self.store.project.identity,snap,paths,
+                        file_cache.configuration(snap),lambda:None)
         self.completed_recovery = bool(parent and terminal)
 
     def _recover_state(self, prior, scan_id, snap, chosen, incremental):
@@ -432,7 +440,21 @@ class ScanSession:
         inputs=discovery_source.primary_blobs(root,{p:state['coverage'][p] for p in paths}) if snap.get('primary_ref') else ((p,None) for p in paths)
         for path,raw in inputs:
             before = dict(state['coverage'][path])
-            observations = discovery_source._extract_path(root, state, path,raw=raw) if raw is not None else discovery_source._extract_path(root, state, path)
+            if path in self.reusable and raw is not None:
+                # Reverify current primary bytes and decode metadata; reuse
+                # only observations sealed to this exact file/configuration.
+                try:
+                    _,metadata=source_reader.read(root,path,before,snap['policy'],raw=raw)
+                    require(not metadata['partial'],'cached-source-partial')
+                except (OSError,UnicodeError,KnowledgeError):
+                    observations=discovery_source._extract_path(root,state,path,raw=raw)
+                else:
+                    observations=self.reusable[path]
+                    state['coverage'][path].update(metadata,processing_status='processed',status='partial',
+                        reason='lexical extraction only; no Roslyn symbol resolution, preprocessor or runtime proof')
+                    state['reused_code_files']=state.get('reused_code_files',0)+1
+            else:
+                observations = discovery_source._extract_path(root, state, path,raw=raw) if raw is not None else discovery_source._extract_path(root, state, path)
             after = state['coverage'][path]
             _coverage_transition(state, before, after)
             updates.append((path, after, observations))
@@ -442,13 +464,13 @@ class ScanSession:
         _scan_progress(state, paths, len(retried) if retry_blocked else None)
         reconciliation = None
         if not state['processing_complete']:
-            diagnostic = {}
+            diagnostic = {'reused_code_files':state['reused_code_files']} if 'reused_code_files' in state else {}
             if details:
                 with self.store.connection() as db:
                     records = self.store._records(db)
                     scope = discovery_freshness.identity_scope(_scan_scope(db,state,self.by_file), records)
                     state['impact'] = discovery_reconciliation._scan_impact(self.store, db, state, records, scope)
-                    diagnostic = {key: state[key] for key in ('impact','identity_verification','gaps') if key in state}
+                    diagnostic.update({key: state[key] for key in ('impact','identity_verification','gaps') if key in state})
             delta = {'paths': paths, 'updates': updates, 'retried': len(retried) if retry_blocked else None}
             if diagnostic:
                 delta['details'] = diagnostic
@@ -490,8 +512,10 @@ class ScanSession:
                 current = discovery_source.inventory(root, base, head)
                 require(current['identity'] == snap['identity'] and (not (base or head) or current['delta'] == snap['delta'])
                         and _branch(root, current) == self.branch, 'source-changed-during-scan-restart')
-            db.executemany('INSERT INTO queue VALUES (?,?,?,NULL)', new_queue)
-            db.executemany('INSERT OR IGNORE INTO metadata VALUES (?,?)', receipts)
+            replacements={row['replacement'] for row in refreshes}
+            db.executemany('INSERT INTO queue VALUES (?,?,?,NULL)',
+                           ((cid,pack_candidate(db,raw,cid in replacements),status) for cid,raw,status in new_queue))
+            db.executemany('INSERT OR IGNORE INTO metadata VALUES (?,?)', ((key,pack_candidate(db,raw,loads(raw)['candidate'] in replacements)) for key,raw in receipts))
             discovery_reconciliation._write_refreshes(db, refreshes)
             if cache_rows is not None:
                 file_cache.save(db, *cache_rows)
@@ -520,7 +544,7 @@ def automatic_scan(store, max_files=100):
         if revision is None:
             return {'ok':True,'state':'SKIPPED','reason':'primary-branch-unavailable'}
         result={'ok':True,'branch':ref,'revision':revision,'remote':remote,'semantic_coverage_complete':False}
-        with store.connection() as db:
+        with store.observation_connection() as db:
             require(life.enabled(db),'upgrade-required')
             previous=next((old for _,old in scan_history.scan_rows(db,extractor=VERSION,newest=True)
                            if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
@@ -535,7 +559,8 @@ def automatic_scan(store, max_files=100):
             result.update(source_identity=snap['identity'],baseline=before['identity'] if before else None,
                           changed_count=len(changed),changed_paths=sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32])
             incremental=bool(previous and previous['complete'] and file_cache.configuration(before)==file_cache.configuration(snap))
-            if incremental:
+        if incremental:
+            with store.connection() as db:
                 # A pending candidate needs a new exact source binding even if
                 # its evidence blob was unchanged by this commit.
                 links=discovery_reconciliation.candidate_refreshes(db)
@@ -559,7 +584,10 @@ def automatic_scan(store, max_files=100):
             state=session.scan(session.state['id'],max_files,incremental=incremental)
             if state['processing_complete']:break
         counters=state['counters']
-        return {**result,'state':state['state'],'mode':'incremental' if incremental else 'full',
+        from collections import Counter
+        gap_reasons=Counter((e.get('reason_code') or e.get('reason') or 'unknown')
+                            for e in state['coverage'].values() if _coverage_bucket(e) in ('failed_files','partially_processed_files'))
+        return {**result,'reused_code_files':state.get('reused_code_files',0),'gap_reasons':dict(gap_reasons.most_common(20)),'state':state['state'],'mode':'incremental' if incremental else 'full',
                 'scan_id':state['id'],'coverage_complete':state['complete'],
                 'identity_complete':state.get('identity_verification',{}).get('complete',state['complete']),
                 'candidate_count':len(state['candidates']),'processed_files':counters['processed_files'],

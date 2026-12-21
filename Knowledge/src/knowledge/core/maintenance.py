@@ -14,6 +14,7 @@ from .coordination import gate
 from .execution_lock import ProjectExecutionLock
 from .runtime_paths import INFRASTRUCTURE, data_entries, move_entries, storage_files
 from .store import Store
+from .sqlite_snapshot import Connection
 from .util import loads,read_text,canonical_json,digest,fingerprint,require,KnowledgeError,write_json
 MAX_BYTES=128*1024*1024
 SUPPORTED_PRODUCTS=('0.3.0rc1','0.4.0rc1','0.4.0rc2','0.4.0rc3','0.4.0rc4',__version__)
@@ -42,7 +43,7 @@ def frozen(root,recovery=False):
             for relative in ('.knowledge/store.sqlite3',):
                 path=project.root/relative
                 if not path.exists():continue
-                connection=sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,timeout=.15)
+                connection=sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,timeout=.15,factory=Connection)
                 try:connection.execute('BEGIN IMMEDIATE')
                 except sqlite3.OperationalError as error:
                     connection.close();raise KnowledgeError('maintenance-sqlite-busy') from error
@@ -88,7 +89,7 @@ def database_counts(db, project, corrupt_error):
 
 
 def database(path,project):
-    db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15)
+    db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15,factory=Connection)
     try:
         counts = database_counts(db, project, 'maintenance-database-corrupt')
         legacy=project.root/'.ai'
@@ -122,7 +123,7 @@ def snapshot(project,allow_absent=False):
     require(valid_marker(product_state),'unsupported-maintenance-version')
     extension=None
     if '.knowledge' in counts:
-        with closing(sqlite3.connect((project.root/'.knowledge/store.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:extension=1 if dict(db.execute('SELECT key,value FROM metadata')).get('p1')=='1' else None
+        with closing(sqlite3.connect((project.root/'.knowledge/store.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:extension=1 if dict(db.execute('SELECT key,value FROM metadata')).get('p1')=='1' else None
     formats={'knowledge':'knowledge-sqlite-v1' if '.knowledge' in counts else None,'extension':extension,'harness':None}
     return dict(version=1,project=project.identity,root=str(project.root),platform=profile(),product=__version__,formats=formats,source=first,files={p:sha(data) for p,data in files.items()},counts=counts,product_state=product_state),files
 
@@ -197,7 +198,7 @@ def read_backup(archive,project):
 def validate_database_bytes(data,project):
     with tempfile.TemporaryDirectory() as tmp:
         path=Path(tmp)/'state.sqlite3';path.write_bytes(data)
-        db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+        db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,factory=Connection)
         try:
             return database_counts(db, project, 'backup-database-corrupt')
         except sqlite3.DatabaseError as e:raise KnowledgeError('backup-database-corrupt') from e

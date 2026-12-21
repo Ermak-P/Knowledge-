@@ -17,7 +17,7 @@ from .project import Project, safe_path, safe_tree
 from .store import Store, create_tables
 from . import maintenance as m
 from .util import require, loads, canonical_json, digest, fingerprint, write_json
-from .sqlite_snapshot import view
+from .sqlite_snapshot import Connection, view
 from . import confluence as cf
 from . import confluence_sync as cs
 from . import confluence_command as cc
@@ -42,7 +42,7 @@ DISCOVERY_BLOBS = {'discovery_runs':1, 'discovery_chunks':2}
 OPS = {'operational_current': ('id','revision','payload'),
        'operational_history': ('id','revision','payload'), 'operational_events': ('id','payload')}
 PREFIXES = ('update-by-cr:', 'operational-transfer:', 'candidate-refresh-v1:',
-            'capture-observation-v1:', 'semantic-provider-v1:')
+            'capture-observation-v1:', 'semantic-provider-v1:', 'candidate-template-v1:')
 LIMIT = 128*1024*1024
 P1_SQL = {
     'revisions':'CREATE TABLE revisions(id TEXT, revision INTEGER, payload TEXT NOT NULL, PRIMARY KEY(id,revision))',
@@ -196,7 +196,7 @@ def inventory(root, old):
     require(project.db.stat().st_size<=LIMIT,'identity-source-file-too-large')
     wal=safe_path(project.base/'store.sqlite3-wal')
     require(not wal.exists() or wal.stat().st_size<=LIMIT,'identity-source-wal-too-large')
-    with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True,timeout=.15)) as db:
+    with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True,timeout=.15,factory=Connection)) as db:
         db.execute('BEGIN');result,_=inventory_connection(db,project,old)
     return {'ok':True,'database':str(project.db),'root':str(project.root),
             'expected_identity':project.identity,**result,'read_only':True}
@@ -296,7 +296,7 @@ def _validate_archive(db):
     require(bool(row)==bool(has),'identity-archive-marker-mismatch')
     if not row:return None
     value=loads(row[0]);require(isinstance(value,dict) and value.get('version')==1 and value.get('rule')==RULE
-        and value.get('new_identity')==dict(db.execute('SELECT key,value FROM metadata'))['project']
+        and (value.get('new_identity'),)==db.execute("SELECT value FROM metadata WHERE key='project'").fetchone()
         and isinstance(value.get('tables'),dict) and set(CORE)<=set(value['tables'])<=set(CORE)|set(P1)|set(DISCOVERY)|set(OPS)|set(cf.TABLES)|set(cs.TABLES)|set(cc.TABLES), 'identity-corrupt-archive-marker')
     for table,entry in value['tables'].items():
         require(isinstance(entry,dict) and entry.get('columns')==list({**CORE,**P1,**DISCOVERY,**OPS,**cf.TABLES,**cs.TABLES,**cc.TABLES}[table])
@@ -393,11 +393,11 @@ def apply(root,value,approval):
         work=Path(value['workspace'])
         journal={'version':1,'kind':KEY,'id':tid,'preview':value,'approval':approval,'state':'BUILDING'}
         write_json(jp,journal, compact=True);work.mkdir(mode=0o700);fault('identity-building')
-        with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True)) as db:
+        with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
             db.execute('BEGIN');source,rows=inventory_connection(db,project,value['old_identity'])
             with closing(sqlite3.connect(work/'source.sqlite3')) as saved:db.backup(saved)
         # The backup is validated under its original identity, never rewritten.
-        with closing(sqlite3.connect((work/'source.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+        with closing(sqlite3.connect((work/'source.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
             backed,_=inventory_connection(db,project,value['old_identity']);require(backed==source,'identity-backup-mismatch')
         staged=stage(project,value,source,rows,work,tid)
         physical={'knowledge':physical_copy(project.base,work/'physical-knowledge')}
@@ -463,7 +463,7 @@ def recover(root,tid,rollback=False,approval=None):
                 archived = journal.get('knowledge_archived') or (
                     (original/'store.sqlite3').exists() and files(original) == value['artifacts']['knowledge'])
                 if archived:
-                    with closing(sqlite3.connect((original/'store.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+                    with closing(sqlite3.connect((original/'store.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
                         old,_=inventory_connection(db,project,value['old_identity'],original)
                         require(old['logical_identity']==value['source']['logical_identity'],'identity-original-changed')
                     if data_entries(project.base):

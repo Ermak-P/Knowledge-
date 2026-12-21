@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import sqlite3
 from .util import require, canonical_json, loads, fingerprint
-from .sqlite_snapshot import view
+from .sqlite_snapshot import Connection, view
 
 
 def now():
@@ -157,7 +157,7 @@ def upgrade(store,approval):
     backup=store.base/('backup-'+preview['fingerprint'][7:]+'.sqlite3')
     if not backup.exists():
         with closing(sqlite3.connect(store.path)) as source,closing(sqlite3.connect(backup)) as dest, dest:source.backup(dest)
-    with closing(sqlite3.connect(backup)) as saved:
+    with closing(sqlite3.connect(backup,factory=Connection)) as saved:
         require(fingerprint(upgrade_snapshot(saved))==preview['base'],'backup-state-mismatch-repreview')
     with store.connection(True) as db:
         require(fingerprint(upgrade_snapshot(db))==preview['base'],'stale-upgrade-preview')
@@ -182,7 +182,7 @@ def dispose(store,cid,disposition,reason):
 
 
 def history(store,identifier):
-    with store.connection() as db:
+    with store.canonical_connection() as db:
         require(enabled(db),'upgrade-required')
         return {'ok':True,'id':identifier,'revisions':[loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=? ORDER BY revision',(identifier,))]}
 
@@ -194,7 +194,7 @@ def active(store,db,records,diagnostics=False):
     evidence={e['id']:e for e in records['evidence']}
     needs_scope=any(evidence[i].get('provenance',{}).get('method') in DISCOVERY_METHODS
         for c in records['claims'] if states[c['id']]['lifecycle']=='active' for i in c['evidence'] if i in evidence)
-    scope=identity_scope(analysis_scope(store.project.root),records) if needs_scope else None
+    scope=identity_scope(analysis_scope(store.project.root,db=db),records) if needs_scope else None
     evidence_checks={}
     checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence,evidence_checks=evidence_checks) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
     allowed={i for i,check in checks.items() if check['trusted']}

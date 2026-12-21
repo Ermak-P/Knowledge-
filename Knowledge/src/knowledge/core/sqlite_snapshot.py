@@ -6,6 +6,8 @@ also catches writes through base-class APIs. Plain sqlite3 connections fall back
 to rebuilding. Cached values are internal; public callers receive copies.
 """
 import sqlite3
+from .storage_codec import row, unpack, TEMPLATE_PREFIX, template_id
+from .util import require
 
 
 class Cursor(sqlite3.Cursor):
@@ -23,6 +25,7 @@ class Cursor(sqlite3.Cursor):
 class Connection(sqlite3.Connection):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
+        self.row_factory=row
         self._observer=None
         # sqlite invokes this on EVERY execution (including cached statements,
         # explicitly requested base cursors and C-level transaction boundaries).
@@ -31,6 +34,20 @@ class Connection(sqlite3.Connection):
     def _trace(self,sql):
         self.invalidate_statement(sql)
         if self._observer is not None:self._observer(sql)
+    def template_dictionary(self,identifier):
+        def read():
+            # A raw cursor avoids recursive decoding of a malicious reference
+            # in the dictionary table. Only self-contained packed text is valid.
+            cursor=self.cursor();cursor.row_factory=None
+            try:found=cursor.execute('SELECT value FROM metadata WHERE key=?',(TEMPLATE_PREFIX+identifier,)).fetchone()
+            finally:cursor.close()
+            require(found is not None,'missing-candidate-template')
+            value=unpack(found[0])
+            require(isinstance(value,str),'corrupt-candidate-template')
+            raw=value.encode('utf-8')
+            require(0<len(raw)<=32768 and template_id(raw)==identifier,'corrupt-candidate-template')
+            return raw
+        return view(self,('candidate-template',identifier),read)
     def set_trace_callback(self,callback):self._observer=callback
     def invalidate(self):self._snapshot={};self._snapshot_changes=self.total_changes
     def invalidate_statement(self,sql):

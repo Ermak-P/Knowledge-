@@ -112,9 +112,13 @@ def _prepare_completion(store, db, state, by_file, records, states, scope):
             # Pending old snapshots get a new, separately approved binding.
             if equivalent_candidate(db,value,candidate_index) is None:
                 if cid in candidate_index.ids:
-                    matching = candidate_index.groups.get(proposal_identity(value), [])
-                    registered = next((prior for identifier,prior,_ in matching if identifier == cid), None)
-                    require(registered == value, 'candidate-identity-conflict')
+                    exact=next((item for identifier,item,_ in candidate_index.groups.get(proposal_identity(value),()) if identifier==cid),None)
+                    if exact is None:
+                        row=db.execute('SELECT payload FROM queue WHERE id=?',(cid,)).fetchone()
+                        exact=loads(row[0]) if row else None
+                    require(exact==value,'candidate-identity-conflict')
+                    if cid in candidate_index.links:
+                        continue
                 else:
                     new_queue.append((cid, canonical_json(value), 'pending'))
                 candidate_index.add(cid,value,'pending')
@@ -233,26 +237,46 @@ def _reconcile(store, db, scan, records, states, scope):
     return {'ok':True,'scan':scan['id'],'complete':scan['complete'],'claims':out,'source':scan['snapshot'],'canonical_unchanged':True,'negative_evidence_gaps':negative_gaps,'proposal':proposal}
 
 
-def candidate_refreshes(db):
-    """Additive audit links; original queue payloads and human decisions survive."""
-    links={}
-    for key,payload in db.execute("SELECT key,value FROM metadata WHERE key LIKE 'candidate-refresh-v1:%'"):
-        value=loads(payload)
-        require(isinstance(value,dict) and set(value)=={'version','previous','replacement','at'} and type(value['version']) is int and value['version']==1 and isinstance(value['at'],str),'corrupt-candidate-refresh')
-        old,new=value['previous'],value['replacement']
-        require(isinstance(old,str) and isinstance(new,str) and old!=new and key==REFRESH_PREFIX+old,'corrupt-candidate-refresh')
-        pair=[db.execute('SELECT payload FROM queue WHERE id=?',(cid,)).fetchone() for cid in (old,new)]
-        require(all(pair),'corrupt-candidate-refresh')
-        first,second=(loads(row[0]) for row in pair)
-        require(all(v['version']==2 and v['source'] is not None for v in (first,second)) and proposal_identity(first)==proposal_identity(second) and first['source']['identity']!=second['source']['identity'],'corrupt-candidate-refresh')
-        links[old]=value
-    from .confluence_sync import refresh_links
-    links.update(refresh_links(db))
-    for old in links:
-        seen=set();current=old
-        while current in links:
-            require(current not in seen,'corrupt-candidate-refresh-cycle');seen.add(current);current=links[current]['replacement']
-    return links
+def candidate_refreshes(db, payloads=None):
+    """Validate exact replacement links once per SQL snapshot, in linear time."""
+    def build():
+        links={}
+        for key,payload in db.execute("SELECT key,value FROM metadata WHERE key LIKE 'candidate-refresh-v1:%'"):
+            value=loads(payload)
+            require(isinstance(value,dict) and set(value)=={'version','previous','replacement','at'} and type(value['version']) is int and value['version']==1 and isinstance(value['at'],str),'corrupt-candidate-refresh')
+            old,new=value['previous'],value['replacement']
+            require(isinstance(old,str) and isinstance(new,str) and old!=new and key==REFRESH_PREFIX+old,'corrupt-candidate-refresh')
+            links[old]=value
+        required=set(links)|{row['replacement'] for row in links.values()}
+        if payloads is None:
+            # Bulk-read each distinct endpoint once, not two SQL queries and
+            # two JSON decodes per link.
+            items={}
+            ids=sorted(required)
+            for offset in range(0,len(ids),500):
+                batch=ids[offset:offset+500]
+                items.update((cid,loads(raw)) for cid,raw in db.execute(
+                    'SELECT id,payload FROM queue WHERE id IN ('+','.join('?' for _ in batch)+')',batch))
+        else:items=payloads
+        require(required<=items.keys(),'corrupt-candidate-refresh')
+        signatures={cid:proposal_identity(items[cid]) for cid in required
+                    if items[cid]['version']==2 and items[cid]['source'] is not None}
+        for old,row in links.items():
+            new=row['replacement'];first,second=items[old],items[new]
+            require(old in signatures and new in signatures and signatures[old]==signatures[new]
+                    and first['source']['identity']!=second['source']['identity'],'corrupt-candidate-refresh')
+        from .confluence_sync import refresh_links
+        links.update(refresh_links(db))
+        visited=set()
+        for old in links:
+            path=set();current=old
+            while current in links and current not in visited:
+                require(current not in path,'corrupt-candidate-refresh-cycle')
+                path.add(current);current=links[current]['replacement']
+            visited.update(path)
+        return links
+    # Writers may add staged links to their own index; never mutate the cache.
+    return dict(view(db,'candidate-refreshes',build))
 
 
 class CandidateIndex:
@@ -273,7 +297,7 @@ class CandidateIndex:
     def add(self,cid,item,status):
         if cid in self.ids:return
         self.ids.add(cid)
-        if item['version']==2:
+        if item['version']==2 and not (status=='pending' and cid in self.links):
             group=self.groups.setdefault(proposal_identity(item),[]);group.append((cid,item,status));group.sort(key=lambda row:row[0])
 
 
@@ -311,6 +335,9 @@ def refresh_pending(db,cid,value,index=None,staged=None):
         else:
             staged.append(receipt)
         if index is not None:index.links[old]=receipt
+    if index is not None:
+        index.groups[signature]=[row for row in index.groups.get(signature,[])
+                                 if row[2]!='pending' or row[0] not in index.links]
 
 
 def _write_refreshes(db, receipts):
@@ -382,11 +409,17 @@ def capture_owned(db,claim,records):
     it never authorizes negative coverage/automatic retirement. Historical receipts
     remain useful after explicit retirement, but cannot own a different meaning.
     """
-    receipts=view(db,'capture-receipts',lambda:validate_capture_receipts(db))
-    if not receipts:return False
     from .persistence_identity import canonical_match
     from .plan_receipts import plans
     committed=view(db,'receipt-plans',lambda:list(plans(db)))
+    if not committed:return False
+    def receipt_index():
+        indexed={}
+        for receipt in view(db,'capture-receipts',lambda:validate_capture_receipts(db)):
+            indexed.setdefault(receipt['observation']['statement'],[]).append(receipt)
+        return indexed
+    receipts=view(db,'capture-receipts-by-statement',receipt_index).get(claim['statement'],())
+    if not receipts:return False
     revisions=view(db,'historical-revisions',lambda:{(i,n):loads(p) for i,n,p in db.execute('SELECT id,revision,payload FROM revisions')})
     evidence={e['id']:e for e in records['evidence']}
     for receipt in receipts:

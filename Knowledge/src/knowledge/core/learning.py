@@ -22,7 +22,11 @@ def project_rules(root,task,*,standalone=False):
            'reviewing':'review test architecture implementation requirements',
            'refactoring':'refactoring code architecture duplication'}
     if standalone:roles={'agent':''}
-    rows=[r for r in operations.OperationalStore(root).records()['records']
+    memory=operations.OperationalStore(root)
+    if memory.path.exists():
+        with memory.observation_connection() as db:records=operations.current(db)
+    else:records=[]
+    rows=[r for r in records
           if r['kind']=='instruction' and r['status']=='unbound' and not r['applicability']
           and r['provenance'].get('type')=='user-message' and not r.get('trigger')]
     query=expand(tokenize(task)-STOPWORDS)
@@ -71,7 +75,7 @@ def primary_scan(store):
     root=store.project.root
     ref,revision,_=discovery_source.primary_head(root)
     if revision is None:return None
-    with store.connection() as db:
+    with store.observation_connection() as db:
         scan=next((old for _,old in discovery_history.scan_rows(db,revision=revision,extractor=discovery_source.VERSION,newest=True)
                    if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
         if scan:

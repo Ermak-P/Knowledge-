@@ -3,6 +3,7 @@ import hashlib
 import zlib
 
 from .util import KnowledgeError, canonical_json, digest, loads, require
+from .storage_codec import pack
 
 
 def _hash(payload):
@@ -105,7 +106,7 @@ def publish(db, scan_id, previous, payload):
     require(generation(db, scan_id) == previous, 'concurrent-scan-checkpoint-changed')
     if previous is not None:
         db.execute('DELETE FROM discovery_runs WHERE id=?', (scan_id,))
-    db.execute('INSERT OR REPLACE INTO scans VALUES (?,?)', (scan_id, payload))
+    db.execute('INSERT OR REPLACE INTO scans VALUES (?,?)', (scan_id, pack(payload)))
 
 
 def identities(db):

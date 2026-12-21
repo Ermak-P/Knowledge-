@@ -6,7 +6,7 @@ from .util import KnowledgeError,loads,read_text,emit_json
 
 def main():
     p=argparse.ArgumentParser(description='Approved Knowledge maintenance')
-    p.add_argument('command',choices=['identity-inventory','identity-preview','identity-apply','identity-recover','identity-rollback-preview','identity-rollback','identity-history','backup-preview','upgrade-preview','restore-preview','apply','status','recover','doctor','runtime-migrate','storage','plans-preview','plans-clean'])
+    p.add_argument('command',choices=['identity-inventory','identity-preview','identity-apply','identity-recover','identity-rollback-preview','identity-rollback','identity-history','backup-preview','upgrade-preview','restore-preview','apply','status','recover','doctor','runtime-migrate','storage','plans-preview','plans-clean','storage-repack-preview','storage-repack'])
     p.add_argument('--root',required=True);p.add_argument('--destination');p.add_argument('--archive');p.add_argument('--recovery');p.add_argument('--input',type=Path);p.add_argument('--approve')
     p.add_argument('--old-identity');p.add_argument('--workspace');p.add_argument('--transaction')
     p.add_argument('--offline', action='store_true')
@@ -21,7 +21,11 @@ def main():
         if a.command not in ('identity-inventory', 'identity-history', 'status', 'doctor', 'storage'):
             from .access import require_maintainer
             require_maintainer()
-        if a.command in ('storage', 'plans-preview', 'plans-clean'):
+        if a.command in ('storage-repack-preview','storage-repack'):
+            from . import storage_repack
+            value=(storage_repack.preview(a.root,a.vacuum) if a.command=='storage-repack-preview'
+                   else storage_repack.apply(a.root,loads(read_text(a.input)),a.approve))
+        elif a.command in ('storage', 'plans-preview', 'plans-clean'):
             from . import plan_storage
             if a.command == 'storage':
                 value = plan_storage.statistics(a.root)

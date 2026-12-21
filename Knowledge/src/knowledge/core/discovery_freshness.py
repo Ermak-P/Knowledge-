@@ -35,7 +35,7 @@ def fresh_evidence(root,e,scope=None,db=None):
         return 'not-verifiable'
     try:
         if method in DISCOVERY_METHODS and method not in LEGACY_METHODS and scope is None:
-            scope = analysis_scope(root)
+            scope = analysis_scope(root,db=db)
         reads = scope.get('_evidence_sources') if scope is not None else None
         wanted = scope.get('_evidence_anchors', {}).get(relative, ()) if reads is not None else ()
         reusable = reads is not None and (method not in DISCOVERY_METHODS or e['description'] in wanted)
@@ -108,7 +108,7 @@ def freshness(root,claim,records,scope=None,db=None,*,evidence=None,evidence_che
     if evidence is None:
         evidence=scope['_evidence_by_id'] if scope is not None and scope.get('_identity_records') is records else {e['id']:e for e in records['evidence']}
     if any(evidence[i]['provenance']['method'] in DISCOVERY_METHODS for i in claim['evidence'] if i in evidence):
-        scope=scope if scope is not None else analysis_scope(root)
+        scope=scope if scope is not None else analysis_scope(root,db=db)
         scope=identity_scope(scope,records)
     checks = {} if evidence_checks is None else evidence_checks
     results = {}
@@ -161,16 +161,28 @@ def identity_scope(scope,records):
             '_claims_by_id': {c['id']: c for c in records['claims']}, '_claims_by_statement': by_statement}
 
 
-def analysis_scope(root,snapshot=None):
+def analysis_scope(root,snapshot=None,*,db=None):
     """One complete included-scope analysis for ambiguity-sensitive reads."""
     snapshot=snapshot if snapshot is not None else discovery_source.inventory(root)
     by_file = {}
     coverage = {}
     complete = not snapshot.get('coverage_errors')
+    cached={}
+    if db is not None and file_cache.exists(db):
+        project=db.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
+        paths={p for p in snapshot['files'] if p.endswith('.cs')}
+        cached=file_cache.compatible(db,project,snapshot,paths,file_cache.configuration(snapshot),lambda:None)
     for path, original in sorted(snapshot['files'].items()):
         entry = coverage[path] = dict(original)
         if entry['status'] == 'blocked':
             complete = False
+            continue
+        if path in cached:
+            # Inventory binds the entire file hash; the cache independently
+            # binds project, configuration, partition and observation checksum.
+            # Evidence anchors are still verified against current bytes later.
+            by_file[path]=cached[path]
+            entry.update(status='partial',processing_status='processed')
             continue
         try:
             entry['_source_policy'] = snapshot['policy']

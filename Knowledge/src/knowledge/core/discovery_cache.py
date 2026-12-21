@@ -3,6 +3,7 @@ from pathlib import PurePosixPath
 
 from .persistence_identity import POLICY, describe, identifier
 from .util import canonical_json, digest, loads, require
+from .storage_codec import pack
 
 
 def code_file(path):
@@ -93,7 +94,7 @@ def rows(db, project, snapshot, context, observations):
     for path, entries in observations.items():
         key = binding(project, snapshot, path, context)
         payload = canonical_json([normalized(item) for item in entries])
-        values.append((path, key, payload, digest([key, payload])))
+        values.append((path, key, pack(payload), digest([key, payload])))
     return obsolete, values
 
 

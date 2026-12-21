@@ -49,7 +49,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
     source_paths=frozenset(source_paths)
     if not store.path.exists():
         return {'ok':True,'result':'store-absent','claims':[],'evidence':[],'conflicts':[],'partial':True,'diagnostics':{'store':'absent','selection':'store-absent'}}
-    with store.connection() as db:
+    with store.canonical_connection() as db:
         records=life.active(store,db,store._records(db),diagnostics=True)
     evidence={e['id']:e for e in records['evidence']};available={c['id']:c for c in records['claims']}
     excluded={n['claim']['id']:n for n in records.get('_excluded',[])}

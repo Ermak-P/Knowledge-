@@ -63,7 +63,7 @@ export function apply(ctx, config) {
       const result = await fn();
       row.state = result.state;
       for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
-        'failed_files','partial_files','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons'])
+        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons'])
         if (result[key] !== undefined) row[key] = result[key];
       return result;
     } catch (error) {
@@ -103,15 +103,26 @@ export function apply(ctx, config) {
     if (!state.task || active.get(session) !== state || localRoot(agent) !== root) return;
     const task = state.task;
     state.contextJob ??= stage(state, 'Context', operationSignal, async () => {
-      const result = await run(state, 'session-context', { task }, operationSignal);
+      const result = await run(state, 'session-rules', { task }, operationSignal);
       if (result.state === 'COMPLETED' && state.task === task && localRoot(state.agent) === root &&
           active.get(session) === state)
-        state.context = { rules: result.rules, context: result.context };
+        state.context = { rules: result.rules };
       return result;
     });
     await state.contextJob;
   }
-  registerReadTools(ctx, options, localRoot, lifetime.signal, prepareRead);
+  function rememberContext(agent, root, result) {
+    const state = active.get(rootOf(agent)?.session);
+    if (!state || state.root !== root || !state.context || localRoot(agent) !== root) return;
+    try {
+      // The real readonly result already obeys freshness, status and byte
+      // budgets. Do not issue a second context query for the same tool call.
+      const context = JSON.parse(result);
+      if (context.ok && Buffer.byteLength(result,'utf8') <= 12000)
+        state.context = { ...state.context, context };
+    } catch {}
+  }
+  registerReadTools(ctx, options, localRoot, lifetime.signal, prepareRead, rememberContext);
 
   // Instruct the model to request Knowledge only when project facts/rules
   // matter. The advisory snapshot is delivered after an actual data read;

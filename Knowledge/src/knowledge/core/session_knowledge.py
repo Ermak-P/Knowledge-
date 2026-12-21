@@ -6,16 +6,21 @@ from .project import safe_path
 from .util import KnowledgeError, canonical_json, require
 
 
-def context(store,payload):
+def rules(store,payload):
     require(isinstance(payload,dict) and set(payload)=={'task'},'invalid-session-context')
     task=payload['task']
     require(isinstance(task,str) and bool(task.strip()) and len(task)<=10000,'invalid-learning-task')
     if not store.path.exists():
         return {'ok':True,'state':'SKIPPED','reason':'knowledge-store-absent'}
-    # Preserve backend freshness/dependency/conflict decisions. No candidates
-    # or unconfirmed claims are delivered as authoritative context.
-    return {'ok':True,'state':'COMPLETED','rules':learning.project_rules(store.project.root,task,standalone=True).get('agent',[]),
-            'context':store.context(task,max_bytes=12000,max_items=8)}
+    return {'ok':True,'state':'COMPLETED','rules':learning.project_rules(store.project.root,task,standalone=True).get('agent',[])}
+
+
+def context(store,payload):
+    result=rules(store,payload)
+    # Preserve the historical standalone context contract.
+    if result['state']=='COMPLETED':
+        result['context']=store.context(payload['task'],max_bytes=12000,max_items=8)
+    return result
 
 
 def review_sources(store,payload):

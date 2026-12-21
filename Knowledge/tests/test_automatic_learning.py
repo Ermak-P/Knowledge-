@@ -1,11 +1,13 @@
 """Primary discovery and learning: independent public guarantees."""
 import hashlib
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 from fixtures import fixture, git, initialized, approve
-from knowledge.core import discovery as disc, discovery_source, operations, session_knowledge
+from knowledge.core import discovery as disc, discovery_source, operations, session_knowledge, storage_codec, storage_repack
 from knowledge.core.learning import learn, project_rules
 from knowledge.core.util import KnowledgeError, canonical_json
 
@@ -75,8 +77,56 @@ class PrimaryTests(unittest.TestCase):
 
     def test_unchanged_primary_does_not_extract_sources(self):
         disc.automatic_scan(self.store)
-        with patch.object(discovery_source,'extract',side_effect=AssertionError('unexpected extraction')):
+        with patch.object(discovery_source,'extract',side_effect=AssertionError('unexpected extraction')), \
+             patch.object(type(self.store),'_check_control',side_effect=AssertionError('full control validation')):
             self.assertEqual(disc.automatic_scan(self.store)['state'],'SKIPPED')
+
+    def test_incomplete_primary_refresh_reuses_exact_code_without_hiding_gaps(self):
+        self.advance('broken.json','{invalid')
+        first=disc.automatic_scan(self.store)
+        self.assertEqual(first['state'],'COMPLETED_WITH_GAPS')
+        self.advance()
+        original=discovery_source.extract
+        extracted=[]
+        def trace(root,path,entry,raw=None):
+            extracted.append(path)
+            return original(root,path,entry,raw=raw)
+        with patch.object(discovery_source,'extract',side_effect=trace):
+            second=disc.automatic_scan(self.store,2)
+        self.assertEqual(second['state'],'COMPLETED_WITH_GAPS')
+        self.assertTrue(second['gap_reasons'])
+        self.assertGreater(second['reused_code_files'],0)
+        self.assertNotIn('Tests/Independent.cs',extracted)
+        self.assertIn('Tests/Main.cs',extracted)
+        self.assertTrue(self.store.validate()['ok'])
+
+    def test_shared_candidates_and_capture_receipts_preserve_audit(self):
+        self.advance('broken.json','{invalid')
+        disc.automatic_scan(self.store)
+        for number in range(3):
+            self.advance(text=f'public class MainOnly{number} {{}}\n')
+            disc.automatic_scan(self.store)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertTrue(any(isinstance(raw,bytes) and raw.startswith(storage_codec.SHARED_MAGIC)
+                                for raw, in db.execute('SELECT payload FROM queue')))
+            self.assertTrue(any(isinstance(raw,bytes) and raw.startswith(storage_codec.SHARED_MAGIC)
+                                for raw, in db.execute("SELECT value FROM metadata WHERE key LIKE 'capture-observation-v1:%'")))
+        before=self.store.export()
+        self.assertTrue(self.store.validate()['ok'])
+        # Simulate old on-disk JSON, including historical capture receipts.
+        with self.store.connection(True) as db:
+            for table,key,col,where in (
+                ('queue','id','payload','1=1'),
+                ('metadata','key','value',"key LIKE 'capture-observation-v1:%'"),
+            ):
+                entries=list(db.execute(f'SELECT {key},{col} FROM {table} WHERE {where}'))
+                db.executemany(f'UPDATE {table} SET {col}=? WHERE {key}=?',((text,identifier) for identifier,text in entries))
+            db.execute('DELETE FROM metadata WHERE key LIKE ?', (storage_codec.TEMPLATE_PREFIX+'%',))
+        preview=storage_repack.preview(self.root,vacuum=True)
+        self.assertGreater(preview['preview']['new_templates'],0)
+        storage_repack.apply(self.root,preview['preview'],preview['fingerprint'])
+        self.assertEqual(before,self.store.export())
+        self.assertTrue(self.store.validate()['ok'])
 
     def test_incremental_primary_commit_preserves_existing_candidates(self):
         disc.automatic_scan(self.store)
