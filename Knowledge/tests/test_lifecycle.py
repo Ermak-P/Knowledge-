@@ -18,6 +18,47 @@ from knowledge.core.util import KnowledgeError, canonical_json, loads, digest
 from fixtures import addition, fixture, initialized, approve, git
 
 
+class HistoricalUpgradeCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store=initialized(Path(temp.name))
+        self.value=addition('synthetic.old','Historical fixture record.')
+        # Earlier P0 -> P1 runtimes wrote exactly this reason and did not
+        # generate a receipt: the first revision represents pre-plan state.
+        with self.store.connection(True) as db:
+            for op in self.value['operations']:
+                db.execute('INSERT INTO records VALUES (?,?,?)',
+                           (op['id'],op['kind'],canonical_json(op['payload'])))
+                life.append(db,op['id'],op['kind'],op['payload'],'active','upgrade',
+                            'preserved P0 payload; verification time unknown',None)
+
+    def test_legacy_p0_revision_is_preserved_and_allows_new_import(self):
+        before=self.store.path.read_bytes()
+        self.assertTrue(self.store.validate()['ok'])
+        self.assertEqual(self.store.init()['counts'],{'claims':1,'evidence':1,'relationships':0})
+        self.assertEqual(self.store.path.read_bytes(),before)
+        prior=self.store.export()['revisions']
+        self.assertEqual(self.store.lookup('claims','synthetic.old')['result'],'found')
+        self.store.submit(addition('synthetic.new','Independent new fixture record.'))
+        approve(self.store)
+        result=self.store.export()
+        self.assertTrue(all(row in result['revisions'] for row in prior))
+        self.assertEqual(len(result['records']['claims']),2)
+        self.assertTrue(self.store.validate()['ok'])
+
+    def test_arbitrary_unowned_revision_is_still_rejected(self):
+        with closing(sqlite3.connect(self.store.path)) as db,db:
+            raw,=db.execute('SELECT payload FROM revisions WHERE id=?',('synthetic.old',)).fetchone()
+            row=loads(raw)
+            row['reason']='arbitrary unowned revision'
+            db.execute('UPDATE revisions SET payload=? WHERE id=?',(canonical_json(row),'synthetic.old'))
+        with self.assertRaisesRegex(KnowledgeError,'unowned-historical-revision'):
+            self.store.validate()
+        with self.assertRaisesRegex(KnowledgeError,'unowned-historical-revision'):
+            self.store.lookup('claims','synthetic.old')
+
+
 class LifecyclePipelineTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);fixture(self.root);self.s=initialized(self.root)

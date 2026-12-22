@@ -462,7 +462,8 @@ class Store:
                 row=revisions[key]
                 require(key[1]==1 and row['plan']=='upgrade' and row['lifecycle']=='active'
                         and row.get('successor') is None and row['source'] is None
-                        and row['reason']=='preserved historical payload; verification time unknown',
+                        and row['reason'] in ('preserved historical payload; verification time unknown',
+                                              'preserved P0 payload; verification time unknown'),
                         'unowned-historical-revision')
             view(db,'historical-revisions',lambda:revisions)
             view(db,'receipt-plans',lambda:[(pid,plans[pid][0]) for pid in sorted(receipts)])
