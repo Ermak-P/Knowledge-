@@ -120,9 +120,14 @@ def _envelope(scan_id, payload):
     return value
 
 
-def _materialize(db, envelope, *, observations_only=False):
+def _header(state):
+    return {**{key:state.get(key) for key in ('id','extractor','captured_at','source_verified','complete','state')},
+            'snapshot':{key:state['snapshot'].get(key) for key in ('primary_ref','revision','snapshot_kind','policy')}}
+
+
+def _materialize(db, envelope, *, observations_only=False, header_only=False):
     if 'format' not in envelope:
-        return envelope
+        return _header(envelope) if header_only else envelope
     value = _json(_decode(envelope['body']))
     fields = {'state','maps','blocks','exclusions'}
     require(isinstance(value,dict) and (set(value)==fields or
@@ -137,6 +142,8 @@ def _materialize(db, envelope, *, observations_only=False):
             and state['complete']==envelope['complete'] and (not state.get('incremental', False))==envelope['full']
             and envelope['summary'] in (_summary(state), {'state': state.get('state'), 'counters': state.get('counters')}),
             'corrupt-discovery-history')
+    if header_only:
+        return _header(state)
     if observations_only:
         return {'observations':state['observations']}
     require(value['maps'] in (['files'], ['files','index_blobs']), 'corrupt-discovery-history')
@@ -178,7 +185,7 @@ def decode(db, scan_id, payload):
 
 
 def scan_rows(db, scan_id=None, *, sources=None, revision=None, full=False, complete=False,
-              extractor=None, newest=False, summaries=False, observations_only=False):
+              extractor=None, newest=False, summaries=False, observations_only=False, header_only=False):
     """Pre-filter compact manifests so unrelated history never loads its inventory."""
     sql = 'SELECT id,payload FROM scans'
     if scan_id is not None:
@@ -203,4 +210,4 @@ def scan_rows(db, scan_id=None, *, sources=None, revision=None, full=False, comp
             yield identifier, {'id':identifier,'snapshot':{'identity':value['source'],'revision':value['revision']},
                                'complete':value['complete'],'incremental':not value['full'],**value['summary']}
         else:
-            yield identifier, _materialize(db,value,observations_only=observations_only)
+            yield identifier, _materialize(db,value,observations_only=observations_only,header_only=header_only)

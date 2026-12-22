@@ -91,7 +91,7 @@ async function runtime(t, root, options={}) {
   const harness=await mountAgentLoopTestHarness(ctx);
   const agent=await harness.create('knowledge-root',{provider:'fixture',model:'fixture'},{cwd:root});
   const send=async text=>{agent.followup(prompt(text));await agent.whenIdle();assert.equal(agent.session.snapshotEvents().findLast(e=>e.type==='turn/end')?.data.reason.kind,'completed');};
-  const report=async()=>JSON.parse((await ctx.commands.find(agent,'knowledge-status').handler({agent})).text);
+  const report=async()=>JSON.parse((await ctx.commands.find(agent,'knowledge-status').handler({agent})).text).phases;
   return {ctx,agent,model,send,report,harness,fiber};
 }
 
@@ -134,7 +134,7 @@ test('native init and update commands discover, import, compact and never call t
 test('ordinary messages never launch a Knowledge backend, even on a new initialized project', {timeout:60000}, async t=>{
   const f=fixture(t), r=await runtime(t,f.project);
   const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
-  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{if (!spec.argv.includes('status-summary')) calls.push(spec.argv);return spawn(spec);});
   await r.send('Привет');
   await r.send('Как дела?');
   assert.equal(calls.length,0,JSON.stringify(calls));
@@ -160,7 +160,7 @@ test('real DSH AgentLoop and Python: readonly context never starts Discovery, ex
   assert.equal(cli(f.project,['memory-inspect']).records[0].original,rule);
 
   const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
-  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{if (!spec.argv.includes('status-summary')) calls.push(spec.argv);return spawn(spec);});
   r.model.contextReads=2;
   await r.send('Добавь интеграционные тесты');
   const second=await r.report();
@@ -278,7 +278,7 @@ test('concurrent root turns share project serialization and unchanged source is 
   r.agent.followup(prompt('Inspect Existing'));
   second.followup(prompt('Inspect Existing'));
   await Promise.all([r.agent.whenIdle(),second.whenIdle()]);
-  const reports=[await r.report(),JSON.parse((await r.ctx.commands.find(second,'knowledge-status').handler({agent:second})).text)];
+  const reports=[await r.report(),JSON.parse((await r.ctx.commands.find(second,'knowledge-status').handler({agent:second})).text).phases];
   assert.equal(maxRunning,1);
   assert.deepEqual(reports.map(v=>v.Discovery.state).sort(),['COMPLETED','SKIPPED']);
   assert.equal(reports.reduce((sum,v)=>sum+v.Discovery.processed_files,0),1);
@@ -393,4 +393,37 @@ test('in-flight readonly call never publishes results from a workspace that chan
   const result=await pending;
   assert.equal(result.isError,true,JSON.stringify(result));
   assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).root,a.project);
+});
+
+test('knowledge-status reports database and snapshot without writes or model calls', {timeout:60000}, async t=>{
+  const f=fixture(t,'Existing',false), r=await runtime(t,f.project);
+  const invoke=async name=>(await r.ctx.commands.execute(r.agent,'/'+name,[],new AbortController().signal)).result;
+  const absent=JSON.parse((await invoke('knowledge-status')).text);
+  assert.equal(absent.database.present,false);
+  assert.equal(absent.next_action,'/knowledge-init');
+  assert.throws(()=>readFileSync(join(f.project,'.knowledge','store.sqlite3')));
+  await invoke('knowledge-init');
+  const db=join(f.project,'.knowledge','store.sqlite3');
+  const before=readFileSync(db);
+  const status=JSON.parse((await invoke('knowledge-status')).text);
+  assert.ok(status.ok,JSON.stringify(status));
+  assert.ok(status.knowledge.confirmed_active>0);
+  assert.equal(status.candidates.pending_unreplaced,0);
+  assert.ok(status.candidates.imported>0);
+  assert.equal(status.primary_snapshot.state,'CURRENT');
+  assert.equal(status.primary_snapshot.remote_checked,false);
+  assert.ok(status.primary_snapshot.snapshot_captured_at);
+  assert.ok(status.knowledge.last_canonical_revision_at);
+  assert.equal(status.database.size_bytes,before.length);
+  assert.deepEqual(readFileSync(db),before);
+  assert.equal(r.model.calls.length,0);
+  assert.equal((await invoke('knowledge-status extra')).kind,'error');
+  await r.send('Привет');
+  assert.equal((await r.report()).Learning.state,'SKIPPED');
+  const other=fixture(t,'Other',false);
+  await r.ctx.workingDirectory.set(r.agent,other.project);
+  const changed=JSON.parse((await invoke('knowledge-status')).text);
+  assert.equal(changed.project,other.project);
+  assert.equal(changed.database.present,false);
+  assert.deepEqual(changed.phases,{});
 });

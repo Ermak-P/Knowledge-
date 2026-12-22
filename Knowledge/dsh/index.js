@@ -94,7 +94,7 @@ export function apply(ctx, config) {
       // Standalone/tool-only calls and children in another workspace must
       // never borrow the root turn's project or context.
       const report = {};
-      status.set(session, report);
+      status.set(session, {root,report});
       state = { root, report, agent };
     }
     const operationSignal = signalFor(session, signal);
@@ -159,7 +159,7 @@ export function apply(ctx, config) {
     if (!root || (!task && !state)) return decision;
     if (!state) {
       const report = {};
-      status.set(agent.session, report);
+      status.set(agent.session, {root,report});
       state = { root, turn, report, agent, task, users: new Map(), handled: new Set(), reads: new Map() };
       active.set(agent.session, state);
     }
@@ -220,6 +220,7 @@ export function apply(ctx, config) {
   });
 
   ctx.on('session/event', (session, event) => {
+    if (event.type === 'workspace-root/change') status.delete(session);
     const state = active.get(session);
     if (!state) return;
     if (event.type === 'user/message') {
@@ -275,13 +276,36 @@ export function apply(ctx, config) {
     });
   }
   ctx.commands.register({
-    name: 'knowledge-status', description: 'Show this session’s latest standalone Knowledge phases',
-    handler: ({agent}) => {
-      const report = status.get(rootOf(agent)?.session);
-      const view = report && Object.fromEntries(Object.entries(report).map(([phase,{startedAt,...row}]) =>
+    name: 'knowledge-status', description: 'Show database size, knowledge, pending candidates, primary snapshot and latest session phases',
+    handler: async ({agent,rawInput,signal = lifetime.signal}) => {
+      if (rawInput?.trim()) return {kind:'error',text:'Knowledge: this command takes no arguments.'};
+      let root;
+      try { root = workspace(ctx,agent,false); }
+      catch { return {kind:'error',text:'Knowledge: invalid local workspace.'}; }
+      if (!root) return {kind:'error',text:'Knowledge: a local project workspace is required.'};
+      const owner = status.get(rootOf(agent)?.session);
+      const own = status.get(agent.session);
+      const report = (owner?.root === root ? owner : own?.root === root ? own : undefined)?.report;
+      const phases = () => Object.fromEntries(Object.entries(report ?? {}).map(([phase,{startedAt,...row}]) =>
         [phase,startedAt === undefined ? row : {...row,elapsedMs:Math.round(performance.now()-startedAt)}]));
-      return { kind: 'success', text: view ? JSON.stringify(view,null,2) :
-        'Knowledge: no automatic run in this session (requires an existing local .knowledge database).' };
+      const operationSignal = signalFor(agent.session,signal);
+      const sameWorkspace = () => {
+        try { return workspace(ctx,agent,false) === root; }
+        catch { return false; }
+      };
+      try {
+        // No writer queue, validation, Discovery, or model calls. The backend
+        // uses a read-only telemetry transaction and may report maintenance-busy.
+        const result = await invoke(ctx.subprocess,options,root,'status-summary',undefined,operationSignal);
+        if (!sameWorkspace()) return {kind:'error',text:'Knowledge: workspace changed; retry status.'};
+        return {kind:'success',text:JSON.stringify({...result,phases:phases()},null,2)};
+      } catch (error) {
+        if (!sameWorkspace())
+          return {kind:'error',text:'Knowledge: workspace changed; retry status.'};
+        return {kind:'error',text:JSON.stringify({ok:false,project:root,
+          error:operationSignal.aborted?'Knowledge: cancelled.':error instanceof Error?error.message:'Knowledge status failed.',
+          phases:phases()},null,2)};
+      }
     }
   });
   ctx.effect(() => () => lifetime.abort());

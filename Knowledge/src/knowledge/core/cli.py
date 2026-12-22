@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -46,6 +46,9 @@ def session_input(a):
 def execute(a):
     if a.native_review and a.command!='memory-learn':
         raise KnowledgeError('native-review-controls-conflict')
+    if a.command=='status-summary':
+        from .status_summary import inspect
+        return inspect(a.root)
     if a.command in ('session-context','session-rules','session-review-sources'):
         from .access import consumer_scope
         from . import session_knowledge

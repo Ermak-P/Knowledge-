@@ -58,9 +58,18 @@ formats use the existing explicit migration workflows. Before first compaction
 of an important legacy store, make a verified SQLite backup and upgrade every
 Knowledge consumer (see [storage guide](../docs/KNOWLEDGE-STORAGE.md)).
 
-Use **`/knowledge-status`** for the latest automatic phases, elapsed milliseconds,
-remote revision, candidate counts and failure/skip reasons.
-The same completions are logged to the DSH host log.
+Use **`/knowledge-status`** for read-only database statistics: physical database
+size, active/confirmed claims, evidence, pending/imported/rejected/deferred
+candidates, latest canonical revision and captured primary snapshot. Pending
+candidates with a recorded replacement remain in history; only
+`pending_unreplaced` are candidates for the next import (eligibility is checked
+during update). The snapshot is compared against the **local** remote-tracking
+ref, never fetched. `CURRENT_WITH_GAPS` is not full coverage. Counts describe
+stored records, not validation of every claim. The `phases` object reports the
+latest automatic phases for the current workspace and session; phase completions
+are also logged to the DSH host log. The command never starts Discovery, changes
+the database, imports candidates or calls a model. Existing CLI `status` keeps
+its detailed contract; use `status-summary` for the compact CLI view.
 
 Configuration keys of the native plugin (in the DSH plugin configuration):
 
