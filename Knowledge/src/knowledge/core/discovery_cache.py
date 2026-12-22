@@ -28,24 +28,28 @@ def binding(project, snapshot, path, context):
                    snapshot['files'].get(partition, {}).get('hash')])
 
 
-def compatible(db, project, snapshot, paths, context, legacy):
+def compatible(db, project, snapshot, paths, context, legacy, *, normalized=None):
     paths = {path for path in paths if snapshot['files'][path]['status'] == 'not-analyzed'
              and snapshot['files'][path]['hash'] is not None}
     if not paths:
         return {}
     result = {}
     if exists(db):
+        normalized_context=configuration(normalized) if normalized is not None else None
         for path, key, payload, checksum in db.execute('SELECT path,binding,payload,checksum FROM discovery_file_cache'):
-            if path not in paths or key != binding(project, snapshot, path, context):
-                continue
+            if path not in paths:continue
+            matched=snapshot
+            if key != binding(project, snapshot, path, context):
+                if normalized is None or key != binding(project, normalized, path, normalized_context):continue
+                matched=normalized
             require(digest([key, payload]) == checksum, 'corrupt-discovery-observation-cache', {'path': path})
             observations = loads(payload)
             require(isinstance(observations, list) and all(isinstance(o, dict) and o.get('path') == path
-                    and o.get('content_hash') == snapshot['files'][path]['hash']
+                    and o.get('content_hash') == matched['files'][path]['hash']
                     and o.get('project') == snapshot['files'][path]['partition']
                     and o.get('method') == snapshot['extractor'] for o in observations),
                     'corrupt-discovery-observation-cache', {'path': path})
-            result[path] = observations
+            result[path] = observations if matched is snapshot else [dict(o,content_hash=snapshot['files'][path]['hash']) for o in observations]
         return result
     prior = legacy()
     if prior is None:

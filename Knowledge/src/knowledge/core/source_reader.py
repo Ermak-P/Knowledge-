@@ -76,7 +76,7 @@ def failure(code, stage, **metadata):
     raise KnowledgeError(code, {**metadata, 'reason_code': code, 'stage': stage})
 
 
-def fingerprint(path, config, object_format='sha1', relative=None, classify=False):
+def fingerprint(path, config, object_format='sha1', relative=None, classify=False, lf_hashes=None):
     """Hash complete original bytes in bounded blocks; never call a prefix a hash."""
     safe_path(path); before = path.stat()
     if before.st_size > config['max_hash_bytes']:
@@ -110,6 +110,10 @@ def fingerprint(path, config, object_format='sha1', relative=None, classify=Fals
            'working_blob': raw_blob, 'lf_blob': lf_blob}
     if classify:
         _classify(value, bytes(header), relative or path.name, config)
+    if lf_hashes is not None and lf_blob != raw_blob and value.get('encoding') in ('utf-8','utf-8-sig'):
+        # Match immutable extraction data across an exact CRLF -> LF checkout.
+        # Never use a Git SHA-1 or mtime as the evidence/content hash.
+        lf_hashes[relative]='sha256:'+hashlib.sha256(data).hexdigest()
     return value
 
 

@@ -98,7 +98,9 @@ export function apply(ctx, config) {
       state = { root, report, agent };
     }
     const operationSignal = signalFor(session, signal);
-    await discover(state, operationSignal);
+    // Discovery only queues candidates; it cannot change a readonly result.
+    // Real source reads still trigger Discovery during Learning, while the
+    // explicit maintenance commands refresh and import at the user's request.
     operationSignal.throwIfAborted();
     if (!state.task || active.get(session) !== state || localRoot(agent) !== root) return;
     const task = state.task;

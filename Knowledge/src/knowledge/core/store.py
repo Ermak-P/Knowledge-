@@ -374,6 +374,7 @@ class Store:
             return cid == hashed or legacy_ids.get(cid) == hashed
 
         plans = {}
+        included_ids = {}
         fields={'version','project','base','candidates','included','skipped','blocked'}
         plan_sql='SELECT id,payload,status FROM plans' + (" WHERE status!='PREPARED'" if canonical_only else '')
         for pid, payload, state in db.execute(plan_sql):
@@ -392,6 +393,7 @@ class Store:
                     if value is not None:validated(value)
             require(plan['included']==(list(plan['candidates']) if not plan['blocked'] else []), 'corrupt-plan-inclusion')
             plans[pid]=(plan,state)
+            included_ids[pid]=set(plan['included'])
         queue=[];queued={}
         def queue_rows():
             sql='SELECT id,payload,status,binding FROM queue'
@@ -401,22 +403,23 @@ class Store:
             # Verify all imported rows (including corrupt extra bindings), plus
             # pending rows owned by a COMMITTED plan before acknowledgment.
             yield from db.execute(sql + " WHERE status='imported' OR binding IS NOT NULL")
-            owned=sorted({cid for plan,state in plans.values() for cid in plan['included']})
+            owned=sorted(set().union(*included_ids.values()))
             for offset in range(0,len(owned),500):
                 ids=owned[offset:offset+500]
                 yield from db.execute(sql + " WHERE status!='imported' AND binding IS NULL AND id IN ("+
                                       ','.join('?' for _ in ids)+')',ids)
         for cid, payload, status, binding in queue_rows():
             raw=loads(payload)
-            item = deepcopy(validated(raw))
+            item = validated(raw)
+            if not canonical_only:item=deepcopy(item)
             validate_native(item)
             require(valid_identity(cid,item) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
             require((status == 'imported') == (binding is not None), 'corrupt-queue-binding')
             if binding:
                 bound=plans.get(binding)
                 require(bound is not None and bound[1] in ('COMMITTED','ACKNOWLEDGED') and
-                        cid in bound[0]['included'] and bound[0]['candidates'][cid]==item, 'corrupt-queue-binding')
-            queue.append((cid,status,payload,item))
+                        cid in included_ids[binding] and bound[0]['candidates'][cid]==item, 'corrupt-queue-binding')
+            if not canonical_only:queue.append((cid,status,payload,item))
             queued[cid]=(status,raw,binding)
         if not canonical_only:
             for payload, in db.execute('SELECT payload FROM history'):
@@ -447,7 +450,7 @@ class Store:
                 require(states[identifier]['record']==payload and states[identifier]['kind']==kind,'canonical-revision-mismatch')
             receipts=dict(db.execute('SELECT plan,payload FROM receipts'))
             require(set(receipts)=={pid for pid,(_,state) in plans.items() if state!='PREPARED'},'receipt-plan-mismatch')
-            self._records(db)
+            self._records(db, copy=False)
             unowned=set(revisions)
             if archive is not None:
                 for payload, in db.execute("SELECT payload FROM identity_archive WHERE source_table='revisions'"):
@@ -501,20 +504,21 @@ class Store:
             checkpoint('init-after-publish')
         return self.validate()
 
-    def _records(self, db):
+    def _records(self, db, *, copy=True):
         def build():
             records=empty()
             for identifier,kind,item in view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')]):
                 require(kind in GROUPS,'corrupt-record-kind')
                 require(isinstance(item,dict) and item.get('id')==identifier,'corrupt-record-identity')
                 records[kind].append(item)
-            if life.enabled(db):life.validate_model(records,life.latest(db))
+            if life.enabled(db):life.validate_model(records,life.latest(db, copy=False))
             else:validate_records(records)
             from .confluence import is_binding,verify_evidence
             for evidence in records['evidence']:
                 if is_binding(evidence['source']):verify_evidence(db,evidence,fresh=False)
             return records
-        return deepcopy(view(db,'validated-records',build))
+        records=view(db,'validated-records',build)
+        return deepcopy(records) if copy else records
 
     def validate(self):
         with self.connection() as db:

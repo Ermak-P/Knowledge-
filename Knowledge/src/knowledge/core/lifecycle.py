@@ -64,8 +64,9 @@ def batch(operations,reason,source=None):
     return envelope(dict(version=2,operation='batch',operations=operations,reason=reason,source=source))
 
 
-def latest(db):
-    return deepcopy(view(db,'latest-revisions',lambda:{i:loads(p) for i,p in db.execute('SELECT id,payload FROM revisions r WHERE revision=(SELECT MAX(revision) FROM revisions WHERE id=r.id)')}))
+def latest(db, *, copy=True):
+    states=view(db,'latest-revisions',lambda:{i:loads(p) for i,p in db.execute('SELECT id,payload FROM revisions r WHERE revision=(SELECT MAX(revision) FROM revisions WHERE id=r.id)')})
+    return deepcopy(states) if copy else states
 
 
 def revision(db,identifier):
@@ -189,14 +190,14 @@ def history(store,identifier):
 
 def active(store,db,records,diagnostics=False):
     require(enabled(db),'upgrade-required')
-    states=latest(db)
+    states=latest(db, copy=False)
     from .discovery_freshness import freshness,analysis_scope,identity_scope,DISCOVERY_METHODS
     evidence={e['id']:e for e in records['evidence']}
     needs_scope=any(evidence[i].get('provenance',{}).get('method') in DISCOVERY_METHODS
         for c in records['claims'] if states[c['id']]['lifecycle']=='active' for i in c['evidence'] if i in evidence)
     scope=identity_scope(analysis_scope(store.project.root,db=db),records) if needs_scope else None
-    evidence_checks={}
-    checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence,evidence_checks=evidence_checks) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
+    evidence_checks={};source_cache={}
+    checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence,evidence_checks=evidence_checks,source_cache=source_cache) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
     allowed={i for i,check in checks.items() if check['trusted']}
     dependents={}
     for claim in records['claims']:

@@ -129,9 +129,10 @@ automatic scanning nor learning applies a plan or initializes a missing store.
 An absent remote-default ref is skipped; a failed fetch may use the cached ref
 and reports this fact. Incomplete coverage does not prove absence.
 
-The plugin defers Discovery and advisory context to actual project-data tool
-access (or eligible technical learning). Plain messages do not launch Python
-or Git. It uses bounded readonly `session-context` and `session-review-sources`
+The plugin loads advisory context on actual project-data tool access. Readonly
+queries never wait for candidate-only Discovery: it runs during eligible
+technical learning after native source reads, or explicit maintenance. Plain
+messages do not launch Python or Git. It uses bounded readonly `session-context` and `session-review-sources`
 CLI operations and the existing `memory-learn` contract. Explicit durable
 user messages retain their exact quotation and stable event identity. An
 independent, tool-free review may select additional whole user quotations and

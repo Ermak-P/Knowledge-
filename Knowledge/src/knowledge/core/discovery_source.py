@@ -226,7 +226,7 @@ def primary_current(root,snapshot):
             and revision is not None and snapshot['revision']==revision and snapshot['policy']==inventory_policy(root))
 
 
-def inventory(root,base=None,head=None):
+def inventory(root,base=None,head=None,*,lf_hashes=None):
     root=Path(root); files={}; excluded=[];errors=[];repo=has_git(root);blobs={};lf_blobs={}
     config=source_reader.policy(root,LIMIT)
     def gap(error,phase='enumerate'):
@@ -259,7 +259,7 @@ def inventory(root,base=None,head=None):
             try:
                 if p.is_symlink():
                     excluded.append({'path':rel,'status':'excluded','reason':'linked file'});continue
-                item=source_reader.fingerprint(p,config,object_format,relative=rel,classify=True)
+                item=source_reader.fingerprint(p,config,object_format,relative=rel,classify=True,lf_hashes=lf_hashes)
                 blobs[rel]=item.pop('working_blob',None);lf_blobs[rel]=item.pop('lf_blob',None)
                 files[rel]={**item,'partition':'.'}
                 _project_scope(root,rel,files[rel],config)

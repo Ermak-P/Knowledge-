@@ -69,7 +69,7 @@ class Model extends LlmAdapter {
       yield {type:'finish',reason:{kind:'tool-calls'}};return;
     }
     if (this.read) {
-      this.read=false;
+      this.read=typeof this.read==='number' ? this.read-1 : false;
       yield {type:'block-start',index:0,blockType:'tool-call'};
       yield {type:'tool-call-delta',index:0,id:'read-existing',name:'read',argumentsDelta:'{"file_path":"Existing.cs"}'};
       yield {type:'block-end',index:0,block:{type:'tool-call',id:'read-existing',name:'read',arguments:'{"file_path":"Existing.cs"}'}};
@@ -149,7 +149,7 @@ test('ordinary messages never launch a Knowledge backend, even on a new initiali
   assert.equal((await r.report()).Discovery,undefined);
 });
 
-test('real DSH AgentLoop and Python: lazy Discovery, explicit learning and context after data access', {timeout:60000}, async t=>{
+test('real DSH AgentLoop and Python: readonly context never starts Discovery, explicit learning remains', {timeout:60000}, async t=>{
   const f=fixture(t), r=await runtime(t,f.project);
   writeFileSync(join(f.project,'Feature.cs'),'public class FeatureOnly {}\n');
   const rule='Запомни: интеграционные тесты должны использовать TestBase.';
@@ -164,19 +164,19 @@ test('real DSH AgentLoop and Python: lazy Discovery, explicit learning and conte
   r.model.contextReads=2;
   await r.send('Добавь интеграционные тесты');
   const second=await r.report();
-  assert.equal(second.Discovery.state,'COMPLETED',JSON.stringify(second));
+  assert.equal(second.Discovery,undefined,JSON.stringify(second));
   assert.equal(second.Context.state,'COMPLETED',JSON.stringify(second));
-  assert.equal(calls.filter(a=>a.includes('scan')).length,1);
+  assert.equal(calls.filter(a=>a.includes('scan')).length,0);
   assert.equal(calls.filter(a=>a.includes('session-rules')).length,1);
   assert.equal(calls.filter(a=>a.includes('session-context')).length,0);
   assert.equal(calls.filter(a=>a.includes('knowledge.adapters.dsh.native_read')).length,2);
   assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present after data access');
-  assert.ok(cli(f.project,['export']).queue.length);
+  assert.equal(cli(f.project,['export']).queue.length,0);
   assert.ok(!JSON.stringify(cli(f.project,['export']).queue).includes('FeatureOnly'));
 
   r.model.contextReads=1;
   await r.send('Inspect again');
-  assert.equal((await r.report()).Discovery.reason,'unchanged-source');
+  assert.equal((await r.report()).Discovery,undefined);
   assert.equal(cli(f.project,['memory-inspect']).records.length,1);
   assert.equal(r.model.calls.filter(c=>c.purpose==='knowledge-learning').length,0);
   calls.length=0;
@@ -227,7 +227,7 @@ test('missing store and backend failures never stop the normal DSH turn', {timeo
   broken.model.contextReads=1;
   await broken.send('Inspect existing code');
   const report=await broken.report();
-  assert.equal(report.Discovery.state,'FAILED');
+  assert.equal(report.Discovery,undefined);
   assert.equal(report.Context.state,'FAILED');
   assert.equal(broken.model.calls.length,2);
 });
@@ -246,19 +246,19 @@ test('cancelling native Discovery settles process, preserves engineering host an
     }
     return spawn(spec);
   });
-  r.model.contextReads=1;
+  r.model.read=true;
   r.agent.followup(prompt('Inspect project'));
   await ready;
   r.agent.cancel({kind:'user'});
   await r.agent.whenIdle();
   assert.equal(r.agent.session.snapshotEvents().findLast(e=>e.type==='turn/end').data.reason.kind,'aborted');
-  assert.equal(r.model.calls.length,1);
+  assert.equal(r.model.calls.length,2);
   assert.equal(await child.waitForExit(AbortSignal.timeout(2000)),true);
   assert.equal((await r.report()).Discovery.state,'CANCELLED');
-  r.model.contextReads=1;
+  r.model.read=true;
   await r.send('Inspect project again');
   assert.equal((await r.report()).Discovery.state,'COMPLETED');
-  assert.equal(r.model.calls.length,3);
+  assert.equal(r.model.calls.length,5);
 });
 
 test('concurrent root turns share project serialization and unchanged source is not re-extracted', {timeout:60000}, async t=>{
@@ -274,7 +274,7 @@ test('concurrent root turns share project serialization and unchanged source is 
     }
     return handle;
   });
-  r.model.contextReads=2;
+  r.model.read=2;
   r.agent.followup(prompt('Inspect Existing'));
   second.followup(prompt('Inspect Existing'));
   await Promise.all([r.agent.whenIdle(),second.whenIdle()]);
@@ -282,7 +282,7 @@ test('concurrent root turns share project serialization and unchanged source is 
   assert.equal(maxRunning,1);
   assert.deepEqual(reports.map(v=>v.Discovery.state).sort(),['COMPLETED','SKIPPED']);
   assert.equal(reports.reduce((sum,v)=>sum+v.Discovery.processed_files,0),1);
-  assert.equal(r.model.calls.length,4);
+  assert.equal(r.model.calls.length,6);
   await r.fiber.dispose();
   await r.send('Запомни: этот плагин выключен.');
   assert.equal(cli(f.project,['memory-inspect']).records.length,0);

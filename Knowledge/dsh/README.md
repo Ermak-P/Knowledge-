@@ -70,7 +70,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
 | `maintenanceTimeoutMs` | 1800000 | Separate timeout for the explicit init/update commands (30 minutes by default). |
 | `reviewTimeoutMs` | 60000 | Deadline for a single independent review. |
-| `semanticLearning` | true | When false, retain on-demand Discovery, context and explicit user-rule learning but no additional model requests. |
+| `semanticLearning` | true | When false, retain readonly context, explicit maintenance and direct user-rule learning but no automatic technical review. |
 
 The plugin is a trusted host operation, like the previous automatic Knowledge
 stage. It launches the configured Python directly using the DSH managed
@@ -105,13 +105,12 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
 
 ## Lifecycle
 
-- **Discovery**: the root turn starts without Python or Git. The first
-  project-data tool call (`knowledge_context`, `knowledge_get_claim` or
-  `knowledge_get_evidence`) refreshes committed remote-default source.
-  Calls in the same root turn share Discovery; eligible technical Learning
-  also refreshes if it has not run yet. Capability/help requests, greetings
-  and other turns without project-data access or eligible source reads never
-  scan. In-process project commands are serialized; identical revisions skip
+- **Discovery**: the root turn starts without Python or Git. Readonly data
+  queries never wait for candidate-only Discovery. Eligible technical Learning
+  (actual source reads) refreshes committed remote-default source at the
+  turn-stopping boundary; the explicit maintenance commands refresh and import.
+  Greetings, capability requests and context-only turns never start Discovery.
+  In-process project commands are serialized; identical revisions skip
   extraction in Python. Backend writer leasing applies across processes.
 - **Context**: a lightweight runtime instruction directs the agent to request
   Knowledge before project-specific work. After the first project-data call,
@@ -133,8 +132,7 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
   rechecks primary proofs during submission and pending candidates still require
   explicit approval. Lexical scans are not semantic/runtime proof.
 - **Recovery**: cancellation stops the managed Python/Git process range.
-  Failures do not fail the engineering turn. The next turn with actual project-data
-  access or eligible technical learning retries Discovery, reusing normal
+  Failures do not fail the engineering turn. The next turn with eligible technical learning retries Discovery, reusing normal
   durable checkpoints and exact candidate deduplication.
   Unchanged source is not re-extracted; incomplete scans reuse only exactly
   verified cached C# observations and still report gaps. Model review failure does not prevent

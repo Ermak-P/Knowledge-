@@ -3,13 +3,15 @@
 ## Runtime behavior
 
 - DSH starts a root turn without Git, Discovery or automatic context retrieval.
-  On project-data access it runs Discovery once per turn, retrieves active
-  knowledge through the readonly tools, and separately loads bounded user rules.
-  The actual context result is reused rather than running a second context query.
+  Project-data access retrieves active knowledge through readonly tools and
+  separately loads bounded user rules, without waiting for candidate-only
+  Discovery. Discovery runs during eligible technical learning after actual
+  source reads or explicit maintenance. The actual context result is reused.
 - Readonly canonical retrieval checks canonical records, revision ownership,
   committed/acknowledged plans and their candidate bindings and receipts.
   Unrelated pending candidates, prepared plans and capture/refresh audit rows
-  are not decoded by canonical retrieval. Full store validation, export,
+  are not decoded by canonical retrieval. Plan membership is indexed within
+  the current transaction; no ownership checks are removed. Full store validation, export,
   mutations and explicit maintenance retain the full audit and SQLite checks.
   A successful readonly answer is not a certification of every historical row.
 - Discovery with unchanged primary source skips extraction. When a previous
@@ -17,6 +19,10 @@
   partition-bound C# observations; changed files and unverified paths are
   processed again. The original extraction limits, gap reporting and approval
   policy remain intact. An incomplete scan cannot authorize retirement.
+  Readonly identity verification extracts only the code formats that emit
+  observations; other files are still inventoried and direct evidence is
+  checked. Byte-proven UTF-8 CRLF-to-LF equivalents can reuse lexical cache
+  entries while retaining raw working-tree evidence hashes.
 - Historical candidates keep their IDs, status and contents. Primary refresh
   links distinguish pending audit predecessors from the unreplaced pending
   candidates. Active proposal equivalence no longer groups old pending versions.

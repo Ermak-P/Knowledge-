@@ -12,7 +12,7 @@ DISCOVERY_METHODS=LEGACY_METHODS|{VERSION}
 CURRENT_EVIDENCE=('unchanged','anchor-valid-file-changed','current-registered-confluence-snapshot','unchanged-content-newer-confluence-version')
 
 
-def fresh_evidence(root,e,scope=None,db=None):
+def fresh_evidence(root,e,scope=None,db=None,*,source_cache=None):
     from .confluence import is_binding,evidence_freshness
     if is_binding(e.get('source')):
         if db is not None:return evidence_freshness(None,e,db)
@@ -36,8 +36,8 @@ def fresh_evidence(root,e,scope=None,db=None):
     try:
         if method in DISCOVERY_METHODS and method not in LEGACY_METHODS and scope is None:
             scope = analysis_scope(root,db=db)
-        reads = scope.get('_evidence_sources') if scope is not None else None
-        wanted = scope.get('_evidence_anchors', {}).get(relative, ()) if reads is not None else ()
+        reads = scope.get('_evidence_sources') if scope is not None else source_cache
+        wanted = scope.get('_evidence_anchors', {}).get(relative, ()) if scope is not None and reads is not None else ()
         reusable = reads is not None and (method not in DISCOVERY_METHODS or e['description'] in wanted)
         if reusable and relative in reads:
             source = reads[relative]
@@ -104,7 +104,7 @@ def positive_scope_complete(scope,identifiers):
                for p,e in scope['snapshot']['files'].items() if p.endswith(('.cs','.csproj')) and e['partition'] in projects)
 
 
-def freshness(root,claim,records,scope=None,db=None,*,evidence=None,evidence_checks=None):
+def freshness(root,claim,records,scope=None,db=None,*,evidence=None,evidence_checks=None,source_cache=None):
     if evidence is None:
         evidence=scope['_evidence_by_id'] if scope is not None and scope.get('_identity_records') is records else {e['id']:e for e in records['evidence']}
     if any(evidence[i]['provenance']['method'] in DISCOVERY_METHODS for i in claim['evidence'] if i in evidence):
@@ -114,7 +114,7 @@ def freshness(root,claim,records,scope=None,db=None,*,evidence=None,evidence_che
     results = {}
     for i in claim['evidence']:
         if i not in evidence:continue
-        if i not in checks:checks[i]=fresh_evidence(root,evidence[i],scope,db=db)
+        if i not in checks:checks[i]=fresh_evidence(root,evidence[i],scope,db=db,source_cache=source_cache)
         results[i]=checks[i]
     good=CURRENT_EVIDENCE
     native=any(isinstance(evidence[i]['source'],dict) and evidence[i]['source'].get('kind')=='confluence' for i in results)
@@ -163,19 +163,30 @@ def identity_scope(scope,records):
 
 def analysis_scope(root,snapshot=None,*,db=None):
     """One complete included-scope analysis for ambiguity-sensitive reads."""
-    snapshot=snapshot if snapshot is not None else discovery_source.inventory(root)
+    lf_hashes={}
+    snapshot=snapshot if snapshot is not None else discovery_source.inventory(root,lf_hashes=lf_hashes)
     by_file = {}
     coverage = {}
     complete = not snapshot.get('coverage_errors')
     cached={}
     if db is not None and file_cache.exists(db):
         project=db.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
-        paths={p for p in snapshot['files'] if p.endswith('.cs')}
-        cached=file_cache.compatible(db,project,snapshot,paths,file_cache.configuration(snapshot),lambda:None)
+        paths={p for p in snapshot['files'] if file_cache.code_file(p)}
+        # Only use normalized hashes proven from this inventory's actual bytes.
+        # The cached lexical observations retain the live raw content hashes.
+        normalized={**snapshot,'files':{p:dict(e,hash=lf_hashes[p]) if p in lf_hashes else e
+                                         for p,e in snapshot['files'].items()}} if lf_hashes else None
+        cached=file_cache.compatible(db,project,snapshot,paths,file_cache.configuration(snapshot),lambda:None,normalized=normalized)
     for path, original in sorted(snapshot['files'].items()):
         entry = coverage[path] = dict(original)
         if entry['status'] == 'blocked':
             complete = False
+            continue
+        # Only .cs / .csproj emit identity observations. Other files remain
+        # hashed in the inventory, and direct evidence is checked when used.
+        # Do not claim exhaustive coverage of unparsed files.
+        if not file_cache.code_file(path):
+            complete=False
             continue
         if path in cached:
             # Inventory binds the entire file hash; the cache independently

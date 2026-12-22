@@ -12,7 +12,7 @@ from knowledge.core import discovery, lifecycle, project
 from knowledge.core import discovery_source
 from knowledge.core.store import Store
 from knowledge.core.util import KnowledgeError
-from fixtures import addition, approve, initialized, legacy_addition
+from fixtures import addition, approve, initialized, legacy_addition, git
 
 
 class ContextAndPathTests(unittest.TestCase):
@@ -120,6 +120,45 @@ class ContextAndPathTests(unittest.TestCase):
             (root/'New.cs').write_text('namespace Sample; public class Target {}\n')
             after=s.context('Target')
             self.assertNotIn(target,[c['id'] for c in after['claims']])
+
+    def test_exact_crlf_checkout_reuses_lf_observations_but_detects_changed_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            project=root/'App.csproj';source=root/'A.cs'
+            project.write_bytes(b'<Project Sdk="Microsoft.NET.Sdk"/>\n')
+            source.write_bytes(b'namespace Sample;\npublic class Target {}\n')
+            (root/'unrelated.json').write_bytes(b'{"value":1}\n')
+            git(root,'init');git(root,'config','core.autocrlf','false')
+            git(root,'config','user.name','Synthetic');git(root,'config','user.email','synthetic@example.invalid')
+            git(root,'add','.');git(root,'commit','-m','fixture')
+            s=initialized(root);discovery.scan(s,max_files=100);approve(s)
+            before=s.context('Sample Target')
+            target=next(c['id'] for c in before['claims'] if 'Target' in c['statement'])
+            for path in (source,project):
+                path.write_bytes(path.read_bytes().replace(b'\n',b'\r\n'))
+            with patch.object(discovery_source,'extract',wraps=discovery_source.extract) as extract:
+                after=s.context('Sample Target')
+                self.assertNotIn('A.cs',[call.args[1] for call in extract.call_args_list])
+                self.assertNotIn('App.csproj',[call.args[1] for call in extract.call_args_list])
+                self.assertNotIn('unrelated.json',[call.args[1] for call in extract.call_args_list])
+            self.assertIn(target,[c['id'] for c in after['claims']])
+            source.write_bytes(b'namespace Sample;\r\npublic class Renamed {}\r\n')
+            self.assertNotIn(target,[c['id'] for c in s.context('Sample Target')['claims']])
+
+    def test_read_checks_shared_manual_source_once_and_rechecks_on_next_query(self):
+        from knowledge.core import discovery_freshness
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);s=self.reviewed_store(root)
+            other=addition('synthetic.other','Related synthetic source.')
+            path=root/'Fixture.cs'
+            other['operations'][1]['payload']['content_hash']='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest()
+            s.submit(other);approve(s)
+            with patch.object(discovery_freshness,'_evidence_source',wraps=discovery_freshness._evidence_source) as read:
+                result=s.context('synthetic.rule synthetic.other')
+                self.assertEqual(len(result['claims']),2)
+                self.assertEqual(read.call_count,1)
+            path.write_text('Changed source.')
+            self.assertFalse(s.context('synthetic.rule synthetic.other')['claims'])
 
     def test_retired_discovery_claims_are_excluded_from_context(self):
         with tempfile.TemporaryDirectory() as tmp:
