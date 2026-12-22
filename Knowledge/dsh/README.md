@@ -118,9 +118,15 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
   available as advisory native runtime context. The rules query does not repeat
   claim retrieval; the actual bounded readonly context result is reused. A steering message invalidates
   that snapshot until the next project-data call. Children in the same project
-  share it, and native readonly tools remain available for fresh retrieval
-  after source edits. No automatic context query occurs before the initial
-  model request.
+  share it. Native `knowledge_context` ranks canonical claims before checking
+  their supporting sources. When a verified scan of the configured remote-default
+  commit is available, it verifies a bounded shortlist and dependencies against
+  that immutable snapshot, rather than re-inventorying the working tree.
+  `diagnostics.verification_scope` identifies the commit and search coverage;
+  if the primary ref has advanced, run /knowledge-update. Stores without a verified
+  primary scan retain the original working-tree checks. Direct claim/evidence
+  reads and standalone CLI/MCP retain their existing freshness contract.
+  No automatic context query occurs before the initial model request.
 - **Learning**: at the serial root turn-stopping boundary, persist explicit
   durable user instructions with their original quotation. A single optional
   independent review uses the current model route, no tools, no entire

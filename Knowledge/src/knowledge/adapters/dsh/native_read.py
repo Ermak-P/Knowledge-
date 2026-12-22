@@ -20,7 +20,7 @@ async def call(root, request):
         return result({'ok': False, 'error': 'invalid-tool-arguments'})
     if request['tool'] not in READ_TOOLS:
         return result({'ok': False, 'error': 'knowledge-readonly'})
-    return await create_server(root, mode='readonly').call_tool(request['tool'], request['arguments'])
+    return await create_server(root, mode='readonly', primary_context=True).call_tool(request['tool'], request['arguments'])
 
 
 def main():

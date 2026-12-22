@@ -32,7 +32,7 @@ def prune(result):
     result['truncation'].update(returned=len(selected),dropped=max(0,result['truncation']['candidates']-len(selected)))
 
 
-def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
+def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*,primary=False):
     require(isinstance(task,str) and bool(task.strip()) and len(task)<=10000,'invalid-query')
     require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
     require(type(max_items) is int and 1<=max_items<=100,'invalid-item-limit')
@@ -49,8 +49,14 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
     source_paths=frozenset(source_paths)
     if not store.path.exists():
         return {'ok':True,'result':'store-absent','claims':[],'evidence':[],'conflicts':[],'partial':True,'diagnostics':{'store':'absent','selection':'store-absent'}}
+    scope=None
     with store.canonical_connection() as db:
-        records=life.active(store,db,store._records(db),diagnostics=True)
+        canonical=store._records(db,copy=False)
+        if primary:
+            from .primary_context import select
+            records,scope=select(store,db,canonical,task,max_items,include_unconfirmed,source_paths)
+        if scope is None:
+            records=life.active(store,db,canonical,diagnostics=True)
     evidence={e['id']:e for e in records['evidence']};available={c['id']:c for c in records['claims']}
     excluded={n['claim']['id']:n for n in records.get('_excluded',[])}
     filtered=[]
@@ -68,10 +74,17 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
             if claim['status']!='CONFIRMED' and relevant(task,claim,evidence,query,source_paths):
                 filtered.append({'id':claim['id'],'revision':claim.get('_revision_state',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
     engine=ContextEngine()
-    result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed,source_paths=source_paths)
+    result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed,source_paths=source_paths,rank_order=records.get('_rank_order'))
     result['delivery_version']=2
     result['diagnostics']={'store':'available','selection':'matches' if result['claims'] else 'filtered' if filtered else 'budget-exhausted' if result['truncation']['candidates'] else 'source-or-lexical-no-match' if source_paths else 'lexical-no-match',
         'filtered':filtered[:MAX_DIAGNOSTICS],'filtered_count':len(filtered),'omitted':max(0,len(filtered)-MAX_DIAGNOSTICS)}
+    if scope is not None:
+        result['diagnostics']['verification_scope']=scope
+        result['knowledge_base']['fingerprint_scope']='verified-shortlist'
+        if scope['state']=='refresh-required':
+            result['diagnostics']['selection']='primary-snapshot-refresh-required'
+            result['diagnostics']['next_action']='Run /knowledge-update to refresh verified primary knowledge.'
+            result['message']='Verified primary snapshot is not current; run /knowledge-update.'
     result['dependencies']={'version':1,'max_depth':MAX_DEPTH,'complete':True,'references':[],'max_references':128,'omitted':0}
     selected={c['id'] for c in result['claims']};queue=[(c['id'],0) for c in result['claims']];expanded=set(selected)
     references=[];visited=set()
@@ -98,7 +111,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
             references.append(ref)
     result['dependencies']['references']=references
     result['dependencies']['complete']=not result['dependencies']['omitted'] and all(ref['delivered'] for ref in references)
-    result['truncation']['candidates']=len(engine.candidate_ids|expanded)
+    result['truncation']['candidates']=max(len(engine.candidate_ids|expanded),scope['candidates'] if scope else 0)
     # Preserve graph edges; withhold the statement of any filtered partner.
     conflicts=[];pairs=set();excluded={n['claim']['id']:n for n in records.get('_excluded',[])}
     for claim in result['claims']:
@@ -114,8 +127,12 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=()):
     result['conflicts']=conflicts
     prune(result)
     while True:
-        result['partial']=bool(filtered or not result['dependencies']['complete'] or result['truncation']['dropped'])
+        result['partial']=bool(filtered or not result['dependencies']['complete'] or result['truncation']['dropped'] or (scope and (scope['unchecked'] or scope['state']!='verified')))
         if result['claims']:result['result']='matches-with-gaps' if result['partial'] else 'matches'
+        elif scope and scope['state']=='refresh-required':
+            result['result']='primary-snapshot-refresh-required'
+        elif scope and scope['unchecked']:
+            result['result']='insufficient-verified-evidence';result['diagnostics']['selection']='shortlist-exhausted'
         elif result['truncation']['candidates']:
             result['result']='budget-exhausted';result['diagnostics']['selection']='budget-exhausted'
         else:result['result']='insufficient-evidence'

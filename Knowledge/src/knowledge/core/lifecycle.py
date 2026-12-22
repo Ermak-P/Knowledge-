@@ -188,19 +188,20 @@ def history(store,identifier):
         return {'ok':True,'id':identifier,'revisions':[loads(p) for p, in db.execute('SELECT payload FROM revisions WHERE id=? ORDER BY revision',(identifier,))]}
 
 
-def active(store,db,records,diagnostics=False):
+def active(store,db,records,diagnostics=False,*,identifiers=None,verified_scope=None):
     require(enabled(db),'upgrade-required')
     states=latest(db, copy=False)
     from .discovery_freshness import freshness,analysis_scope,identity_scope,DISCOVERY_METHODS
     evidence={e['id']:e for e in records['evidence']}
+    selected=[c for c in records['claims'] if identifiers is None or c['id'] in identifiers]
     needs_scope=any(evidence[i].get('provenance',{}).get('method') in DISCOVERY_METHODS
-        for c in records['claims'] if states[c['id']]['lifecycle']=='active' for i in c['evidence'] if i in evidence)
-    scope=identity_scope(analysis_scope(store.project.root,db=db),records) if needs_scope else None
+        for c in selected if states[c['id']]['lifecycle']=='active' for i in c['evidence'] if i in evidence)
+    scope=verified_scope if verified_scope is not None else identity_scope(analysis_scope(store.project.root,db=db),records) if needs_scope else None
     evidence_checks={};source_cache={}
-    checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence,evidence_checks=evidence_checks,source_cache=source_cache) for c in records['claims'] if states[c['id']]['lifecycle']=='active'}
+    checks={c['id']:freshness(store.project.root,c,records,scope,db=db,evidence=evidence,evidence_checks=evidence_checks,source_cache=source_cache) for c in selected if states[c['id']]['lifecycle']=='active'}
     allowed={i for i,check in checks.items() if check['trusted']}
     dependents={}
-    for claim in records['claims']:
+    for claim in selected:
         if claim['id'] in allowed:
             for dependency in claim['depends_on']:
                 dependents.setdefault(dependency,[]).append(claim['id'])
@@ -210,11 +211,11 @@ def active(store,db,records,diagnostics=False):
             if identifier in allowed:
                 allowed.remove(identifier)
                 pending.append(identifier)
-    result=dict(claims=[dict(c,_revision_state={'lifecycle':'active','revision':states[c['id']]['revision'],'freshness':checks[c['id']]}) for c in records['claims'] if c['id'] in allowed],
+    result=dict(claims=[dict(c,_revision_state={'lifecycle':'active','revision':states[c['id']]['revision'],'freshness':checks[c['id']]}) for c in selected if c['id'] in allowed],
         evidence=records['evidence'],relationships=[r for r in records['relationships'] if states[r['id']]['lifecycle']=='active' and r['from'] in allowed and r['to'] in allowed])
     if diagnostics:
         result['_excluded']=[]
-        for c in records['claims']:
+        for c in selected:
             if c['id'] in allowed:continue
             state=states[c['id']];check=checks.get(c['id'])
             reason='lifecycle-'+state['lifecycle'] if state['lifecycle']!='active' else 'dependency-filtered' if check and check['trusted'] else 'evidence-filtered'

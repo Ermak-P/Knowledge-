@@ -66,6 +66,7 @@ SYNONYMS = {
 # reachable. Curated v1, deterministic; documented in docs/context-engine.md.
 CROSS_LINGUAL = {
     'контент': 'content',
+    'кампан': 'campaign',
     'статистик': 'statistics',
     'процесс': 'process',
     'создан': 'create',
@@ -201,10 +202,8 @@ def evidence_ref(item):
 class ContextEngine:
     """Read-only retrieval and context assembly over validated canonical records."""
 
-    def assemble(self, records, task, max_tokens=DEFAULT_MAX_TOKENS,
-                 include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS, *, source_paths=()):
+    def rank(self, records, task, include_unconfirmed=False, *, source_paths=(), provisional=False, focus=False):
         claims = records['claims']
-        claims_by_id = {claim['id']: claim for claim in reversed(claims)}
         evidence = {item['id']: item for item in records['evidence']}
         task_lower = task.lower()
         primary_raw, fragment_raw = split_query(task)
@@ -233,6 +232,16 @@ class ContextEngine:
             for token in {_canonical_form(t) for t in
                           doc['id_tokens'] | doc['statement_tokens'] | doc['evidence_tokens']}:
                 doc_frequency[token] = doc_frequency.get(token, 0) + 1
+
+        # A project-wide namespace/path token must not turn a focused question
+        # into a match against almost every record. Retain common terms only
+        # when no more discriminating query term occurs in the corpus.
+        if focus:
+            rare={token for token in query if 0 < doc_frequency.get(token,0) <= max(1,total*0.5)}
+            if rare:
+                query_primary &= rare
+                query_fragments &= rare
+                query=query_primary | query_fragments
 
         # All hit tokens occur in docs. Cache IDF by canonical form so suffix
         # variants use the same document frequency and logarithm.
@@ -274,7 +283,7 @@ class ContextEngine:
                 from .discovery_freshness import CURRENT_EVIDENCE
                 freshness = claim.get('_revision_state', {}).get('freshness', {}).get('evidence', {})
                 if any(matches_source(item, source_paths) and item['status'] == 'active'
-                       and freshness.get(item['id']) in CURRENT_EVIDENCE for item in doc['evidence_items']):
+                       and (provisional or freshness.get(item['id']) in CURRENT_EVIDENCE) for item in doc['evidence_items']):
                     breakdown['source_path'] = 20.0
             if not breakdown:
                 continue
@@ -290,6 +299,17 @@ class ContextEngine:
                 breakdown['freshness'] = 0.25
             candidates.append((round(sum(breakdown.values()), 6), claim['id'], doc))
         candidates.sort(key=lambda item: (-item[0], item[1]))
+        return candidates
+
+    def assemble(self, records, task, max_tokens=DEFAULT_MAX_TOKENS,
+                 include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS, *, source_paths=(), rank_order=None):
+        claims=records['claims']
+        claims_by_id={claim['id']:claim for claim in reversed(claims)}
+        evidence={item['id']:item for item in records['evidence']}
+        candidates=self.rank(records,task,include_unconfirmed,source_paths=source_paths)
+        if rank_order is not None:
+            order={identifier:index for index,identifier in enumerate(rank_order)}
+            candidates=sorted((item for item in candidates if item[1] in order),key=lambda item:order[item[1]])
         self.candidate_ids=frozenset(item[1] for item in candidates)
 
         fingerprint = 'sha256:' + digest({
