@@ -105,6 +105,8 @@ def inspect(root):
                                             'reason':getattr(error,'code','source-status-unavailable')}
         if not revised:
             result['next_action']='upgrade-required'
+        elif any(result['confluence']['status_totals'].get(status,0) for status in ('SNAPSHOT_REGISTERED','ANALYSIS_REQUIRED','PARTIAL_ANALYSIS','ANALYSIS_SUBMITTING')):
+            result['next_action']='/knowledge-confluence'
         elif pending>replaced or plans.get('COMMITTED',0) or result['primary_snapshot']['state'] in ('STALE','NOT_SCANNED'):
             result['next_action']='/knowledge-update'
         elif result['primary_snapshot']['state']=='CURRENT_WITH_GAPS':

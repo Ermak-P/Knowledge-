@@ -43,7 +43,7 @@ Open the desired local project root in DSH. Native human commands include:
 | Command | Behavior |
 | --- | --- |
 | `/knowledge-init` | Create the database if absent, discover the configured remote default, validate and import eligible candidates. Safe to repeat; does not erase existing data. |
-| `/knowledge-confluence <page URLs or IDs>` | Queue a normal agent turn to read the specified Confluence pages and collect source-backed candidates. Requires an existing store and configured Confluence MCP. Does not import candidates. |
+| `/knowledge-confluence [page URLs or IDs]` | With arguments, read the specified pages through the configured MCP. Without arguments, resume analysis of already registered snapshots directly from SQLite. Requires an existing store. Does not import candidates. |
 | `/knowledge-update` | Refresh Discovery, recover interrupted acknowledgment, validate and import eligible candidates, then compact the database losslessly and VACUUM. Requires an existing store. |
 
 Init and update run directly in the current local workspace, without a model call. Confluence study uses the current agent and its configured MCP/model.
@@ -79,7 +79,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `python` | Knowledge's sibling `.venv` Python | Absolute trusted installed executable; override if your installation uses a different location. |
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
 | `maintenanceTimeoutMs` | 1800000 | Separate timeout for the explicit init/update commands (30 minutes by default). |
-| `reviewTimeoutMs` | 60000 | Deadline for a single independent review. |
+| `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
 | `semanticLearning` | true | When false, retain readonly context, explicit collection/maintenance and direct user-rule learning but no automatic technical or Confluence review. |
 | `confluenceInstance` | Optional | Stable approved site instance ID for automatic capture. Prefer setting the same ID already used in existing Confluence Knowledge; otherwise capture uses the native cloud/site ID when supplied or the page URL origin. |
 
@@ -129,12 +129,17 @@ per page; use smaller study batches or the explicit collection workflow for othe
 formats or larger pages (explicit snapshot registration accepts up to the core's 16 MiB content limit, subject to the host's tool input capacity). Set `confluenceInstance` if a site uses a different stable ID than the
 returned cloud ID/origin.
 
-At the turn-stopping boundary the host registers the immutable snapshot and
-reviews deterministic full-content windows using the current model. Each finding
+At the turn-stopping boundary the host first registers all immutable snapshots, then
+reviews the durable analysis queue (including previously registered snapshots) using
+the current model. No extra live Confluence fetch is needed for these snapshots. Each finding
 must carry an exact quote and documentation role, and the existing core validates
 coverage, version and candidate graph. Re-reading the same analyzed revision
-reuses it; incomplete analysis remains pending and can be retried by reading
-the page again. Changed pages aren't automatically treated as code facts or
+reuses it. Incomplete analysis remains pending and resumes from verified coverage
+without re-fetching pages: run `/knowledge-confluence` without arguments, or
+perform another Confluence study turn. Each pass handles up to eight pending pages
+and 60,000 Unicode code points per page; repeat to process a larger backlog.
+Conflicting same-version bodies are never overwritten or selected automatically
+in the conflicting turn. A no-argument command reviews stored snapshots, not live content. Changed pages aren't automatically treated as code facts or
 negative evidence. No plan is applied. `/knowledge-update` imports eligible
 candidates using the existing exact-plan lifecycle.
 

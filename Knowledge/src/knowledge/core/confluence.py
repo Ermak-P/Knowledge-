@@ -354,6 +354,20 @@ def _dispatch(store,action,request):
         return sync(store,action,request)
     if action=='register_snapshot':return register(store,request)
     with store.connection() as db:
+        if action=='analysis_queue':
+            # Exact bounded work projection, not the lossy diagnostic inventory.
+            require(set(request)<={'after'} and isinstance(request.get('after',''),str),'invalid-confluence-analysis-cursor')
+            rows=[]
+            if validate_control(db):
+                for payload, in db.execute("SELECT payload FROM confluence_pages WHERE identity>? ORDER BY identity",(request.get('after',''),)):
+                    row=loads(payload)
+                    if (row.get('processing_status') not in ('SNAPSHOT_REGISTERED','ANALYSIS_REQUIRED','PARTIAL_ANALYSIS','ANALYSIS_SUBMITTING')
+                            or row.get('availability')=='deleted' or not row.get('latest_snapshot')):
+                        continue
+                    rows.append({k:row.get(k) for k in ('identity','instance','page_id','latest_version','latest_snapshot','analysis_source_snapshot','analysis_checkpoint','processing_status')})
+                    rows[-1]['title']=row.get('title','')[:240]
+                    if len(rows)==9:break
+            return {'ok':True,'rows':rows[:8],'next_cursor':rows[7]['identity'] if len(rows)>8 else None}
         if action=='inventory':
             rows=[loads(p) for p, in db.execute('SELECT payload FROM confluence_pages ORDER BY identity')] if validate_control(db) else []
             from .diagnostic_pages import page as paged

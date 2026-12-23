@@ -6,7 +6,7 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
   ? '../.venv/Scripts/python.exe' : '../.venv/bin/python', import.meta.url));
 
 export function settings(config = {}) {
-  const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 60000, maintenanceTimeoutMs = 1800000,
+  const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
     semanticLearning = true, confluenceInstance } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
   for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs })) {

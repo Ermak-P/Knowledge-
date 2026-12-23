@@ -1,8 +1,5 @@
-import { createHash } from 'node:crypto';
-
 export const collectionActions = ['register_snapshot','inventory','snapshot','observe','analyze','resume_analysis','related'];
 const roles = ['requirement','architecture','rationale','integration-contract','configuration','deployment','testing','limitation','historical','proposed','implementation'];
-const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
 const normalize = text => text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const incomplete = value => value?.isError || value?.truncated || value?.isTruncated || value?.partial ||
@@ -139,64 +136,108 @@ async function findings(llm,agent,page,text,timeoutMs,callerSignal) {
   return result;
 }
 
+// Resume from persisted coverage, not from a transient MCP response. The
+// backend supplies exact Unicode boundaries and validates every submission.
+async function reviewStored(page,call,llm,agent,options,signal) {
+  let cursor=0, first=await call('snapshot',{snapshot:page.latest_snapshot,cursor});
+  const binding=first.coverage_binding, source=binding.source;
+  if (source.identity!==page.identity || source.revision!==page.latest_version ||
+      source.snapshot!==page.latest_snapshot) throw Error('Knowledge: stale-confluence-revision');
+  if (page.analysis_checkpoint && page.analysis_source_snapshot===source.snapshot) {
+    const resumed=await call('resume_analysis',{checkpoint:page.analysis_checkpoint});
+    if (resumed.analysis_complete) return resumed;
+    cursor=resumed.coverage?.continuous_until ?? 0;
+    if (cursor) first=await call('snapshot',{snapshot:source.snapshot,cursor});
+  }
+  // Limit one invocation to 60k code points per page. Large pages retain
+  // their verified partial analysis and are resumable without a new MCP read.
+  for (let batch=0;batch<10;batch++) {
+    const chunks=[];
+    let text='', part=first;
+    for (let i=0;i<3;i++) {
+      if (part.analysis_chunk) { chunks.push(part.analysis_chunk); text+=part.text; }
+      cursor=part.next_cursor;
+      if (cursor===null || i===2) break;
+      part=await call('snapshot',{snapshot:source.snapshot,cursor});
+    }
+    const reviewed=chunks.length ? await findings(llm,agent,page,text,options.reviewTimeoutMs,signal) : [];
+    const result=await call('analyze',{source,findings:reviewed,complete:cursor===null,
+      coverage:{...binding,chunks}});
+    if (result.analysis_complete) return result;
+    if (batch<9) first=await call('snapshot',{snapshot:source.snapshot,cursor});
+  }
+  return {analysis_complete:false,candidates:[]};
+}
+
+const pageKey=page=>JSON.stringify([page.instance.replace(/\/$/,''),page.page_id]);
 export async function collectPages(state,llm,run,options,signal) {
   const report={state:'COMPLETED',pages_read:state.confluenceReads,pages_registered:0,
     pages_analyzed:0,pages_unchanged:0,pages_failed:0,coverage_gaps:state.confluenceGaps,gap_reasons:{...state.confluenceGapReasons},candidate_count:0};
-  const pages=[...state.pages.values()]; state.pages.clear();
-  // Use the latest observed native version of each page within this turn.
-  const latest=new Map();
-  for (const page of pages) {
-    const key=JSON.stringify([page.instance,page.page_id]);
+  const reportGap=reason=>{
+    report.coverage_gaps++;
+    report.gap_reasons[reason]=(report.gap_reasons[reason] ?? 0)+1;
+  };
+  const fail=error=>{
+    signal.throwIfAborted();
+    report.pages_failed++;
+    const message=error instanceof Error ? error.message : '';
+    const reason=error?.name==='TimeoutError' || /aborted due to timeout/i.test(message) ? 'review-timeout' :
+      /^Knowledge: [a-z0-9-]{1,100}$/.test(message) ? message.slice(11) :
+      message==='Knowledge: unsupported Confluence finding' ? 'unsupported-finding' :
+      message==='Knowledge: incomplete Confluence review' ? 'incomplete-review' : 'confluence-review-or-backend-failed';
+    report.gap_reasons[reason]=(report.gap_reasons[reason] ?? 0)+1;
+  };
+  const latest=new Map(), conflicts=new Map();
+  for (const page of state.pages.values()) {
+    const key=pageKey(page);
     if (!latest.has(key) || latest.get(key).version<page.version) latest.set(key,page);
   }
-  // Do not fall back to an older revision when a newer observed revision had
-  // conflicting bodies. Conflicting content must be re-fetched explicitly.
+  state.pages.clear();
   for (const item of state.confluenceConflicts) {
-    const [instance,id,version]=JSON.parse(item), key=JSON.stringify([instance,id]);
+    const [instance,page_id,version]=JSON.parse(item), key=pageKey({instance,page_id});
+    conflicts.set(key,Math.max(version,conflicts.get(key) ?? 0));
     if (latest.get(key)?.version<=version) latest.delete(key);
   }
   const call=async(action,request)=>(await run('confluence-collect',{action,request})).result;
+  // Persist all captured snapshots before the first model call. A timeout or
+  // cancellation cannot strand the remaining pages in an in-memory queue.
   for (const page of latest.values()) {
     signal.throwIfAborted();
     try {
       const registered=await call('register_snapshot',page);
       report.pages_registered+=Number(registered.result==='registered');
-      const {source,sync,content_hash}=registered;
-      if (sync.action==='SKIP_ANALYSIS') { report.pages_unchanged++; report.candidate_count+=sync.refreshed_candidates?.length ?? 0; continue; }
-      if (sync.action==='RESUME_ANALYSIS' && !sync.semantic_analysis_required) {
-        const resumed=await call('resume_analysis',{checkpoint:sync.checkpoint});
-        report.pages_analyzed++; report.candidate_count+=resumed.candidates.length; continue;
-      }
-      if (!['ANALYZE','RESUME_ANALYSIS'].includes(sync.action)) {
-        report.coverage_gaps++; report.gap_reasons[sync.action]=(report.gap_reasons[sync.action] ?? 0)+1; continue;
-      }
-      // Python slices Unicode code points, not UTF-16 units. Send each group
-      // of actual 2k coverage chunks to the independent reviewer, then submit
-      // only exact-quote findings and their verified coverage descriptors.
-      const chars=Array.from(page.content), binding={source,content_hash,representation:page.representation};
-      for (let start=0;start<chars.length;start+=6000) {
-        const end=Math.min(start+6000,chars.length), chunks=[];
-        for (let i=start;i<end;i+=2000) {
-          const stop=Math.min(i+2000,chars.length);
-          chunks.push({start:i,end:stop,hash:hash(chars.slice(i,stop).join(''))});
-        }
-        const text=chars.slice(start,end).join('');
-        const reviewed=await findings(llm,state.agent,page,text,options.reviewTimeoutMs,signal);
-        const result=await call('analyze',{source,findings:reviewed,complete:end===chars.length,
-          coverage:{...binding,chunks}});
-        if (result.analysis_complete) { report.pages_analyzed++; report.candidate_count+=result.candidates.length; }
-      }
+      const {sync}=registered;
+      if (sync.action==='SKIP_ANALYSIS') {
+        report.pages_unchanged++; report.candidate_count+=sync.refreshed_candidates?.length ?? 0;
+      } else if (!['ANALYZE','RESUME_ANALYSIS'].includes(sync.action)) reportGap(sync.action);
     } catch (error) {
-      signal.throwIfAborted();
-      report.pages_failed++;
-      // Only known backend codes or fixed diagnostics; never source/model text.
-      const message=error instanceof Error ? error.message : '';
-      const reason=/^Knowledge: [a-z0-9-]{1,100}$/.test(message) ? message.slice(11) :
-        message==='Knowledge: unsupported Confluence finding' ? 'unsupported-finding' :
-        message==='Knowledge: incomplete Confluence review' ? 'incomplete-review' : 'confluence-review-or-backend-failed';
-      report.gap_reasons[reason]=(report.gap_reasons[reason] ?? 0)+1;
+      fail(error);
+      if (error?.message==='Knowledge: confluence-version-content-conflict')
+        conflicts.set(pageKey(page),page.version);
     }
   }
+  // Process durable backlog even when the current turn registered zero pages.
+  let after='', attempted=0;
+  outer: do {
+    const queue=await call('analysis_queue',{after});
+    for (const page of queue.rows) {
+      if (page.latest_version<=(conflicts.get(pageKey(page)) ?? 0)) continue;
+      if (attempted===8) { reportGap('analysis-page-budget'); break outer; }
+      attempted++;
+      try {
+        const result=await reviewStored(page,call,llm,state.agent,options,signal);
+        if (result.analysis_complete) {
+          report.pages_analyzed++; report.candidate_count+=result.candidates.length;
+        } else reportGap('analysis-content-budget');
+      } catch (error) { fail(error); }
+    }
+    after=queue.next_cursor;
+  } while (after!==null);
+  state.confluenceReads=0;
+  state.confluenceGaps=0;
+  state.confluenceGapReasons={};
+  state.confluenceConflicts.clear();
+  state.confluenceRegistered=false;
   if (report.pages_failed || report.coverage_gaps) {
     report.state='COMPLETED_WITH_GAPS'; report.reason='confluence-incomplete-or-unsupported; inspect with /knowledge-status and /knowledge-confluence';
   }

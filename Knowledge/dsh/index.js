@@ -16,7 +16,7 @@ const noop = () => {};
 
 export function apply(ctx, config) {
   const options = settings(config), lifetime = new AbortController();
-  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map();
+  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map();
   // A detached/resumed delegated agent without a live tree owner is not a
   // root, and diagnostics must never throw while assembling its prompt.
   const rootOf = agent => {
@@ -36,10 +36,10 @@ export function apply(ctx, config) {
 
   // One writer at a time per canonical workspace in this host. The backend's
   // project lease and exact scan checkpoint still arbitrate other processes.
-  async function serialized(root, signal, fn) {
-    while (jobs.has(root)) {
+  async function serialized(root, signal, fn, locks = jobs) {
+    while (locks.has(root)) {
       signal.throwIfAborted();
-      const previous = jobs.get(root);
+      const previous = locks.get(root);
       let abort;
       try {
         await Promise.race([previous, new Promise((_, reject) => {
@@ -52,9 +52,9 @@ export function apply(ctx, config) {
     signal.throwIfAborted();
     let release;
     const lock = new Promise(resolve => { release = resolve; });
-    jobs.set(root, lock);
+    locks.set(root, lock);
     try { return await fn(); }
-    finally { jobs.delete(root); release(); }
+    finally { locks.delete(root); release(); }
   }
 
   async function stage(state, phase, signal, fn) {
@@ -129,10 +129,18 @@ export function apply(ctx, config) {
         state.context = { ...state.context, context };
     } catch {}
   }
+  const confluenceState = () => ({pages:new Map(),confluenceReads:0,confluenceGaps:0,
+    confluenceGapReasons:{},confluenceConflicts:new Set()});
+  const collect = (state,signal) => stage(state,'Confluence Learning',signal,() =>
+    serialized(state.root,signal,() =>
+      collectPages(state,ctx.llm,(command,payload)=>run(state,command,payload,signal),options,signal),collections));
   registerReadTools(ctx, options, localRoot, lifetime.signal, prepareRead, rememberContext,
     (agent,root,args,signal) => serialized(root,signal,async () => {
       if (localRoot(agent) !== root) throw Error('Knowledge: workspace changed before collection');
-      return (await invoke(ctx.subprocess,options,root,'confluence-collect',args,signal)).result;
+      const result=(await invoke(ctx.subprocess,options,root,'confluence-collect',args,signal)).result;
+      const state=active.get(rootOf(agent)?.session);
+      if (state?.root===root && args.action==='register_snapshot') state.confluenceRegistered=true;
+      return result;
     }));
 
   // Instruct the model to request Knowledge only when project facts/rules
@@ -142,10 +150,10 @@ export function apply(ctx, config) {
     name: 'knowledge-project-context', order: 800, interpolate: false, required: true,
     text: ({agent}) => {
       if (!agent || !localRoot(agent)) return '';
-      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence, study only the requested pages. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update is a human command. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
+      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update is a human command. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
-        guidance += 'Knowledge detected Confluence collection gaps in this turn. For any complete pages not captured automatically, use the collection tool with their actual source metadata and bytes. Do not treat a partial read as a complete page. ';
+        guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
       if (!options.semanticLearning) guidance += 'Automatic semantic learning is disabled. Explicit Confluence study must use the collection tool. ';
       if (!state || localRoot(agent) !== state.root || !state.context) return guidance;
       return guidance + 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
@@ -172,7 +180,7 @@ export function apply(ctx, config) {
     if (!state) {
       const report = {};
       status.set(agent.session, {root,report});
-      state = { root, turn, report, agent, task, users: new Map(), handled: new Set(), reads: new Map(), pages: new Map(), confluenceReads: 0, confluenceGaps: 0, confluenceGapReasons: {}, confluenceConflicts: new Set() };
+      state = { root, turn, report, agent, task, users: new Map(), handled: new Set(), reads: new Map(), ...confluenceState() };
       active.set(agent.session, state);
     }
     if (task && task !== state.task) {
@@ -194,9 +202,8 @@ export function apply(ctx, config) {
   });
 
   async function learn(state, signal, semantic) {
-    if (semantic && options.semanticLearning && state.confluenceReads)
-      await stage(state,'Confluence Learning',signal,() =>
-        collectPages(state,ctx.llm,(command,payload)=>run(state,command,payload,signal),options,signal));
+    if (semantic && options.semanticLearning && (state.confluenceReads || state.confluenceRegistered))
+      await collect(state,signal);
     if (signal.aborted || localRoot(state.agent) !== state.root) return;
     const users = [...state.users.values()].filter(row => !state.handled.has(row.id)).slice(0,8);
     const direct = explicit(users);
@@ -295,12 +302,20 @@ export function apply(ctx, config) {
     });
   }
   ctx.commands.register({
-    name: 'knowledge-confluence', description: 'Study specified Confluence pages and collect Knowledge candidates',
-    input: {hint:'Confluence page URLs or IDs'},
-    handler: ({agent,rawInput,signal}) => {
-      if (!localRoot(agent)) return {kind:'error',text:'Knowledge: initialize the current local project first.'};
+    name: 'knowledge-confluence', description: 'Study Confluence pages or resume saved snapshots without fetching',
+    input: {hint:'Confluence page URLs or IDs (empty: resume saved snapshots)'},
+    handler: async ({agent,rawInput,signal = lifetime.signal}) => {
+      const root=localRoot(agent);
+      if (!root) return {kind:'error',text:'Knowledge: initialize the current local project first.'};
       const input=(rawInput ?? '').trim();
-      if (!input || input.length > 8000 || signal?.aborted) return {kind:'error',text:'Specify Confluence page URLs or IDs.'};
+      if (input.length > 8000 || signal.aborted) return {kind:'error',text:'Invalid Confluence study request or cancelled.'};
+      if (!input) {
+        const state={root,agent,report:{},...confluenceState()};
+        status.set(agent.session,{root,report:state.report});
+        const result=await collect(state,signalFor(agent.session,signal));
+        if (localRoot(agent)!==root) return {kind:'error',text:'Knowledge: workspace changed; inspect the original project.'};
+        return {kind:result?'success':'error',text:JSON.stringify(state.report,null,2)};
+      }
       agent.followup({id:randomUUID(),role:'user',source:{kind:'user'},
         content:[{type:'text',text:'/knowledge-confluence '+input}]});
       return {kind:'success',text:'Confluence study queued; check /knowledge-status after the turn. Candidates require /knowledge-update.'};

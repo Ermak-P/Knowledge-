@@ -50,6 +50,7 @@ class Model extends LlmAdapter {
   knowledge = false;
   contextReads = 0;
   confluenceRead = false;
+  collectionSnapshot = undefined;
   confluenceReview = {findings:[]};
   reviewResponse = {user:[],observations:[]};
   async resolveModel(provider,model) { return {provider,id:model,name:model}; }
@@ -58,6 +59,15 @@ class Model extends LlmAdapter {
     this.calls.push(request);
     if (request.purpose === 'knowledge-confluence-learning') {
       yield* message(JSON.stringify(typeof this.confluenceReview==='function' ? this.confluenceReview(request) : this.confluenceReview));return;
+    }
+    if (this.collectionSnapshot) {
+      const name='mcp__knowledge__knowledge_confluence',id='collection-'+this.calls.length;
+      const args=JSON.stringify({action:'register_snapshot',request:this.collectionSnapshot});
+      this.collectionSnapshot=undefined;
+      yield {type:'block-start',index:0,blockType:'tool-call'};
+      yield {type:'tool-call-delta',index:0,id,name,argumentsDelta:args};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id,name,arguments:args}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};return;
     }
     if (this.confluenceRead) {
       this.confluenceRead=false;
@@ -492,7 +502,7 @@ test('Confluence MCP read automatically collects candidates and explicit update 
   r.model.confluenceReview={findings:[{statement:'Checkout requires email.',quote:'Checkout requires email.',role:'requirement'}]};
   r.model.confluenceRead=true;
   const cmd=r.ctx.commands.find(r.agent,'knowledge-confluence');
-  assert.equal((await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal})).kind,'error');
+  assert.equal((await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal})).kind,'success');
   assert.equal((await cmd.handler({agent:r.agent,rawInput:'101',signal:new AbortController().signal})).kind,'success');
   await r.agent.whenIdle();
   status=cli(f.project,['status-summary']);
@@ -530,10 +540,62 @@ test('Confluence MCP read automatically collects candidates and explicit update 
     const {text}=JSON.parse(request.messages[0].content[0].text);
     return {findings:text.includes(longQuote)?[{statement:longQuote,quote:longQuote,role:'requirement'}]:[]};
   };
-  r.model.confluenceRead=true;
-  await r.send('Retry long page');
+  assert.equal((await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal})).kind,'success');
   longStatus=cli(f.project,['status-summary']).confluence;
   assert.equal(longStatus.pages_needing_analysis,0);
   assert.equal(longStatus.pending_candidates,3);
+  // Reproduce a pre-existing backlog: seven pages registered via the
+  // explicit collection tool, with no recognized Confluence read in this turn.
+  for (let i=0;i<7;i++) await collect('register_snapshot',{...explicitPage,page_id:String(401+i),
+    content:'Saved documentation rule '+i+'.'});
+  assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,7);
+  assert.equal(cli(f.project,['status-summary']).next_action,'/knowledge-confluence');
+  r.model.confluenceReview=request=>{
+    const {text}=JSON.parse(request.messages[0].content[0].text);
+    return {findings:[{statement:text,quote:text,role:'requirement'}]};
+  };
+  r.model.confluenceRead=true;
+  await r.send('Study the already analyzed long page again');
+  assert.equal((await r.report())['Confluence Learning'].pages_analyzed,7);
+  assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,0);
+  assert.equal(cli(f.project,['status-summary']).confluence.pending_candidates,10);
+  // A persisted partial coverage window is reused, not sent to the reviewer again.
+  const partial=await collect('register_snapshot',{...explicitPage,page_id:'501',
+    content:'a'.repeat(2000)+'Remaining rule.'});
+  const first=await collect('snapshot',{snapshot:partial.source.snapshot});
+  await collect('analyze',{source:partial.source,complete:false,findings:[],
+    coverage:{...first.coverage_binding,chunks:[first.analysis_chunk]}});
+  const calls=r.model.calls.length;
+  assert.equal((await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal})).kind,'success');
+  const reviews=r.model.calls.slice(calls).filter(c=>c.purpose==='knowledge-confluence-learning');
+  assert.equal(reviews.length,1);
+  assert.equal(JSON.parse(reviews[0].messages[0].content[0].text).text,'Remaining rule.');
+  assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,0);
+  // An explicit native registration during a turn also triggers durable review.
+  r.model.collectionSnapshot={...explicitPage,page_id:'601',content:'Native collection rule.'};
+  await r.send('Register the complete snapshot');
+  assert.equal((await r.report())['Confluence Learning'].pages_read,0);
+  assert.equal((await r.report())['Confluence Learning'].pages_analyzed,1);
+  // A conflicting same-version body must not overwrite or analyze that page,
+  // but it must not prevent analysis of an unrelated registered page.
+  await collect('register_snapshot',{...explicitPage,instance:'https://docs.example.invalid',
+    page_id:'701',content:'Original registered body.'});
+  await collect('register_snapshot',{...explicitPage,page_id:'702',content:'Unaffected pending rule.'});
+  page={id:'701',version:1,title:'Conflict',url:'https://docs.example.invalid/wiki/pages/701',
+    content:{value:'Different body at the same version.',format:'text'}};
+  r.model.confluenceRead=true;
+  await r.send('Study conflicting page');
+  const conflictPhase=(await r.report())['Confluence Learning'];
+  assert.equal(conflictPhase.gap_reasons['confluence-version-content-conflict'],1);
+  assert.equal(conflictPhase.pages_analyzed,1);
+  assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,1);
+  // The user can explicitly review the immutable saved body; no live claim.
+  await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal});
+  assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,0);
+  const imported=await r.ctx.commands.find(r.agent,'knowledge-update').handler({agent:r.agent,signal:new AbortController().signal});
+  assert.equal(imported.kind,'success',imported.text);
+  assert.equal(cli(f.project,['status-summary']).confluence.pending_candidates,0);
+  assert.ok(cli(f.project,['export']).records.claims.some(c=>c.statement==='Saved documentation rule 0.'));
+
   assert.ok(cli(f.project,['validate']).ok);
 });
