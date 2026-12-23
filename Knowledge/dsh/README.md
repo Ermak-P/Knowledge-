@@ -120,7 +120,8 @@ Ask the agent to read Confluence normally, or use `/knowledge-confluence <URL or
 Successful recognized full-page MCP reads are captured from actual tool results,
 not the agent's final summary. Common JSON page responses with native page ID,
 version, title, URL and Markdown/text/storage body are supported (including
-`confluence_get_page` and `getConfluencePage`). Search results and page writes are
+`confluence_get_page` and `getConfluencePage`, with the full page nested in
+`page` or the Confluence Server MCP's `metadata` envelope). Search results and page writes are
 not source snapshots. Truncated, incomplete, conflicting, oversized or
 unrecognized responses are reported as gaps rather than certified as complete.
 Automatic capture is bounded to eight pages per turn and 60 KB serialized source

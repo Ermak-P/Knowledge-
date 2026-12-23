@@ -444,14 +444,18 @@ test('knowledge-status reports database and snapshot without writes or model cal
 test('Confluence MCP read automatically collects candidates and explicit update imports them', {timeout:60000}, async t=>{
   const f=fixture(t),r=await runtime(t,f.project);
   const quote='Checkout requires a shipping address.';
-  let page={id:'101',version:{number:1},title:'Checkout',url:'https://docs.example.invalid/wiki/pages/101',
+  let page={id:'101',version:52,type:'page',title:'Checkout',
+    url:'https://docs.example.invalid/pages/viewpage.action?pageId=101',
+    space:{key:'TEST',name:'Fixture'},author:'Fixture',
+    version_date:'2026-12-22T10:01:37.913+03:00',
+    attachments:[{id:'102',type:'attachment',title:'example.txt',download_url:'/download/attachments/101/example.txt'}],
     content:{value:quote+' 🚀',format:'markdown'}};
   const name='mcp__confluence__confluence_get_page';
   const tool={name,description:'Fixture Confluence page read',
     parameters:{type:'object',properties:{page_id:{type:'string'}},required:['page_id']},
     output:{schema:{type:'object',properties:{content:{type:'array',items:{}}},required:['content']},
       render:(_args,value)=>value.content},
-    execute:async()=>({content:[{type:'text',text:JSON.stringify({page})}]})};
+    execute:async()=>({content:[{type:'text',text:JSON.stringify({metadata:page})}]})};
   r.ctx.tools.include({get:n=>n===name?tool:undefined,getAll:()=>[tool]});
   r.model.confluenceReview={findings:[{statement:quote,quote,role:'requirement'}]};
   r.model.confluenceRead=true;
@@ -478,13 +482,13 @@ test('Confluence MCP read automatically collects candidates and explicit update 
   assert.ok(cli(f.project,['export']).records.claims.some(c=>c.statement===quote));
   assert.ok(cli(f.project,['validate']).ok);
   // Incomplete response cannot register or certify a partial revision.
-  page={...page,version:{number:2},truncated:true};
+  page={...page,version:53,truncated:true};
   r.model.confluenceRead=true;
   await r.send('Study changed page');
   assert.equal((await r.report())['Confluence Learning'].state,'COMPLETED_WITH_GAPS');
   assert.equal(cli(f.project,['status-summary']).confluence.snapshots,1);
   // Explicit command sends an ordinary user-authorized study turn.
-  page={...page,version:{number:2},truncated:false,content:{value:'Checkout requires email.',format:'markdown'}};
+  page={...page,version:53,truncated:false,content:{value:'Checkout requires email.',format:'markdown'}};
   r.model.confluenceReview={findings:[{statement:'Checkout requires email.',quote:'Checkout requires email.',role:'requirement'}]};
   r.model.confluenceRead=true;
   const cmd=r.ctx.commands.find(r.agent,'knowledge-confluence');

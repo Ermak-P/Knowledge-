@@ -37,6 +37,12 @@ function unwrap(value, depth=0) {
   if (object(value.page)) return {...value.page, instance:value.page.instance ?? value.instance,
     cloudId:value.page.cloudId ?? value.cloudId};
   if (value.id != null || value.page_id != null || value.pageId != null) return value;
+  // Confluence Server MCP returns the full page (including the body) under
+  // metadata. A metadata-only response still fails the full-page checks below.
+  if (object(value.metadata) &&
+      (value.metadata.id != null || value.metadata.page_id != null || value.metadata.pageId != null))
+    return {...value.metadata, instance:value.metadata.instance ?? value.instance,
+      cloudId:value.metadata.cloudId ?? value.cloudId};
   for (const key of ['structuredContent','result','data','content']) {
     const row = unwrap(value[key],depth+1);
     if (row) return row;
