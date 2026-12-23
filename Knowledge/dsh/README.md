@@ -131,9 +131,16 @@ returned cloud ID/origin.
 
 At the turn-stopping boundary the host first registers all immutable snapshots, then
 reviews the durable analysis queue (including previously registered snapshots) using
-the current model. No extra live Confluence fetch is needed for these snapshots. Each finding
-must carry an exact quote and documentation role, and the existing core validates
-coverage, version and candidate graph. Re-reading the same analyzed revision
+the current model. No extra live Confluence fetch is needed for these snapshots.
+The model selects numbered, contiguous source segments and a documentation role;
+the host reconstructs the exact quote from immutable source text (never from
+model-transcribed text), and the existing core validates coverage, version and
+candidate graph. Invalid output or output-token limits trigger bounded recovery:
+retry a failed group as individual 2,000-code-point coverage chunks and give a
+failed individual chunk one correction attempt. Successful individual chunks are
+saved immediately; terminal failures remain pending instead of certifying
+unreviewed content. Status reports review retry reasons, failed page IDs,
+versions and review offsets when available, without logging page text or model output. Re-reading the same analyzed revision
 reuses it. Incomplete analysis remains pending and resumes from verified coverage
 without re-fetching pages: run `/knowledge-confluence` without arguments, or
 perform another Confluence study turn. Each pass handles up to eight pending pages
