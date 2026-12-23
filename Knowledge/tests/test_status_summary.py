@@ -63,3 +63,21 @@ class StatusSummaryTests(unittest.TestCase):
         self.assertEqual(status['candidates']['pending_unreplaced'],1)
         self.assertEqual(status['primary_snapshot']['state'],'NOT_SCANNED')
         self.assertIsNone(status['knowledge']['last_canonical_revision_at'])
+
+    def test_confluence_telemetry_is_readonly_and_uses_native_index(self):
+        from confluence_fixtures import document, analyze_page
+        from knowledge.core import confluence
+        store=initialized(self.root)
+        source=confluence.dispatch(store,'register_snapshot',document())['source']
+        quote='Synthetic checkout requires a shipping address.'
+        analyze_page(store,source,[{'statement':quote,'quote':quote,'role':'requirement'}])
+        before=store.path.read_bytes()
+        stats=inspect(self.root)['confluence']
+        self.assertEqual((stats['pages'],stats['snapshots'],stats['analyzed_pages']), (1,1,1))
+        self.assertEqual((stats['pending_candidates'],stats['pages_needing_apply']), (1,1))
+        self.assertEqual(store.path.read_bytes(),before)
+        approve(store)
+        before=store.path.read_bytes()
+        stats=inspect(self.root)['confluence']
+        self.assertEqual((stats['applied_pages'],stats['imported_candidates'],stats['pages_needing_apply']), (1,1,0))
+        self.assertEqual(store.path.read_bytes(),before)

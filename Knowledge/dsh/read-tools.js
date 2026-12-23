@@ -1,15 +1,19 @@
 import catalog from './read-tools.json' with { type: 'json' };
+import { collectionActions } from './confluence.js';
 import { invokeRead } from './backend.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
-export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext) {
+export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect) {
   const views = new WeakMap(), versions = new WeakMap();
   const version = session => versions.get(session) ?? 0;
   ctx.on('session/event', (session,event) => {
     if (event.type === 'workspace-root/change') versions.set(session,version(session)+1);
   });
-  const definitions = (expectedRoot,session,revision) => catalog.map(({name,description,inputSchema}) => ({
+  const collection = {name:'knowledge_confluence',
+    description:'Collect Confluence source snapshots and source-bound candidates (no plan approval or canonical writes). Only exact full pages obtained from the configured Confluence MCP; snapshot returns coverage descriptors for analysis.',
+    inputSchema:{type:'object',properties:{action:{type:'string',enum:collectionActions},request:{type:'object'}},required:['action','request']}};
+  const definitions = (expectedRoot,session,revision) => [...catalog,collection].map(({name,description,inputSchema}) => ({
     name: 'mcp__knowledge__' + name, description,
     parameters: {...inputSchema, additionalProperties: false},
     output: {
@@ -29,7 +33,16 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       signal.throwIfAborted();
       if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)
         throw Error('Knowledge: project changed during preparation; retry');
-      const result = await invokeRead(ctx.subprocess,options,current,name,args,signal);
+      let result;
+      if (name === 'knowledge_confluence') {
+        result = JSON.stringify(await collect(exec.agent,current,args,signal));
+      } else {
+        result = await invokeRead(ctx.subprocess,options,current,name,args,signal);
+        if (name === 'knowledge_capabilities') {
+          const value=JSON.parse(result);
+          result=JSON.stringify({...value,native_collection:{tool:'knowledge_confluence',actions:collectionActions,canonical_writes:false}});
+        }
+      }
       // A host workspace switch during the read must not deliver old-project data.
       if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)
         throw Error('Knowledge: project changed during read; retry');

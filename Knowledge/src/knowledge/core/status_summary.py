@@ -35,7 +35,7 @@ def inspect(root):
                 'note':'Stored counts only; not a full integrity or evidence-freshness validation.'}
         if not store.path.exists():
             return {**result,'state':'SKIPPED','next_action':'/knowledge-init'}
-        with store._telemetry_connection({'records','revisions','queue','plans','scans'}) as db:
+        with store._telemetry_connection({'records','revisions','queue','plans','scans','confluence_pages','confluence_snapshots','confluence_candidates'}) as db:
             size=store.path.stat().st_size
             result['database'].update(size_bytes=size,size_mib=round(size/1048576,2))
             revised=lifecycle.enabled(db)
@@ -73,6 +73,31 @@ def inspect(root):
                                   'pending_replaced':replaced,'imported':queue.get('imported',0),
                                   'deferred':queue.get('deferred',0),'rejected':queue.get('rejected',0),
                                   'total':sum(queue.values()),'committed_plans_waiting_ack':plans.get('COMMITTED',0)}
+            # Observational telemetry only; do not initialize extensions or read bodies.
+            tables={name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            confluence={'pages':0,'snapshots':0,'analyzed_pages':0,'applied_pages':0,
+                        'pages_needing_analysis':0,'pages_needing_apply':0,'status_totals':{},
+                        'pending_candidates':0,'imported_candidates':0}
+            if {'confluence_pages','confluence_snapshots'} <= tables:
+                row=db.execute('''SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN json_extract(payload,'$.last_analyzed_version')=latest_version
+                      AND json_extract(payload,'$.coverage_certified_hash') IS NOT NULL THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN json_extract(payload,'$.last_applied_version')=latest_version THEN 1 ELSE 0 END),0)
+                    FROM confluence_pages''').fetchone()
+                confluence.update(pages=row[0],analyzed_pages=row[1],applied_pages=row[2],
+                    pages_needing_analysis=row[0]-row[1],
+                    snapshots=db.execute('SELECT COUNT(*) FROM confluence_snapshots').fetchone()[0])
+                confluence['status_totals']={status:count for status,count in db.execute(
+                    "SELECT COALESCE(json_extract(payload,'$.processing_status'),'UNKNOWN'),COUNT(*) FROM confluence_pages GROUP BY 1")}
+                if 'confluence_candidates' in tables:
+                    # Queue payloads can be compressed; use the existing native source index.
+                    confluence['pages_needing_apply']=db.execute('''SELECT COUNT(DISTINCT c.source_id)
+                        FROM confluence_candidates c JOIN confluence_pages p ON p.identity=c.source_id
+                        JOIN queue q ON q.id=c.candidate WHERE q.status='pending' AND c.version=p.latest_version
+                        AND NOT EXISTS (SELECT 1 FROM metadata WHERE key='candidate-refresh-v1:'||q.id)''').fetchone()[0]
+                    for status,count in db.execute('SELECT q.status,COUNT(*) FROM confluence_candidates c JOIN queue q ON q.id=c.candidate GROUP BY q.status'):
+                        if status in ('pending','imported'):confluence[status+'_candidates']=count
+            result['confluence']=confluence
             try:
                 result['primary_snapshot']=_primary(db,store.project.root,revised)
             except (KnowledgeError,OSError) as error:

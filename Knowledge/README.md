@@ -94,7 +94,7 @@ Legacy automatic capture and external Harness candidate queues are not supported
 
 ## Current feature boundary
 
-Use the native DSH plugin commands `/knowledge-init` and `/knowledge-update` for explicitly initiated database initialization, verified candidate import and lossless compaction. Use the DSH MCP for durable scanning, diagnostics, candidate submission, plan preparation/application, Confluence and change review. The operator CLI retains `scan` for synchronous maintenance/debugging, but the old `knowledge-init`, `knowledge-candidates-update`, `knowledge-candidates-push` aliases and standalone `project_commands` / `auto_init` command-line entry points are removed. Runtime source and schema identity is cached while the file inventory and file metadata are unchanged; restart the MCP after changing installed code.
+Use the native DSH plugin command `/knowledge-confluence` to study external pages and collect candidates, and `/knowledge-init` and `/knowledge-update` for explicitly initiated database initialization, verified candidate import and lossless compaction. Use the DSH MCP for durable scanning, diagnostics, candidate submission, plan preparation/application, Confluence and change review. The operator CLI retains `scan` for synchronous maintenance/debugging, but the old `knowledge-init`, `knowledge-candidates-update`, `knowledge-candidates-push` aliases and standalone `project_commands` / `auto_init` command-line entry points are removed. Runtime source and schema identity is cached while the file inventory and file metadata are unchanged; restart the MCP after changing installed code.
 
 Operational memory is passive: explicit `memory-teach`, lookup, inspection, history and retirement remain available. No Docker/Kafka probes, automatic message ingestion, new execution bindings or recovery grants are provided. Existing instruction history and stored receipts are preserved; historic procedure bindings are not exposed as executable instructions through MCP. Complete pending legacy executable instruction transfers with the archived runtime before upgrading. Historical transfers are inspected and validated only; no transfer can be created or resumed through current interfaces.
 
@@ -114,8 +114,8 @@ Receipt validation checks the complete set of committed/acknowledged plans and t
 
 Install [Knowledge DSH](dsh/README.md) as the only Knowledge entry in the DSH
 profile. It resolves the current project for every session, exposes the same
-readonly tools as the original MCP connection, and owns Discovery, context
-delivery and Learning; **DSH-Harness is
+readonly tools as the original MCP connection, a bounded Confluence collection tool,
+and owns Discovery, context delivery and Learning; **DSH-Harness is
 not required**. Keep its former automatic Knowledge setting disabled to avoid
 two owners.
 

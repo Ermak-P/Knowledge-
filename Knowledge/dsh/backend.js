@@ -7,13 +7,15 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
 
 export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 60000, maintenanceTimeoutMs = 1800000,
-    semanticLearning = true } = config ?? {};
+    semanticLearning = true, confluenceInstance } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
   for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
   if (typeof semanticLearning !== 'boolean') throw Error('Invalid Knowledge semanticLearning');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, semanticLearning };
+  if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, semanticLearning, confluenceInstance };
 }
 
 export function workspace(ctx, agent, requireStore = true) {
@@ -39,7 +41,8 @@ export function workspace(ctx, agent, requireStore = true) {
 export async function invoke(subprocess, config, root, command, payload, callerSignal) {
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
     command === 'memory-learn' ? ['--native-review'] : [];
-  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, 65536, true);
+  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, 65536, true,
+    command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536);
 }
 
 export function invokeMaintenance(subprocess, config, root, command, signal) {
@@ -52,9 +55,9 @@ export function invokeRead(subprocess, config, root, tool, args, signal) {
     {tool,arguments:args}, signal, 1000016, false);
 }
 
-async function execute(subprocess, config, root, argv, payload, callerSignal, maxBytes, lifecycle) {
+async function execute(subprocess, config, root, argv, payload, callerSignal, maxBytes, lifecycle, maxInputBytes=65536) {
   const input = payload === undefined ? undefined : JSON.stringify(payload);
-  if (input && Buffer.byteLength(input, 'utf8') > 65536) throw Error('Knowledge input too large');
+  if (input && Buffer.byteLength(input, 'utf8') > maxInputBytes) throw Error('Knowledge input too large');
   const timeout = AbortSignal.timeout(config.timeoutMs);
   const signal = AbortSignal.any([callerSignal, timeout]);
   signal.throwIfAborted();

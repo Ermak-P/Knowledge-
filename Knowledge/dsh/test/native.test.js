@@ -49,11 +49,24 @@ class Model extends LlmAdapter {
   read = false;
   knowledge = false;
   contextReads = 0;
+  confluenceRead = false;
+  confluenceReview = {findings:[]};
   reviewResponse = {user:[],observations:[]};
   async resolveModel(provider,model) { return {provider,id:model,name:model}; }
   providerInfo(provider) { return {id:provider,name:provider}; }
   async *stream(request) {
     this.calls.push(request);
+    if (request.purpose === 'knowledge-confluence-learning') {
+      yield* message(JSON.stringify(typeof this.confluenceReview==='function' ? this.confluenceReview(request) : this.confluenceReview));return;
+    }
+    if (this.confluenceRead) {
+      this.confluenceRead=false;
+      const name='mcp__confluence__confluence_get_page',id='confluence-'+this.calls.length,args='{"page_id":"101"}';
+      yield {type:'block-start',index:0,blockType:'tool-call'};
+      yield {type:'tool-call-delta',index:0,id,name,argumentsDelta:args};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id,name,arguments:args}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};return;
+    }
     if (request.purpose === 'knowledge-learning') {
       yield* message(JSON.stringify(this.reviewResponse));return;
     }
@@ -305,7 +318,7 @@ test('native Knowledge tools select isolated current projects, switch workspace 
   const other=await r.harness.create('other-project',{provider:'fixture',model:'fixture'},{cwd:b.project});
   const absent=join(a.temp,'absent');mkdirSync(absent);
   const empty=await r.harness.create('empty-project',{provider:'fixture',model:'fixture'},{cwd:absent});
-  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,5);
+  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,6);
   assert.equal(r.ctx.tools.getAll(empty).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,0);
   // The actual model-facing tool and committed tool result, not just a direct backend call.
   r.model.knowledge=true;
@@ -426,4 +439,97 @@ test('knowledge-status reports database and snapshot without writes or model cal
   assert.equal(changed.project,other.project);
   assert.equal(changed.database.present,false);
   assert.deepEqual(changed.phases,{});
+});
+
+test('Confluence MCP read automatically collects candidates and explicit update imports them', {timeout:60000}, async t=>{
+  const f=fixture(t),r=await runtime(t,f.project);
+  const quote='Checkout requires a shipping address.';
+  let page={id:'101',version:{number:1},title:'Checkout',url:'https://docs.example.invalid/wiki/pages/101',
+    content:{value:quote+' 🚀',format:'markdown'}};
+  const name='mcp__confluence__confluence_get_page';
+  const tool={name,description:'Fixture Confluence page read',
+    parameters:{type:'object',properties:{page_id:{type:'string'}},required:['page_id']},
+    output:{schema:{type:'object',properties:{content:{type:'array',items:{}}},required:['content']},
+      render:(_args,value)=>value.content},
+    execute:async()=>({content:[{type:'text',text:JSON.stringify({page})}]})};
+  r.ctx.tools.include({get:n=>n===name?tool:undefined,getAll:()=>[tool]});
+  r.model.confluenceReview={findings:[{statement:quote,quote,role:'requirement'}]};
+  r.model.confluenceRead=true;
+  await r.send('Study Confluence page 101');
+  let status=cli(f.project,['status-summary']);
+  assert.equal(status.confluence.pages,1);
+  assert.equal(status.confluence.analyzed_pages,1);
+  assert.equal(status.confluence.pending_candidates,1);
+  assert.equal(status.knowledge.claims,0);
+  let phases=await r.report();
+  assert.equal(phases['Confluence Learning'].state,'COMPLETED',JSON.stringify(phases));
+  assert.equal(phases['Confluence Learning'].candidate_count,1);
+  assert.equal(phases.Discovery,undefined);
+  r.model.confluenceRead=true;
+  await r.send('Study again');
+  assert.equal(r.model.calls.filter(c=>c.purpose==='knowledge-confluence-learning').length,1);
+  assert.equal((await r.report())['Confluence Learning'].pages_unchanged,1);
+  assert.equal(cli(f.project,['status-summary']).confluence.pending_candidates,1);
+  const update=await r.ctx.commands.find(r.agent,'knowledge-update').handler({agent:r.agent,signal:new AbortController().signal});
+  assert.equal(update.kind,'success',update.text);
+  status=cli(f.project,['status-summary']);
+  assert.equal(status.confluence.applied_pages,1);
+  assert.equal(status.confluence.imported_candidates,1);
+  assert.ok(cli(f.project,['export']).records.claims.some(c=>c.statement===quote));
+  assert.ok(cli(f.project,['validate']).ok);
+  // Incomplete response cannot register or certify a partial revision.
+  page={...page,version:{number:2},truncated:true};
+  r.model.confluenceRead=true;
+  await r.send('Study changed page');
+  assert.equal((await r.report())['Confluence Learning'].state,'COMPLETED_WITH_GAPS');
+  assert.equal(cli(f.project,['status-summary']).confluence.snapshots,1);
+  // Explicit command sends an ordinary user-authorized study turn.
+  page={...page,version:{number:2},truncated:false,content:{value:'Checkout requires email.',format:'markdown'}};
+  r.model.confluenceReview={findings:[{statement:'Checkout requires email.',quote:'Checkout requires email.',role:'requirement'}]};
+  r.model.confluenceRead=true;
+  const cmd=r.ctx.commands.find(r.agent,'knowledge-confluence');
+  assert.equal((await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal})).kind,'error');
+  assert.equal((await cmd.handler({agent:r.agent,rawInput:'101',signal:new AbortController().signal})).kind,'success');
+  await r.agent.whenIdle();
+  status=cli(f.project,['status-summary']);
+  assert.equal(status.confluence.snapshots,2);
+  assert.equal(status.confluence.pending_candidates,1);
+  // The collection tool cannot apply/approve a plan or choose another project.
+  const collection='mcp__knowledge__knowledge_confluence';
+  assert.equal((await callKnowledge(r.ctx,r.agent,collection,{action:'apply',request:{}})).isError,true);
+  assert.equal((await callKnowledge(r.ctx,r.agent,collection,{action:'inventory',request:{},root:f.seed})).isError,true);
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,collection,{action:'inventory',request:{}})).ok,true);
+  const collect=async (action,request)=>payload(await callKnowledge(r.ctx,r.agent,collection,{action,request}));
+  const explicitPage={instance:'approved-other-site',page_id:'201',version:1,title:'Fallback page',
+    url:'https://other.example.invalid/wiki/pages/201',content:'Explicit documentation rule.',
+    representation:'text',retrieved_at:new Date().toISOString()};
+  const reg=await collect('register_snapshot',explicitPage);
+  const chunk=await collect('snapshot',{snapshot:reg.source.snapshot});
+  const queued=await collect('analyze',{source:reg.source,complete:true,findings:[{
+    statement:explicitPage.content,quote:explicitPage.content,role:'requirement'}],
+    coverage:{...chunk.coverage_binding,chunks:[chunk.analysis_chunk]}});
+  assert.equal(queued.candidates.length,1);
+  assert.equal(cli(f.project,['status-summary']).confluence.pending_candidates,2);
+  // A reviewer inventing a quote must not certify coverage or create candidates.
+  // Retry the durable snapshot with a Unicode page spanning multiple chunks.
+  const longQuote='Long page requires validation.';
+  page={id:'301',version:1,title:'Long page',url:'https://docs.example.invalid/wiki/pages/301',
+    content:{value:'🚀'.repeat(6000)+'\n'+longQuote,format:'markdown'}};
+  r.model.confluenceReview={findings:[{statement:'Invented.',quote:'Not on page',role:'requirement'}]};
+  r.model.confluenceRead=true;
+  await r.send('Study long Confluence page');
+  let longStatus=cli(f.project,['status-summary']).confluence;
+  assert.equal(longStatus.pages_needing_analysis,1);
+  assert.equal(longStatus.pending_candidates,2);
+  assert.equal((await r.report())['Confluence Learning'].gap_reasons['unsupported-finding'],1);
+  r.model.confluenceReview=request=>{
+    const {text}=JSON.parse(request.messages[0].content[0].text);
+    return {findings:text.includes(longQuote)?[{statement:longQuote,quote:longQuote,role:'requirement'}]:[]};
+  };
+  r.model.confluenceRead=true;
+  await r.send('Retry long page');
+  longStatus=cli(f.project,['status-summary']).confluence;
+  assert.equal(longStatus.pages_needing_analysis,0);
+  assert.equal(longStatus.pending_candidates,3);
+  assert.ok(cli(f.project,['validate']).ok);
 });

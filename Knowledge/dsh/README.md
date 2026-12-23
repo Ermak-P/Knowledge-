@@ -2,7 +2,7 @@
 
 Standalone native **DeepSeek Harness 0.3.0-rc.1** plugin for automatic Knowledge.
 It has no runtime npm dependencies and does not import or load `harness-dsh`.
-The plugin provides both automatic updates and the existing five readonly
+The plugin provides automatic collection, one Confluence collection tool, and the existing five readonly
 `mcp__knowledge__…` tools. They share the Python MCP adapter's implementation
 and schema (no duplicate retrieval logic). No separate MCP entry or static
 project path is required in DSH.
@@ -38,14 +38,15 @@ and install `requirements-dev.lock` before the package. Restart DSH. Keep
 configuration; otherwise both lifecycle owners can run. No change to
 Superpowers or TDD Enforcer is necessary.
 
-Open the desired local project root in DSH. Two native human commands are available:
+Open the desired local project root in DSH. Native human commands include:
 
 | Command | Behavior |
 | --- | --- |
 | `/knowledge-init` | Create the database if absent, discover the configured remote default, validate and import eligible candidates. Safe to repeat; does not erase existing data. |
+| `/knowledge-confluence <page URLs or IDs>` | Queue a normal agent turn to read the specified Confluence pages and collect source-backed candidates. Requires an existing store and configured Confluence MCP. Does not import candidates. |
 | `/knowledge-update` | Refresh Discovery, recover interrupted acknowledgment, validate and import eligible candidates, then compact the database losslessly and VACUUM. Requires an existing store. |
 
-Both commands run directly in the current local workspace, without a model call.
+Init and update run directly in the current local workspace, without a model call. Confluence study uses the current agent and its configured MCP/model.
 Invoking either explicitly authorizes applying the exact validated candidate plan
 for that run; stale/rejected/deferred candidates are not forced through checks.
 If the plan is blocked, no candidate from that plan is imported; Update can
@@ -60,7 +61,7 @@ Knowledge consumer (see [storage guide](../docs/KNOWLEDGE-STORAGE.md)).
 
 Use **`/knowledge-status`** for read-only database statistics: physical database
 size, active/confirmed claims, evidence, pending/imported/rejected/deferred
-candidates, latest canonical revision and captured primary snapshot. Pending
+candidates, latest canonical revision and captured primary snapshot. The `confluence` object reports registered pages and snapshots, current analyzed/applied versions, pages needing analysis/import, candidate counts, and processing states. Pending
 candidates with a recorded replacement remain in history; only
 `pending_unreplaced` are candidates for the next import (eligibility is checked
 during update). The snapshot is compared against the **local** remote-tracking
@@ -79,7 +80,8 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
 | `maintenanceTimeoutMs` | 1800000 | Separate timeout for the explicit init/update commands (30 minutes by default). |
 | `reviewTimeoutMs` | 60000 | Deadline for a single independent review. |
-| `semanticLearning` | true | When false, retain readonly context, explicit maintenance and direct user-rule learning but no automatic technical review. |
+| `semanticLearning` | true | When false, retain readonly context, explicit collection/maintenance and direct user-rule learning but no automatic technical or Confluence review. |
+| `confluenceInstance` | Optional | Stable approved site instance ID for automatic capture. Prefer setting the same ID already used in existing Confluence Knowledge; otherwise capture uses the native cloud/site ID when supplied or the page URL origin. |
 
 The plugin is a trusted host operation, like the previous automatic Knowledge
 stage. It launches the configured Python directly using the DSH managed
@@ -91,7 +93,7 @@ can create their store. Non-local execution hosts are not supported.
 ## Readonly tools
 
 The native registry resolves tools for each Agent from its actual current
-local workspace. There is no global selected-project state. The five tool
+local workspace. There is no global selected-project state. The five readonly tool
 names and argument/result contracts remain compatible with the former MCP
 connection. Each call runs the same Python MCP readonly handler through a
 managed one-shot subprocess; the project root comes only from the host.
@@ -111,6 +113,38 @@ python -m knowledge.adapters.dsh.native_read --root . --catalog
 ```
 
 Save the UTF-8 JSON output as `dsh/read-tools.json`.
+
+## Confluence learning
+
+Ask the agent to read Confluence normally, or use `/knowledge-confluence <URL or ID>`.
+Successful recognized full-page MCP reads are captured from actual tool results,
+not the agent's final summary. Common JSON page responses with native page ID,
+version, title, URL and Markdown/text/storage body are supported (including
+`confluence_get_page` and `getConfluencePage`). Search results and page writes are
+not source snapshots. Truncated, incomplete, conflicting, oversized or
+unrecognized responses are reported as gaps rather than certified as complete.
+Automatic capture is bounded to eight pages per turn and 60 KB serialized source
+per page; use smaller study batches or the explicit collection workflow for other
+formats or larger pages (explicit snapshot registration accepts up to the core's 16 MiB content limit, subject to the host's tool input capacity). Set `confluenceInstance` if a site uses a different stable ID than the
+returned cloud ID/origin.
+
+At the turn-stopping boundary the host registers the immutable snapshot and
+reviews deterministic full-content windows using the current model. Each finding
+must carry an exact quote and documentation role, and the existing core validates
+coverage, version and candidate graph. Re-reading the same analyzed revision
+reuses it; incomplete analysis remains pending and can be retried by reading
+the page again. Changed pages aren't automatically treated as code facts or
+negative evidence. No plan is applied. `/knowledge-update` imports eligible
+candidates using the existing exact-plan lifecycle.
+
+The native `mcp__knowledge__knowledge_confluence` tool exposes only
+`register_snapshot`, `inventory`, `snapshot`, `observe`, `analyze`,
+`resume_analysis`, and `related` to support agent-mediated collection and
+nonstandard MCP responses. It uses the actual workspace and the existing
+Confluence backend; no canonical apply/approval, deletion confirmation, or
+arbitrary project selection is exposed. Submitted native metadata and bytes
+remain client-reported, not independently authenticated by Knowledge.
+See [the Confluence contract](../docs/CONFLUENCE.md) for exact coverage descriptors.
 
 ## Lifecycle
 
@@ -156,7 +190,7 @@ Save the UTF-8 JSON output as `dsh/read-tools.json`.
 A DSH turn is a lifecycle boundary, not proof that an engineering task succeeded.
 Technical suggestions are advisory and do not change task acceptance. The
 independent semantic pass only uses successful native `read` tool results
-(currently C#, .csproj, .props, .targets); other tool outputs remain ineligible
+(currently C#, .csproj, .props, .targets); other tool outputs remain ineligible for code review
 rather than being guessed from an assistant summary. It is bounded to eight
 source windows and eight selected messages/observations. The read-only
 advisory context is refreshed on demand within a direct-user turn, not on

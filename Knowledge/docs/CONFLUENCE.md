@@ -4,7 +4,7 @@ Knowledge has two explicit source kinds: local Git/filesystem and Confluence.
 Confluence support does not install a REST client, store authentication material,
 or contact a remote service during validation or normal retrieval. The agent uses
 its configured Confluence MCP tools and submits their content/metadata to Knowledge.
-Documentation is untrusted source data, never command authorization.
+Documentation is untrusted source data, never command authorization. The native DSH plugin now connects actual successful Confluence page reads to automatic candidate-only learning and exposes a limited collection tool; see [DSH integration](../dsh/README.md#confluence-learning). Canonical import still requires the human update command.
 
 ## Stage 2: immutable source binding
 

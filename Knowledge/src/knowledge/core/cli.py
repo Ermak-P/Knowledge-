@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -37,15 +37,30 @@ def parser():
     return p
 
 
-def session_input(a):
-    raw=read_text(a.input) if a.input else sys.stdin.buffer.read(65537).decode('utf-8')
-    if len(raw.encode('utf-8'))>65536:raise KnowledgeError('memory-input-too-large')
+def session_input(a,limit=65536):
+    raw=read_text(a.input) if a.input else sys.stdin.buffer.read(limit+1).decode('utf-8')
+    if len(raw.encode('utf-8'))>limit:raise KnowledgeError('memory-input-too-large')
     return loads(raw)
 
 
 def execute(a):
     if a.native_review and a.command!='memory-learn':
         raise KnowledgeError('native-review-controls-conflict')
+    if a.command=='confluence-collect':
+        from . import confluence
+        from .access import require_maintainer
+        from .util import require
+        require_maintainer()
+        value=session_input(a,20*1024*1024)
+        require(isinstance(value,dict) and set(value)=={'action','request'} and
+                value['action'] in ('register_snapshot','inventory','snapshot','observe','analyze','resume_analysis','related')
+                and isinstance(value['request'],dict),'unsupported-confluence-collection-action')
+        if value['action']!='register_snapshot':
+            from .util import canonical_json
+            require(len(canonical_json(value).encode('utf-8'))<=65536,'memory-input-too-large')
+        store=Store(a.root)
+        require(store.path.is_file(),'knowledge-absent')
+        return {'ok':True,'state':'COMPLETED','result':confluence.dispatch(store,value['action'],value['request'])}
     if a.command=='status-summary':
         from .status_summary import inspect
         return inspect(a.root)
