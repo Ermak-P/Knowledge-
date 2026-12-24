@@ -93,7 +93,9 @@ def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
     if reported is None:return None,None
     if scope is None:return {'claims':[],'evidence':[],'relationships':[],'_excluded':[]},{**reported,'candidates':0,'checked':0,'unchecked':0}
     states=life.latest(db,copy=False)
-    eligible={**records,'claims':[c for c in records['claims'] if states[c['id']]['lifecycle']=='active']}
+    from .trust import effective_claim
+    evidence={e['id']:e for e in records['evidence']}
+    eligible={**records,'claims':[effective_claim(c,evidence) for c in records['claims'] if states[c['id']]['lifecycle']=='active']}
     preliminary=ContextEngine().rank(eligible,task,include_unconfirmed,source_paths=source_paths,provisional=True,focus=True)
     ranked=[identifier for _,identifier,_ in preliminary]
     identifiers=_closure(records,ranked,min(256,max(40,4*max_items)))

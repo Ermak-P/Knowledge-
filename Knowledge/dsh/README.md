@@ -236,3 +236,11 @@ and managed subprocess services, and runs the actual Python CLI on disposable
 Git repositories. Only model responses are scripted. The ordinary Python
 functional suite also verifies primary evidence, compatibility with historical
 Harness learning, candidate approval and retrieval freshness.
+
+Technical observations produced by the independent model review are stored as
+`INFERRED`, even if they cite intact primary source lines. They are excluded
+from confirmed retrieval; the Knowledge operator can inspect and explicitly
+confirm or reject a particular revision using `lesson-review-inventory`,
+`lesson-review-preview` and `lesson-review-submit`. The native commands will
+not silently rebind a database after a Git history conflict or approve such a
+human decision themselves.

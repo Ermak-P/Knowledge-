@@ -89,8 +89,8 @@ def inventory_connection(db, project, old, knowledge_base=None):
     require(metadata.get('confluence-schema') in (None,*cf.SUPPORTED_SCHEMAS),'identity-unsupported-confluence-version')
     require(metadata.get('confluence-sync-schema') in (None,cs.SCHEMA),'identity-unsupported-confluence-sync-version')
     require(metadata.get(cc.META) in (None,cc.SCHEMA),'identity-unsupported-confluence-command-version')
-    metadata_prefixes=(*PREFIXES,cs.REFRESH,APPROVAL_PREFIX,MAINTENANCE_PREFIX,PREPARED_PREFIX,SERIES_PREFIX)
-    require(all(k in ('format','project','p1','operations','migration','confluence-schema','confluence-sync-schema','confluence-gc-registrations',cc.META) or k.startswith(metadata_prefixes)
+    metadata_prefixes=(*PREFIXES,'lesson-review-v1:',cs.REFRESH,APPROVAL_PREFIX,MAINTENANCE_PREFIX,PREPARED_PREFIX,SERIES_PREFIX)
+    require(all(k in ('format','project','p1','operations','migration','confluence-schema','confluence-sync-schema','confluence-gc-registrations','repository-binding-v1',cc.META) or k.startswith(metadata_prefixes)
                 for k in metadata),'identity-unknown-metadata-extension')
     require(not any(t in ('trigger','view') for t,_,_,_ in schema),'identity-unknown-schema-object')
     indexes=set()
@@ -336,6 +336,10 @@ def stage(project,snapshot,source,rows,work,txn):
                         values.append((*row[:-1],canonical_json(value)))
                 db.executemany('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in columns)+')',values)
             db.execute("INSERT INTO metadata VALUES ('confluence-schema',?)",(version,))
+        from .repository_binding import baseline, KEY as REPOSITORY_KEY
+        with closing(sqlite3.connect(work/'source.sqlite3',factory=Connection)) as original:
+            binding=baseline(original)
+        if binding is not None:db.execute('INSERT INTO metadata VALUES (?,?)',(REPOSITORY_KEY,canonical_json(binding)))
         db.execute('CREATE TABLE identity_archive(source_table TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source_table,ordinal))')
         for table,items in rows.items():
             db.executemany('INSERT INTO identity_archive VALUES (?,?,?)',[(table,n,canonical_json(list(row))) for n,row in enumerate(items)])

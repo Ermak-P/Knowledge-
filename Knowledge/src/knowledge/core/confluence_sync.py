@@ -250,8 +250,8 @@ def build_proposals(store,db,source,findings,complete,reviews=None,coverage_chec
             claim=touched.setdefault(old['id'],deepcopy(old))
         else:
             cid='cf.claim.'+digest([store.project.identity,statement,kind,role])[:40]
-            claim=dict(id=cid,statement=statement,type=kind,status='INFERRED' if role=='implementation' else 'CONFIRMED',evidence=[],
-                       provenance={'actor':'knowledge-confluence','method':'confluence-documentation-v1:'+role},last_verified=None if role=='implementation' else data['retrieved_at'][:10],depends_on=[],conflicts_with=[])
+            claim=dict(id=cid,statement=statement,type=kind,status='INFERRED' if role in ('implementation','historical','proposed') or statement.strip()!=quote.strip() else 'CONFIRMED',evidence=[],
+                       provenance={'actor':'knowledge-confluence','method':'confluence-documentation-v1:'+role},last_verified=None if role in ('implementation','historical','proposed') or statement.strip()!=quote.strip() else data['retrieved_at'][:10],depends_on=[],conflicts_with=[])
             touched[cid]=claim;by_statement[statement]=[claim];new_count+=1
         eid=evidence_id(claim['id'],source,quote,role)
         evidence=dict(id=eid,type='supporting' if role=='implementation' else 'direct-authoritative',status='active',source={**source,'reference':data['url'],'role':role},

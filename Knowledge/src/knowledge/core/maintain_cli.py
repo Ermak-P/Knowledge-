@@ -6,7 +6,7 @@ from .util import KnowledgeError,loads,read_text,emit_json
 
 def main():
     p=argparse.ArgumentParser(description='Approved Knowledge maintenance')
-    p.add_argument('command',choices=['identity-inventory','identity-preview','identity-apply','identity-recover','identity-rollback-preview','identity-rollback','identity-history','backup-preview','upgrade-preview','restore-preview','apply','status','recover','doctor','runtime-migrate','storage','plans-preview','plans-clean','storage-repack-preview','storage-repack'])
+    p.add_argument('command',choices=['identity-inventory','identity-preview','identity-apply','identity-recover','identity-rollback-preview','identity-rollback','identity-history','backup-preview','backup-verify','upgrade-preview','restore-preview','apply','status','recover','doctor','runtime-migrate','storage','plans-preview','plans-clean','storage-repack-preview','storage-repack'])
     p.add_argument('--root',required=True);p.add_argument('--destination');p.add_argument('--archive');p.add_argument('--recovery');p.add_argument('--input',type=Path);p.add_argument('--approve')
     p.add_argument('--old-identity');p.add_argument('--workspace');p.add_argument('--transaction')
     p.add_argument('--offline', action='store_true')
@@ -44,6 +44,10 @@ def main():
             elif a.command=='identity-history':value=im.history(a.root,a.table,a.cursor,a.limit,a.contents)
             elif a.command=='identity-rollback-preview':value=im.rollback_preview(a.root,a.transaction)
             else:value=im.recover(a.root,a.transaction,a.command=='identity-rollback',a.approve)
+        elif a.command=='backup-verify':
+            from .project import Project
+            manifest,_=m.read_backup(a.archive,Project(a.root))
+            value={'ok':True,'state':'VERIFIED','manifest':manifest}
         elif a.command.endswith('-preview'):value=m.preview(a.root,a.command.removesuffix('-preview'),a.destination,a.archive,a.recovery)
         elif a.command=='apply':value=m.apply(a.root,loads(read_text(a.input)),a.approve)
         elif a.command in ('status','recover'):value=getattr(m,a.command)(a.root)

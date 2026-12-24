@@ -211,7 +211,8 @@ def active(store,db,records,diagnostics=False,*,identifiers=None,verified_scope=
             if identifier in allowed:
                 allowed.remove(identifier)
                 pending.append(identifier)
-    result=dict(claims=[dict(c,_revision_state={'lifecycle':'active','revision':states[c['id']]['revision'],'freshness':checks[c['id']]}) for c in selected if c['id'] in allowed],
+    from .trust import effective_claim
+    result=dict(claims=[dict(effective_claim(c,evidence),_revision_state={'lifecycle':'active','revision':states[c['id']]['revision'],'freshness':checks[c['id']]}) for c in selected if c['id'] in allowed],
         evidence=records['evidence'],relationships=[r for r in records['relationships'] if states[r['id']]['lifecycle']=='active' and r['from'] in allowed and r['to'] in allowed])
     if diagnostics:
         result['_excluded']=[]

@@ -35,20 +35,30 @@ def inspect(root):
                 'note':'Stored counts only; not a full integrity or evidence-freshness validation.'}
         if not store.path.exists():
             return {**result,'state':'SKIPPED','next_action':'/knowledge-init'}
-        with store._telemetry_connection({'records','revisions','queue','plans','scans','confluence_pages','confluence_snapshots','confluence_candidates'}) as db:
+        with store._telemetry_connection({'records','revisions','queue','plans','scans','confluence_pages','confluence_snapshots','confluence_candidates','json_each','operational_current'}) as db:
             size=store.path.stat().st_size
             result['database'].update(size_bytes=size,size_mib=round(size/1048576,2))
             revised=lifecycle.enabled(db)
             result['database']['revision_tracking']=revised
             records=dict(db.execute('SELECT kind,COUNT(*) FROM records GROUP BY kind'))
+            from .trust import MODEL_METHODS, DOCUMENT_PREFIX
+            methods=tuple(sorted(MODEL_METHODS))+(DOCUMENT_PREFIX+'implementation',DOCUMENT_PREFIX+'historical',DOCUMENT_PREFIX+'proposed')
+            status_sql="""CASE WHEN json_extract(c.payload,'$.status')='CONFIRMED' AND (
+                json_extract(c.payload,'$.provenance.method') IN (?,?,?,?,?) OR
+                (json_extract(c.payload,'$.provenance.method') LIKE 'confluence-documentation-v1:%'
+                 AND NOT EXISTS (SELECT 1 FROM json_each(c.payload,'$.evidence') i
+                    JOIN records e ON e.id=i.value AND e.kind='evidence'
+                    WHERE json_extract(e.payload,'$.status')='active' AND
+                    trim(json_extract(e.payload,'$.description'))=trim(json_extract(c.payload,'$.statement'))))
+                ) THEN 'INFERRED' ELSE json_extract(c.payload,'$.status') END"""
             if revised:
-                groups=db.execute("""SELECT json_extract(c.payload,'$.status'),
+                groups=db.execute("SELECT "+status_sql+""",
                                             json_extract(r.payload,'$.lifecycle'),COUNT(*)
                                      FROM records c LEFT JOIN revisions r ON r.id=c.id AND r.revision=
                                        (SELECT MAX(revision) FROM revisions WHERE id=c.id)
-                                     WHERE c.kind='claims' GROUP BY 1,2""")
+                                     WHERE c.kind='claims' GROUP BY 1,2""",methods)
             else:
-                groups=db.execute("SELECT json_extract(payload,'$.status'),'legacy',COUNT(*) FROM records WHERE kind='claims' GROUP BY 1")
+                groups=db.execute("SELECT "+status_sql+",'legacy',COUNT(*) FROM records c WHERE kind='claims' GROUP BY 1",methods)
             counts=list(groups)
             active=sum(n for _,state,n in counts if state=='active')
             confirmed=sum(n for status,state,n in counts if status=='CONFIRMED' and state=='active')
@@ -99,12 +109,18 @@ def inspect(root):
                         if status in ('pending','imported'):confluence[status+'_candidates']=count
             result['confluence']=confluence
             try:
+                from .repository_binding import guard
+                guard(store,db)
                 result['primary_snapshot']=_primary(db,store.project.root,revised)
             except (KnowledgeError,OSError) as error:
                 result['primary_snapshot']={'state':'UNKNOWN','remote_checked':False,
                                             'reason':getattr(error,'code','source-status-unavailable')}
         if not revised:
             result['next_action']='upgrade-required'
+        elif result['primary_snapshot'].get('reason')=='repository-binding-required':
+            result['next_action']='repository-bind-preview'
+        elif result['primary_snapshot'].get('reason')=='repository-remote-unverified':
+            result['next_action']='/knowledge-update'
         elif any(result['confluence']['status_totals'].get(status,0) for status in ('SNAPSHOT_REGISTERED','ANALYSIS_REQUIRED','PARTIAL_ANALYSIS','ANALYSIS_SUBMITTING')):
             result['next_action']='/knowledge-confluence'
         elif pending>replaced or plans.get('COMMITTED',0) or result['primary_snapshot']['state'] in ('STALE','NOT_SCANNED'):

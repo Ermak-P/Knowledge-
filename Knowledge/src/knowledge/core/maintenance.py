@@ -6,7 +6,7 @@ No competing Knowledge writer and no canonical SQL mutation. Restore touches onl
 owned metadata; a durable fence prevents ordinary access to a partial restore.
 """
 from contextlib import contextmanager
-import hashlib,json,os,platform,sqlite3,stat,tempfile,uuid,zipfile
+import hashlib,json,os,platform,shutil,sqlite3,stat,tempfile,uuid,zipfile
 from pathlib import Path
 from .. import __version__
 from .project import Project,safe_path,safe_tree
@@ -16,7 +16,12 @@ from .runtime_paths import INFRASTRUCTURE, data_entries, move_entries, storage_f
 from .store import Store
 from .sqlite_snapshot import Connection
 from .util import loads,read_text,canonical_json,digest,fingerprint,require,KnowledgeError,write_json
-MAX_BYTES=128*1024*1024
+# Separate bounds for compressed archives, expanded contents and individual members.
+MAX_BYTES=16*1024**3
+MAX_MEMBER_BYTES=8*1024**3
+MAX_MANIFEST_BYTES=16*1024**2
+BLOCK_BYTES=1024**2
+MAX_MEMBERS=10000
 SUPPORTED_PRODUCTS=('0.3.0rc1','0.4.0rc1','0.4.0rc2','0.4.0rc3','0.4.0rc4',__version__)
 
 def valid_marker(value):
@@ -29,6 +34,15 @@ def valid_marker(value):
 def fault(phase):pass
 
 def sha(data):return hashlib.sha256(data).hexdigest()
+def file_hash(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def space_for(directory, size):
+    require(shutil.disk_usage(directory).free >= size,'maintenance-insufficient-disk-space')
+
+
 def profile():return 'windows' if os.name=='nt' else platform.system().lower()
 
 @contextmanager
@@ -48,7 +62,9 @@ def frozen(root,recovery=False):
                 except sqlite3.OperationalError as error:
                     connection.close();raise KnowledgeError('maintenance-sqlite-busy') from error
                 project._maintenance_reservations.append(connection)
-            yield project
+            with tempfile.TemporaryDirectory(prefix='knowledge-maintenance-') as tmp:
+                project._maintenance_tmp=Path(tmp)
+                yield project
     finally:
         release_reservations(project)
         if lock:lock.close()
@@ -70,8 +86,8 @@ def source_identity(root):
             for name in names:
                 p=Path(directory)/name
                 if name.startswith('.') or p.suffix.lower() in ('.zip','.pyc','.dll','.pdb','.exe','.png','.jpg','.pdf'):continue
-                safe_path(p);require(p.stat().st_size<=2*1024*1024,'maintenance-source-too-large')
-                files[p.relative_to(root).as_posix()]=sha(p.read_bytes())
+                safe_path(p)
+                files[p.relative_to(root).as_posix()]=file_hash(p)
     except OSError as error:
         try:path=Path(error.filename).relative_to(root).as_posix() if error.filename else '.'
         except ValueError:path='.'
@@ -88,22 +104,23 @@ def database_counts(db, project, corrupt_error):
     return {t:db.execute('SELECT count(*) FROM "'+t+'"').fetchone()[0] for t in tables}
 
 
-def database(path,project):
+def database(path,project,destination):
     db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15,factory=Connection)
     try:
         counts = database_counts(db, project, 'maintenance-database-corrupt')
         legacy=project.root/'.ai'
         require(not (legacy.exists() and any(legacy.iterdir())) or db.execute("SELECT 1 FROM metadata WHERE key='migration'").fetchone() is not None,'ambiguous-dual-stores')
-        with tempfile.TemporaryDirectory() as tmp:
-            p=Path(tmp)/'snapshot.sqlite3';target=sqlite3.connect(p)
-            try:db.backup(target);target.commit()
-            finally:target.close()
-            return p.read_bytes(),counts
+        space_for(destination.parent,path.stat().st_size)
+        with closing(sqlite3.connect(destination)) as target:
+            db.backup(target,pages=256);target.commit()
+        return counts
     except sqlite3.DatabaseError as e:raise KnowledgeError('maintenance-database-corrupt') from e
     finally:db.close()
 
 def snapshot(project,allow_absent=False):
     files={};counts={};first=source_identity(project.root)
+    work=project._maintenance_tmp/uuid.uuid4().hex;work.mkdir()
+    total=0
     for folder in ('.knowledge',):
         base=project.root/folder;safe_tree(base)
         if not base.exists():continue
@@ -111,12 +128,18 @@ def snapshot(project,allow_absent=False):
             if path.name in ('writer.lock','init.lock') or path.name.endswith(('.sqlite3-journal','.sqlite3-wal','.sqlite3-shm')):continue
             require(not any(word in path.name.casefold() for word in ('credential','secret','privatekey')) and path.suffix.lower() not in ('.pem','.key','.pfx'),'backup-sensitive-file')
             rel=path.relative_to(project.root).as_posix()
+            size=path.stat().st_size
+            total+=size
+            require(size<=MAX_MEMBER_BYTES and total<=MAX_BYTES and len(files)<MAX_MEMBERS-1,'backup-too-large')
+            target=work/str(len(files))
             if rel == '.knowledge/store.sqlite3':
-                files[rel],counts[folder]=database(path,project)
+                counts[folder]=database(path,project,target)
             else:
-                files[rel]=path.read_bytes()
+                space_for(work,size)
+                shutil.copyfile(path,target)
+            files[rel]=target
     require(files or allow_absent,'maintenance-state-absent')
-    require(sum(map(len,files.values()))<=MAX_BYTES,'backup-too-large')
+    require(sum(p.stat().st_size for p in files.values())<=MAX_BYTES,'backup-too-large')
     require(first==source_identity(project.root),'source-changed-during-maintenance')
     marker=project.runtime.maintenance/'product-state.json';safe_path(marker)
     product_state=loads(read_text(marker)) if marker.exists() else None
@@ -125,7 +148,7 @@ def snapshot(project,allow_absent=False):
     if '.knowledge' in counts:
         with closing(sqlite3.connect((project.root/'.knowledge/store.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:extension=1 if dict(db.execute('SELECT key,value FROM metadata')).get('p1')=='1' else None
     formats={'knowledge':'knowledge-sqlite-v1' if '.knowledge' in counts else None,'extension':extension,'harness':None}
-    return dict(version=1,project=project.identity,root=str(project.root),platform=profile(),product=__version__,formats=formats,source=first,files={p:sha(data) for p,data in files.items()},counts=counts,product_state=product_state),files
+    return dict(version=1,project=project.identity,root=str(project.root),platform=profile(),product=__version__,formats=formats,source=first,files={p:file_hash(data) for p,data in files.items()},counts=counts,product_state=product_state),files
 
 def absent_destination(path,root):
     path=Path(path).absolute();safe_path(path)
@@ -145,64 +168,100 @@ def preview(root,operation,destination=None,archive=None,recovery=None):
         if operation in ('backup','upgrade'):value['destination']=str(absent_destination(destination,project.root))
         else:
             manifest,_=read_backup(archive,project)
-            value.update(archive=str(Path(archive).absolute()),archive_sha256=sha(Path(archive).read_bytes()),manifest=manifest,recovery=str(absent_destination(recovery,project.root)))
+            value.update(archive=str(Path(archive).absolute()),archive_sha256=file_hash(Path(archive)),manifest=manifest,recovery=str(absent_destination(recovery,project.root)))
         if operation=='upgrade':value['transition']={'from':state['product_state'].get('product') if state['product_state'] else None,'to':__version__,'formats_unchanged':True}
         return {'ok':True,'preview':value,'fingerprint':fingerprint(value),'quiescence':'execution lease, exclusive gate; ordinary writers/readers refused during apply','relocation':'root-bound state; package transfer and fresh-project initialization supported'}
 
 def create_backup(project,path,state,files):
     path=absent_destination(path,project.root);path.parent.mkdir(parents=True,exist_ok=True);safe_path(path.parent)
-    manifest={**state,'archive_version':1,'file_count':len(files),'cross_store':'exclusive participating-writer freeze; SQLite backup API; same-root/same-OS restore'}
+    sizes={name:source.stat().st_size for name,source in files.items()}
+    manifest={**state,'archive_version':2,'file_count':len(files),'file_sizes':sizes,
+              'cross_store':'exclusive participating-writer freeze; SQLite backup API; same-root/same-OS restore'}
+    raw=canonical_json(manifest).encode('utf-8')
+    require(len(raw)<=MAX_MANIFEST_BYTES and sum(sizes.values())+len(raw)<=MAX_BYTES,'backup-too-large')
+    space_for(path.parent,sum(sizes.values())+len(raw))
     tmp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
-        with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
-            z.writestr('MANIFEST.json',canonical_json(manifest))
-            for rel,data in files.items():z.writestr(rel,data)
-        read_backup(tmp,project);os.replace(tmp,path)
+        with zipfile.ZipFile(tmp,'x',zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+            z.writestr('MANIFEST.json',raw)
+            for rel,source in files.items():z.write(source,rel)
+        read_backup(tmp,project)
+        require(not path.exists(),'destination-must-be-absent')
+        os.link(tmp,path)
     finally:
         if tmp.exists():tmp.unlink()
-    return dict(path=str(path),sha256=sha(path.read_bytes()),manifest=manifest)
+    return dict(path=str(path),sha256=file_hash(path),manifest=manifest)
 
-def read_backup(archive,project):
+
+def read_backup(archive,project,*,destination=None):
+    """Validate through bounded streaming extraction. Return manifest and hashes.
+
+    With a destination, leave verified files there for the restore transaction.
+    Without one, remove the isolated verification copy before returning.
+    """
     path=Path(archive).absolute();safe_path(path);require(path.is_file() and path.stat().st_size<=MAX_BYTES,'backup-unavailable-or-too-large')
+    if destination is None:
+        with tempfile.TemporaryDirectory(prefix='knowledge-verify-') as tmp:
+            return read_backup(path,project,destination=Path(tmp)/'verified')
+    destination=Path(destination)
+    safe_path(destination);require(not destination.exists(),'backup-extraction-destination-exists')
+    destination.mkdir(parents=True)
     try:
         with zipfile.ZipFile(path) as z:
-            infos=z.infolist();require(len(infos)<=10000 and sum(i.file_size for i in infos)<=MAX_BYTES,'backup-too-large')
+            infos=z.infolist()
+            require(len(infos)<=MAX_MEMBERS and sum(i.file_size for i in infos)<=MAX_BYTES and
+                    all(i.file_size<=MAX_MEMBER_BYTES for i in infos),'backup-too-large')
             names=[i.filename for i in infos];require(len(names)==len(set(n.casefold() for n in names)),'backup-member-collision')
             require('MANIFEST.json' in names,'backup-manifest-missing')
+            require(z.getinfo('MANIFEST.json').file_size<=MAX_MANIFEST_BYTES,'backup-manifest-too-large')
             for info in infos:
                 p=Path(info.filename)
-                require(not p.is_absolute() and '..' not in p.parts and '\\' not in info.filename and ':' not in info.filename and not info.is_dir(),'unsafe-backup-path')
+                require(not p.is_absolute() and all(part not in ('','.','..') for part in info.filename.split('/')) and
+                        '\\' not in info.filename and ':' not in info.filename and not info.is_dir(),'unsafe-backup-path')
                 require(stat.S_IFMT(info.external_attr>>16) in (0,stat.S_IFREG),'backup-links-denied')
-                require(info.filename=='MANIFEST.json' or p.parts[0] == '.knowledge','unsafe-backup-path')
-                require(p.parts[0] != '.knowledge' or (len(p.parts) > 1 and p.parts[1].casefold() not in INFRASTRUCTURE),
+                require(info.filename=='MANIFEST.json' or p.parts[0]=='.knowledge','unsafe-backup-path')
+                require(p.parts[0]!='.knowledge' or (len(p.parts)>1 and p.parts[1].casefold() not in INFRASTRUCTURE),
                         'backup-runtime-infrastructure-conflict')
                 safe_path(project.root/p)
-            manifest=loads(z.read('MANIFEST.json').decode('utf-8'))
+            with z.open('MANIFEST.json') as stream:
+                raw=stream.read(MAX_MANIFEST_BYTES+1)
+            require(len(raw)<=MAX_MANIFEST_BYTES,'backup-manifest-too-large')
+            manifest=loads(raw.decode('utf-8'))
             require(isinstance(manifest,dict) and isinstance(manifest.get('files'),dict) and isinstance(manifest.get('counts'),dict),'invalid-backup-manifest')
             require(type(manifest.get('archive_version')) is int and type(manifest.get('version')) is int,'unsupported-backup-version')
-            require(manifest.get('archive_version')==1 and manifest.get('version')==1 and isinstance(manifest.get('formats'),dict) and set(manifest['formats'])=={'knowledge','extension','harness'} and manifest['formats']['knowledge'] in (None,'knowledge-sqlite-v1') and manifest['formats']['extension'] in (None,1) and manifest['formats']['harness'] is None,'unsupported-backup-version')
+            require(manifest['archive_version'] in (1,2) and manifest['version']==1 and isinstance(manifest.get('formats'),dict) and set(manifest['formats'])=={'knowledge','extension','harness'} and manifest['formats']['knowledge'] in (None,'knowledge-sqlite-v1') and manifest['formats']['extension'] in (None,1) and manifest['formats']['harness'] is None,'unsupported-backup-version')
             require(manifest['project']==project.identity and manifest['root']==str(project.root),'backup-project-mismatch-no-relocation')
             require(manifest.get('product') in SUPPORTED_PRODUCTS and valid_marker(manifest.get('product_state')),'unsupported-backup-product')
             require(manifest['platform']==profile(),'cross-platform-state-restore-unsupported')
             require(set(names)=={'MANIFEST.json',*manifest['files']},'backup-inventory-mismatch')
-            files={name:z.read(name) for name in manifest['files']}
-            require(all(sha(data)==manifest['files'][name] for name,data in files.items()),'backup-checksum-mismatch')
-            require(len(files)==manifest['file_count'],'backup-count-mismatch')
-            for name,data in files.items():
-                if name == '.knowledge/store.sqlite3':
-                    actual=validate_database_bytes(data,project)
-                    require(actual==manifest['counts'].get(name.split('/')[0]),'backup-semantic-count-mismatch')
-            return manifest,files
-    except (zipfile.BadZipFile,KeyError,UnicodeError) as e:raise KnowledgeError('invalid-backup') from e
+            require(len(manifest['files'])==manifest['file_count'],'backup-count-mismatch')
+            sizes={name:z.getinfo(name).file_size for name in manifest['files']}
+            if manifest['archive_version']==2:
+                require(sizes==manifest.get('file_sizes'),'backup-size-mismatch')
+            space_for(destination,sum(sizes.values()))
+            for name,expected in manifest['files'].items():
+                target=destination/name;safe_path(target);target.parent.mkdir(parents=True,exist_ok=True)
+                hashed=hashlib.sha256();size=0
+                with z.open(name) as incoming,target.open('xb') as outgoing:
+                    while block:=incoming.read(BLOCK_BYTES):
+                        size+=len(block);require(size<=sizes[name],'backup-size-mismatch')
+                        hashed.update(block);outgoing.write(block)
+                    outgoing.flush();os.fsync(outgoing.fileno())
+                require(size==sizes[name] and hashed.hexdigest()==expected,'backup-checksum-mismatch')
+                if name=='.knowledge/store.sqlite3':
+                    require(validate_database_file(target,project)==manifest['counts'].get('.knowledge'),'backup-semantic-count-mismatch')
+            return manifest,dict(manifest['files'])
+    except BaseException as error:
+        shutil.rmtree(destination,ignore_errors=True)
+        if isinstance(error,(zipfile.BadZipFile,KeyError,UnicodeError)):
+            raise KnowledgeError('invalid-backup') from error
+        raise
 
-def validate_database_bytes(data,project):
-    with tempfile.TemporaryDirectory() as tmp:
-        path=Path(tmp)/'state.sqlite3';path.write_bytes(data)
-        db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,factory=Connection)
-        try:
-            return database_counts(db, project, 'backup-database-corrupt')
-        except sqlite3.DatabaseError as e:raise KnowledgeError('backup-database-corrupt') from e
-        finally:db.close()
+
+def validate_database_file(path,project):
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
+        try:return database_counts(db,project,'backup-database-corrupt')
+        except sqlite3.DatabaseError as error:raise KnowledgeError('backup-database-corrupt') from error
 
 
 def apply(root,value,approval):
@@ -222,16 +281,24 @@ def apply(root,value,approval):
         if op=='backup':return dict(ok=True,operation=op,backup=create_backup(project,value['destination'],state,files))
         txn=uuid.uuid4().hex;base=project.runtime.maintenance/'transactions'/txn;base.mkdir(parents=True);safe_path(base)
         journal=dict(version=1,id=txn,operation=op,project=project.identity,status='PREPARED',preview=value,approval=approval)
-        if op in ('upgrade',):
-            journal['backup']=create_backup(project,value['destination'],state,files)
-        else:
-            require(sha(Path(value['archive']).read_bytes())==value['archive_sha256'],'backup-changed-after-preview')
-            manifest,restored=read_backup(value['archive'],project);require(manifest==value['manifest'],'backup-changed-after-preview')
-            saved=absent_destination(value['recovery'],project.root);saved.mkdir(parents=True);journal['saved']=str(saved)
-            for rel,data in restored.items():
-                path=base/'staged'/rel;safe_path(path);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
-            journal['desired_files']=manifest['files']
-        write_json(base/'journal.json',journal, compact=True);write_json(project.runtime.fence,{'version':1,'transaction':txn,'project':project.identity}, compact=True)
+        try:
+            if op in ('upgrade',):
+                journal['backup']=create_backup(project,value['destination'],state,files)
+            else:
+                require(file_hash(Path(value['archive']))==value['archive_sha256'],'backup-changed-after-preview')
+                manifest,_=read_backup(value['archive'],project,destination=base/'staged')
+                require(manifest==value['manifest'] and file_hash(Path(value['archive']))==value['archive_sha256'],'backup-changed-after-preview')
+                saved=absent_destination(value['recovery'],project.root);saved.mkdir(parents=True);journal['saved']=str(saved)
+                journal['desired_files']=manifest['files']
+            write_json(base/'journal.json',journal, compact=True);write_json(project.runtime.fence,{'version':1,'transaction':txn,'project':project.identity}, compact=True)
+        except BaseException:
+            # A durable fence belongs to recovery. Otherwise only discard our private staging.
+            if not project.runtime.fence.exists():
+                shutil.rmtree(base,ignore_errors=True)
+                if journal.get('saved'):
+                    try:Path(journal['saved']).rmdir()
+                    except OSError:pass
+            raise
         fault('maintenance-prepared')
         return _finish(project,journal,base)
 
@@ -300,8 +367,11 @@ def _folder_files(base,project):
         if p.name in ('writer.lock','init.lock') or p.name.endswith(('.sqlite3-journal','.sqlite3-wal','.sqlite3-shm')):continue
         rel=base.name+'/'+p.relative_to(base).as_posix()
         # Backup-API copies are deterministic snapshots, including live DB control pages.
-        data=database(p,project)[0] if p.name == 'store.sqlite3' else p.read_bytes()
-        result[rel]=sha(data)
+        if p.name=='store.sqlite3':
+            with tempfile.TemporaryDirectory(prefix='knowledge-hash-') as tmp:
+                copy=Path(tmp)/'snapshot.sqlite3';database(p,project,copy)
+                result[rel]=file_hash(copy)
+        else:result[rel]=file_hash(p)
     return result
 
 def status(root):

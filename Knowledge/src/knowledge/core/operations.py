@@ -81,6 +81,8 @@ class OperationalStore(Store):
         if not self.path.exists():
             return {'state': 'absent', 'records': []}
         with self.connection() as db:
+            from .repository_binding import guard
+            guard(self,db)
             return {'state':'available','records':current(db)}
 
     def history(self, identifier):
@@ -232,6 +234,8 @@ def _teach(root, text, source, *, scope='project', shared=None, binding=None,
     event_id=digest(event_key)
     request=digest({'text':text,'binding':binding,'applicability':applicability,'identifier':identifier,'recovery_authorized':False})
     with store.connection(True) as db:
+        from .repository_binding import guard
+        guard(store,db)
         records=current(db)
         event=db.execute('SELECT payload FROM operational_events WHERE id=?',(event_id,)).fetchone()
         if event:

@@ -231,7 +231,7 @@ test('native independent review uses only actual primary read evidence, never ap
   assert.equal(cli(f.project,['memory-inspect']).records.length,0);
   const plan=cli(f.project,['prepare']);
   cli(f.project,['apply','--plan',plan.fingerprint,'--approve',plan.fingerprint]);
-  assert.ok(cli(f.project,['export']).records.claims.some(r=>r.statement===fact));
+  assert.ok(cli(f.project,['export']).records.claims.some(r=>r.statement===fact && r.status==='INFERRED'));
   // Feature edit invalidates this otherwise identical path as new learning evidence.
   writeFileSync(join(f.project,'Existing.cs'),'public class FeatureOnly {}\n');
   r.model.read=true;r.model.reviewResponse={user:[],observations:[{path:'Existing.cs',line:1,statement:'Not a primary fact'}]};

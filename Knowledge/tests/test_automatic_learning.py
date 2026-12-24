@@ -150,7 +150,8 @@ class PrimaryTests(unittest.TestCase):
 
     def test_fetch_failure_uses_cached_primary_revision(self):
         initial=disc.automatic_scan(self.store)
-        git(self.root,'remote','set-url','origin',str(self.remote.parent/'missing'))
+        # An unavailable *same* remote is safe to use via its cached ref.
+        self.remote.rename(self.remote.with_name('offline'))
         cached=disc.automatic_scan(self.store)
         self.assertEqual((cached['remote'],cached['revision'],cached['state']),('cached',initial['revision'],'SKIPPED'))
 
@@ -203,8 +204,10 @@ class PrimaryTests(unittest.TestCase):
         query={'task':'existing independent test fixture'}
         self.assertFalse(session_knowledge.context(self.store,query)['context']['claims'])
         approve(self.store)
-        self.assertTrue(any(c['statement']==value['observations'][0]['statement']
+        self.assertFalse(any(c['statement']==value['observations'][0]['statement']
                             for c in session_knowledge.context(self.store,query)['context']['claims']))
+        self.assertTrue(any(c['statement']==value['observations'][0]['statement']
+                            for c in self.store.context(query['task'],include_unconfirmed=True)['claims']))
         (self.root/'Tests/Independent.cs').write_text('public class Changed {}\n')
         self.assertFalse(any(c['statement']==value['observations'][0]['statement']
                              for c in session_knowledge.context(self.store,query)['context']['claims']))

@@ -159,6 +159,8 @@ class Store:
         from .access import readonly
         with gate(self.project.root, readonly=readonly(), global_store=getattr(self.project, 'global_store', False)):
             with self._connection(scope='canonical') as db:
+                from .repository_binding import guard
+                guard(self,db)
                 yield db
 
     @contextmanager
@@ -496,6 +498,8 @@ class Store:
             try:
                 db.execute('PRAGMA synchronous=FULL')
                 create_tables(db, self.project.identity)
+                from .repository_binding import initial
+                initial(db,self.project.root)
                 db.commit()
             finally:
                 db.close()
@@ -531,14 +535,21 @@ class Store:
     def _queue_rows(self, db):
         return view(db,'validated-queue',lambda:self._check_control(db))
 
-    def submit(self, value, semantic_binding=None):
+    def submit(self, value, semantic_binding=None, *, review_approval=None):
         item = candidate(value)
+        from . import lesson_review
+        if lesson_review.protected(item):
+            require(review_approval==lesson_review.approval_for(self,item),'exact-lesson-review-approval-required')
+        else:
+            require(review_approval is None,'invalid-lesson-review-approval')
         if semantic_binding is not None:
             from .providers import validate_semantic_binding
             validate_semantic_binding(semantic_binding)
         cid = digest(item)
         with self.connection(True) as db:
             require(life.enabled(db),'upgrade-required')
+            from .repository_binding import guard
+            guard(self,db)
             self._records(db)
             from .confluence import is_binding,validate_candidate
             if is_binding(item.get('source')):validate_candidate(db,item)
@@ -549,12 +560,16 @@ class Store:
             serialized=canonical_json(item)
             row=next((r for r in queued if r[0]==cid or r[2]==serialized),None)
             if row:
+                if review_approval is not None:
+                    db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',(lesson_review.RECEIPT+cid,review_approval))
                 require(row[3]==item,'candidate-identity-conflict')
                 if semantic_binding is not None:
                     from .providers import semantic_bindings
                     require(semantic_bindings(db).get(row[0])==semantic_binding,'candidate-semantic-binding-conflict')
                 return {'ok':True,'candidate':row[0],'result':'duplicate','status':row[1]}
             db.execute('INSERT INTO queue VALUES (?,?,?,NULL)', (cid,pack(canonical_json(item)),'pending'))
+            if review_approval is not None:
+                db.execute('INSERT INTO metadata VALUES (?,?)',(lesson_review.RECEIPT+cid,review_approval))
             from .confluence_sync import note_candidate
             note_candidate(db,cid,item)
             if semantic_binding is not None:
@@ -593,6 +608,8 @@ class Store:
         for index, value in enumerate(values):
             try:
                 item = candidate(value)
+                from .lesson_review import protected
+                require(not protected(item),'exact-lesson-review-approval-required')
                 source = item.get('source')
                 require(source is not None and not is_binding(source),
                         'incompatible-git-candidate-batch')
@@ -605,6 +622,8 @@ class Store:
 
         with self.discovery_completion_connection() as db:
             require(life.enabled(db), 'upgrade-required')
+            from .repository_binding import guard
+            guard(self,db)
             self._records(db)
             queue = self._queue_rows(db)
             by_id = {}
@@ -644,6 +663,8 @@ class Store:
     def _preview(self, db, source_identity=None, progress=None, *, source_snapshot=None,
                  reconcile_git=False, observe_source=None):
         tick=progress or (lambda *args,**kwargs:None)
+        from .repository_binding import guard
+        guard(self,db)
         tick('loading-canonical-knowledge')
         current = self._records(db)
         tick('loading-candidate-operations')
@@ -654,6 +675,10 @@ class Store:
         refreshed=candidate_refreshes(db)
         skipped=[dict(candidate=cid,reason='source-refreshed',replacement=refreshed[cid]['replacement']) for cid in pending if cid in refreshed]
         pending={cid:item for cid,item in pending.items() if cid not in refreshed}
+        from . import lesson_review
+        require(all(not lesson_review.protected(item) or
+                    (item.get('source') or {}).get('kind')=='primary-commit'
+                    for item in pending.values()),'exact-lesson-review-approval-required')
         from .confluence import pending_partition
         pending,source_skipped,blocked=pending_partition(db,pending)
         skipped.extend(source_skipped)
@@ -700,6 +725,9 @@ class Store:
                 from .persistence_identity import recovery_projection
                 tick('loading-scan-artifacts')
                 derived,preferred=recovery_projection(db,pending)
+                from .trust import project_candidate
+                evidence_by_id={e['id']:e for e in current['evidence']}
+                derived={cid:project_candidate(value,evidence_by_id) for cid,value in derived.items()}
                 resolved,diagnostic,conflicts=reconcile(current,derived,revisions,bindings,preferred=preferred,project=self.project.identity,progress=tick)
                 blocked.extend(conflicts)
                 if not blocked:
@@ -752,6 +780,9 @@ class Store:
             pending={cid:v for cid,v in pending.items() if cid not in refreshed}
             from .persistence_identity import recovery_projection
             derived,preferred=recovery_projection(db,pending)
+            from .trust import project_candidate
+            evidence_by_id={e['id']:e for e in self._records(db,copy=False)['evidence']}
+            derived={cid:project_candidate(value,evidence_by_id) for cid,value in derived.items()}
             _,report,_=reconcile(self._records(db),derived,life.latest(db),semantic_bindings(db),preferred,self.project.identity)
             if group is None:return report['counts'],report['groups']
             found=next((g for g in report['groups'] if g['group']==group),None);require(found is not None,'unknown-duplicate-group')
@@ -929,6 +960,9 @@ class Store:
             if life.enabled(db):
                 from .discovery_freshness import freshness
                 state=life.latest(db).get(identifier)
+                from .trust import effective_claim
+                if item and kind=='claims':
+                    item=effective_claim(item,{e['id']:e for e in records['evidence']})
                 return {'ok':True,'result':'found' if item else 'no-match','record':item,'revision':state,
                         'freshness':freshness(self.project.root,item,records,db=db) if item and kind=='claims' else None}
         return {'ok':True,'result':'found' if item else 'no-match','record':item}

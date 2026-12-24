@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -31,6 +31,7 @@ def parser():
     p.add_argument('--restart',action='store_true')
     p.add_argument('--disposition',choices=['pending','rejected','deferred'])
     p.add_argument('--reason')
+    p.add_argument('--decision',choices=['confirm','reject'])
     p.add_argument('--shared-root')
     p.add_argument('--scope',choices=['project','shared'],default='project')
     p.add_argument('--expected-revision',type=int)
@@ -95,6 +96,21 @@ def execute(a):
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
     store=Store(a.root)
     from . import lifecycle as life, discovery
+    if a.command.startswith('repository-bind-'):
+        from . import repository_binding
+        if a.command=='repository-bind-preview':return repository_binding.enrollment_preview(store)
+        return repository_binding.enroll(store,a.approve)
+    if a.command.startswith('lesson-review-'):
+        from . import lesson_review
+        if a.command=='lesson-review-inventory':
+            from .trust import MODEL_METHODS
+            with store.canonical_connection() as db:
+                items=[{'id':r['id'],'revision':r['revision'],'status':'INFERRED','stored_status':r['record']['status'],'method':r['record']['provenance']['method']}
+                       for r in life.latest(db).values() if r['kind']=='claims' and r['lifecycle']=='active' and r['record']['provenance']['method'] in MODEL_METHODS]
+            return {'ok':True,'claims':items,'count':len(items)}
+        args=(store,a.id,a.expected_revision,a.decision,a.reason)
+        if a.command=='lesson-review-preview':return lesson_review.preview(*args)
+        return lesson_review.submit(*args,a.approve)
     if a.command in ('manual-init','manual-update'):
         from .manual_knowledge import run
         return run(store,initialize=a.command=='manual-init')

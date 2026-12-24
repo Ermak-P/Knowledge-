@@ -124,21 +124,44 @@ def inventory_policy(root):
     return {**source_reader.policy(root,LIMIT),'excluded_dirs':sorted(EXCLUDED),'suffixes':sorted(SUFFIXES)}
 
 
-def primary_head(root,refresh=False):
-    """Only the configured remote default; never guess a branch or checkout."""
+def primary_head(root,refresh=False,*,binding=None):
+    """Fetch into an isolated ref; advance the tracked ref only after validation."""
     ref=git(root,'symbolic-ref','--quiet','refs/remotes/origin/HEAD')
     prefix='refs/remotes/origin/'
     if not ref or not ref.startswith(prefix) or ref==prefix+'HEAD':
+        require(binding is None or not binding.get('primary',True),'repository-primary-unavailable')
+        if binding is not None:
+            from .repository_binding import verify
+            verify(root,binding)
         return None,None,'primary-branch-unavailable'
+    revision=git(root,'rev-parse','--verify',ref+'^{commit}')
     state='cached'
     if refresh:
+        import uuid
+        from .repository_binding import verify
+        if binding is not None:
+            verify(root,binding,revision,allow_remote_change=True)
+        staged='refs/knowledge/fetch/'+uuid.uuid4().hex
         try:
-            result=git_process(root,'fetch','--no-tags','--no-recurse-submodules','--no-write-fetch-head','origin',
-                               '+refs/heads/'+ref[len(prefix):]+':'+ref)
-            if result.returncode==0:state='fetched'
-        except KnowledgeError as error:
-            if error.code!='git-operation-timeout':raise
-    revision=git(root,'rev-parse','--verify',ref+'^{commit}')
+            try:
+                result=git_process(root,'fetch','--refmap=','--no-tags','--no-recurse-submodules',
+                                   '--no-write-fetch-head','origin','+refs/heads/'+ref[len(prefix):]+':'+staged)
+                if result.returncode==0:
+                    incoming=git(root,'rev-parse','--verify',staged+'^{commit}',required=True)
+                    verify(root,binding,incoming,allow_remote_change=True)
+                    require(git_process(root,'update-ref',ref,incoming,revision or '0'*len(incoming)).returncode==0,
+                            'repository-ref-changed-during-fetch')
+                    revision=incoming
+                    state='fetched'
+            except KnowledgeError as error:
+                if error.code!='git-operation-timeout':raise
+        finally:
+            git_process(root,'update-ref','-d',staged)
+        if state=='cached':
+            from .repository_binding import remote_key
+            require(binding is None or binding['remote'] is not None or not remote_key(root),
+                    'repository-remote-unverified')
+            verify(root,binding,revision)
     return ref,revision,state if revision else 'primary-branch-unavailable'
 
 

@@ -24,7 +24,10 @@ def project_rules(root,task,*,standalone=False):
     if standalone:roles={'agent':''}
     memory=operations.OperationalStore(root)
     if memory.path.exists():
-        with memory.observation_connection() as db:records=operations.current(db)
+        with memory.observation_connection() as db:
+            from .repository_binding import guard
+            guard(memory,db)
+            records=operations.current(db)
     else:records=[]
     rows=[r for r in records
           if r['kind']=='instruction' and r['status']=='unbound' and not r['applicability']
@@ -55,7 +58,7 @@ def reviewed_proof(root,item,snapshot):
             op['action']!='add' or op['expected']!=0 or op['payload']['provenance']!=provenance for op in (evidence,claim)):
         return False
     e,c=evidence['payload'],claim['payload']
-    if c['type']!='technical_fact' or c['status']!='CONFIRMED' or e['type']!='direct-technical':return False
+    if c['type']!='technical_fact' or c['status'] not in ('CONFIRMED','INFERRED') or e['type']!='direct-technical':return False
     if c['evidence']!=[e['id']] or e['substantiates']!=[c['id']] or c['depends_on'] or c['conflicts_with']:return False
     path=e['source']
     if not isinstance(path,str) or not path.endswith(('.cs','.csproj','.props','.targets')):return False
@@ -76,6 +79,8 @@ def primary_scan(store):
     ref,revision,_=discovery_source.primary_head(root)
     if revision is None:return None
     with store.observation_connection() as db:
+        from .repository_binding import guard
+        guard(store,db)
         scan=next((old for _,old in discovery_history.scan_rows(db,revision=revision,extractor=discovery_source.VERSION,newest=True)
                    if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
         if scan:
@@ -89,6 +94,8 @@ def learn(store,payload,*,native=False):
             and all(isinstance(v,list) and len(v)<=8 for v in payload.values()),'invalid-learning-input')
     result={'ok':True,'state':'COMPLETED','saved_rules':0,'duplicate_rules':0,'candidate_count':0,'rejected':0,'reasons':[]}
     if not store.path.exists():return {**result,'state':'SKIPPED','reason':'knowledge-store-absent'}
+    from .repository_binding import guard
+    with store.observation_connection() as db:guard(store,db)
     if not payload['user'] and not payload['observations']:return {**result,'state':'SKIPPED','reason':'no-durable-learning'}
 
     def reject(code):
@@ -126,8 +133,8 @@ def learn(store,payload,*,native=False):
                 evidence=dict(id=eid,type='direct-technical',status='active',source=path,location=path+'#L'+str(row['line']),
                               content_hash=entry['hash'],description=row['anchor'],substantiates=[identifier],
                               captured_at=scan['captured_at'],provenance=provenance)
-                claim=dict(id=identifier,statement=statement,type='technical_fact',status='CONFIRMED',evidence=[eid],
-                           provenance=provenance,last_verified=scan['captured_at'][:10],depends_on=[],conflicts_with=[])
+                claim=dict(id=identifier,statement=statement,type='technical_fact',status='INFERRED',evidence=[eid],
+                           provenance=provenance,last_verified=None,depends_on=[],conflicts_with=[])
                 value=life.batch([life.op('add','evidence',eid,0,evidence),life.op('add','claims',identifier,0,claim)],reason,
                                  {'identity':snapshot['identity'],'revision':revision,'kind':'primary-commit'})
                 require(reviewed_proof(root,value,snapshot),'lesson-evidence-unverified')

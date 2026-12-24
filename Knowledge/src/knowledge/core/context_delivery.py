@@ -119,10 +119,13 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
             pair=tuple(sorted((claim['id'],partner)))
             if pair in pairs:continue
             pairs.add(pair);other=available.get(partner);hidden=excluded.get(partner)
-            ref=conflict_ref(claim['id'],partner,other)
+            visible=other if include_unconfirmed or not other or other['status']=='CONFIRMED' else None
+            ref=conflict_ref(claim['id'],partner,visible)
+            if other and visible is None:
+                ref['partner_status']=other['status']
             if hidden and not other:ref['partner_status']=hidden['claim']['status']
-            ref.update(partner_current=other is not None,
-                note='unresolved conflict; independent review required' if other else 'partner context withheld: '+(hidden['reason'] if hidden else 'missing'))
+            ref.update(partner_current=visible is not None,
+                note='unresolved conflict; independent review required' if visible else 'partner context withheld: '+(hidden['reason'] if hidden else 'status-policy' if other else 'missing'))
             conflicts.append(ref)
     result['conflicts']=conflicts
     prune(result)

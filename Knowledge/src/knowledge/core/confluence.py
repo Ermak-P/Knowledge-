@@ -329,6 +329,9 @@ def export(db):
 
 
 def dispatch(store,action,request):
+    from .repository_binding import guard
+    if store.path.exists():
+        with store.observation_connection() as db:guard(store,db)
     if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','gc','register_snapshot','scope','start','next','complete_work','terms','retry','finish'):
         from .access import require_maintainer
         require_maintainer()

@@ -234,6 +234,9 @@ class ScanSession:
                              + ([uuid4().hex] if restart else []))
         with self.store.connection() as db:
             require(life.enabled(db), 'upgrade-required')
+            if not automatic:
+                from .repository_binding import guard
+                guard(self.store,db)
             if verify_resume:
                 scan_checkpoint.verify_schema(db)
             persisted = _load_checkpoint(db, scan_id, self.by_file)
@@ -507,8 +510,14 @@ class ScanSession:
             state['source_verified'] = True
             payload, blocks = scan_history.prepare(db, state)
             if snap.get('primary_ref'):
+                from . import repository_binding
+                require(repository_binding.remote_key(root)==self.expected_remote,
+                        'repository-remote-changed-during-scan')
+                repository_binding.verify(root,repository_binding.baseline(db),snap['revision'],allow_remote_change=True)
                 require(discovery_source.primary_current(root,snap),'source-changed-during-scan-restart')
             else:
+                from .repository_binding import guard
+                guard(self.store,db)
                 current = discovery_source.inventory(root, base, head)
                 require(current['identity'] == snap['identity'] and (not (base or head) or current['delta'] == snap['delta'])
                         and _branch(root, current) == self.branch, 'source-changed-during-scan-restart')
@@ -521,6 +530,8 @@ class ScanSession:
                 file_cache.save(db, *cache_rows)
             scan_history.write_blocks(db, blocks)
             scan_checkpoint.publish(db, state['id'], self.generation, payload)
+            if snap.get('primary_ref'):
+                repository_binding.publish(db,snap['revision'],self.expected_remote)
         return state, reconciliation
 
 
@@ -540,7 +551,13 @@ def automatic_scan(store, max_files=100):
     root=store.project.root
     lease=ProjectExecutionLock(root).acquire()
     try:
-        ref,revision,remote=discovery_source.primary_head(root,refresh=True)
+        from . import repository_binding
+        with store.observation_connection() as db:
+            binding=repository_binding.baseline(db)
+            if binding is None:repository_binding.require_enrolled(store,db)
+        expected_remote=repository_binding.remote_key(root)
+        ref,revision,remote=discovery_source.primary_head(root,refresh=True,binding=binding)
+        require(repository_binding.remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
         if revision is None:
             return {'ok':True,'state':'SKIPPED','reason':'primary-branch-unavailable'}
         result={'ok':True,'branch':ref,'revision':revision,'remote':remote,'semantic_coverage_complete':False}
@@ -550,15 +567,23 @@ def automatic_scan(store, max_files=100):
                            if old.get('source_verified') and old['snapshot'].get('primary_ref')==ref),None)
             before=previous['snapshot'] if previous else None
             if before:discovery_source._validate_snapshot(before)
-            if before and before['revision']==revision and before['policy']==discovery_source.inventory_policy(root):
-                return {**result,'state':'SKIPPED','reason':'unchanged-source','scan_id':previous['id'],
+            unchanged=bool(before and before['revision']==revision and before['policy']==discovery_source.inventory_policy(root))
+            if unchanged:
+                unchanged_result={**result,'state':'SKIPPED','reason':'unchanged-source','scan_id':previous['id'],
                         'coverage_complete':previous['complete'],'candidate_count':0,'processed_files':0,'remaining_files':0}
-            snap=discovery_source.primary_inventory(root,ref,revision,before)
+            snap=discovery_source.primary_inventory(root,ref,revision,before) if not unchanged else before
             old_files=before['files'] if before else {}
             changed={p for p in old_files.keys()|snap['files'].keys() if old_files.get(p)!=snap['files'].get(p)}
             result.update(source_identity=snap['identity'],baseline=before['identity'] if before else None,
                           changed_count=len(changed),changed_paths=sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32])
             incremental=bool(previous and previous['complete'] and file_cache.configuration(before)==file_cache.configuration(snap))
+        if unchanged:
+            if remote=='fetched' and (binding is None or binding['remote']!=repository_binding.remote_key(root)):
+                with store.connection(True) as db:
+                    repository_binding.verify(root,repository_binding.baseline(db),revision,allow_remote_change=True)
+                    require(repository_binding.remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
+                    repository_binding.publish(db,revision,expected_remote)
+            return unchanged_result
         if incremental:
             with store.connection() as db:
                 # A pending candidate needs a new exact source binding even if
@@ -579,6 +604,7 @@ def automatic_scan(store, max_files=100):
                                              lambda:_historical_baseline(db,snap,context))
                 changed.update(outside-cached.keys())
         session=ScanSession(store)
+        session.expected_remote=expected_remote
         session._open(None,None,None,False,incremental,automatic=True,snapshot=snap,selected=changed if incremental else None)
         while True:
             state=session.scan(session.state['id'],max_files,incremental=incremental)
@@ -605,6 +631,8 @@ def current_primary_candidates(store,db,pending):
         if source.get('kind')=='primary-commit':groups.setdefault(source['identity'],set()).add(cid)
     valid=set()
     if not groups:return valid
+    from .repository_binding import guard
+    guard(store,db)
     ref,revision,_=discovery_source.primary_head(store.project.root)
     if revision is None:return valid
     config=discovery_source.inventory_policy(store.project.root)
@@ -614,8 +642,9 @@ def current_primary_candidates(store,db,pending):
         discovery_source._validate_snapshot(snap)
         captured=set(state['candidates'])
         from .learning import reviewed_proof
+        from .lesson_review import proof as decision_proof
         valid.update(cid for cid in groups[snap['identity']]
-                     if pending[cid]['source']['revision']==revision and (cid in captured or reviewed_proof(store.project.root,pending[cid],snap)))
+                     if pending[cid]['source']['revision']==revision and (cid in captured or reviewed_proof(store.project.root,pending[cid],snap) or decision_proof(store,db,pending[cid],snap,state['captured_at'][:10])))
     return valid
 
 
