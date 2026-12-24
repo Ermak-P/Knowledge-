@@ -4,7 +4,7 @@ import { invokeRead } from './backend.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
-export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect) {
+export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext) {
   const views = new WeakMap(), versions = new WeakMap();
   const version = session => versions.get(session) ?? 0;
   ctx.on('session/event', (session,event) => {
@@ -14,7 +14,9 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
     description:'Collect Confluence source snapshots and source-bound candidates (no plan approval or canonical writes). Only exact full pages obtained from the configured Confluence MCP; snapshot returns coverage descriptors for analysis.',
     inputSchema:{type:'object',properties:{action:{type:'string',enum:collectionActions},request:{type:'object'}},required:['action','request']}};
   const definitions = (expectedRoot,session,revision) => [...catalog,collection].map(({name,description,inputSchema}) => ({
-    name: 'mcp__knowledge__' + name, description,
+    name: 'mcp__knowledge__' + name,
+    description: name === 'knowledge_context' && options.autoUpdateOnStale
+      ? description.replace('No mutation.', 'If the verified primary snapshot is stale, DSH automatically runs Knowledge maintenance and retries once.') : description,
     parameters: {...inputSchema, additionalProperties: false},
     output: {
       // Preserve the former MCP canonical result, including PTC program consumers.
@@ -27,25 +29,28 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
           current !== expectedRoot || version(session) !== revision)
         throw Error('Knowledge: current local project is unavailable or has changed; retry in the current project');
       const signal = AbortSignal.any([exec.signal,lifetime]);
+      const isCurrent = () => localRoot(exec.agent) === expectedRoot && version(session) === revision;
       // Capability and help requests only describe tools; they never scan.
       if (['knowledge_context','knowledge_get_claim','knowledge_get_evidence'].includes(name))
         await prepareRead(exec.agent,current,signal);
       signal.throwIfAborted();
-      if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)
-        throw Error('Knowledge: project changed during preparation; retry');
+      if (!isCurrent()) throw Error('Knowledge: project changed during preparation; retry');
       let result;
       if (name === 'knowledge_confluence') {
         result = JSON.stringify(await collect(exec.agent,current,args,signal));
       } else {
-        result = await invokeRead(ctx.subprocess,options,current,name,args,signal);
+        const read = readSignal => invokeRead(ctx.subprocess,options,current,name,args,readSignal);
+        result = await read(signal);
+        if (name === 'knowledge_context' && options.autoUpdateOnStale && isCurrent())
+          result = await refreshContext(exec.agent,current,result,read,signal,isCurrent,args.max_bytes ?? 16000);
         if (name === 'knowledge_capabilities') {
           const value=JSON.parse(result);
           result=JSON.stringify({...value,native_collection:{tool:'knowledge_confluence',actions:collectionActions,canonical_writes:false}});
         }
       }
       // A host workspace switch during the read must not deliver old-project data.
-      if (localRoot(exec.agent) !== expectedRoot || version(session) !== revision)
-        throw Error('Knowledge: project changed during read; retry');
+      signal.throwIfAborted();
+      if (!isCurrent()) throw Error('Knowledge: project changed during read; retry');
       if (name === 'knowledge_context') rememberContext(exec.agent,current,result);
       return {content:[{type:'text',text:result}]};
     }

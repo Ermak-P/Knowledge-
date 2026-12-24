@@ -94,7 +94,7 @@ Legacy automatic capture and external Harness candidate queues are not supported
 
 ## Current feature boundary
 
-Use the native DSH plugin command `/knowledge-confluence` to study external pages and collect candidates, and `/knowledge-init` and `/knowledge-update` for explicitly initiated database initialization, verified candidate import and lossless compaction. Use the DSH MCP for durable scanning, diagnostics, candidate submission, plan preparation/application, Confluence and change review. The operator CLI retains `scan` for synchronous maintenance/debugging, but the old `knowledge-init`, `knowledge-candidates-update`, `knowledge-candidates-push` aliases and standalone `project_commands` / `auto_init` command-line entry points are removed. Runtime source and schema identity is cached while the file inventory and file metadata are unchanged; restart the MCP after changing installed code.
+Use the native DSH plugin command `/knowledge-confluence` to study external pages and collect candidates, and `/knowledge-init` and `/knowledge-update` for database initialization, verified candidate import and lossless compaction. By default, native DSH context automatically runs the same update on a stale verified primary snapshot and retries the request; set `autoUpdateOnStale: false` for manual-only maintenance. Use the DSH MCP for durable scanning, diagnostics, candidate submission, plan preparation/application, Confluence and change review. The operator CLI retains `scan` for synchronous maintenance/debugging, but the old `knowledge-init`, `knowledge-candidates-update`, `knowledge-candidates-push` aliases and standalone `project_commands` / `auto_init` command-line entry points are removed. Runtime source and schema identity is cached while the file inventory and file metadata are unchanged; restart the MCP after changing installed code.
 
 Operational memory is passive: explicit `memory-teach`, lookup, inspection, history and retirement remain available. No Docker/Kafka probes, automatic message ingestion, new execution bindings or recovery grants are provided. Existing instruction history and stored receipts are preserved; historic procedure bindings are not exposed as executable instructions through MCP. Complete pending legacy executable instruction transfers with the archived runtime before upgrading. Historical transfers are inspected and validated only; no transfer can be created or resumed through current interfaces.
 
@@ -131,7 +131,8 @@ and reports this fact. Incomplete coverage does not prove absence.
 
 The plugin loads advisory context on actual project-data tool access. Readonly
 queries never wait for candidate-only Discovery: it runs during eligible
-technical learning after native source reads, or explicit maintenance. Plain
+technical learning after native source reads, or maintenance. Native context
+triggers maintenance only when its verified primary snapshot is stale (unless disabled). Plain
 messages do not launch Python or Git. It uses bounded readonly `session-context` and `session-review-sources`
 CLI operations and the existing `memory-learn` contract. Explicit durable
 user messages retain their exact quotation and stable event identity. An
@@ -139,4 +140,5 @@ independent, tool-free review may select additional whole user quotations and
 technical observations from successful native source reads whose bytes and
 lines match the current primary snapshot. Observations still enter the normal
 candidate approval workflow. Historical Harness learning receipts and IDs
-remain valid. No automatic plan approval or executable instruction grants.
+remain valid. The configured stale-snapshot update uses the exact validated
+plan workflow; Learning does not approve plans or grant executable instructions.

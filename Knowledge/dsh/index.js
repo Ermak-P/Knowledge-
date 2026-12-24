@@ -103,9 +103,8 @@ export function apply(ctx, config) {
       state = { root, report, agent };
     }
     const operationSignal = signalFor(session, signal);
-    // Discovery only queues candidates; it cannot change a readonly result.
-    // Real source reads still trigger Discovery during Learning, while the
-    // explicit maintenance commands refresh and import at the user's request.
+    // The rules query and preparation remain read-only. A stale context
+    // result alone may trigger the configured maintenance path below.
     operationSignal.throwIfAborted();
     if (!state.task || active.get(session) !== state || localRoot(agent) !== root) return;
     const task = state.task;
@@ -117,6 +116,48 @@ export function apply(ctx, config) {
       return result;
     });
     await state.contextJob;
+  }
+  const staleContext = result => JSON.parse(result).result === 'primary-snapshot-refresh-required';
+
+  async function refreshContext(agent, root, result, read, signal, isCurrent, maxBytes) {
+    if (!staleContext(result)) return result;
+    const owner = rootOf(agent);
+    const session = active.get(owner?.session)?.root === root ? owner.session : agent.session;
+    const state = active.get(session)?.root === root ? active.get(session) : {root,agent,report:{}};
+    if (active.get(session) !== state) status.set(session,{root,report:state.report});
+    const operationSignal = signalFor(agent.session,signal);
+    const check = () => {
+      operationSignal.throwIfAborted();
+      if (!isCurrent()) throw Error('Knowledge: project changed during automatic update; retry');
+    };
+    const unresolved = (raw, reason) => {
+      const value = JSON.parse(raw);
+      value.diagnostics.auto_update = {state:'UNRESOLVED',reason};
+      value.diagnostics.next_action = 'Continue without verified primary context if permitted; retry Knowledge in the next turn or run /knowledge-update manually.';
+      value.message = 'Automatic Knowledge update did not resolve snapshot freshness; continue without verified primary context. Do not repeat maintenance in this turn.';
+      const annotated = JSON.stringify(value);
+      return Buffer.byteLength(annotated,'utf8') <= maxBytes ? annotated : raw;
+    };
+    return serialized(root,operationSignal,async () => {
+      check();
+      // Recheck under the shared writer lock: another session or a manual
+      // command may have refreshed the snapshot since the initial read.
+      const current = await read(operationSignal);
+      check();
+      if (!staleContext(current)) return current;
+      if (state.autoUpdateAttempted) return unresolved(current,'already-attempted');
+      state.autoUpdateAttempted = true;
+      const updated = await stage(state,'Auto Update',operationSignal,() =>
+        invokeMaintenance(ctx.subprocess,options,root,'manual-update',operationSignal));
+      check();
+      // Even a partial maintenance result can have committed a valid scan.
+      // The backend alone determines whether the retried query is verified.
+      const retried = await read(operationSignal);
+      check();
+      return staleContext(retried)
+        ? unresolved(retried,updated ? updated.state.toLowerCase() : 'maintenance-failed')
+        : retried;
+    });
   }
   function rememberContext(agent, root, result) {
     const state = active.get(rootOf(agent)?.session);
@@ -141,7 +182,7 @@ export function apply(ctx, config) {
       const state=active.get(rootOf(agent)?.session);
       if (state?.root===root && args.action==='register_snapshot') state.confluenceRegistered=true;
       return result;
-    }));
+    }), refreshContext);
 
   // Instruct the model to request Knowledge only when project facts/rules
   // matter. The advisory snapshot is delivered after an actual data read;
@@ -150,7 +191,8 @@ export function apply(ctx, config) {
     name: 'knowledge-project-context', order: 800, interpolate: false, required: true,
     text: ({agent}) => {
       if (!agent || !localRoot(agent)) return '';
-      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update is a human command. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
+      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
+      if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot, the plugin automatically runs /knowledge-update and retries the context request. If freshness remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';

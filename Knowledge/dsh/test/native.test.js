@@ -419,6 +419,79 @@ test('in-flight readonly call never publishes results from a workspace that chan
   assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).root,a.project);
 });
 
+function advancePrimary(f) {
+  writeFileSync(join(f.seed,'New.cs'),'public class NewClass {}\n');
+  git(f.seed,'add','New.cs');git(f.seed,'commit','-m','New claim');
+  git(f.seed,'push',f.origin,'main');git(f.project,'fetch','origin');
+}
+
+test('stale primary context automatically updates and returns fresh imported knowledge in the same turn', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);advancePrimary(f);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  // Capability checks and greetings must not trigger maintenance even while stale.
+  await r.send('Привет');
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).ok,true);
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,0);
+  r.model.contextReads=2;
+  await r.send('Inspect Existing');
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal((await r.report())['Auto Update'].state,'COMPLETED');
+  const items=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result');
+  assert.ok(items.some(e=>JSON.stringify(e.data).includes('verified')));
+  assert.ok(!items.some(e=>JSON.stringify(e.data).includes('primary-snapshot-refresh-required')));
+  const fresh=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
+  assert.equal(fresh.diagnostics.verification_scope.state,'verified');
+  assert.ok(fresh.claims.some(c=>JSON.stringify(c).includes('NewClass')));
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal(cli(f.project,['status-summary']).candidates.pending_unreplaced,0);
+});
+
+test('automatic maintenance failure leaves stale context diagnostic and does not retry in the same turn', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);advancePrimary(f);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    calls.push(spec.argv);
+    if(spec.argv.includes('manual-update')) throw Error('fixture maintenance failed');
+    return spawn(spec);
+  });
+  r.model.contextReads=2;
+  await r.send('Inspect Existing');
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal((await r.report())['Auto Update'].state,'FAILED');
+  const results=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result');
+  assert.ok(results.some(e=>JSON.stringify(e.data).includes('maintenance-failed')));
+  assert.ok(results.some(e=>JSON.stringify(e.data).includes('already-attempted')));
+  r.model.contextReads=1;
+  await r.send('Inspect again');
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,2);
+});
+
+test('automatic stale update can be disabled; readonly context stays readonly', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project,{autoUpdateOnStale:false});
+  cli(f.project,['manual-init']);advancePrimary(f);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  const before=readFileSync(join(f.project,'.knowledge','store.sqlite3'));
+  const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}));
+  assert.equal(value.result,'primary-snapshot-refresh-required');
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,0);
+  assert.deepEqual(readFileSync(join(f.project,'.knowledge','store.sqlite3')),before);
+});
+
+test('concurrent stale context calls share the same maintenance lock and do not update twice', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);advancePrimary(f);
+  const other=await r.harness.create('other-root',{provider:'fixture',model:'fixture'},{cwd:f.project});
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  const results=await Promise.all([callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}),callKnowledge(r.ctx,other,contextTool,{task:'NewClass'})]);
+  for(const result of results) assert.equal(payload(result).diagnostics.verification_scope.state,'verified');
+  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+});
+
 test('knowledge-status reports database and snapshot without writes or model calls', {timeout:60000}, async t=>{
   const f=fixture(t,'Existing',false), r=await runtime(t,f.project);
   const invoke=async name=>(await r.ctx.commands.execute(r.agent,'/'+name,[],new AbortController().signal)).result;

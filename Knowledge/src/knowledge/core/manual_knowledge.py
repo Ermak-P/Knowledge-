@@ -1,4 +1,4 @@
-"""Explicit human-initiated initialization and maintenance, not turn hooks."""
+"""Authorized initialization and maintenance, shared by CLI and DSH."""
 from collections import Counter
 import sqlite3
 
@@ -9,7 +9,8 @@ from .util import KnowledgeError, require
 
 
 def import_candidates(store):
-    """The operator's explicit command authorizes one exact, eligible plan.
+    """The explicit command or configured DSH stale-snapshot update authorizes
+    one exact, eligible plan.
 
     Do not approve a replacement plan if source/canonical state drifts. An
     interrupted COMMITTED import can be acknowledged without approving again.
@@ -60,7 +61,7 @@ def run(store, *, initialize):
     result = {'ok':True,'state':'COMPLETED','created':created,'discovery':scan,'import':imported,
               'file_bytes_before':before}
     if not initialize:
-        # The human update command explicitly authorizes lossless compaction.
+        # Update authorizes lossless compaction, including configured DSH maintenance.
         # The preview and write share one exclusive transaction.
         try:
             result['storage'] = storage_repack.compact(store, vacuum=True)

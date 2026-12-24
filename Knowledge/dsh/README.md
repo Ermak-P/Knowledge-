@@ -54,7 +54,13 @@ still compact the database. The result reports the Discovery state, import
 counts, skipped reasons, blocked codes, and bytes before and after maintenance.
 Failed compaction does not undo an already acknowledged import.
 Automatic Discovery and Learning continue to **collect** candidates only.
-Ordinary turns never approve a candidate plan. For recovery from older store
+By default, when a native `knowledge_context` detects an outdated verified primary snapshot,
+the plugin runs the same `/knowledge-update` operation (including validated import and compaction),
+then retries the original query before returning to the model. This configuration authorizes
+maintenance only on the backend's explicit freshness status, not for an empty search result.
+The update is serialized with other project writes and attempted at most once per active turn.
+An unresolved update is reported without blocking the engineering turn; the next turn can retry.
+Set `autoUpdateOnStale: false` if imports must remain exclusively human-initiated. For recovery from older store
 formats use the existing explicit migration workflows. Before first compaction
 of an important legacy store, make a verified SQLite backup and upgrade every
 Knowledge consumer (see [storage guide](../docs/KNOWLEDGE-STORAGE.md)).
@@ -78,9 +84,10 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | --- | --- | --- |
 | `python` | Knowledge's sibling `.venv` Python | Absolute trusted installed executable; override if your installation uses a different location. |
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
-| `maintenanceTimeoutMs` | 1800000 | Separate timeout for the explicit init/update commands (30 minutes by default). |
+| `maintenanceTimeoutMs` | 1800000 | Separate timeout for manual or automatic maintenance (30 minutes by default). |
+| `autoUpdateOnStale` | true | Run the normal update and retry when native context reports a stale verified primary snapshot; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
-| `semanticLearning` | true | When false, retain readonly context, explicit collection/maintenance and direct user-rule learning but no automatic technical or Confluence review. |
+| `semanticLearning` | true | When false, retain context, collection/configured maintenance and direct user-rule learning but no automatic technical or Confluence review. |
 | `confluenceInstance` | Optional | Stable approved site instance ID for automatic capture. Prefer setting the same ID already used in existing Confluence Knowledge; otherwise capture uses the native cloud/site ID when supplied or the page URL origin. |
 
 The plugin is a trusted host operation, like the previous automatic Knowledge
@@ -96,7 +103,9 @@ The native registry resolves tools for each Agent from its actual current
 local workspace. There is no global selected-project state. The five readonly tool
 names and argument/result contracts remain compatible with the former MCP
 connection. Each call runs the same Python MCP readonly handler through a
-managed one-shot subprocess; the project root comes only from the host.
+managed one-shot subprocess; the project root comes only from the host. The DSH
+wrapper can perform the configured stale-snapshot maintenance before retrying context;
+standalone MCP reads remain readonly.
 A workspace switch invalidates the previous tool definitions and in-flight
 results, and a workspace with no database exposes no Knowledge tools. This
 does not start an MCP connection per project or allow a model to pass a
@@ -162,10 +171,11 @@ See [the Confluence contract](../docs/CONFLUENCE.md) for exact coverage descript
 ## Lifecycle
 
 - **Discovery**: the root turn starts without Python or Git. Readonly data
-  queries never wait for candidate-only Discovery. Eligible technical Learning
+  queries never wait for candidate-only Discovery; a stale verified context can
+  trigger automatic maintenance. Eligible technical Learning
   (actual source reads) refreshes committed remote-default source at the
-  turn-stopping boundary; the explicit maintenance commands refresh and import.
-  Greetings, capability requests and context-only turns never start Discovery.
+  turn-stopping boundary; maintenance refreshes and imports. Greetings, capability
+  requests and current-snapshot context queries never start Discovery.
   In-process project commands are serialized; identical revisions skip
   extraction in Python. Backend writer leasing applies across processes.
 - **Context**: a lightweight runtime instruction directs the agent to request
@@ -179,7 +189,9 @@ See [the Confluence contract](../docs/CONFLUENCE.md) for exact coverage descript
   commit is available, it verifies a bounded shortlist and dependencies against
   that immutable snapshot, rather than re-inventorying the working tree.
   `diagnostics.verification_scope` identifies the commit and search coverage;
-  if the primary ref has advanced, run /knowledge-update. Stores without a verified
+  if the primary ref has advanced, automatic /knowledge-update runs before retrying
+  that context query (unless disabled). The `Auto Update` phase appears in
+  `/knowledge-status`. Stores without a verified
   primary scan retain the original working-tree checks. Direct claim/evidence
   reads and standalone CLI/MCP retain their existing freshness contract.
   No automatic context query occurs before the initial model request.
@@ -191,8 +203,8 @@ See [the Confluence contract](../docs/CONFLUENCE.md) for exact coverage descript
   Failed/blocked turns may retain explicitly admitted user instructions;
   canceled turns do not trigger further writes. Feature-only or changed files,
   invented paths/anchors and detected secrets are ineligible. The backend
-  rechecks primary proofs during submission and pending candidates still require
-  explicit approval. Lexical scans are not semantic/runtime proof.
+  rechecks primary proofs during submission; pending candidates are applied only
+  by validated maintenance, never by Learning. Lexical scans are not semantic/runtime proof.
 - **Recovery**: cancellation stops the managed Python/Git process range.
   Failures do not fail the engineering turn. The next turn with eligible technical learning retries Discovery, reusing normal
   durable checkpoints and exact candidate deduplication.

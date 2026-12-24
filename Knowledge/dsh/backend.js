@@ -7,15 +7,16 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
 
 export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
-    semanticLearning = true, confluenceInstance } = config ?? {};
+    semanticLearning = true, autoUpdateOnStale = true, confluenceInstance } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
   for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
   if (typeof semanticLearning !== 'boolean') throw Error('Invalid Knowledge semanticLearning');
+  if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, semanticLearning, confluenceInstance };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, semanticLearning, autoUpdateOnStale, confluenceInstance };
 }
 
 export function workspace(ctx, agent, requireStore = true) {
