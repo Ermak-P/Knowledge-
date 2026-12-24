@@ -329,7 +329,7 @@ test('native Knowledge tools select isolated current projects, switch workspace 
   const other=await r.harness.create('other-project',{provider:'fixture',model:'fixture'},{cwd:b.project});
   const absent=join(a.temp,'absent');mkdirSync(absent);
   const empty=await r.harness.create('empty-project',{provider:'fixture',model:'fixture'},{cwd:absent});
-  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,6);
+  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,7);
   assert.equal(r.ctx.tools.getAll(empty).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,0);
   // The actual model-facing tool and committed tool result, not just a direct backend call.
   r.model.knowledge=true;
@@ -341,6 +341,13 @@ test('native Knowledge tools select isolated current projects, switch workspace 
   const [first,second]=await Promise.all([callKnowledge(r.ctx,r.agent,capsTool),callKnowledge(r.ctx,other,capsTool)]);
   assert.equal(payload(first).root,a.project);
   assert.equal(payload(second).root,b.project);
+  const symbols='mcp__knowledge__knowledge_symbols';
+  assert.ok(payload(first).tools.includes('knowledge_symbols'));
+  assert.deepEqual(payload(await callKnowledge(r.ctx,r.agent,symbols,{query:'AlphaProject'})).symbols,[]);
+  const disabled=await r.ctx.commands.find(r.agent,'knowledge-semantic-index').handler({
+    agent:r.agent,signal:new AbortController().signal});
+  assert.equal(disabled.kind,'error');
+  assert.match(disabled.text,/configure the trusted semanticAnalyzer/);
   // Materially different approved claims prove the tools read the two separate databases.
   cli(a.project,['scan','--automatic']);
   cli(b.project,['scan','--automatic']);

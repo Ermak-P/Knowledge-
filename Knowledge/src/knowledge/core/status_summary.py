@@ -127,6 +127,8 @@ def inspect(root):
             except (KnowledgeError,OSError) as error:
                 result['primary_snapshot']={'state':'UNKNOWN','remote_checked':False,
                                             'reason':getattr(error,'code','source-status-unavailable')}
+        from .semantic_index import status as semantic_status
+        result['semantic_index']=semantic_status(store,result['primary_snapshot'].get('local_remote_revision'))
         if not revised:
             result['next_action']='upgrade-required'
         elif result['primary_snapshot'].get('reason')=='repository-binding-required':

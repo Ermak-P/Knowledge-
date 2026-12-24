@@ -98,8 +98,17 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
 
     @server.tool()
     async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None) -> CallToolResult:
-        """Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. No mutation."""
+        """Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. No mutation."""
         return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context), max_bytes)
+
+    @server.tool()
+    async def knowledge_symbols(query: str, ctx: Context, configuration: str = 'Debug', target: str = 'net10.0',
+                                solution: str | None = None, project: str | None = None, source_path: str | None = None,
+                                direction: str = 'both', depth: int = 2, max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+        """Read exact Roslyn symbols and up to two hops of source-bound relationships in an optional verified primary index. No mutation; missing/partial coverage is not proof of absence."""
+        from ...core.semantic_index import query as search
+        return await invoke(lambda r: search(Store(r),query,configuration=configuration,target=target,solution=solution,
+            project=project,source_path=source_path,direction=direction,depth=depth,max_items=max_items,max_bytes=max_bytes),max_bytes)
 
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:

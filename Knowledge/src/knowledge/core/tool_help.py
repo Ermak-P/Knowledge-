@@ -2,10 +2,10 @@
 from .diagnostic_contract import contracts
 
 TOOL_NAMES = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence', 'knowledge_instructions',
-              'knowledge_capabilities', 'knowledge_scan', 'knowledge_scan_diagnostics', 'knowledge_submit_candidates',
+              'knowledge_capabilities', 'knowledge_symbols', 'knowledge_scan', 'knowledge_scan_diagnostics', 'knowledge_submit_candidates',
               'knowledge_plan', 'knowledge_semantic_preflight', 'knowledge_change_review', 'knowledge_source_read', 'knowledge_confluence'}
 READ_TOOLS = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence',
-              'knowledge_instructions', 'knowledge_capabilities'}
+              'knowledge_instructions', 'knowledge_capabilities', 'knowledge_symbols'}
 
 SUBMISSION = {
     'proposals': [{
@@ -16,7 +16,8 @@ SUBMISSION = {
     }],
 }
 HELP = {
-    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations.', {'task': 'Find persistence configuration'}),
+    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations. Lexical declarations do not evaluate conditional compilation; query knowledge_symbols for compiler-bound observations.', {'task': 'Find persistence configuration'}),
+    'knowledge_symbols': ('Read exact Roslyn symbols and bounded inbound/outbound relationships from an optional verified primary snapshot. Match the symbol name, documentation ID, exact signature or ID. Limit to project/source_path when ambiguous. An index may be missing, stale or partial; use lexical knowledge_context and live LSP hints in that case. Never treat absence as proof.', {'query':'Calculate','direction':'incoming','depth':2}),
     'knowledge_get_claim': ('Use an ID from context. Set history=true to read revisions.', {'identifier': 'example.claim'}),
     'knowledge_get_evidence': ('Use an evidence ID from a claim.', {'identifier': 'example.evidence'}),
     'knowledge_instructions': ('Omit the tool to list available help. Omit the name for a tool overview. Specify a project instruction name to query stored instructions.', {}),

@@ -8,17 +8,19 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
 export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
     readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, updateWaitMs=30000, profileReads=false,
-    semanticLearning = true, autoUpdateOnStale = true, confluenceInstance } = config ?? {};
+    semanticLearning = true, autoUpdateOnStale = true, confluenceInstance, semanticAnalyzer } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
   for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
+  if (semanticAnalyzer !== undefined && (typeof semanticAnalyzer!=='string' || !isAbsolute(semanticAnalyzer) || !semanticAnalyzer.toLowerCase().endsWith('.dll')))
+    throw Error('Knowledge semanticAnalyzer must be an absolute trusted external DLL path');
   if (typeof profileReads!=='boolean') throw Error('Invalid Knowledge profileReads');
   if (typeof semanticLearning !== 'boolean') throw Error('Invalid Knowledge semanticLearning');
   if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer };
 }
 
 export function workspace(ctx, agent, requireStore = true) {
@@ -43,7 +45,7 @@ export function workspace(ctx, agent, requireStore = true) {
 // Managed range covers Python and its Git children on Windows and Linux.
 export async function invoke(subprocess, config, root, command, payload, callerSignal) {
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
-    command === 'memory-learn' ? ['--native-review'] : [];
+    command === 'memory-learn' ? ['--native-review'] : command === 'semantic-index' ? ['--semantic-request'] : [];
   return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, 65536, true,
     command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536);
 }

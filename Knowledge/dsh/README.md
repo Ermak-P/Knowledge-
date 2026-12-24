@@ -278,3 +278,20 @@ confirm or reject a particular revision using `lesson-review-inventory`,
 `lesson-review-preview` and `lesson-review-submit`. The native commands will
 not silently rebind a database after a Git history conflict or approve such a
 human decision themselves.
+
+
+### Optional semantic C# navigation
+
+Set `semanticAnalyzer` to the absolute, trusted external
+`Knowledge.SemanticAnalyzer.dll` path built with .NET SDK 10 (not inside the
+project being analyzed). No project path is configured in the plugin.
+Run `/knowledge-semantic-index` in the current workspace; it chooses the sole
+primary solution, or accepts its repo-relative path. For a different config:
+`/knowledge-semantic-index {"solution":"Product.sln","configuration":"Release","target":"net10.0"}`.
+The new readonly `knowledge_symbols` tool matches an exact symbol/signature,
+optionally narrows by project/source path, and traverses at most two hops.
+It does not issue automatic builds or update canonical knowledge. When the
+primary revision changes, rebuild explicitly; stale graphs are not delivered.
+With Harness, add `mcp__knowledge__knowledge_symbols` to the approved
+`readOnlyTools` list to let its managed agents use the optional tool.
+See [semantic index operations](../docs/SEMANTIC-INDEX.md).

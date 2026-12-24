@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -35,6 +35,16 @@ def parser():
     p.add_argument('--shared-root')
     p.add_argument('--scope',choices=['project','shared'],default='project')
     p.add_argument('--expected-revision',type=int)
+    p.add_argument('--solution')
+    p.add_argument('--configuration',choices=['Debug','Release'],default='Debug')
+    p.add_argument('--target',default='net10.0')
+    p.add_argument('--analyzer')
+    p.add_argument('--semantic-request',action='store_true',help=argparse.SUPPRESS)
+    p.add_argument('--semantic-timeout',type=int,default=600)
+    p.add_argument('--project')
+    p.add_argument('--source-path')
+    p.add_argument('--direction',choices=['both','incoming','outgoing'],default='both')
+    p.add_argument('--depth',type=int,default=2)
     return p
 
 
@@ -45,6 +55,8 @@ def session_input(a,limit=65536):
 
 
 def execute(a):
+    if a.semantic_request and a.command!='semantic-index':
+        raise KnowledgeError('semantic-request-controls-conflict')
     if a.native_review and a.command!='memory-learn':
         raise KnowledgeError('native-review-controls-conflict')
     if a.command=='confluence-collect':
@@ -75,7 +87,7 @@ def execute(a):
             if a.command=='session-rules':return session_knowledge.rules(store,value)
             return session_knowledge.review_sources(store,value)
     if a.command not in ('version', 'validate', 'context', 'lookup', 'status', 'export', 'reconcile', 'history',
-                         'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history'):
+                         'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history', 'semantic-symbols'):
         from .access import require_maintainer
         require_maintainer()
     if a.command.startswith('memory-'):
@@ -94,6 +106,18 @@ def execute(a):
                 raise KnowledgeError('unsupported-memory-teaching-field')
             return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision)
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
+    if a.command in ('semantic-index','semantic-symbols'):
+        from . import semantic_index
+        from .access import consumer_scope
+        if a.command=='semantic-index':
+            value=session_input(a) if a.input or a.semantic_request else {
+                'analyzer':a.analyzer,'solution':a.solution,'configuration':a.configuration,
+                'target':a.target,'timeout':a.semantic_timeout}
+            return semantic_index.build(Store(a.root),value)
+        with consumer_scope():
+            return semantic_index.query(Store(a.root),a.task,configuration=a.configuration,target=a.target,
+                solution=a.solution,project=a.project,source_path=a.source_path,direction=a.direction,
+                depth=a.depth,max_items=a.max_items,max_bytes=a.max_bytes)
     store=Store(a.root)
     from . import lifecycle as life, discovery
     if a.command.startswith('repository-bind-'):

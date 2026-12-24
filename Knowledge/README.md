@@ -151,3 +151,15 @@ plan workflow; Learning does not approve plans or grant executable instructions.
 - Maintenance writes backup archive v2 using a consistent SQLite backup and streamed files, SHA-256, and ZIP64. Existing v1 archives remain readable. Verify an archive independently with `knowledge-maintain backup-verify --root PROJECT --archive PATH`. Default safety bounds are 8 GiB per member, 16 GiB total expanded/archive data and 10,000 members. Enough working disk space on both temporary and destination volumes is required; restore remains same-root/same-OS with exact approval and preserved recovery data. Publishing a backup requires a filesystem supporting hard links (e.g. NTFS).
 
 Run the review regressions with `python -m unittest discover -s tests -p test_review_safety.py`. Set `KNOWLEDGE_BACKUP_TEST_MIB=1025` to exercise the >1 GiB backup/restore fixture; use adequate temporary disk space.
+
+
+### Optional C# semantic index (K12 pilot)
+
+The standalone Roslyn analyzer supplies exact C# declarations and a bounded
+source-bound symbol graph for supported SDK-style projects on the verified
+primary Git revision. It does not execute MSBuild project targets or write to
+canonical knowledge. The ordinary lexical path remains available without .NET.
+Build and configure the optional analyzer, then use `/knowledge-semantic-index`
+and the readonly `knowledge_symbols` tool. See
+[semantic index operations](docs/SEMANTIC-INDEX.md) for configuration, supported
+project subset, explicit coverage limitations and qualification.

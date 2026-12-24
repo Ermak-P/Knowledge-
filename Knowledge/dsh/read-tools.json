@@ -1,7 +1,7 @@
 [
   {
     "name": "knowledge_context",
-    "description": "Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. No mutation.",
+    "description": "Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. No mutation.",
     "inputSchema": {
       "properties": {
         "task": {
@@ -43,6 +43,89 @@
         "task"
       ],
       "title": "knowledge_contextArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_symbols",
+    "description": "Read exact Roslyn symbols and up to two hops of source-bound relationships in an optional verified primary index. No mutation; missing/partial coverage is not proof of absence.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "configuration": {
+          "default": "Debug",
+          "title": "Configuration",
+          "type": "string"
+        },
+        "target": {
+          "default": "net10.0",
+          "title": "Target",
+          "type": "string"
+        },
+        "solution": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solution"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project"
+        },
+        "source_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Path"
+        },
+        "direction": {
+          "default": "both",
+          "title": "Direction",
+          "type": "string"
+        },
+        "depth": {
+          "default": 2,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "max_items": {
+          "default": 20,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "knowledge_symbolsArguments",
       "type": "object"
     }
   },

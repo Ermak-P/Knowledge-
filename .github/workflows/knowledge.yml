@@ -61,3 +61,46 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm test
+
+  roslyn-pilot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: Knowledge
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Use a canonical Windows temporary directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tempPath = Join-Path $env:RUNNER_TEMP 'knowledge-roslyn-tests'
+          New-Item -ItemType Directory -Force -Path $tempPath | Out-Null
+          foreach ($name in 'TEMP', 'TMP', 'TMPDIR') {
+            "$name=$tempPath" >> $env:GITHUB_ENV
+          }
+      - run: python -m pip install -r requirements-dev.lock
+      - run: python -m pip install --no-build-isolation .
+      - name: Compile SDK-matched Roslyn analyzer
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'knowledge-roslyn-analyzer'
+          dotnet build tools/semantic-analyzer/Knowledge.SemanticAnalyzer.csproj -c Release -o $output -p:RestoreIgnoreFailedSources=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $analyzer = Join-Path $output 'Knowledge.SemanticAnalyzer.dll'
+          if (!(Test-Path $analyzer)) { throw "Roslyn analyzer output missing" }
+          "KNOWLEDGE_ROSLYN_ANALYZER=$analyzer" >> $env:GITHUB_ENV
+      - name: Qualify actual Roslyn symbols on synthetic primary Git solution
+        run: python -m unittest discover -s tests -p test_semantic_index.py -v

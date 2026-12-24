@@ -270,7 +270,8 @@ export function apply(ctx, config) {
     name: 'knowledge-project-context', order: 800, interpolate: false, required: true,
     text: ({agent}) => {
       if (!agent || !localRoot(agent)) return '';
-      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
+      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical declarations for a compiled symbol or business definition; conditional compilation is not evaluated on the lexical path. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
+      if(options.semanticAnalyzer) guidance += 'For exact C# symbols, implementations, DI or callers, use mcp__knowledge__knowledge_symbols with the exact symbol name or signature and optional source path. Only a current indexed scope is supported; unavailable or partial results fall back to lexical context and permitted source navigation. An observed compiler edge is not runtime behavior. ';
       if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot or pending publication of verified scan candidates, the plugin automatically refreshes or imports only that scan and retries the context request once. If still running, a progress receipt identifies the operation and the completed context is delivered before the next step, without polling. Conflicts and human decisions require explicit review. If publication remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
@@ -437,6 +438,31 @@ export function apply(ctx, config) {
       }
     });
   }
+  ctx.commands.register({
+    name:'knowledge-semantic-index',description:'Build the optional Roslyn index of the verified primary solution',
+    input:{hint:'Solution path, or JSON {solution,configuration,target}; empty uses the sole solution'},
+    handler:async({agent,rawInput,signal=lifetime.signal})=>{
+      const root=localRoot(agent);
+      if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
+      if(!options.semanticAnalyzer)return {kind:'error',text:'Knowledge: configure the trusted semanticAnalyzer DLL. Lexical context remains available.'};
+      let request={};
+      const raw=(rawInput??'').trim();
+      try{
+        if(raw.length>8192)throw Error('Semantic input too large');
+        request=raw.startsWith('{')?JSON.parse(raw):raw?{solution:raw}:{};
+        if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(k=>!['solution','configuration','target'].includes(k)))
+          throw Error('Only solution, configuration and target may be supplied');
+        const operationSignal=signalFor(agent.session,signal);
+        const result=await serialized(root,operationSignal,()=>{
+          if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
+          return invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,'semantic-index',
+            {...request,analyzer:options.semanticAnalyzer,timeout:Math.max(1,Math.floor(options.maintenanceTimeoutMs/1000)-3)},operationSignal);
+        });
+        if(localRoot(agent)!==root)return {kind:'error',text:'Knowledge: workspace changed; inspect the original project.'};
+        return {kind:result.state==='SKIPPED'?'error':'success',text:JSON.stringify(result,null,2)};
+      }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge semantic indexing failed'};}
+    }
+  });
   ctx.commands.register({
     name: 'knowledge-confluence', description: 'Study Confluence pages or resume saved snapshots without fetching',
     input: {hint:'Confluence page URLs or IDs (empty: resume saved snapshots)'},
