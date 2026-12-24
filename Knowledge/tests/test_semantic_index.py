@@ -1,5 +1,6 @@
 """K12 contracts; real Roslyn qualification is separate and requires the SDK."""
 import os
+from contextlib import closing
 from pathlib import Path
 import shutil
 import sqlite3
@@ -157,7 +158,7 @@ public class FakeBuilder { public void AddScoped<T, U>() {} }
             with self.assertRaisesRegex(KnowledgeError,'invalid-semantic-evidence'):sem.build(self.store,self.settings)
         self.assertFalse(sem.index_path(self.store).exists())
         with patch.object(sem,'run_analyzer',side_effect=self.synthetic_result):sem.build(self.store,self.settings)
-        with sqlite3.connect(sem.index_path(self.store)) as db:
+        with closing(sqlite3.connect(sem.index_path(self.store))) as db, db:
             db.execute("UPDATE semantic_symbols SET payload='{}'")
         with consumer_scope():self.assertEqual(sem.query(self.store,'Run')['result'],'semantic-index-invalid')
 
