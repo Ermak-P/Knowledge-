@@ -7,16 +7,18 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
 
 export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
+    readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, updateWaitMs=30000, profileReads=false,
     semanticLearning = true, autoUpdateOnStale = true, confluenceInstance } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
-  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs })) {
+  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
+  if (typeof profileReads!=='boolean') throw Error('Invalid Knowledge profileReads');
   if (typeof semanticLearning !== 'boolean') throw Error('Invalid Knowledge semanticLearning');
   if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, semanticLearning, autoUpdateOnStale, confluenceInstance };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance };
 }
 
 export function workspace(ctx, agent, requireStore = true) {
@@ -48,12 +50,14 @@ export async function invoke(subprocess, config, root, command, payload, callerS
 
 export function invokeMaintenance(subprocess, config, root, command, signal, request) {
   if (!['manual-init','manual-update','auto-update'].includes(command)) throw Error('Invalid Knowledge maintenance command');
-  return invoke(subprocess, {...config,timeoutMs:config.maintenanceTimeoutMs}, root, command, request, signal);
+  return invoke(subprocess, {...config,timeoutMs:command==='auto-update'?config.updateTimeoutMs:config.maintenanceTimeoutMs}, root, command, request, signal);
 }
 
-export function invokeRead(subprocess, config, root, tool, args, signal) {
-  return execute(subprocess, config, root, ['knowledge.adapters.dsh.native_read','--root',root],
-    {tool,arguments:args}, signal, 1000016, false);
+export function invokeRead(subprocess, config, root, tool, args, signal, rulesTask) {
+  return execute(subprocess, {...config,timeoutMs:config.readTimeoutMs}, root,
+    ['knowledge.adapters.dsh.native_read','--root',root,...(config.profileReads?['--profile']:[])],
+    {tool,arguments:args,...(rulesTask?{rules_task:rulesTask}:{})}, signal,
+    rulesTask?2060000:1000016, false);
 }
 
 async function execute(subprocess, config, root, argv, payload, callerSignal, maxBytes, lifecycle, maxInputBytes=65536) {
@@ -62,6 +66,7 @@ async function execute(subprocess, config, root, argv, payload, callerSignal, ma
   const timeout = AbortSignal.timeout(config.timeoutMs);
   const signal = AbortSignal.any([callerSignal, timeout]);
   signal.throwIfAborted();
+  const start=performance.now();
   const handle = subprocess.spawn({
     argv: [config.python, '-I', '-B', '-X', 'utf8', '-m', ...argv],
     cwd: root, signal, graceMs: 2000,
@@ -82,6 +87,22 @@ async function execute(subprocess, config, root, argv, payload, callerSignal, ma
   if (callerSignal.aborted) throw Error('Knowledge cancelled');
   if (timeout.aborted) throw Error('Knowledge timed out');
   const stdout = handle.collected.stdout.readFrom(0);
+  if(!lifecycle && config.profileReads){
+    // Only accept the bounded structured timing record; never log raw stderr.
+    try{const m=JSON.parse(handle.collected.stderr.readFrom(0).text.trim());
+      if(m.phase==='knowledge-read'){
+        const keys=['gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
+          'git_snapshot','git_evidence','primary_selection','ranking','assembly','serialization','rules','mcp_transport','mcp_load','mcp_registration'];
+        const timings=Object.fromEntries(keys.filter(k=>Number.isFinite(m.timings?.[k]?.ms)&&Number.isSafeInteger(m.timings[k].calls))
+          .map(k=>[k,{ms:m.timings[k].ms,calls:m.timings[k].calls}]));
+        const elapsedMs=Math.round(performance.now()-start);
+        const report={elapsedMs,timings};
+        for(const key of ['elapsed_ms','input_bytes','output_bytes'])if(Number.isFinite(m[key]))report[key]=m[key];
+        if(Number.isFinite(m.elapsed_ms))report.startupAndTransportMs=Math.max(0,Math.round(elapsedMs-m.elapsed_ms));
+        console.error('[knowledge-dsh] Read timings '+JSON.stringify(report));
+      }
+    }catch{}
+  }
   if (stdout.lossy || outcome.signal) throw Error('Incomplete Knowledge result');
   let value;
   try { value = JSON.parse(stdout.text.replace(/^\uFEFF/, '')); } catch {}

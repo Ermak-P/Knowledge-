@@ -2,7 +2,7 @@ import {greenFailure} from '../testing/tdd.ts'
 
 export const knowledgeTool=n=>typeof n==='string'&&n.startsWith('mcp__knowledge__')
 export function knowledgeTimeout(result){return result?.isError===true&&/timeout|timed out/i.test([result.error?.info?.code,result.error?.message,...(result.content??[]).filter(b=>b.type==='text').map(b=>b.text)].join(' ').slice(0,3000))}
-export const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob. Do not retry Knowledge or guess repository facts.'
+export const knowledgeUnavailable='Knowledge MCP unavailable for this run; use local read, grep and glob only if allowed by the user. Do not retry Knowledge or guess repository facts.'
 export function knowledgeFailure(timedOut=false){const message=(timedOut?'Knowledge MCP read timed out. ':'')+knowledgeUnavailable;return {isError:true,error:{message,info:{name:'HarnessKnowledgeUnavailable',code:'HARNESS_KNOWLEDGE_UNAVAILABLE'}},content:[{type:'text',text:'Error: '+message}]}}
 export function userBasis(events,sid){
   const start=[...events].reverse().find(e=>e.type==='turn/start')

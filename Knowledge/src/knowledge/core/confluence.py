@@ -205,6 +205,9 @@ def register(store,value):
         row=db.execute('SELECT payload FROM confluence_pages WHERE identity=?',(source_id,)).fetchone()
         current=loads(row[0]) if row else dict(identity=source_id,instance=instance,page_id=pid,latest_version=version,last_analyzed_version=None,last_applied_version=None)
         if version>=current['latest_version']:
+            if version!=current['latest_version'] or current.get('latest_snapshot')!=identifier:
+                current.pop('analysis_retry',None)
+            current.pop('capture_issue',None)
             current.update(latest_version=version,latest_snapshot=identifier,title=data['title'],url=data['url'],content_hash=hashed,last_checked=data['retrieved_at'],processing_status='SNAPSHOT_REGISTERED')
             for key in ('space_key','modified_at'):
                 if key in data:current[key]=data[key]
@@ -332,7 +335,7 @@ def dispatch(store,action,request):
     from .repository_binding import guard
     if store.path.exists():
         with store.observation_connection() as db:guard(store,db)
-    if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','gc','register_snapshot','scope','start','next','complete_work','terms','retry','finish'):
+    if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','gc','register_snapshot','scope','start','next','complete_work','terms','retry','finish','analysis_outcome','capture_failure'):
         from .access import require_maintainer
         require_maintainer()
         from .coordination import gate
@@ -356,21 +359,13 @@ def _dispatch(store,action,request):
         from .confluence_sync import dispatch as sync
         return sync(store,action,request)
     if action=='register_snapshot':return register(store,request)
+    if action in ('analysis_outcome','capture_failure','analysis_queue'):
+        from . import confluence_schedule as schedule
+        if action=='analysis_outcome':return schedule.outcome(store,request)
+        if action=='capture_failure':return schedule.capture_failure(store,request)
+        require(not request,'invalid-confluence-analysis-cursor')
+        with store.observation_connection() as db:return schedule.batch(db)
     with store.connection() as db:
-        if action=='analysis_queue':
-            # Exact bounded work projection, not the lossy diagnostic inventory.
-            require(set(request)<={'after'} and isinstance(request.get('after',''),str),'invalid-confluence-analysis-cursor')
-            rows=[]
-            if validate_control(db):
-                for payload, in db.execute("SELECT payload FROM confluence_pages WHERE identity>? ORDER BY identity",(request.get('after',''),)):
-                    row=loads(payload)
-                    if (row.get('processing_status') not in ('SNAPSHOT_REGISTERED','ANALYSIS_REQUIRED','PARTIAL_ANALYSIS','ANALYSIS_SUBMITTING')
-                            or row.get('availability')=='deleted' or not row.get('latest_snapshot')):
-                        continue
-                    rows.append({k:row.get(k) for k in ('identity','instance','page_id','latest_version','latest_snapshot','analysis_source_snapshot','analysis_checkpoint','processing_status')})
-                    rows[-1]['title']=row.get('title','')[:240]
-                    if len(rows)==9:break
-            return {'ok':True,'rows':rows[:8],'next_cursor':rows[7]['identity'] if len(rows)>8 else None}
         if action=='inventory':
             rows=[loads(p) for p, in db.execute('SELECT payload FROM confluence_pages ORDER BY identity')] if validate_control(db) else []
             from .diagnostic_pages import page as paged

@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {subscribeUpdate} from '../update-flight.js';
+import {registerReadTools} from '../read-tools.js';
 
 test('one cancelled subscriber does not cancel another subscriber sharing the same revision',async()=>{
   const jobs=new Map(), lifetime=new AbortController(), first=new AbortController(), second=new AbortController();
@@ -35,4 +36,10 @@ test('the last interested subscriber cancels its worker, without poisoning the n
   const b=subscribeUpdate(jobs,'root/revision',new AbortController().signal,lifetime.signal,()=>Promise.resolve('retry'));
   assert.equal(await b,'retry');
   assert.equal(jobs.size,0);
+});
+
+
+test('native Knowledge refuses duplicate external MCP tool registration',()=>{
+  const ctx={tools:{getAll:()=>[{name:'mcp__knowledge__knowledge_context'}]}};
+  assert.throws(()=>registerReadTools(ctx),/duplicate MCP registration/);
 });

@@ -143,6 +143,8 @@ def _compact(store,vacuum,expected=None):
             if expected is not None:
                 require(value==expected,'stale-storage-repack-preview')
             changed=_rewrite(db,value,templates)
+            from .storage_health import mark
+            mark(db)
         if value['vacuum']:
             with closing(sqlite3.connect(store.path.as_uri()+'?mode=rw',uri=True,timeout=.15)) as db:
                 if db.execute('PRAGMA freelist_count').fetchone()[0]:db.execute('VACUUM')

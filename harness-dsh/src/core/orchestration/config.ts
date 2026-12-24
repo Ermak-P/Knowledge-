@@ -9,11 +9,16 @@ import {roleOutputLimits,defaultAgentTextLimit} from '../recovery/agent-progress
 import {roles} from './role-policy.ts'
 
 // Settings consumed by the shared runtime or its two platform adapters.
-const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","knowledgeDiscoveryPython","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
+const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","knowledgeDiscoveryPython","knowledgeWriter","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
 export function assertKnownEngineeringSettings(config){
   if(!config||typeof config!=='object'||Array.isArray(config))throw Error('invalid engineering settings')
   const unknown=Object.keys(config).filter(key=>!supportedSettings.has(key)).sort()
   if(unknown.length)throw Error('unknown engineering settings: '+unknown.join(', '))
+}
+
+// Native registration takes precedence over legacy implicit Harness writes.
+export function knowledgeWriteOwner(mode,native,python){
+  return native?'standalone':mode==='standalone'||!python?'none':'harness'
 }
 
 // Validate and resolve configuration before mounting any runtime hooks.
@@ -44,6 +49,9 @@ export function resolveEngineeringConfig(config){
   if(!Number.isInteger(timeoutMs)||timeoutMs<1000||timeoutMs>3600000)throw Error('invalid checkTimeoutMs')
   const knowledgeReadTimeoutMs=config.knowledgeReadTimeoutMs??8000
   if(!Number.isInteger(knowledgeReadTimeoutMs)||knowledgeReadTimeoutMs<1000||knowledgeReadTimeoutMs>60000)throw Error('invalid knowledgeReadTimeoutMs')
+  const knowledgeWriter=config.knowledgeWriter??'auto'
+  if(!['auto','standalone','harness'].includes(knowledgeWriter))throw Error('invalid knowledgeWriter')
+  if(knowledgeWriter==='harness'&&!config.knowledgeDiscoveryPython)throw Error('knowledgeWriter harness requires knowledgeDiscoveryPython')
   let knowledgeDiscoveryPython
   if(config.knowledgeDiscoveryPython!==undefined){
     const value=config.knowledgeDiscoveryPython
@@ -71,5 +79,5 @@ export function resolveEngineeringConfig(config){
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
   const tddMode=config.tddMode??'auto'
   if(!['auto','off'].includes(tddMode))throw Error('invalid tddMode')
-  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,...(knowledgeDiscoveryPython?{knowledgeDiscoveryPython}:{}),outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
+  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeWriter,...(knowledgeDiscoveryPython?{knowledgeDiscoveryPython}:{}),outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
 }

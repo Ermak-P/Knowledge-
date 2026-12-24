@@ -20,17 +20,17 @@ export function isPageRead(name) {
     /^(?:confluence_?)?(?:get_?(?:confluence_?)?page(?:_?by_?id)?|read_?(?:confluence_?)?page)(?:_?confluence)?$/i.test(method);
 }
 
-function unwrap(value, depth=0) {
+function unwrap(value, depth=0, allowIncomplete=false) {
   if (depth > 5) return;
   if (typeof value === 'string') {
-    try { return unwrap(JSON.parse(value),depth+1); } catch { return; }
+    try { return unwrap(JSON.parse(value),depth+1,allowIncomplete); } catch { return; }
   }
   if (Array.isArray(value)) {
-    if (value.length === 1) return unwrap(value[0],depth+1);
+    if (value.length === 1) return unwrap(value[0],depth+1,allowIncomplete);
     return;
   }
-  if (!object(value) || incomplete(value)) return;
-  if (value.type === 'text') return unwrap(value.text,depth+1);
+  if (!object(value) || (!allowIncomplete && incomplete(value))) return;
+  if (value.type === 'text') return unwrap(value.text,depth+1,allowIncomplete);
   if (object(value.page)) return {...value.page, instance:value.page.instance ?? value.instance,
     cloudId:value.page.cloudId ?? value.cloudId};
   if (value.id != null || value.page_id != null || value.pageId != null) return value;
@@ -41,7 +41,7 @@ function unwrap(value, depth=0) {
     return {...value.metadata, instance:value.metadata.instance ?? value.instance,
       cloudId:value.metadata.cloudId ?? value.cloudId};
   for (const key of ['structuredContent','result','data','content']) {
-    const row = unwrap(value[key],depth+1);
+    const row = unwrap(value[key],depth+1,allowIncomplete);
     if (row) return row;
   }
 }
@@ -83,23 +83,57 @@ export function snapshotFromResult(result, instanceOverride) {
     representation,retrieved_at:new Date().toISOString()};
 }
 
+const captureMetadata=({instance,page_id,version,title,url})=>({instance,page_id,version,title,url});
+const rememberIssue=(state,metadata,reason)=>{
+  state.captureIssues??=new Map();
+  if(metadata && state.captureIssues.size<64)
+    state.captureIssues.set(JSON.stringify([metadata.instance,metadata.page_id,metadata.version]),{metadata,reason});
+  gap(state,reason);
+};
+// Preserve an incomplete capture's native locator, never synthesize a body.
+function partialMetadata(result,instance) {
+  const page=unwrap(result.value ?? result.content,0,true);
+  if(!page)return;
+  const version=page.version?.number ?? page.version, id=page.page_id ?? page.pageId ?? page.id;
+  let url=page.url ?? page.webUrl ?? page.web_url;
+  if(!url && page._links?.base && page._links?.webui)url=new URL(page._links.webui,page._links.base).href;
+  const address=new URL(url);
+  if(!['http:','https:'].includes(address.protocol)||address.username||address.password||
+      !Number.isSafeInteger(version)||version<1||(typeof id!=='string'&&!Number.isSafeInteger(id))||
+      typeof page.title!=='string'||!page.title)return;
+  return {instance:instance ?? page.instance ?? page.cloudId ?? page.cloud_id ?? address.origin,
+    page_id:String(id),version,title:page.title,url};
+}
+const CAPTURE_PAGE_BYTES=4*1024*1024, CAPTURE_TURN_BYTES=16*1024*1024;
 export function recordPage(state,result,instance) {
   state.confluenceReads++;
   let page;
   try { page=snapshotFromResult(result,instance); } catch {}
-  if (!page) { gap(state,result.isError?'mcp-read-failed':'unsupported-or-incomplete-page'); return; }
+  if (!page) {
+    let metadata;
+    try{metadata=partialMetadata(result,instance);}catch{}
+    rememberIssue(state,metadata,result.isError?'mcp-read-failed':'unsupported-or-incomplete-page');
+    return;
+  }
   const key=JSON.stringify([page.instance,page.page_id,page.version]);
   const previous=state.pages.get(key);
   if (previous) {
     if (previous.content !== page.content || previous.representation !== page.representation) {
-      state.pages.delete(key); state.confluenceConflicts.add(key); gap(state,'conflicting-page-version');
+      state.pages.delete(key); state.confluenceConflicts.add(key);
+      rememberIssue(state,captureMetadata(page),'conflicting-page-version');
     }
     return;
   }
-  // Bounds are for the automatic path, not silent truncation of source data.
   if (state.confluenceConflicts.has(key)) return;
-  if (state.pages.size >= 8) { gap(state,'automatic-page-budget'); return; }
-  if (Buffer.byteLength(JSON.stringify(page)) > 60000) { gap(state,'automatic-page-size-budget'); return; }
+  const size=Buffer.byteLength(JSON.stringify(page),'utf8');
+  const total=[...state.pages.values()].reduce((bytes,row)=>bytes+Buffer.byteLength(JSON.stringify(row),'utf8'),0);
+  if (state.pages.size>=32 || total+size>CAPTURE_TURN_BYTES) {
+    rememberIssue(state,captureMetadata(page),'automatic-page-budget');return;
+  }
+  if (size>CAPTURE_PAGE_BYTES) {
+    rememberIssue(state,captureMetadata(page),'automatic-page-size-budget');return;
+  }
+  state.captureIssues?.delete(key);
   state.pages.set(key,page);
 }
 
@@ -259,6 +293,7 @@ export async function collectPages(state,llm,run,options,signal) {
     report.gap_reasons[reason]=(report.gap_reasons[reason] ?? 0)+1;
     report.page_failures.push({page_id:page.page_id,version:page.latest_version ?? page.version,reason,
       ...(Number.isSafeInteger(error?.offset)?{offset:error.offset}:{})});
+    return reason;
   };
   const latest=new Map(), conflicts=new Map();
   for (const page of state.pages.values()) {
@@ -272,6 +307,11 @@ export async function collectPages(state,llm,run,options,signal) {
     if (latest.get(key)?.version<=version) latest.delete(key);
   }
   const call=async(action,request)=>(await run('confluence-collect',{action,request})).result;
+  for(const item of state.captureIssues?.values() ?? []) {
+    if((latest.get(pageKey(item.metadata))?.version ?? 0) >= item.metadata.version)continue;
+    try{await call('capture_failure',item);}catch(error){fail(error,item.metadata);}
+  }
+  state.captureIssues?.clear();
   // Persist all captured snapshots before the first model call. A timeout or
   // cancellation cannot strand the remaining pages in an in-memory queue.
   for (const page of latest.values()) {
@@ -285,27 +325,31 @@ export async function collectPages(state,llm,run,options,signal) {
       } else if (!['ANALYZE','RESUME_ANALYSIS'].includes(sync.action)) reportGap(sync.action);
     } catch (error) {
       fail(error,page);
-      if (error?.message==='Knowledge: confluence-version-content-conflict')
+      if (error?.message==='Knowledge: confluence-version-content-conflict') {
         conflicts.set(pageKey(page),page.version);
+        try{await call('capture_failure',{metadata:captureMetadata(page),reason:'conflicting-page-version'});}catch(e){fail(e,page);}
+      }
     }
   }
-  // Process durable backlog even when the current turn registered zero pages.
-  let after='', attempted=0;
-  outer: do {
-    const queue=await call('analysis_queue',{after});
-    for (const page of queue.rows) {
-      if (page.latest_version<=(conflicts.get(pageKey(page)) ?? 0)) continue;
-      if (attempted===8) { reportGap('analysis-page-budget'); break outer; }
-      attempted++;
-      try {
-        const result=await reviewStored(page,call,llm,state.agent,options,signal,onRetry);
-        if (result.analysis_complete) {
-          report.pages_analyzed++; report.candidate_count+=result.candidates.length;
-        } else reportGap('analysis-content-budget');
-      } catch (error) { fail(error,page); }
-    }
-    after=queue.next_cursor;
-  } while (after!==null);
+  // A bounded round-robin pass uses only verified persistent snapshots.
+  // Failed pages advance the cursor and acquire a backoff after two failures.
+  const queue=await call('analysis_queue',{});
+  if(queue.remaining_ready)reportGap('analysis-page-budget');
+  for(const page of queue.rows) {
+    signal.throwIfAborted();
+    if(page.latest_version<=(conflicts.get(pageKey(page)) ?? 0))continue;
+    const source={kind:'confluence',identity:page.identity,revision:page.latest_version,snapshot:page.latest_snapshot};
+    let outcome='partial',reason='analysis-content-budget';
+    try {
+      const result=await reviewStored(page,call,llm,state.agent,options,signal,onRetry);
+      if(result.analysis_complete) {
+        report.pages_analyzed++;report.candidate_count+=result.candidates.length;
+        outcome='complete';reason='completed';
+      } else reportGap(reason);
+    } catch(error) {outcome='failed';reason=fail(error,page);}
+    try{await call('analysis_outcome',{source,outcome,reason});}
+    catch(error){fail(error,page);}
+  }
   state.confluenceReads=0;
   state.confluenceGaps=0;
   state.confluenceGapReasons={};

@@ -4,6 +4,7 @@ All participating writers use BEGIN IMMEDIATE (bounded contention). Readers use
 one snapshot. SQLite rollback journaling and FULL sync provide atomic commit;
 apply and acknowledgment are deliberately separate durable transactions.
 """
+from .read_metrics import measured,span
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
@@ -76,6 +77,7 @@ def shape(records):
                 ids.add(item['id'])
 
 
+@measured('graph_validation')
 def validate_records(records):
     shape(records)
     indexed = {KINDS[group]: {item['id']:item for item in items} for group,items in records.items()}
@@ -203,6 +205,7 @@ class Store:
                 allowed=tables | {'metadata','sqlite_master'}
                 def authorize(action,table,column,database,trigger):
                     if action==sqlite3.SQLITE_READ:return sqlite3.SQLITE_OK if table in allowed else sqlite3.SQLITE_DENY
+                    if action==sqlite3.SQLITE_PRAGMA:return sqlite3.SQLITE_OK if table in ('page_size','page_count','freelist_count') and column is None else sqlite3.SQLITE_DENY
                     return sqlite3.SQLITE_OK if action in (sqlite3.SQLITE_SELECT,sqlite3.SQLITE_FUNCTION,sqlite3.SQLITE_TRANSACTION) else sqlite3.SQLITE_DENY
                 db.set_authorizer(authorize);db.execute('BEGIN')
                 metadata=dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('format','project','p1','migration')"))
@@ -306,11 +309,12 @@ class Store:
         try:
             if read_only:
                 verify_readable_database(self.path)
-            db = sqlite3.connect(self.path.as_uri() + ('?mode=ro' if read_only else '?mode=rw'),
-                                 uri=True, timeout=0.15, factory=Connection)
-            db.execute('PRAGMA foreign_keys=ON')
-            db.execute('PRAGMA synchronous=FULL')
-            db.execute('BEGIN IMMEDIATE' if write and not deferred else 'BEGIN')
+            with span('sqlite_open'):
+                db = sqlite3.connect(self.path.as_uri() + ('?mode=ro' if read_only else '?mode=rw'),
+                                     uri=True, timeout=0.15, factory=Connection)
+                db.execute('PRAGMA foreign_keys=ON')
+                db.execute('PRAGMA synchronous=FULL')
+                db.execute('BEGIN IMMEDIATE' if write and not deferred else 'BEGIN')
             if scope=='full':require(db.execute('PRAGMA quick_check').fetchone() == ('ok',), 'corrupt-database')
             metadata = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('format','project','p1','migration')"))
             require(metadata.get('format') == 'knowledge-sqlite-v1', 'unsupported-store-format')
@@ -348,6 +352,7 @@ class Store:
         else:
             safe_tree(self.base)
 
+    @measured('receipt_validation')
     def _check_control(self, db, *, canonical_only=False):
         """Validate the control records inside the store's current SQL snapshot."""
         from .confluence import validate_control,validate_candidate
@@ -364,16 +369,19 @@ class Store:
         checked = {}
         native_checked = set()
 
-        def validated(item):
-            key = canonical_json(item)
+        def validated(item,raw=None):
+            # A byte-identical queue payload already validated in this SQL
+            # snapshot can reuse its immutable validation result. Noncanonical
+            # or changed bytes always take the canonical validation path.
+            key=raw if raw is not None and raw in checked else canonical_json(item)
             if key not in checked:
-                checked[key] = candidate(item, historical=True)
-            return checked[key]
+                normalized=candidate(item,historical=True)
+                checked[key]=(normalized,digest(normalized))
+            return key,*checked[key]
 
-        def validate_native(item):
-            key = canonical_json(item)
+        def validate_native(item,key):
             if key not in native_checked:
-                validate_candidate(db, item, fresh=False)
+                validate_candidate(db,item,fresh=False)
                 native_checked.add(key)
 
         legacy_ids = {}
@@ -383,10 +391,9 @@ class Store:
             require(isinstance(manifest,dict) and isinstance(manifest.get('legacy_queue'),list), 'corrupt-migration-manifest')
             for item in manifest['legacy_queue']:
                 require(isinstance(item,dict) and isinstance(item.get('id'),str) and 'payload' in item, 'corrupt-migration-manifest')
-                legacy_ids[item['id']]=digest(validated(item['payload']))
+                legacy_ids[item['id']]=validated(item['payload'])[2]
 
-        def valid_identity(cid, item):
-            hashed = digest(item)
+        def valid_identity(cid, hashed):
             return cid == hashed or legacy_ids.get(cid) == hashed
 
         plans = {}
@@ -401,8 +408,9 @@ class Store:
                     isinstance(plan['base'],str) and isinstance(plan['candidates'],dict) and
                     all(isinstance(plan[k],list) for k in ('included','skipped','blocked')), 'corrupt-plan')
             for cid,item in plan['candidates'].items():
-                require(valid_identity(cid, validated(item)), 'corrupt-plan-candidate')
-                validate_native(item)
+                key,_,hashed=validated(item)
+                require(valid_identity(cid,hashed),'corrupt-plan-candidate')
+                validate_native(item,key)
             if plan['version']==2:
                 require(set(plan['resolved'])==set(plan['candidates']),'corrupt-resolved-candidates')
                 for value in plan['resolved'].values():
@@ -426,10 +434,10 @@ class Store:
                                       ','.join('?' for _ in ids)+')',ids)
         for cid, payload, status, binding in queue_rows():
             raw=loads(payload)
-            item = validated(raw)
+            key,item,hashed=validated(raw,payload)
             if not canonical_only:item=deepcopy(item)
-            validate_native(item)
-            require(valid_identity(cid,item) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
+            validate_native(item,key if item==raw else canonical_json(item))
+            require(valid_identity(cid,hashed) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
             require((status == 'imported') == (binding is not None), 'corrupt-queue-binding')
             if binding:
                 bound=plans.get(binding)
@@ -522,6 +530,7 @@ class Store:
             checkpoint('init-after-publish')
         return self.validate()
 
+    @measured('sqlite_records')
     def _records(self, db, *, copy=True):
         def build():
             records=empty()
@@ -907,6 +916,7 @@ class Store:
         checkpoint('after-canonical-commit')
         return {'ok':True,'state':'COMMITTED','fingerprint':pid,'acknowledgment_required':True}
 
+    @measured('receipt_ownership')
     def _verify_committed(self, pid, plan, state, queued, revisions, unowned):
         expected=('pending',None) if state=='COMMITTED' else ('imported',pid)
         for cid in plan['included']:

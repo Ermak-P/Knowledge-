@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import os,threading
 from .project import safe_path
+from .read_metrics import span
 from .runtime_paths import CONTROL_LOCK, RuntimePaths
 from .util import require,KnowledgeError
 _local=threading.local()
@@ -44,16 +45,17 @@ def gate(root,exclusive=False,recovery=False,readonly=False,global_store=False,m
             from .runtime_paths import ignore_runtime
             ignore_runtime(runtime)
         path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name=='nt':
-        from .windows_lock import RangeLock
-        lock=RangeLock(path,exclusive,readonly)
-        lock.acquire()
-    else:
-        import fcntl
-        fd=os.open(path,os.O_RDONLY if readonly else os.O_RDWR|os.O_CREAT,0o600)
-        try:fcntl.flock(fd,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(fd);raise KnowledgeError('maintenance-busy')
+    with span('gate_wait'):
+        if os.name=='nt':
+            from .windows_lock import RangeLock
+            lock=RangeLock(path,exclusive,readonly)
+            lock.acquire()
+        else:
+            import fcntl
+            fd=os.open(path,os.O_RDONLY if readonly else os.O_RDWR|os.O_CREAT,0o600)
+            try:fcntl.flock(fd,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd);raise KnowledgeError('maintenance-busy')
     _local.held={**held,key:'exclusive' if exclusive else 'shared'}
     try:
         require(recovery or not (fence.exists() or legacy_fence.exists()), 'maintenance-recovery-required')

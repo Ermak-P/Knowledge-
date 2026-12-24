@@ -53,6 +53,6 @@ test('conflicting reads and oversize pages are reported, never truncated or over
   assert.equal(state.pages.size,1);
   recordPage(state,result({...page,content:'conflicting'}));
   assert.equal(state.pages.size,0);assert.equal(state.confluenceGaps,1);
-  recordPage(state,result({...page,id:'102',content:'x'.repeat(62000)}));
+  recordPage(state,result({...page,id:'102',content:'x'.repeat(4*1024*1024)}));
   assert.equal(state.pages.size,0);assert.equal(state.confluenceGaps,2);
 });

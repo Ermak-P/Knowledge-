@@ -16,19 +16,13 @@ from ...core.diagnostic_contract import Section, SECTIONS
 from ...core.tool_help import TOOL_NAMES, READ_TOOLS
 
 
-def result(value, max_bytes=16000):
-    if type(max_bytes) is not int or not 256 <= max_bytes <= 1000000:
-        value = {'ok': False, 'error': 'invalid-byte-budget', 'details': {'argument': 'max_bytes', 'minimum': 256, 'maximum': 1000000}}
-        max_bytes = 256
-    elif len(canonical_json(value).encode()) > max_bytes:
-        if value.get('ok') is False and value.get('error'):
-            value = {'ok': False, 'error': value['error'], 'details_truncated': True}
-        else:
-            value = {'ok': False, 'error': 'response-budget-exceeded', 'partial': True,
-                     'next_action': 'Reduce the diagnostic page size. Observe durable mutation status before retrying.'}
-    payload = canonical_json(value)
-    failed = value.get('ok') is False
-    return CallToolResult(content=[TextContent(type='text', text=payload)], isError=failed,
+from . import read_contract
+
+
+def result(value,max_bytes=16000):
+    payload=read_contract.bounded_text(value,max_bytes)
+    from ...core.util import loads
+    return CallToolResult(content=[TextContent(type='text',text=payload)],isError=loads(payload).get('ok') is False,
                           structuredContent=None)
 
 
@@ -100,20 +94,12 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
                                'mode': 'readonly' if read_only else 'maintainer'})
 
     async def invoke(fn, max_bytes):
-        try:
-            require(type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-byte-budget')
-            with consumer_scope(consumer):
-                value = await asyncio.to_thread(fn, workspace)
-        except (KnowledgeError, OSError, ValueError, TypeError, KeyError, TimeoutError) as error:
-            value = {'ok': False, 'error': 'backend-permission-denied' if isinstance(error,PermissionError) else getattr(error, 'code', 'project-or-filesystem-error'), 'details': getattr(error, 'details', None)}
-            if value['error'] == 'knowledge-absent':
-                value['details'] = {'next_action': 'Select a project with an existing Knowledge database or ask a maintainer to initialize it.'}
-        return result(value, max_bytes)
+        return result(await asyncio.to_thread(read_contract.run,fn,workspace,max_bytes,consumer),max_bytes)
 
     @server.tool()
     async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None) -> CallToolResult:
         """Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. No mutation."""
-        return await invoke(lambda r: Store(r).context(task, max_bytes, max_items, include_unconfirmed, source_paths=() if source_paths is None else source_paths, primary=primary_context), max_bytes)
+        return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context), max_bytes)
 
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:

@@ -4,6 +4,7 @@ The canonical graph and receipts are validated by the caller. Only ranked
 claims, their dependency closure and relevant conflict partners undergo source
 verification. An unexamined claim is never asserted current.
 """
+from .read_metrics import measured
 from collections import deque
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from .util import KnowledgeError, canonical_source
 MAX_CHECKED = 512
 
 
+@measured('git_snapshot')
 def _scope(store, db):
     root=store.project.root
     ref,revision,_=discovery_source.primary_head(root)
@@ -61,6 +63,7 @@ def _closure(records, ranked, limit):
     return selected
 
 
+@measured('git_evidence')
 def _prime_sources(root, scope, records, identifiers):
     wanted={eid for c in records['claims'] if c['id'] in identifiers for eid in c['evidence']}
     files=scope['snapshot']['files']
@@ -93,6 +96,7 @@ def _prime_sources(root, scope, records, identifiers):
         for path in entries:cache.setdefault(path,'not-verifiable')
 
 
+@measured('primary_selection')
 def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
     scope,reported=_scope(store,db)
     if reported is None:return None,None

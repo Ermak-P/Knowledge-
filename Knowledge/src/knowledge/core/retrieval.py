@@ -1,4 +1,5 @@
 """Provided lexical ranking/assembly, refactored to consume an in-memory snapshot."""
+from .read_metrics import measured
 from copy import deepcopy
 from functools import lru_cache
 import json
@@ -202,6 +203,7 @@ def evidence_ref(item):
 class ContextEngine:
     """Read-only retrieval and context assembly over validated canonical records."""
 
+    @measured('ranking')
     def rank(self, records, task, include_unconfirmed=False, *, source_paths=(), provisional=False, focus=False):
         claims = records['claims']
         evidence = {item['id']: item for item in records['evidence']}
@@ -301,6 +303,7 @@ class ContextEngine:
         candidates.sort(key=lambda item: (-item[0], item[1]))
         return candidates
 
+    @measured('assembly')
     def assemble(self, records, task, max_tokens=DEFAULT_MAX_TOKENS,
                  include_unconfirmed=False, max_items=DEFAULT_MAX_ITEMS, *, source_paths=(), rank_order=None):
         claims=records['claims']

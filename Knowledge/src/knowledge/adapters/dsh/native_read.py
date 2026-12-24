@@ -4,44 +4,97 @@ import asyncio
 import json
 import sys
 
-from .mcp import create_server, result
+from time import perf_counter
+from ...core.read_metrics import span,active
 from ...core.tool_help import READ_TOOLS
 
 
 async def catalog(root):
+    from .mcp import create_server
     server = create_server(root, mode='readonly')
     return [tool.model_dump(include={'name', 'description', 'inputSchema'})
             for tool in await server.list_tools()]
 
 
 async def call(root, request):
+    with span('mcp_load'):
+        from .mcp import create_server, result
     if (not isinstance(request, dict) or set(request) != {'tool', 'arguments'}
             or not isinstance(request['tool'], str) or not isinstance(request['arguments'], dict)):
         return result({'ok': False, 'error': 'invalid-tool-arguments'})
     if request['tool'] not in READ_TOOLS:
         return result({'ok': False, 'error': 'knowledge-readonly'})
-    return await create_server(root, mode='readonly', primary_context=True).call_tool(request['tool'], request['arguments'])
+    with span('mcp_registration'):
+        server=create_server(root,mode='readonly',primary_context=True)
+    return await server.call_tool(request['tool'],request['arguments'])
 
+
+def strict_context(request):
+    """Only exactly typed input uses the fast route; all other requests use
+    the MCP validator (including its error shape and coercion behavior)."""
+    if not isinstance(request,dict) or set(request)!={'tool','arguments'} or request['tool']!='knowledge_context':return False
+    args=request['arguments']
+    if not isinstance(args,dict) or not isinstance(args.get('task'),str):return False
+    allowed={'task','max_bytes','max_items','include_unconfirmed','source_paths'}
+    if set(args)-allowed:return False
+    paths=args.get('source_paths')
+    return (type(args.get('max_bytes',16000)) is int and type(args.get('max_items',10)) is int
+            and type(args.get('include_unconfirmed',False)) is bool and
+            (paths is None or (isinstance(paths,list) and all(isinstance(p,str) for p in paths))))
+
+
+def dispatch(root,request,*,force_mcp=False):
+    from . import read_contract as contract
+    if not force_mcp and strict_context(request):
+        args=request['arguments'];budget=args.get('max_bytes',16000)
+        value=contract.run(lambda r:contract.context(r,**args,primary=True),root,budget)
+        return contract.bounded_text(value,budget)
+    with span('mcp_transport'):
+        return asyncio.run(call(root,request)).content[0].text
+
+
+def bundle(root,request,*,force_mcp=False):
+    if isinstance(request,dict) and set(request)=={'tool','arguments','rules_task'} and request['tool']=='knowledge_context':
+        from . import read_contract as contract
+        from ...core.session_knowledge import rules
+        from ...core.store import Store
+        task=request['rules_task']
+        with span('rules'):
+            value=contract.run(lambda r:rules(Store(r),{'task':task}),root,16000)
+        response=dispatch(root,{k:request[k] for k in ('tool','arguments')},force_mcp=force_mcp)
+        # The context's byte budget applies to the original tool response,
+        # not these private host-only fields.
+        return json.dumps({'ok':True,'response':response,'rules':value.get('rules'),
+                           'rules_state':value.get('state','FAILED')},ensure_ascii=False)
+    return dispatch(root,request,force_mcp=force_mcp)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True)
     parser.add_argument('--catalog', action='store_true')
+    parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--mcp', action='store_true',help='Benchmark/reference MCP transport')
     args = parser.parse_args()
     if args.catalog:
         print(json.dumps(asyncio.run(catalog(args.root)), ensure_ascii=False, indent=2))
         return
-    raw = sys.stdin.buffer.read(65537)
+    start=perf_counter()
+    metrics={} if args.profile else None
+    token=active.set(metrics)
     try:
-        if len(raw) > 65536:
-            raise ValueError('request too large')
-        request = json.loads(raw)
-    except (ValueError, UnicodeError):
-        response = result({'ok': False, 'error': 'invalid-tool-arguments'})
-    else:
-        response = asyncio.run(call(args.root, request))
-    # The same bounded canonical JSON text that the MCP server would publish.
-    print(response.content[0].text)
+        raw=sys.stdin.buffer.read(65537)
+        try:
+            if len(raw)>65536:raise ValueError('request too large')
+            request=json.loads(raw)
+        except (ValueError,UnicodeError):
+            request=None
+        response=bundle(args.root,request,force_mcp=args.mcp)
+        print(response)
+        if metrics is not None:
+            print(json.dumps({'phase':'knowledge-read','elapsed_ms':round((perf_counter()-start)*1000,3),
+                              'input_bytes':len(raw),'output_bytes':len(response.encode('utf-8')),
+                              'timings':metrics}),file=sys.stderr)
+    finally:active.reset(token)
 
 
 if __name__ == '__main__':

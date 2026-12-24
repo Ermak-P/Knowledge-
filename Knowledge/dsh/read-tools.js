@@ -5,6 +5,10 @@ import { invokeRead } from './backend.js';
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
 export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext) {
+  // A native collection and an external Knowledge MCP must not both expose
+  // the same tool names in one host. Fail admission before registering ours.
+  const existing=ctx.tools.getAll().filter(tool=>tool.name.startsWith('mcp__knowledge__'));
+  if(existing.length)throw Error('Knowledge: duplicate MCP registration; remove the external Knowledge MCP when using knowledge-dsh');
   const views = new WeakMap(), versions = new WeakMap();
   const version = session => versions.get(session) ?? 0;
   ctx.on('session/event', (session,event) => {
@@ -15,8 +19,8 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
     inputSchema:{type:'object',properties:{action:{type:'string',enum:collectionActions},request:{type:'object'}},required:['action','request']}};
   const definitions = (expectedRoot,session,revision) => [...catalog,collection].map(({name,description,inputSchema}) => ({
     name: 'mcp__knowledge__' + name,
-    description: name === 'knowledge_context' && options.autoUpdateOnStale
-      ? description.replace('No mutation.', 'If the verified primary snapshot is stale or its scan has unpublished eligible candidates, DSH refreshes/imports that scan and retries once. Human decisions and conflicts require explicit review.') : description,
+    description: '[knowledge-native-v1] '+(name === 'knowledge_context' && options.autoUpdateOnStale
+      ? description.replace('No mutation.', 'If the verified primary snapshot is stale or its scan has unpublished eligible candidates, DSH refreshes/imports that scan and retries once. Human decisions and conflicts require explicit review.') : description),
     parameters: {...inputSchema, additionalProperties: false},
     output: {
       // Preserve the former MCP canonical result, including PTC program consumers.
@@ -31,16 +35,24 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       const signal = AbortSignal.any([exec.signal,lifetime]);
       const isCurrent = () => localRoot(exec.agent) === expectedRoot && version(session) === revision;
       // Capability and help requests only describe tools; they never scan.
-      if (['knowledge_context','knowledge_get_claim','knowledge_get_evidence'].includes(name))
-        await prepareRead(exec.agent,current,signal);
+      const prepared=['knowledge_context','knowledge_get_claim','knowledge_get_evidence'].includes(name)
+        ? await prepareRead(exec.agent,current,signal,name==='knowledge_context') : undefined;
       signal.throwIfAborted();
       if (!isCurrent()) throw Error('Knowledge: project changed during preparation; retry');
       let result;
       if (name === 'knowledge_confluence') {
         result = JSON.stringify(await collect(exec.agent,current,args,signal));
       } else {
-        const read = readSignal => invokeRead(ctx.subprocess,options,current,name,args,readSignal);
-        result = await read(signal);
+        const read = (readSignal,limit) => invokeRead(ctx.subprocess,options,current,name,limit===undefined?args:{...args,max_bytes:limit},readSignal);
+        if(prepared?.task){
+          try{
+            const combined=JSON.parse(await invokeRead(ctx.subprocess,options,current,name,args,signal,prepared.task));
+            if(!isCurrent())throw Error('Knowledge: project changed during bundled read');
+            prepared.accept(combined);
+            result=combined.response;
+            if(typeof result!=='string'||JSON.parse(result).ok!==true)throw Error(result ?? 'Knowledge bundled read failed');
+          }catch(error){prepared.fail();throw error;}
+        }else result = await read(signal);
         if (name === 'knowledge_context' && options.autoUpdateOnStale && isCurrent())
           result = await refreshContext(exec.agent,current,result,read,signal,isCurrent,args.max_bytes ?? 16000);
         if (name === 'knowledge_capabilities') {

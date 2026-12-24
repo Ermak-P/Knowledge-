@@ -69,3 +69,57 @@ time on the actual affected checkout remains to be measured after updating.
 
 
 Current audit-stage contracts: [AUDIT-STAGES-1-2.md](AUDIT-STAGES-1-2.md) covers source gaps, transfer/degraded recovery, bounded graph diagnostics and automatic P4 delivery.
+
+## K08: native transport and measured bottlenecks
+
+The native DSH `knowledge_context` read now takes a lightweight path through
+the same readonly response contract, validation, primary-source binding,
+ranking and byte limits as MCP. Other tools and inputs that require MCP
+argument coercion keep the existing reference transport. The first context
+request can carry the session rules in the same process without expanding
+the tool response budget. No cross-request trust cache is introduced:
+candidate validation/digests are reused only for identical content within
+the current SQL snapshot. Receipt and revision ownership checks remain active.
+
+Set `profileReads: true` in the native plugin config to emit bounded numeric
+timings. The diagnostic covers process/transport overhead, lock acquisition,
+SQLite open and record loading, graph/receipt/ownership validation, Git
+snapshot/evidence checks, ranking, assembly, serialization and bundled rules.
+No source paths, task text, statements or identity values are logged.
+
+Run the opt-in synthetic Git benchmark against the installed package:
+
+```powershell
+cd Knowledge
+python tests/benchmark_reads.py --counts 100,1500,12500 --samples 30 --matrix
+```
+
+Use the trusted Knowledge virtual-environment Python. The matrix varies
+history, file count and concurrent sessions separately. All measured
+transport responses are compared with the verified reference response.
+A cold process is a fresh interpreter, not an intentionally cold OS disk
+cache; the in-process measurement is diagnostic and is not a deployed
+persistent reader.
+
+Local Linux results (30 samples per route, synthetic primary Git source,
+10 files, one session, no change history):
+
+| Active claims | Reference MCP cold p95 | Native cold p95 | Native repeated in-process p95 |
+| --- | ---: | ---: | ---: |
+| 100 | 1,589 ms | 475 ms | 186 ms |
+| 1,500 | 3,129 ms | 2,043 ms | 2,054 ms |
+
+The 1,500-fact fixture contained exactly 1,500 imported claims and 1,500
+evidence records (9.54 MB database). Median cold latency was 1,934 ms MCP
+versus 1,296 ms native; p95 improved by about 35%. The 100-fact sample came
+from an earlier local iteration of the same transport change. Runs share a
+development machine and were not isolated from all test activity; they are
+not a Windows SLA, nor a comparison with a different backend revision.
+
+In the 1,500-fact native profile, median receipt/control validation was
+985 ms, ranking 75 ms, record loading 79 ms and Git snapshot/evidence checks
+44/5 ms. Eliminating MCP startup is useful, but a resident Python process
+alone would not remove the dominant validation cost. Keep the 1-second
+repeated-read goal open; the 12,500-fact case, remaining independent axes
+and native Windows Desktop measurements still need qualification. Do not
+relax evidence/receipt validation to reach the latency goal.

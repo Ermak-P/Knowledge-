@@ -24,11 +24,33 @@ export function installEngineeringObservers({runtime,assignment,knowledgeReadTim
       exec.signal=signal
       try{return await next()}finally{exec.signal=original}
     }
-    if(a.run.knowledgeUnavailable||a.run.knowledgeReadActive)return knowledgeFailure()
+    if(a.run.knowledgeUnavailable)return knowledgeFailure()
+    // The native plugin owns separate read and update deadlines and a bounded
+    // shared update flight. An outer 8s timeout would cancel a valid import.
+    const native=runtime.knowledgeNative?.(exec.agent)===true
+    if(native){
+      exec.signal=signal
+      const failure=()=>{
+        a.run.knowledgeNativeFailures=(a.run.knowledgeNativeFailures??0)+1
+        if(a.run.knowledgeNativeFailures>=2){
+          a.run.knowledgeUnavailable=true
+          log(a.run,{taskId:a.state?.task.id??null,phase:'knowledge-circuit-open',detail:'Two native Knowledge transport failures; use local discovery for this run if permitted'})
+        }
+      }
+      try{
+        const result=await next()
+        if(!signal.aborted && result?.isError){
+          if(knowledgeTimeout(result)||/ENOENT|backend-failed|process range|spawn/i.test(String(result.error?.message??result.content?.[0]?.text??'')))failure()
+        }else if(!result?.isError)a.run.knowledgeNativeFailures=0
+        return result
+      }catch(error){if(!signal.aborted)failure();throw error}
+      finally{exec.signal=original}
+    }
+    if(a.run.knowledgeReadActive)return knowledgeFailure()
     a.run.knowledgeReadActive=true
     const deadline=AbortSignal.timeout(knowledgeReadTimeoutMs)
     const open=()=>{
-      if(!a.run.knowledgeUnavailable){a.run.knowledgeUnavailable=true;log(a.run,{taskId:a.state?.task.id??null,phase:'knowledge-circuit-open',detail:'Knowledge MCP read timed out; use local discovery for the remainder of this run'})}
+      if(!a.run.knowledgeUnavailable){a.run.knowledgeUnavailable=true;log(a.run,{taskId:a.state?.task.id??null,phase:'knowledge-circuit-open',detail:'Knowledge MCP read timed out; use local discovery for the remainder of this run if permitted'})}
     }
     exec.signal=AbortSignal.any([signal,deadline])
     try{

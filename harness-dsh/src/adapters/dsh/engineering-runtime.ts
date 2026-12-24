@@ -183,6 +183,7 @@ export function createDshEngineeringRuntime(ctx):EngineeringRuntime{
     onAgentCreated:fn=>ctx.on('agent/created',fn),
     guardTool:fn=>ctx.effect(()=>ctx.tools.guard(fn)),
     aroundTool:fn=>ctx.on('tools/execute',fn),
+    knowledgeNative:agent=>[...(ctx.tools.getAll?.()??[]),...(ctx.tools.getAll?.(agent)??[])].some(tool=>tool.name==='mcp__knowledge__knowledge_context'&&tool.description?.startsWith('[knowledge-native-v1]')),
     onAssistantFrame:fn=>ctx.on('agent/assistant-stream',fn),
     onToolResult:fn=>ctx.on('tools/result',fn),
     registerTool:(definition,options)=>ctx.effect(()=>ctx.tools.register({

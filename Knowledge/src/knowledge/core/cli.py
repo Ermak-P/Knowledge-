@@ -54,7 +54,7 @@ def execute(a):
         require_maintainer()
         value=session_input(a,20*1024*1024)
         require(isinstance(value,dict) and set(value)=={'action','request'} and
-                value['action'] in ('register_snapshot','inventory','snapshot','observe','analyze','resume_analysis','related','analysis_queue')
+                value['action'] in ('register_snapshot','inventory','snapshot','observe','analyze','resume_analysis','related','analysis_queue','analysis_outcome','capture_failure')
                 and isinstance(value['request'],dict),'unsupported-confluence-collection-action')
         if value['action']!='register_snapshot':
             from .util import canonical_json

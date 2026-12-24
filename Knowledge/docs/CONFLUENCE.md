@@ -130,3 +130,23 @@ historical evidence can therefore require retention beyond the unused cache limi
 No network, model calls or Git scan occurs during ordinary Confluence retrieval.
 
 
+
+
+## Persistent analysis scheduling
+
+Automatic analysis visits up to eight ready pages per pass and advances a
+durable round-robin cursor after each attempted page, including failures.
+Retries are bound to the exact page identity, version and snapshot. A first
+failure can be retried on the next pass; subsequent failures back off from
+60 seconds up to one hour. A verified new version resets the old retry state.
+Partial analysis resumes from the existing verified coverage, not from a
+guessed offset. Conflicting or incomplete captures are kept separate from
+analysis failures; a consistent, complete read is needed to resolve them.
+
+Automatic capture supports up to 32 pages, 4 MiB per captured page and 16 MiB
+total captured payload per turn. Analysis still uses bounded character chunks.
+Oversized or incomplete captures with identifiable metadata are recorded as
+capture issues, not silently counted as analyzed. Use `/knowledge-status`
+to inspect `analysis_ready`, `analysis_delayed`, `capture_required`,
+`next_attempt_at`, and the bounded issue list. Analyzed pages with no claims
+and pages awaiting canonical import remain distinct.

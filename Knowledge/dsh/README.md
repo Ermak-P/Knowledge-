@@ -65,7 +65,10 @@ pending review or an unresolved validation conflict blocks automatic import.
 The original query is retried once. Concurrent readers of the same project
 and revision share one maintenance job; cancelling one reader does not cancel
 other readers. A change in the requested revision or scan needs a fresh query.
-An unresolved update is reported without blocking the engineering turn; an
+If the wait budget expires, the tool returns an operation ID and the native
+plugin delivers the verified context before the next dependent model step;
+there is no polling and cancellation releases that session’s interest.
+An unresolved update is reported explicitly; an
 unchanged blocked plan is not retried automatically. Follow the user's scope
 when falling back to source code.
 Set `autoUpdateOnStale: false` if imports must remain exclusively human-initiated. For recovery from older store
@@ -91,13 +94,31 @@ are also logged to the DSH host log. The command never starts Discovery, changes
 the database, imports candidates or calls a model. Existing CLI `status` keeps
 its detailed contract; use `status-summary` for the compact CLI view.
 
+The `storage` summary uses SQLite page counts and the last recorded repack
+baseline (no expensive preview or automatic compaction). It recommends manual
+`/knowledge-update` for at least 16 MiB of free pages and 15% free space, substantial
+growth since a repack (32 MiB and at least 1,000 additional revisions or candidates),
+or a database at least 128 MiB without a baseline. These are advisory thresholds,
+not guaranteed savings. Automatic refresh/import never physically compacts the store.
+The Confluence scheduler reports ready and delayed analyses, capture issues and
+the next retry time; see [Confluence operations](../docs/CONFLUENCE.md).
+
+When the native plugin is active, do not also register the external Knowledge
+MCP using the same tool names. The engineering Harness automatically defers
+Discovery and Learning ownership to the native plugin. See
+[Harness settings](../../harness-dsh/docs/SETTINGS.md).
+
 Configuration keys of the native plugin (in the DSH plugin configuration):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `python` | Knowledge's sibling `.venv` Python | Absolute trusted installed executable; override if your installation uses a different location. |
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
-| `maintenanceTimeoutMs` | 1800000 | Separate timeout for manual or automatic maintenance (30 minutes by default). |
+| `maintenanceTimeoutMs` | 1800000 | Manual maintenance timeout (30 minutes by default); also the inherited default for automatic updates. |
+| `readTimeoutMs` | `timeoutMs` | Read-only tool deadline, independent of maintenance. |
+| `updateTimeoutMs` | `maintenanceTimeoutMs` | Deadline for automatic refresh/import. |
+| `updateWaitMs` | 30000 | Time a read waits for automatic update before returning an operation ID. |
+| `profileReads` | false | Log bounded numeric timings for the read transport and verified backend phases (no query text, paths or claims). |
 | `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
 | `semanticLearning` | true | When false, retain context, collection/configured maintenance and direct user-rule learning but no automatic technical or Confluence review. |

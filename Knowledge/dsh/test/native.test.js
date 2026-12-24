@@ -83,7 +83,7 @@ class Model extends LlmAdapter {
     }
     if (this.knowledge || this.contextReads) {
       const name=this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
-      const args=this.contextReads ? JSON.stringify({task:'Inspect Existing'}) : '{}';
+      const args=this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing'}) : '{}';
       if (this.contextReads) this.contextReads--;
       else this.knowledge=false;
       const id='knowledge-'+this.calls.length;
@@ -191,7 +191,7 @@ test('real DSH AgentLoop and Python: readonly context never starts Discovery, ex
   assert.equal(second.Discovery,undefined,JSON.stringify(second));
   assert.equal(second.Context.state,'COMPLETED',JSON.stringify(second));
   assert.equal(calls.filter(a=>a.includes('scan')).length,0);
-  assert.equal(calls.filter(a=>a.includes('session-rules')).length,1);
+  assert.equal(calls.filter(a=>a.includes('session-rules')).length,0);
   assert.equal(calls.filter(a=>a.includes('session-context')).length,0);
   assert.equal(calls.filter(a=>a.includes('knowledge.adapters.dsh.native_read')).length,2);
   assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present after data access');
@@ -446,6 +446,33 @@ test('stale primary context automatically updates and returns fresh imported kno
   assert.ok(fresh.claims.some(c=>JSON.stringify(c).includes('NewClass')));
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
   assert.equal(cli(f.project,['status-summary']).candidates.pending_unreplaced,0);
+});
+
+test('slow scoped maintenance reports an operation and injects completed context before the next model step', {timeout:60000}, async t=>{
+  const f=fixture(t),r=await runtime(t,f.project,{updateWaitMs:1000});
+  cli(f.project,['manual-init']);advancePrimary(f);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess),calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    calls.push(spec.argv);
+    const handle=spawn(spec);
+    if(!spec.argv.includes('auto-update'))return handle;
+    // Real subprocess performs the scoped operation, then its result is
+    // delayed to reproduce a maintenance job beyond the Harness 8s deadline.
+    return {done:Promise.all([handle.done,new Promise(resolve=>setTimeout(resolve,8500))]).then(([outcome])=>outcome),
+      waitForExit:handle.waitForExit.bind(handle),terminate:handle.terminate.bind(handle),collected:handle.collected};
+  });
+  r.model.contextReads=1;r.model.contextTask='NewClass';
+  await r.send('Inspect newly published class');
+  const result=r.agent.session.snapshotEvents().find(e=>e.type==='tool/result'&&JSON.stringify(e.data).includes('update-in-progress'));
+  assert.ok(result,JSON.stringify(r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result')));
+  assert.match(JSON.parse(result.data.message.content[0].text).maintenance.operation_id,/^[a-f0-9-]{36}$/);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
+  assert.equal((await r.report())['Auto Update'].state,'COMPLETED');
+  assert.ok(JSON.stringify(r.model.calls.at(-1)).includes('Knowledge project context (advisory snapshot)'));
+  const claim=cli(f.project,['export']).records.claims.find(c=>c.statement.includes('NewClass'));
+  assert.ok(claim);
+  assert.ok(JSON.stringify(r.model.calls.at(-1)).includes(claim.statement),'next model prompt must include the newly published fact');
+  assert.equal(cli(f.project,['status-summary']).primary_snapshot.publication.state,'APPLIED');
 });
 
 test('automatic maintenance failure leaves stale context diagnostic and does not retry in the same turn', {timeout:60000}, async t=>{
@@ -754,7 +781,12 @@ test('Confluence MCP read automatically collects candidates and explicit update 
   assert.equal(conflictPhase.gap_reasons['confluence-version-content-conflict'],1);
   assert.equal(conflictPhase.pages_analyzed,1);
   assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,1);
-  // The user can explicitly review the immutable saved body; no live claim.
+  // Conflict survives another pass until the saved version is retrieved consistently.
+  await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal});
+  assert.equal(cli(f.project,['status-summary']).confluence.capture_required,1);
+  assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,1);
+  await collect('register_snapshot',{...explicitPage,instance:'https://docs.example.invalid',
+    page_id:'701',content:'Original registered body.'});
   await cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal});
   assert.equal(cli(f.project,['status-summary']).confluence.pages_needing_analysis,0);
   const imported=await r.ctx.commands.find(r.agent,'knowledge-update').handler({agent:r.agent,signal:new AbortController().signal});
@@ -763,6 +795,38 @@ test('Confluence MCP read automatically collects candidates and explicit update 
   assert.ok(cli(f.project,['export']).records.claims.some(c=>c.statement==='Saved documentation rule 0.'));
 
   assert.ok(cli(f.project,['validate']).ok);
+});
+
+test('durable Confluence cursor gives the ninth page a chance despite eight failing pages', {timeout:120000}, async t=>{
+  const f=fixture(t),r=await runtime(t,f.project);
+  const collect=async(action,request)=>payload(await callKnowledge(r.ctx,r.agent,
+    'mcp__knowledge__knowledge_confluence',{action,request}));
+  const pages=[];
+  for(let i=0;i<9;i++){
+    const title='RoundRobin'+i, page_id=String(1100+i);
+    const registered=await collect('register_snapshot',{instance:'https://docs.example.invalid',page_id,version:1,
+      title,url:'https://docs.example.invalid/wiki/pages/'+page_id,content:'Rule '+i+'.',
+      representation:'text',retrieved_at:new Date().toISOString()});
+    pages.push({title,identity:registered.source.identity});
+  }
+  pages.sort((a,b)=>a.identity.localeCompare(b.identity));
+  const ninth=pages[8].title,attempted=[];
+  r.model.confluenceReview=request=>{
+    const {title}=JSON.parse(request.messages[0].content[0].text);
+    attempted.push(title);
+    return title===ninth?{findings:[]}:{finish:'error',findings:[]};
+  };
+  const cmd=r.ctx.commands.find(r.agent,'knowledge-confluence');
+  const pass=()=>cmd.handler({agent:r.agent,rawInput:'',signal:new AbortController().signal});
+  await pass();
+  assert.equal(attempted.length,8);
+  assert.ok(!attempted.includes(ninth));
+  await pass();
+  assert.equal(attempted[8],ninth);
+  const status=cli(f.project,['status-summary']).confluence;
+  assert.equal(status.status_totals.ANALYZED_NO_CLAIMS,1);
+  assert.ok(status.analysis_delayed>=7);
+  assert.equal(status.pending_candidates,0);
 });
 
 test('Confluence review recovers from token limits and malformed findings without certifying failed chunks', {timeout:60000}, async t=>{

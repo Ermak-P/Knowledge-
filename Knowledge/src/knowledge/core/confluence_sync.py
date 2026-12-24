@@ -135,6 +135,8 @@ def observe(store,value):
         enable(db);row=db.execute('SELECT 1 FROM confluence_pages WHERE identity=?',(sid,)).fetchone()
         page=deepcopy(cf.page(db,sid)) if row else dict(identity=sid,instance=cf.instance_id(value['instance']),page_id=cf.page_id(value['page_id']),latest_version=0,last_analyzed_version=None,last_applied_version=None)
         if version<page['latest_version']:return {'ok':True,'identity':sid,'action':'IGNORE_OLDER_METADATA','observed_version':page['latest_version']}
+        if version!=page['latest_version']:
+            page.pop('analysis_retry',None);page.pop('capture_issue',None)
         page.update(latest_version=version,title=value['title'],url=address,last_checked=life.now(),availability='available',last_error=None)
         if 'space_key' in value:page['space_key']=value['space_key']
         if 'modified_at' in value:page['modified_at']=cf.timestamp(value['modified_at'])

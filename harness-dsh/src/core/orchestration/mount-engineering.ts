@@ -13,7 +13,7 @@ import {createDiscoveryService,initializeProjectFacts,createExecutionContractQua
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
 import {createControlledCheckService} from './controlled-check-service.ts'
-import {resolveEngineeringConfig} from './config.ts'
+import {resolveEngineeringConfig,knowledgeWriteOwner} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
 import {roles,commandTool,frozenTestPath,frozenTestEvidence,formatHarnessSummary} from './role-policy.ts'
@@ -55,7 +55,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const sessionId=agent=>runtime.sessionId(agent)
   const basisFor=agent=>userBasis(runtime.sessionEvents(agent),sessionId(agent))
   for(const role of roles)rolePrompt(role)
-  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeDiscoveryPython,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
+  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeDiscoveryPython,knowledgeWriter,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
   const s=libs.s
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const fingerprints=createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config})
@@ -158,7 +158,10 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const knowledgeStep=knowledgeDiscoveryPython?async(when,payload,record=when)=>{
+    const nativeKnowledge=runtime.knowledgeNative?.(parent)===true
+    if(nativeKnowledge&&knowledgeWriter==='harness')log(run,{phase:'knowledge-owner-conflict',detail:'Native Knowledge is mounted; suppressing Harness Discovery/Learning to prevent duplicate writes. Configure knowledgeWriter: standalone.'})
+    const harnessKnowledge=knowledgeWriteOwner(knowledgeWriter,nativeKnowledge,knowledgeDiscoveryPython)==='harness'
+    const knowledgeStep=harnessKnowledge?async(when,payload,record=when)=>{
       lock.assertOwned()
       const {instructions,...result}=await runKnowledgeDiscovery({run,runtime,parent,root,python:knowledgeDiscoveryPython,timeoutMs,journal:handoffJournal,when,payload,log,failProcessCleanup})
       ;(run.knowledgeDiscovery??={})[record]=result

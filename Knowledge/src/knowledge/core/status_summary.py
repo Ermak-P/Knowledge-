@@ -99,6 +99,8 @@ def inspect(root):
                     snapshots=db.execute('SELECT COUNT(*) FROM confluence_snapshots').fetchone()[0])
                 confluence['status_totals']={status:count for status,count in db.execute(
                     "SELECT COALESCE(json_extract(payload,'$.processing_status'),'UNKNOWN'),COUNT(*) FROM confluence_pages GROUP BY 1")}
+                from .confluence_schedule import status as schedule_status
+                confluence.update(schedule_status(db))
                 if 'confluence_candidates' in tables:
                     # Queue payloads can be compressed; use the existing native source index.
                     confluence['pages_needing_apply']=db.execute('''SELECT COUNT(DISTINCT c.source_id)
@@ -107,6 +109,8 @@ def inspect(root):
                         AND NOT EXISTS (SELECT 1 FROM metadata WHERE key='candidate-refresh-v1:'||q.id)''').fetchone()[0]
                     for status,count in db.execute('SELECT q.status,COUNT(*) FROM confluence_candidates c JOIN queue q ON q.id=c.candidate GROUP BY q.status'):
                         if status in ('pending','imported'):confluence[status+'_candidates']=count
+            from .storage_health import summary as storage_summary
+            result['storage']=storage_summary(db,db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0] if revised else 0,sum(queue.values()))
             result['confluence']=confluence
             result['user_rules']={'state':'DIRECT','status_totals':{}}
             if 'operational_current' in tables:
@@ -135,8 +139,12 @@ def inspect(root):
             result['next_action']='/knowledge-update'
         elif result['primary_snapshot'].get('publication',{}).get('state')=='BLOCKED':
             result['next_action']=result['primary_snapshot']['publication']['next_action']
-        elif any(result['confluence']['status_totals'].get(status,0) for status in ('SNAPSHOT_REGISTERED','ANALYSIS_REQUIRED','PARTIAL_ANALYSIS','ANALYSIS_SUBMITTING')):
+        elif result['confluence'].get('analysis_ready'):
             result['next_action']='/knowledge-confluence'
+        elif result['confluence'].get('capture_required'):
+            result['next_action']='fetch-confluence-content'
+        elif result['confluence'].get('analysis_delayed'):
+            result['next_action']='wait-confluence-retry'
         elif result['primary_snapshot'].get('publication',{}).get('state')=='REVIEW_REQUIRED':
             result['next_action']='review-candidates'
         elif result.get('manual_import_blocker'):
@@ -149,6 +157,8 @@ def inspect(root):
             result['next_action']='/knowledge-update'
         elif result['primary_snapshot']['state']=='CURRENT_WITH_GAPS':
             result['next_action']='review-discovery-coverage'
+        elif result['storage']['recommended']:
+            result['next_action']='/knowledge-update'
         else:
             result['next_action']=None
         return result

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 // The worker owns the immutable root, not the initiating subscriber.
 // Cancelling one waiting agent must not kill a refresh needed by another.
 export function subscribeUpdate(updates,key,signal,lifetime,start) {
@@ -5,7 +6,7 @@ export function subscribeUpdate(updates,key,signal,lifetime,start) {
   let shared=updates.get(key);
   if (!shared || shared.controller.signal.aborted) {
     const controller=new AbortController();
-    shared={controller,subscribers:0};
+    shared={controller,subscribers:0,id:randomUUID()};
     updates.set(key,shared);
     const job=shared;
     job.promise=Promise.resolve().then(()=>start(AbortSignal.any([lifetime,controller.signal])))

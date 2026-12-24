@@ -24,7 +24,22 @@ Native DSH Session Query is used on demand by the handoff panel for a recorded t
 
 The optional native `harness-dsh-ui` package registers a session-scoped `conversation.view` slot and owner-only DSH Connection RPC. It reuses the existing bounded Host journal and renderer. A watch waits for the journal to change (20-second heartbeat); elapsed durations refresh locally. It does not mount the legacy HTTP route, inject a page script, request model calls, or expose other sessions' journal entries. The legacy `harness-dsh-handoffs` row remains an explicit fallback during Desktop qualification; do not enable both.
 
-## Automatic Knowledge Discovery (opt-in)
+## Knowledge writer ownership
+
+`knowledgeWriter` accepts `auto` (default), `standalone` or `harness`.
+With native `knowledge-dsh` registered, it is always the sole automatic
+Discovery/Learning owner, even when legacy `knowledgeDiscoveryPython` is set.
+Harness does not also run its Python collector. Without the native plugin,
+`auto` preserves the legacy opt-in Python behavior; `standalone` disables
+legacy Harness writes entirely. `harness` explicitly selects legacy ownership
+only if no native owner is registered. Remove the external MCP duplicate when
+using the standalone plugin. `knowledgeReadTimeoutMs` remains the deadline for
+external MCP reads; native reads and their automatic maintenance use the
+standalone plugin's independent budgets. Two consecutive actual native
+transport failures open the per-run read circuit rather than mistaking an
+in-progress update for a failed transport.
+
+## Automatic Knowledge Discovery (legacy opt-in)
 
 `knowledgeDiscoveryPython` is the absolute path to the trusted installed
 Knowledge Python interpreter outside the repository. Omit it to preserve the

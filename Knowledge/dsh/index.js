@@ -17,7 +17,7 @@ const noop = () => {};
 
 export function apply(ctx, config) {
   const options = settings(config), lifetime = new AbortController();
-  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), updates = new Map();
+  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), updates = new Map(), pendingReads=new WeakMap();
   // A detached/resumed delegated agent without a live tree owner is not a
   // root, and diagnostics must never throw while assembling its prompt.
   const rootOf = agent => {
@@ -92,7 +92,7 @@ export function apply(ctx, config) {
     return state.discovery ??= stage(state, 'Discovery', signal, () => run(state, 'scan', undefined, signal));
   }
 
-  async function prepareRead(agent, root, signal) {
+  async function prepareRead(agent, root, signal, combine=false) {
     const owner = rootOf(agent);
     const session = active.get(owner?.session)?.root === root ? owner.session : agent.session;
     let state = active.get(session);
@@ -109,6 +109,18 @@ export function apply(ctx, config) {
     operationSignal.throwIfAborted();
     if (!state.task || active.get(session) !== state || localRoot(agent) !== root) return;
     const task = state.task;
+    if(combine && !state.contextJob && !state.context) {
+      const start=performance.now();
+      state.report.Context={state:'RUNNING',startedAt:start,bundled:true};
+      return {task,fail(){
+        if(active.get(session)===state)state.report.Context={state:'FAILED',reason:'bundled-read-failed',elapsedMs:Math.round(performance.now()-start),bundled:true};
+      },accept(value){
+        if(active.get(session)!==state || state.task!==task || localRoot(agent)!==root)return;
+        if(value.rules_state==='COMPLETED' && Array.isArray(value.rules))state.context={rules:value.rules};
+        state.report.Context={state:value.rules_state,elapsedMs:Math.round(performance.now()-start),bundled:true};
+      }};
+    }
+    if(state.context)return;
     state.contextJob ??= stage(state, 'Context', operationSignal, async () => {
       const result = await run(state, 'session-rules', { task }, operationSignal);
       if (result.state === 'COMPLETED' && state.task === task && localRoot(state.agent) === root &&
@@ -163,7 +175,7 @@ export function apply(ctx, config) {
       return directive(current)?unresolved(current,'already-attempted'):current;
     }
     state.autoUpdateAttempted=true;
-    const updated=await subscribeUpdate(updates,key,operationSignal,lifetime.signal,workerSignal=>
+    const start=workerSignal=>
       serialized(root,workerSignal,async()=>{
         workerSignal.throwIfAborted();
         // Recheck under the writer lock. If another writer advanced the
@@ -173,13 +185,58 @@ export function apply(ctx, config) {
           return {state:'SKIPPED',reason:current?'source-changed':'already-current'};
         return stage(state,'Auto Update',workerSignal,()=>
           invokeMaintenance(ctx.subprocess,options,root,'auto-update',workerSignal,current));
-      }));
+      });
+    const waiter=new AbortController();
+    const work=subscribeUpdate(updates,key,AbortSignal.any([operationSignal,waiter.signal]),lifetime.signal,start);
+    const operationId=updates.get(key).id;
+    let timer;
+    const waiting=Symbol('waiting');
+    const updated=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(waiting),options.updateWaitMs);})])
+      .finally(()=>clearTimeout(timer));
+    const retry=async(update,readSignal,limit)=>{
+      readSignal.throwIfAborted();
+      if(!isCurrent())throw Error('Knowledge: project changed during automatic update; retry');
+      const raw=await read(readSignal,limit);
+      readSignal.throwIfAborted();
+      if(!isCurrent())throw Error('Knowledge: project changed during automatic update; retry');
+      return directive(raw)?unresolved(raw,update?.reason ?? update?.state.toLowerCase() ?? 'maintenance-failed'):raw;
+    };
     check();
-    const retried=await read(operationSignal);
-    check();
-    return directive(retried)
-      ? unresolved(retried,updated?.reason ?? updated?.state.toLowerCase() ?? 'maintenance-failed')
-      : retried;
+    if(updated!==waiting)return retry(updated,operationSignal);
+    // Transfer interest to an owned session waiter before returning the
+    // bounded progress result. The request itself can now finish without
+    // terminating work needed by this or another agent.
+    const controller=new AbortController();
+    const heldSignal=signalFor(agent.session,controller.signal);
+    const background=updates.get(key)?.id===operationId
+      ? subscribeUpdate(updates,key,heldSignal,lifetime.signal,start):work;
+    if(background!==work)waiter.abort();
+    const job={id:operationId,root,controller};
+    const previous=pendingReads.get(agent.session);
+    pendingReads.set(agent.session,job);
+    job.promise=background.then(value=>retry(value,heldSignal,Math.min(maxBytes,12000))).then(raw=>{
+      if(pendingReads.get(agent.session)===job && isCurrent() && !heldSignal.aborted)rememberContext(agent,root,raw);
+      return raw;
+    }).catch(()=>{
+      if(pendingReads.get(agent.session)===job && isCurrent() && !heldSignal.aborted)
+        rememberContext(agent,root,JSON.stringify({ok:true,result:'primary-publication-unresolved',claims:[],partial:true,
+          maintenance:{action:'none',reason:'maintenance-failed',operation_id:operationId},
+          message:'Automatic Knowledge update or its verification failed. Do not poll or retry in this turn.'}));
+    }).finally(()=>{
+      if(pendingReads.get(agent.session)===job)pendingReads.delete(agent.session);
+    });
+    if(previous)previous.controller.abort();
+    work.catch(noop);
+    const report=state.report['Auto Update'];
+    if(report)report.operation_id=operationId;
+    const value=JSON.parse(result);
+    value.maintenance={action:'none',reason:'update-in-progress',operation_id:operationId};
+    value.partial=true;
+    value.message='Knowledge update is running. Its result will be delivered before the next step; do not poll.';
+    const annotated=JSON.stringify(value);
+    return Buffer.byteLength(annotated,'utf8')<=maxBytes?annotated:JSON.stringify({
+      ok:true,result:'primary-publication-in-progress',claims:[],partial:true,maintenance:value.maintenance
+    });
   }
   function rememberContext(agent, root, result) {
     const state = active.get(rootOf(agent)?.session);
@@ -188,7 +245,7 @@ export function apply(ctx, config) {
       // The real readonly result already obeys freshness, status and byte
       // budgets. Do not issue a second context query for the same tool call.
       const context = JSON.parse(result);
-      if (context.ok && Buffer.byteLength(result,'utf8') <= 12000)
+      if (context.ok && context.maintenance?.reason!=='update-in-progress' && Buffer.byteLength(result,'utf8') <= 12000)
         state.context = { ...state.context, context };
     } catch {}
   }
@@ -214,7 +271,7 @@ export function apply(ctx, config) {
     text: ({agent}) => {
       if (!agent || !localRoot(agent)) return '';
       let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
-      if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot or pending publication of verified scan candidates, the plugin automatically refreshes or imports only that scan and retries the context request once. Conflicts and human decisions require explicit review. If publication remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
+      if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot or pending publication of verified scan candidates, the plugin automatically refreshes or imports only that scan and retries the context request once. If still running, a progress receipt identifies the operation and the completed context is delivered before the next step, without polling. Conflicts and human decisions require explicit review. If publication remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
@@ -228,6 +285,15 @@ export function apply(ctx, config) {
   });
 
   ctx.on('agent/pre-step', async (payload, next) => {
+    const pending=pendingReads.get(payload.agent.session);
+    if(pending){
+      if(localRoot(payload.agent)!==pending.root || payload.signal.aborted)pending.controller.abort();
+      else {
+        const cancel=()=>pending.controller.abort();
+        payload.signal.addEventListener('abort',cancel,{once:true});
+        try{await pending.promise;}finally{payload.signal.removeEventListener('abort',cancel);}
+      }
+    }
     const decision = await next();
     const { agent, turn } = payload;
     if (decision.kind !== 'enter' || !isRoot(agent) || payload.signal.aborted || lifetime.signal.aborted) return decision;
@@ -311,9 +377,11 @@ export function apply(ctx, config) {
 
   ctx.on('session/event', (session, event) => {
     if (event.type === 'workspace-root/change') {
+      pendingReads.get(session)?.controller.abort();pendingReads.delete(session);
       status.delete(session);
       sessions.get(session)?.abort();sessions.delete(session);
     }
+    if(event.type==='turn/end' && ['aborted','cancelled','error','blocked'].includes(event.data.reason?.kind))pendingReads.get(session)?.controller.abort();
     const state = active.get(session);
     if (!state) return;
     if (event.type === 'user/message') {
@@ -333,6 +401,7 @@ export function apply(ctx, config) {
     }
   });
   ctx.on('session/disposed', session => {
+    pendingReads.get(session)?.controller.abort();pendingReads.delete(session);
     sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
   });
   for (const [name, command, description] of [
