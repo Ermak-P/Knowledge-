@@ -7,7 +7,7 @@ verification. An unexamined claim is never asserted current.
 from collections import deque
 from pathlib import Path
 
-from . import discovery, discovery_history, discovery_source, discovery_freshness
+from . import discovery, discovery_history, discovery_source, discovery_freshness, publication
 from . import lifecycle as life, source_reader
 from .retrieval import ContextEngine
 from .util import KnowledgeError, canonical_source
@@ -30,15 +30,20 @@ def _scope(store, db):
             db,extractor=discovery_source.VERSION,newest=True)
             if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None)
         return (None,{'kind':'primary-snapshot','state':'refresh-required','branch':ref,
-                      'revision':revision,'scanned_revision':prior['snapshot']['revision']}) if prior else (None,None)
+                      'revision':revision,'scanned_revision':prior['snapshot']['revision'],
+                      'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+                      'publication':publication.summary(db,prior)}) if prior else (None,None)
     snapshot=scan['snapshot']
     discovery_source._validate_snapshot(snapshot)
     if not discovery_source.primary_current(root,snapshot):
         return None,{'kind':'primary-snapshot','state':'refresh-required','branch':ref,
-                     'revision':revision,'scanned_revision':snapshot['revision']}
+                     'revision':revision,'scanned_revision':snapshot['revision'],
+                     'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+                     'publication':publication.summary(db,scan)}
     scope=discovery._scan_scope(db,scan)
     return scope,{'kind':'primary-snapshot','state':'verified','branch':ref,'revision':revision,
-                  'working_tree_verified':False}
+                  'working_tree_verified':False,'comparison':'local-remote-tracking',
+                  'last_successful_fetch':publication.fetch_info(db),'publication':publication.summary(db,scan)}
 
 
 def _closure(records, ranked, limit):

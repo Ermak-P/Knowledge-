@@ -279,13 +279,27 @@ class Store:
             with self._connection(write=True, deferred=True) as db:
                 yield db
 
+    def record_primary_fetch(self, ref, revision, remote):
+        """Record a successful verified fetch without validating/repacking the queue."""
+        from .coordination import gate
+        from .repository_binding import baseline, verify, remote_key
+        from .discovery_source import primary_head
+        from .publication import FETCH_KEY
+        with gate(self.project.root):
+            with self._connection(write=True,scope='fetch-observation') as db:
+                require(remote_key(self.project.root)==remote and
+                        primary_head(self.project.root)[:2]==(ref,revision),'repository-ref-changed-during-fetch')
+                verify(self.project.root,baseline(db),revision,allow_remote_change=True)
+                db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+                           (FETCH_KEY,canonical_json({'at':life.now(),'branch':ref,'revision':revision})))
+
     @contextmanager
     def _connection(self, write=False, deferred=False, scope='full'):
-        require(scope in ('full', 'canonical', 'observation') and (not write or scope=='full'), 'invalid-connection-scope')
+        require(scope in ('full', 'canonical', 'observation','fetch-observation') and (not write or scope in ('full','fetch-observation')), 'invalid-connection-scope')
         from .access import require_maintainer, readonly, verify_readable_database
         if write:
             require_maintainer()
-        read_only = readonly() or scope!='full'
+        read_only = readonly() or scope in ('canonical','observation')
         self._safe_database_paths(read_only)
         require(self.path.is_file(), 'knowledge-absent')
         db = None
@@ -661,7 +675,7 @@ class Store:
         return receipts
 
     def _preview(self, db, source_identity=None, progress=None, *, source_snapshot=None,
-                 reconcile_git=False, observe_source=None):
+                 reconcile_git=False, observe_source=None, primary_scan_id=None):
         tick=progress or (lambda *args,**kwargs:None)
         from .repository_binding import guard
         guard(self,db)
@@ -675,12 +689,29 @@ class Store:
         refreshed=candidate_refreshes(db)
         skipped=[dict(candidate=cid,reason='source-refreshed',replacement=refreshed[cid]['replacement']) for cid in pending if cid in refreshed]
         pending={cid:item for cid,item in pending.items() if cid not in refreshed}
+        overlap=[]
+        if primary_scan_id is not None:
+            from . import publication
+            scan=publication.current_scan(self,db,primary_scan_id)
+            info=publication.scope(db,scan)
+            selected={cid:item for cid,item in pending.items() if cid in info['eligible']}
+            skipped=[row for row in skipped if row['candidate'] in scan['candidates']]
+            # An unrelated old pending proposal must not block publication,
+            # but do not silently choose between overlapping reviewed edits.
+            from .plan_deduplication import operations
+            targets={op['id'] for item in selected.values() for op in operations(item)}
+            if targets:
+                overlap=[cid for cid,item in pending.items() if cid not in selected and
+                         any(op['id'] in targets for op in operations(item))]
+            pending=selected
+
         from . import lesson_review
         require(all(not lesson_review.protected(item) or
                     (item.get('source') or {}).get('kind')=='primary-commit'
                     for item in pending.values()),'exact-lesson-review-approval-required')
         from .confluence import pending_partition
         pending,source_skipped,blocked=pending_partition(db,pending)
+        if overlap:blocked.append({'code':'pending-review-overlap','details':{'count':len(overlap),'next_action':'Review overlapping pending candidates before importing.'}})
         skipped.extend(source_skipped)
         primary={cid:item for cid,item in pending.items() if (item.get('source') or {}).get('kind')=='primary-commit'}
         if primary:
@@ -742,13 +773,13 @@ class Store:
                 'resolved':resolved,'deduplication':diagnostic}
 
     def prepare(self, _source_identity=None, progress=None, *, source_snapshot=None,
-                reconcile_git=False, observe_source=None):
+                reconcile_git=False, observe_source=None, primary_scan_id=None, track_import=False):
         tick=progress or (lambda *args,**kwargs:None)
         tick('loading-store')
         with self.connection(True) as db:
             require(life.enabled(db),'upgrade-required')
             preview = self._preview(db,_source_identity,tick,source_snapshot=source_snapshot,
-                                    reconcile_git=reconcile_git,observe_source=observe_source)
+                                    reconcile_git=reconcile_git,observe_source=observe_source,primary_scan_id=primary_scan_id)
             tick('building-final-plan')
             tick('generating-fingerprint')
             payload = canonical_json(preview)
@@ -759,13 +790,16 @@ class Store:
                 from .plan_storage import PREPARED_PREFIX, SERIES_PREFIX
                 db.execute('INSERT OR IGNORE INTO metadata VALUES (?,?)',
                            (PREPARED_PREFIX + pid, str(life.now())))
-                scope = 'git-reconciliation' if reconcile_git else 'canonical'
+                scope = 'primary-publication' if primary_scan_id is not None else 'git-reconciliation' if reconcile_git else 'canonical'
                 if preview['blocked']:
                     scope += '-blocked'
                 if _source_identity:
                     scope += '-' + digest(_source_identity)
                 db.execute('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value '
                            'WHERE value<>excluded.value', (SERIES_PREFIX + scope, pid))
+            if primary_scan_id is not None or track_import:
+                from .publication import record_attempt
+                record_attempt(db,'primary' if primary_scan_id is not None else 'manual',pid,primary_scan_id,bool(preview['blocked']))
         tick('blocked' if preview['blocked'] else 'prepared')
         return {'ok':not preview['blocked'],'fingerprint':pid,**preview}
 
@@ -833,7 +867,7 @@ class Store:
         require(fingerprint(value) == pid, 'corrupt-plan')
         return value,row[1]
 
-    def apply(self, pid, approval, *, source_snapshot=None, reconcile_git=False):
+    def apply(self, pid, approval, *, source_snapshot=None, reconcile_git=False, primary_scan_id=None):
         require(approval == pid, 'exact-approval-required')
         with self.connection(True) as db:
             require(life.enabled(db),'upgrade-required')
@@ -842,7 +876,7 @@ class Store:
                 return {'ok':True,'state':state,'fingerprint':pid,'result':'already-committed'}
             require(not plan['blocked'], 'blocked-plan')
             require(plan['version']==2,'stale-plan-prepare-again')
-            preview=self._preview(db,source_snapshot=source_snapshot,reconcile_git=reconcile_git)
+            preview=self._preview(db,source_snapshot=source_snapshot,reconcile_git=reconcile_git,primary_scan_id=primary_scan_id)
             require(preview == plan, 'stale-plan-prepare-again')
             for cid in plan['included']:
                 value=plan['resolved'][cid]

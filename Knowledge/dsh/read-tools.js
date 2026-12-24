@@ -16,7 +16,7 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
   const definitions = (expectedRoot,session,revision) => [...catalog,collection].map(({name,description,inputSchema}) => ({
     name: 'mcp__knowledge__' + name,
     description: name === 'knowledge_context' && options.autoUpdateOnStale
-      ? description.replace('No mutation.', 'If the verified primary snapshot is stale, DSH automatically runs Knowledge maintenance and retries once.') : description,
+      ? description.replace('No mutation.', 'If the verified primary snapshot is stale or its scan has unpublished eligible candidates, DSH refreshes/imports that scan and retries once. Human decisions and conflicts require explicit review.') : description,
     parameters: {...inputSchema, additionalProperties: false},
     output: {
       // Preserve the former MCP canonical result, including PTC program consumers.

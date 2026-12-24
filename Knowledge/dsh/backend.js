@@ -46,9 +46,9 @@ export async function invoke(subprocess, config, root, command, payload, callerS
     command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536);
 }
 
-export function invokeMaintenance(subprocess, config, root, command, signal) {
-  if (!['manual-init','manual-update'].includes(command)) throw Error('Invalid Knowledge maintenance command');
-  return invoke(subprocess, {...config,timeoutMs:config.maintenanceTimeoutMs}, root, command, undefined, signal);
+export function invokeMaintenance(subprocess, config, root, command, signal, request) {
+  if (!['manual-init','manual-update','auto-update'].includes(command)) throw Error('Invalid Knowledge maintenance command');
+  return invoke(subprocess, {...config,timeoutMs:config.maintenanceTimeoutMs}, root, command, request, signal);
 }
 
 export function invokeRead(subprocess, config, root, tool, args, signal) {

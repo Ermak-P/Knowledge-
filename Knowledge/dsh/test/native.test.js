@@ -433,10 +433,10 @@ test('stale primary context automatically updates and returns fresh imported kno
   // Capability checks and greetings must not trigger maintenance even while stale.
   await r.send('Привет');
   assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).ok,true);
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,0);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,0);
   r.model.contextReads=2;
   await r.send('Inspect Existing');
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
   assert.equal((await r.report())['Auto Update'].state,'COMPLETED');
   const items=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result');
   assert.ok(items.some(e=>JSON.stringify(e.data).includes('verified')));
@@ -444,7 +444,7 @@ test('stale primary context automatically updates and returns fresh imported kno
   const fresh=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
   assert.equal(fresh.diagnostics.verification_scope.state,'verified');
   assert.ok(fresh.claims.some(c=>JSON.stringify(c).includes('NewClass')));
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
   assert.equal(cli(f.project,['status-summary']).candidates.pending_unreplaced,0);
 });
 
@@ -454,19 +454,19 @@ test('automatic maintenance failure leaves stale context diagnostic and does not
   const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
   t.mock.method(r.ctx.subprocess,'spawn',spec=>{
     calls.push(spec.argv);
-    if(spec.argv.includes('manual-update')) throw Error('fixture maintenance failed');
+    if(spec.argv.includes('auto-update')) throw Error('fixture maintenance failed');
     return spawn(spec);
   });
   r.model.contextReads=2;
   await r.send('Inspect Existing');
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
   assert.equal((await r.report())['Auto Update'].state,'FAILED');
   const results=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result');
   assert.ok(results.some(e=>JSON.stringify(e.data).includes('maintenance-failed')));
   assert.ok(results.some(e=>JSON.stringify(e.data).includes('already-attempted')));
   r.model.contextReads=1;
   await r.send('Inspect again');
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,2);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,2);
 });
 
 test('automatic stale update can be disabled; readonly context stays readonly', {timeout:60000}, async t=>{
@@ -477,7 +477,7 @@ test('automatic stale update can be disabled; readonly context stays readonly', 
   const before=readFileSync(join(f.project,'.knowledge','store.sqlite3'));
   const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}));
   assert.equal(value.result,'primary-snapshot-refresh-required');
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,0);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,0);
   assert.deepEqual(readFileSync(join(f.project,'.knowledge','store.sqlite3')),before);
 });
 
@@ -489,7 +489,95 @@ test('concurrent stale context calls share the same maintenance lock and do not 
   t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
   const results=await Promise.all([callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}),callKnowledge(r.ctx,other,contextTool,{task:'NewClass'})]);
   for(const result of results) assert.equal(payload(result).diagnostics.verification_scope.state,'verified');
-  assert.equal(calls.filter(a=>a.includes('manual-update')).length,1);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
+});
+
+test('already scanned primary is published automatically even when the query budget is 256 bytes', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);advancePrimary(f);cli(f.project,['scan','--automatic']);
+  assert.equal(cli(f.project,['status-summary']).primary_snapshot.publication.state,'PENDING');
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec);return spawn(spec);});
+  const small=await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass',max_bytes:256});
+  assert.ok(Buffer.byteLength(small.content[0].text,'utf8')<=256);
+  assert.equal(payload(small).maintenance.action,'none');
+  const writes=calls.filter(spec=>spec.argv.includes('auto-update'));
+  assert.equal(writes.length,1);
+  assert.equal(JSON.parse(writes[0].stdio.stdin.data).action,'import');
+  assert.ok(!calls.some(spec=>spec.argv.includes('manual-update')||spec.argv.includes('scan')));
+  const fresh=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
+  assert.ok(fresh.claims.some(c=>c.statement.includes('NewClass')));
+  assert.equal(cli(f.project,['status-summary']).primary_snapshot.publication.state,'APPLIED');
+});
+
+test('an unchanged overlapping review conflict never retries automatic writes in another turn', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);advancePrimary(f);cli(f.project,['scan','--automatic']);
+  const pending=cli(f.project,['export']).queue.find(row=>row.status==='pending').payload;
+  pending.source=null;pending.reason='Synthetic explicit overlapping review';
+  for(const op of pending.operations)if(op.kind==='claims')op.payload.statement='Synthetic conflicting meaning';
+  const input=join(f.temp,'candidate.json');
+  writeFileSync(input,JSON.stringify(pending));cli(f.project,['submit','--input',input]);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  const blocked=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
+  assert.equal(blocked.maintenance.action,'none');
+  assert.equal(blocked.diagnostics.verification_scope.publication.state,'BLOCKED');
+  assert.ok(!blocked.claims.some(c=>c.statement.includes('NewClass')||c.statement.includes('Synthetic conflicting meaning')));
+  const before=readFileSync(join(f.project,'.knowledge','store.sqlite3'));
+  const independent=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}));
+  assert.ok(independent.claims.some(c=>c.statement.includes('Existing')));
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
+  assert.deepEqual(readFileSync(join(f.project,'.knowledge','store.sqlite3')),before);
+  assert.equal(cli(f.project,['status-summary']).next_action,'review-import-conflict');
+});
+
+test('switching workspace during automatic publication never delivers old-project results', {timeout:60000}, async t=>{
+  const a=fixture(t), b=fixture(t,'OtherProject'), r=await runtime(t,a.project);
+  cli(a.project,['manual-init']);advancePrimary(a);cli(a.project,['scan','--automatic']);
+  cli(b.project,['manual-init']);
+  const before=readFileSync(join(b.project,'.knowledge','store.sqlite3'));
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let started, release;
+  const ready=new Promise(resolve=>{started=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    const handle=spawn(spec);
+    if(!spec.argv.includes('auto-update'))return handle;
+    started();
+    return {done:Promise.all([handle.done,gate]).then(([outcome])=>outcome),
+      waitForExit:handle.waitForExit.bind(handle),terminate:handle.terminate.bind(handle),collected:handle.collected};
+  });
+  const pending=callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'});
+  await ready;
+  try {
+    await r.ctx.workingDirectory.set(r.agent,b.project);
+  } finally {release();}
+  assert.equal((await pending).isError,true);
+  const other=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'OtherProject'}));
+  assert.ok(other.claims.some(c=>c.statement.includes('OtherProject')));
+  assert.ok(!other.claims.some(c=>c.statement.includes('NewClass')));
+  assert.deepEqual(readFileSync(join(b.project,'.knowledge','store.sqlite3')),before);
+});
+
+test('second primary shift before scoped import refuses the obsolete request', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);advancePrimary(f);cli(f.project,['scan','--automatic']);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    calls.push(spec.argv);
+    if(spec.argv.includes('auto-update')){
+      writeFileSync(join(f.seed,'Later.cs'),'public class LaterClass {}\n');
+      git(f.seed,'add','Later.cs');git(f.seed,'commit','-m','second primary change');
+      git(f.seed,'push',f.origin,'main');git(f.project,'fetch','origin');
+    }
+    return spawn(spec);
+  });
+  const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
+  assert.equal(value.maintenance.action,'none');
+  assert.equal(value.maintenance.reason,'maintenance-failed');
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
+  assert.ok(!cli(f.project,['export']).records.claims.some(c=>c.statement.includes('NewClass')));
 });
 
 test('knowledge-status reports database and snapshot without writes or model calls', {timeout:60000}, async t=>{

@@ -78,6 +78,17 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
     result['delivery_version']=2
     result['diagnostics']={'store':'available','selection':'matches' if result['claims'] else 'filtered' if filtered else 'budget-exhausted' if result['truncation']['candidates'] else 'source-or-lexical-no-match' if source_paths else 'lexical-no-match',
         'filtered':filtered[:MAX_DIAGNOSTICS],'filtered_count':len(filtered),'omitted':max(0,len(filtered)-MAX_DIAGNOSTICS)}
+    control=None
+    if scope is not None:
+        pub=scope.get('publication',{})
+        control={'action':'refresh' if scope['state']=='refresh-required' else
+                 'import' if pub.get('next_action')=='import' else 'none',
+                 'reason':'stale-snapshot' if scope['state']=='refresh-required' else pub.get('state','UNKNOWN').lower(),
+                 'revision':scope['revision']}
+        if control['action']=='import':control['scan']=pub['scan_id']
+        if pub.get('state')=='BLOCKED' and control['action']=='none':
+            control['reason']=next(iter(pub.get('reasons',{})), 'blocked')
+        result['maintenance']=control
     if scope is not None:
         result['diagnostics']['verification_scope']=scope
         result['knowledge_base']['fingerprint_scope']='verified-shortlist'
@@ -85,6 +96,12 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
             result['diagnostics']['selection']='primary-snapshot-refresh-required'
             result['diagnostics']['next_action']='Run /knowledge-update to refresh verified primary knowledge.'
             result['message']='Verified primary snapshot is not current; run /knowledge-update.'
+        else:
+            publication=scope.get('publication',{})
+            state=publication.get('state')
+            if state in ('PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED','UNKNOWN'):
+                result['diagnostics']['next_action']=publication.get('next_action')
+                result['message']='Primary source is verified; publication state: '+state+'. Do not treat missing claims as proof of absence.'
     result['dependencies']={'version':1,'max_depth':MAX_DEPTH,'complete':True,'references':[],'max_references':128,'omitted':0}
     selected={c['id'] for c in result['claims']};queue=[(c['id'],0) for c in result['claims']];expanded=set(selected)
     references=[];visited=set()
@@ -130,10 +147,13 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
     result['conflicts']=conflicts
     prune(result)
     while True:
-        result['partial']=bool(filtered or not result['dependencies']['complete'] or result['truncation']['dropped'] or (scope and (scope['unchecked'] or scope['state']!='verified')))
+        result['partial']=bool(filtered or not result['dependencies']['complete'] or result['truncation']['dropped'] or (scope and (scope['unchecked'] or scope['state']!='verified' or scope.get('publication',{}).get('state') in ('PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED','UNKNOWN'))))
         if result['claims']:result['result']='matches-with-gaps' if result['partial'] else 'matches'
         elif scope and scope['state']=='refresh-required':
             result['result']='primary-snapshot-refresh-required'
+        elif scope and scope.get('publication',{}).get('state') in ('PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED','UNKNOWN'):
+            result['result']='primary-publication-'+scope['publication']['state'].lower().replace('_','-')
+            result['diagnostics']['selection']=result['result']
         elif scope and scope['unchecked']:
             result['result']='insufficient-verified-evidence';result['diagnostics']['selection']='shortlist-exhausted'
         elif result['truncation']['candidates']:
@@ -148,6 +168,16 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
             result['diagnostics']['filtered'].pop();result['diagnostics']['omitted']+=1;continue
         if result['claims']:
             result['claims'].pop();result['truncation']['reason']='byte-budget';prune(result);continue
+        if control is not None:
+            # The control plane has priority over verbose evidence/diagnostics.
+            # Even the minimum supported budget can carry a SHA-256 Git revision.
+            name=result['result'] if control['action']!='none' or result['result'].startswith('primary-publication-') else 'budget-too-small'
+            minimal={'ok':True,'result':name,'claims':[],'partial':True,'maintenance':dict(control)}
+            if len(canonical_json(minimal).encode())>max_bytes-1:
+                minimal['result']='budget-too-small'
+                if control['action']=='import':minimal['maintenance'].pop('reason',None)
+            require(len(canonical_json(minimal).encode())<=max_bytes-1,'context-control-budget-exceeded')
+            return minimal
         minimal={'ok':True,'result':'budget-too-small','claims':[],'evidence':[],'conflicts':[],'partial':True,
             'diagnostics':{'reason':'byte-budget'},'truncation':{'candidates':result['truncation']['candidates'],'returned':0,'dropped':result['truncation']['candidates']}}
         return minimal if len(canonical_json(minimal).encode())<=max_bytes-1 else {'ok':True,'result':'budget-too-small','claims':[],'partial':True}

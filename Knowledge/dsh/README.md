@@ -54,12 +54,20 @@ still compact the database. The result reports the Discovery state, import
 counts, skipped reasons, blocked codes, and bytes before and after maintenance.
 Failed compaction does not undo an already acknowledged import.
 Automatic Discovery and Learning continue to **collect** candidates only.
-By default, when a native `knowledge_context` detects an outdated verified primary snapshot,
-the plugin runs the same `/knowledge-update` operation (including validated import and compaction),
-then retries the original query before returning to the model. This configuration authorizes
-maintenance only on the backend's explicit freshness status, not for an empty search result.
-The update is serialized with other project writes and attempted at most once per active turn.
-An unresolved update is reported without blocking the engineering turn; the next turn can retry.
+By default, native `knowledge_context` returns a bounded machine-readable
+`maintenance` directive when the verified primary snapshot is stale or its
+captured lexical candidates have not been published. DSH refreshes Discovery
+and imports only the eligible candidates of the verified scan, or imports
+that scan without fetching if it is already current. It never automatically
+applies unrelated queued candidates, human review decisions, or Confluence
+candidates, and does not compact the database on a read. An overlapping
+pending review or an unresolved validation conflict blocks automatic import.
+The original query is retried once. Concurrent readers of the same project
+and revision share one maintenance job; cancelling one reader does not cancel
+other readers. A change in the requested revision or scan needs a fresh query.
+An unresolved update is reported without blocking the engineering turn; an
+unchanged blocked plan is not retried automatically. Follow the user's scope
+when falling back to source code.
 Set `autoUpdateOnStale: false` if imports must remain exclusively human-initiated. For recovery from older store
 formats use the existing explicit migration workflows. Before first compaction
 of an important legacy store, make a verified SQLite backup and upgrade every
@@ -71,7 +79,12 @@ candidates, latest canonical revision and captured primary snapshot. The `conflu
 candidates with a recorded replacement remain in history; only
 `pending_unreplaced` are candidates for the next import (eligibility is checked
 during update). The snapshot is compared against the **local** remote-tracking
-ref, never fetched. `CURRENT_WITH_GAPS` is not full coverage. Counts describe
+ref, never fetched; `last_successful_fetch` records the last verified fetch.
+`primary_snapshot.publication` separately reports `NO_CHANGES`, `PENDING`,
+`BLOCKED`, `COMMITTED` (waiting for acknowledgment), `APPLIED`,
+`REVIEW_REQUIRED` or `UNKNOWN`, with exact scan candidates, plan references
+and conflict reasons. Confluence and explicit user rules have independent
+status. `CURRENT_WITH_GAPS` is not full coverage. Counts describe
 stored records, not validation of every claim. The `phases` object reports the
 latest automatic phases for the current workspace and session; phase completions
 are also logged to the DSH host log. The command never starts Discovery, changes
@@ -85,7 +98,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `python` | Knowledge's sibling `.venv` Python | Absolute trusted installed executable; override if your installation uses a different location. |
 | `timeoutMs` | 180000 | Per backend command timeout; an interrupted scan retains compatible durable checkpoints. |
 | `maintenanceTimeoutMs` | 1800000 | Separate timeout for manual or automatic maintenance (30 minutes by default). |
-| `autoUpdateOnStale` | true | Run the normal update and retry when native context reports a stale verified primary snapshot; false restores manual-only maintenance. |
+| `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
 | `semanticLearning` | true | When false, retain context, collection/configured maintenance and direct user-rule learning but no automatic technical or Confluence review. |
 | `confluenceInstance` | Optional | Stable approved site instance ID for automatic capture. Prefer setting the same ID already used in existing Confluence Knowledge; otherwise capture uses the native cloud/site ID when supplied or the page URL origin. |

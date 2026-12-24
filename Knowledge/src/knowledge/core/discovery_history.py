@@ -121,8 +121,8 @@ def _envelope(scan_id, payload):
 
 
 def _header(state):
-    return {**{key:state.get(key) for key in ('id','extractor','captured_at','source_verified','complete','state')},
-            'snapshot':{key:state['snapshot'].get(key) for key in ('primary_ref','revision','snapshot_kind','policy')}}
+    return {'source_review_required':len(state.get('review_required',[])),**{key:state.get(key) for key in ('id','extractor','captured_at','source_verified','complete','state','candidates')},
+            'snapshot':{key:state['snapshot'].get(key) for key in ('identity','primary_ref','revision','snapshot_kind','policy')}}
 
 
 def _materialize(db, envelope, *, observations_only=False, header_only=False):

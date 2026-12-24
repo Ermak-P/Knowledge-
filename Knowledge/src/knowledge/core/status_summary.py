@@ -1,5 +1,5 @@
 """Compact observational status; never validate, scan, import or modify a store."""
-from . import discovery_history, discovery_source, lifecycle
+from . import discovery_source, lifecycle, publication
 from .access import consumer_scope
 from .store import Store
 from .util import KnowledgeError
@@ -9,17 +9,17 @@ def _primary(db, root, revised):
     ref, revision, _ = discovery_source.primary_head(root)
     result = {'state':'UNAVAILABLE' if revision is None else 'NOT_SCANNED',
               'branch':ref, 'local_remote_revision':revision, 'remote_checked':False,
-              'snapshot_revision':None, 'snapshot_captured_at':None, 'coverage_complete':None}
+              'snapshot_revision':None, 'snapshot_captured_at':None, 'coverage_complete':None,
+              'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+              'publication':{'state':'UNKNOWN','next_action':None}}
     if not revised:
         return result
-    previous = next((state for _,state in discovery_history.scan_rows(db,newest=True,header_only=True)
-                     if state['source_verified'] and state['snapshot']['primary_ref']==ref
-                     and ref is not None and state['snapshot']['snapshot_kind']=='primary-commit'),None)
+    previous = publication.latest_scan(db,ref)
     if previous is None:
         return result
     snapshot = previous['snapshot']
     result.update(snapshot_revision=snapshot['revision'],snapshot_captured_at=previous['captured_at'],
-                  coverage_complete=previous['complete'])
+                  coverage_complete=previous['complete'],publication=publication.summary(db,previous))
     if revision is not None:
         current = (revision==snapshot['revision'] and previous['extractor']==discovery_source.VERSION
                    and snapshot['policy']==discovery_source.inventory_policy(root))
@@ -35,7 +35,7 @@ def inspect(root):
                 'note':'Stored counts only; not a full integrity or evidence-freshness validation.'}
         if not store.path.exists():
             return {**result,'state':'SKIPPED','next_action':'/knowledge-init'}
-        with store._telemetry_connection({'records','revisions','queue','plans','scans','confluence_pages','confluence_snapshots','confluence_candidates','json_each','operational_current'}) as db:
+        with store._telemetry_connection({'records','revisions','queue','plans','receipts','scans','confluence_pages','confluence_snapshots','confluence_candidates','json_each','operational_current'}) as db:
             size=store.path.stat().st_size
             result['database'].update(size_bytes=size,size_mib=round(size/1048576,2))
             revised=lifecycle.enabled(db)
@@ -108,6 +108,14 @@ def inspect(root):
                     for status,count in db.execute('SELECT q.status,COUNT(*) FROM confluence_candidates c JOIN queue q ON q.id=c.candidate GROUP BY q.status'):
                         if status in ('pending','imported'):confluence[status+'_candidates']=count
             result['confluence']=confluence
+            result['user_rules']={'state':'DIRECT','status_totals':{}}
+            if 'operational_current' in tables:
+                result['user_rules']['status_totals']=dict(db.execute(
+                    "SELECT json_extract(payload,'$.status'),COUNT(*) FROM operational_current "
+                    "WHERE json_extract(payload,'$.kind')='instruction' GROUP BY 1"))
+            if revised:
+                try:result['manual_import_blocker']=publication.blocked_attempt(db,'manual')
+                except (KnowledgeError,ValueError,KeyError,TypeError):result['manual_import_blocker']=None
             try:
                 from .repository_binding import guard
                 guard(store,db)
@@ -121,9 +129,23 @@ def inspect(root):
             result['next_action']='repository-bind-preview'
         elif result['primary_snapshot'].get('reason')=='repository-remote-unverified':
             result['next_action']='/knowledge-update'
+        elif result['primary_snapshot']['state'] in ('STALE','NOT_SCANNED'):
+            result['next_action']='/knowledge-update'
+        elif result['primary_snapshot'].get('publication',{}).get('next_action')=='import':
+            result['next_action']='/knowledge-update'
+        elif result['primary_snapshot'].get('publication',{}).get('state')=='BLOCKED':
+            result['next_action']=result['primary_snapshot']['publication']['next_action']
         elif any(result['confluence']['status_totals'].get(status,0) for status in ('SNAPSHOT_REGISTERED','ANALYSIS_REQUIRED','PARTIAL_ANALYSIS','ANALYSIS_SUBMITTING')):
             result['next_action']='/knowledge-confluence'
-        elif pending>replaced or plans.get('COMMITTED',0) or result['primary_snapshot']['state'] in ('STALE','NOT_SCANNED'):
+        elif result['primary_snapshot'].get('publication',{}).get('state')=='REVIEW_REQUIRED':
+            result['next_action']='review-candidates'
+        elif result.get('manual_import_blocker'):
+            result['next_action']='review-import-conflict'
+        elif plans.get('COMMITTED',0):
+            result['next_action']='recover-committed-plan'
+        elif pending>replaced:
+            # A hypothesis or explicit human decision can be queued without
+            # making the verified primary snapshot incomplete.
             result['next_action']='/knowledge-update'
         elif result['primary_snapshot']['state']=='CURRENT_WITH_GAPS':
             result['next_action']='review-discovery-coverage'

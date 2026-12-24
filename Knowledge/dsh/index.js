@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isPageRead, recordPage, collectPages } from './confluence.js';
 import { settings, workspace, invoke, invokeMaintenance } from './backend.js';
 import { registerReadTools } from './read-tools.js';
+import { subscribeUpdate } from './update-flight.js';
 import { directMessages, explicit, recordRead, readInput, review } from './learning.js';
 
 export const name = 'knowledge-dsh';
@@ -16,7 +17,7 @@ const noop = () => {};
 
 export function apply(ctx, config) {
   const options = settings(config), lifetime = new AbortController();
-  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map();
+  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), updates = new Map();
   // A detached/resumed delegated agent without a live tree owner is not a
   // root, and diagnostics must never throw while assembling its prompt.
   const rootOf = agent => {
@@ -65,7 +66,7 @@ export function apply(ctx, config) {
       const result = await fn();
       row.state = result.state;
       for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
-        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures'])
+        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery'])
         if (result[key] !== undefined) row[key] = result[key];
       return result;
     } catch (error) {
@@ -117,47 +118,68 @@ export function apply(ctx, config) {
     });
     await state.contextJob;
   }
-  const staleContext = result => JSON.parse(result).result === 'primary-snapshot-refresh-required';
+  function directive(raw) {
+    const value=JSON.parse(raw).maintenance;
+    if (['refresh','import'].includes(value?.action) && typeof value.revision==='string' &&
+        /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.revision))
+      return value.action==='refresh' ? {action:value.action,revision:value.revision} :
+        typeof value.scan==='string' && /^[0-9a-f]{64}$/.test(value.scan)
+          ? {action:value.action,revision:value.revision,scan:value.scan} : undefined;
+  }
 
   async function refreshContext(agent, root, result, read, signal, isCurrent, maxBytes) {
-    if (!staleContext(result)) return result;
-    const owner = rootOf(agent);
-    const session = active.get(owner?.session)?.root === root ? owner.session : agent.session;
-    const state = active.get(session)?.root === root ? active.get(session) : {root,agent,report:{}};
-    if (active.get(session) !== state) status.set(session,{root,report:state.report});
-    const operationSignal = signalFor(agent.session,signal);
-    const check = () => {
+    const requested=directive(result);
+    if (!requested) return result;
+    const owner=rootOf(agent);
+    const session=active.get(owner?.session)?.root===root ? owner.session : agent.session;
+    const state=active.get(session)?.root===root ? active.get(session) : {root,agent,report:{}};
+    if(active.get(session)!==state)status.set(session,{root,report:state.report});
+    const operationSignal=signalFor(agent.session,signal);
+    const check=()=>{
       operationSignal.throwIfAborted();
-      if (!isCurrent()) throw Error('Knowledge: project changed during automatic update; retry');
+      if(!isCurrent())throw Error('Knowledge: project changed during automatic update; retry');
     };
-    const unresolved = (raw, reason) => {
-      const value = JSON.parse(raw);
-      value.diagnostics.auto_update = {state:'UNRESOLVED',reason};
-      value.diagnostics.next_action = 'Continue without verified primary context if permitted; retry Knowledge in the next turn or run /knowledge-update manually.';
-      value.message = 'Automatic Knowledge update did not resolve snapshot freshness; continue without verified primary context. Do not repeat maintenance in this turn.';
-      const annotated = JSON.stringify(value);
-      return Buffer.byteLength(annotated,'utf8') <= maxBytes ? annotated : raw;
+    const unresolved=(raw,reason)=>{
+      const value=JSON.parse(raw);
+      value.maintenance={action:'none',reason,revision:value.maintenance?.revision};
+      value.diagnostics??={};
+      value.diagnostics.auto_update={state:'UNRESOLVED',reason};
+      value.diagnostics.next_action='Continue using available verified context or code if permitted; respect Knowledge-only requests. Do not repeat maintenance in this turn.';
+      value.message='Automatic Knowledge publication did not finish. Do not repeat maintenance in this turn.';
+      const annotated=JSON.stringify(value);
+      if(Buffer.byteLength(annotated,'utf8')<=maxBytes)return annotated;
+      // Preserve the earlier bounded facts if a verbose annotation won't fit.
+      const compact=JSON.parse(raw);compact.maintenance=value.maintenance;
+      const bounded=JSON.stringify(compact);
+      if(Buffer.byteLength(bounded,'utf8')<=maxBytes)return bounded;
+      if(compact.claims?.length)return raw;
+      const minimal=JSON.stringify({ok:true,result:value.result,claims:[],partial:true,maintenance:value.maintenance});
+      return Buffer.byteLength(minimal,'utf8')<=maxBytes ? minimal : raw;
     };
-    return serialized(root,operationSignal,async () => {
-      check();
-      // Recheck under the shared writer lock: another session or a manual
-      // command may have refreshed the snapshot since the initial read.
-      const current = await read(operationSignal);
-      check();
-      if (!staleContext(current)) return current;
-      if (state.autoUpdateAttempted) return unresolved(current,'already-attempted');
-      state.autoUpdateAttempted = true;
-      const updated = await stage(state,'Auto Update',operationSignal,() =>
-        invokeMaintenance(ctx.subprocess,options,root,'manual-update',operationSignal));
-      check();
-      // Even a partial maintenance result can have committed a valid scan.
-      // The backend alone determines whether the retried query is verified.
-      const retried = await read(operationSignal);
-      check();
-      return staleContext(retried)
-        ? unresolved(retried,updated ? updated.state.toLowerCase() : 'maintenance-failed')
-        : retried;
-    });
+    check();
+    const key=JSON.stringify([root,requested.revision]);
+    if(state.autoUpdateAttempted && !updates.has(key)){
+      const current=await read(operationSignal);check();
+      return directive(current)?unresolved(current,'already-attempted'):current;
+    }
+    state.autoUpdateAttempted=true;
+    const updated=await subscribeUpdate(updates,key,operationSignal,lifetime.signal,workerSignal=>
+      serialized(root,workerSignal,async()=>{
+        workerSignal.throwIfAborted();
+        // Recheck under the writer lock. If another writer advanced the
+        // revision, this call does not approve a second unexpected snapshot.
+        const current=directive(await read(workerSignal));
+        if(!current || current.revision!==requested.revision || (requested.action==='import' && current.scan!==requested.scan))
+          return {state:'SKIPPED',reason:current?'source-changed':'already-current'};
+        return stage(state,'Auto Update',workerSignal,()=>
+          invokeMaintenance(ctx.subprocess,options,root,'auto-update',workerSignal,current));
+      }));
+    check();
+    const retried=await read(operationSignal);
+    check();
+    return directive(retried)
+      ? unresolved(retried,updated?.reason ?? updated?.state.toLowerCase() ?? 'maintenance-failed')
+      : retried;
   }
   function rememberContext(agent, root, result) {
     const state = active.get(rootOf(agent)?.session);
@@ -192,7 +214,7 @@ export function apply(ctx, config) {
     text: ({agent}) => {
       if (!agent || !localRoot(agent)) return '';
       let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical code declarations for a business definition. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
-      if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot, the plugin automatically runs /knowledge-update and retries the context request. If freshness remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
+      if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot or pending publication of verified scan candidates, the plugin automatically refreshes or imports only that scan and retries the context request once. Conflicts and human decisions require explicit review. If publication remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
@@ -288,7 +310,10 @@ export function apply(ctx, config) {
   });
 
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'workspace-root/change') status.delete(session);
+    if (event.type === 'workspace-root/change') {
+      status.delete(session);
+      sessions.get(session)?.abort();sessions.delete(session);
+    }
     const state = active.get(session);
     if (!state) return;
     if (event.type === 'user/message') {

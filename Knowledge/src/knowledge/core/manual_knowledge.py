@@ -9,7 +9,7 @@ from .util import KnowledgeError, require
 
 
 def import_candidates(store):
-    """The explicit command or configured DSH stale-snapshot update authorizes
+    """The explicit command authorizes
     one exact, eligible plan.
 
     Do not approve a replacement plan if source/canonical state drifts. An
@@ -34,7 +34,7 @@ def import_candidates(store):
             nonlocal snapshot
             snapshot = value
 
-        plan = store.prepare(reconcile_git=True, observe_source=observe)
+        plan = store.prepare(reconcile_git=True, observe_source=observe,track_import=True)
         report = {'fingerprint':plan['fingerprint'],'imported':0,'recovered':recovered,
                   'skipped':dict(Counter(row['reason'] for row in plan['skipped'])),
                   'eligible':len(plan['candidates'])}
@@ -74,3 +74,67 @@ def run(store, *, initialize):
             or imported['state']=='BLOCKED' or not result.get('storage',{}).get('ok',True)):
         result['state']='COMPLETED_WITH_GAPS'
     return result
+
+
+
+def import_primary(store,scan_id,revision):
+    """Publish only eligible observations owned by the exact current scan."""
+    from . import publication
+    with own(store):
+        with store.observation_connection() as db:
+            scan=publication.current_scan(store,db,scan_id)
+            require(scan['snapshot']['revision']==revision,'primary-publication-source-changed')
+            info=publication.scope(db,scan)
+            recover=publication.recoverable(db,info)
+        for pid in recover:store.acknowledge(pid)
+        with store.observation_connection() as db:
+            scan=publication.current_scan(store,db,scan_id)
+            state=publication.summary(db,scan)
+        report={'imported':0,'recovered':len(recover),'publication':state}
+        if state['state']=='BLOCKED':
+            return {**report,'state':'BLOCKED','blocked':state['reasons']}
+        if state['state']!='PENDING':
+            return {**report,'state':'SKIPPED','reason':state['state'].lower()}
+        plan=store.prepare(primary_scan_id=scan_id)
+        report.update(fingerprint=plan['fingerprint'],eligible=len(plan['candidates']),
+                      skipped=dict(Counter(row['reason'] for row in plan['skipped'])))
+        if not plan['ok']:
+            return {**report,'state':'BLOCKED','blocked':dict(Counter(row['code'] for row in plan['blocked']))}
+        if not plan['included']:
+            return {**report,'state':'SKIPPED','reason':'no-eligible-candidates'}
+        pid=plan['fingerprint']
+        store.apply(pid,pid,primary_scan_id=scan_id)
+        store.acknowledge(pid)
+        return {**report,'state':'ACKNOWLEDGED','imported':len(plan['included'])}
+
+
+def automatic(store,request):
+    """Read-driven maintenance never approves all pending candidates or compacts."""
+    from . import publication, discovery_source
+    require_maintainer()
+    require(store.path.exists(),'knowledge-store-absent')
+    require(isinstance(request,dict) and request.get('action') in ('refresh','import')
+            and set(request)==({'action','revision','scan'} if request['action']=='import' else {'action','revision'})
+            and isinstance(request['revision'],str) and
+            (request['action']=='refresh' or isinstance(request['scan'],str)),
+            'invalid-primary-publication-request')
+    _,revision,_=discovery_source.primary_head(store.project.root)
+    require(revision and revision==request['revision'],'primary-publication-source-changed')
+    if request['action']=='refresh':
+        scan=discovery.automatic_scan(store)
+        if not scan.get('scan_id'):
+            return {'ok':True,'state':'COMPLETED_WITH_GAPS','discovery':scan}
+        scan_id,revision=scan['scan_id'],scan['revision']
+    else:
+        with store.observation_connection() as db:
+            current=publication.current_scan(store,db,request['scan'])
+            require(current['snapshot']['revision']==revision,'primary-publication-source-changed')
+            scan_id=current['id']
+        scan={'state':'SKIPPED','reason':'already-scanned','scan_id':scan_id,'revision':revision}
+    imported=import_primary(store,scan_id,revision)
+    with store.observation_connection() as db:
+        current=publication.current_scan(store,db,scan_id)
+        state=publication.summary(db,current)
+    return {'ok':True,'state':'COMPLETED_WITH_GAPS' if imported['state']=='BLOCKED' or
+            state['state'] in ('UNKNOWN','PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED') or scan['state']=='COMPLETED_WITH_GAPS' else 'COMPLETED',
+            'discovery':scan,'import':{k:v for k,v in imported.items() if k!='publication'},'publication':state}

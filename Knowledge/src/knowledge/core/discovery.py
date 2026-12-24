@@ -560,6 +560,8 @@ def automatic_scan(store, max_files=100):
         require(repository_binding.remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
         if revision is None:
             return {'ok':True,'state':'SKIPPED','reason':'primary-branch-unavailable'}
+        if remote=='fetched':
+            _retry_busy(lambda:store.record_primary_fetch(ref,revision,expected_remote))
         result={'ok':True,'branch':ref,'revision':revision,'remote':remote,'semantic_coverage_complete':False}
         with store.observation_connection() as db:
             require(life.enabled(db),'upgrade-required')
