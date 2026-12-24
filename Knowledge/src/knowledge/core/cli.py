@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -106,6 +106,9 @@ def execute(a):
                 raise KnowledgeError('unsupported-memory-teaching-field')
             return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision)
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
+    if a.command=='semantic-navigation':
+        from .semantic_navigation import capture
+        return capture(Store(a.root),session_input(a))
     if a.command in ('semantic-index','semantic-symbols'):
         from . import semantic_index
         from .access import consumer_scope

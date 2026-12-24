@@ -229,6 +229,8 @@ def read_graph(store,snapshot,configuration,target,solution):
         if not path.is_file():return [],'semantic-index-unavailable'
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15)) as db:
             db.execute('PRAGMA query_only=ON');db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,MAX_OUTPUT);db.execute('BEGIN')
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_snapshots'").fetchone():
+                return [],'semantic-index-unavailable'
             rows=db.execute('SELECT id,payload,seal FROM semantic_snapshots WHERE revision=? LIMIT 129',(snapshot['revision'],)).fetchall()
             require(len(rows)<=128,'semantic-index-budget')
             graphs=[]
@@ -334,10 +336,12 @@ def status(store,revision):
         path=index_path(store)
         if not path.is_file():return {'state':'NOT_INDEXED'}
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=.15)) as db:
-            rows=db.execute('SELECT revision,complete,created FROM semantic_snapshots ORDER BY created DESC LIMIT 32').fetchall()
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('semantic_snapshots','semantic_navigation_observations')")}
+            observations=db.execute('SELECT COUNT(*) FROM semantic_navigation_observations').fetchone()[0] if 'semantic_navigation_observations' in tables else 0
+            rows=db.execute('SELECT revision,complete,created FROM semantic_snapshots ORDER BY created DESC LIMIT 32').fetchall() if 'semantic_snapshots' in tables else []
         current=[r for r in rows if r[0]==revision]
         return {'state':'NOT_INDEXED' if not rows else 'STALE' if not current else 'AVAILABLE' if all(r[1] for r in current) else 'PARTIAL',
-                'current_scopes':len(current),'cached_scopes_sampled':len(rows),
+                'current_scopes':len(current),'cached_scopes_sampled':len(rows),'navigation_observations':observations,
                 'latest_revision':rows[0][0] if rows else None,'latest_indexed_at':rows[0][2] if rows else None,
                 'note':'Derived index; symbol lookup independently verifies the primary snapshot and evidence.'}
     except (KnowledgeError,OSError,sqlite3.Error,ValueError,TypeError):

@@ -81,10 +81,11 @@ class Model extends LlmAdapter {
     if (request.purpose === 'knowledge-learning') {
       yield* message(JSON.stringify(this.reviewResponse));return;
     }
-    if (this.knowledge || this.contextReads) {
-      const name=this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
-      const args=this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing'}) : '{}';
-      if (this.contextReads) this.contextReads--;
+    if (this.knowledge || this.contextReads || this.semanticQuery) {
+      const name=this.semanticQuery?'mcp__knowledge__knowledge_symbols':this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
+      const args=this.semanticQuery?JSON.stringify(this.semanticQuery):this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing'}) : '{}';
+      if(this.semanticQuery)this.semanticQuery=undefined;
+      else if (this.contextReads) this.contextReads--;
       else this.knowledge=false;
       const id='knowledge-'+this.calls.length;
       yield {type:'block-start',index:0,blockType:'tool-call'};
@@ -912,4 +913,113 @@ test('Confluence review recovers from token limits and malformed findings withou
   }
   assert.ok(records.evidence.every(e=>e.description!=='not present in the source'));
   assert.ok(cli(f.project,['validate']).ok);
+});
+
+test('Knowledge calls existing Roslyn MCP through the DSH registry and stores only worktree navigation', {timeout:60000}, async t=>{
+  const f=fixture(t,'AlphaProject'),foreign=fixture(t,'AlphaProject'),r=await runtime(t,f.project);
+  const calls=[], name='mcp__knowledge__knowledge_symbols';
+  writeFileSync(join(f.project,'Fixture.sln'),'fixture solution');
+  const provider=(tool,properties,required,reply)=>({
+    name:'mcp__roslyn__'+tool,description:'Fixture read-only '+tool,
+    parameters:{type:'object',properties,required},
+    output:{schema:{type:'object',properties:{content:{type:'array',items:{}}},required:['content']},render:(_args,value)=>value.content},
+    execute:async args=>{calls.push([tool,args]);return {content:[{type:'text',text:JSON.stringify(reply(args))}]};}
+  });
+  const definitions=[
+    provider('search_symbols',{solutionPath:{type:'string'},query:{type:'string'},maxResults:{type:'integer'},exactMatch:{type:'boolean'}},['solutionPath','query'],args=>{
+      assert.equal(args.solutionPath,join(f.project,'Fixture.sln'));
+      return {success:true,data:{symbols:[
+        {name:'AlphaProject',fullyQualifiedName:'Fixture.AlphaProject',file:join(f.project,'Existing.cs'),line:1,column:14},
+        {name:'AlphaProject',fullyQualifiedName:'Fixture.AlphaProject',file:join(foreign.project,'Existing.cs'),line:1,column:14}]}};}),
+    provider('find_references',{solutionPath:{type:'string'},sourceFile:{type:'string'},symbolName:{type:'string'},line:{type:'integer'},maxResults:{type:'integer'}},
+      ['solutionPath','sourceFile'],args=>{
+        assert.equal(args.solutionPath,join(f.project,'Fixture.sln'));
+        return {success:true,data:{references:[{file:join(f.project,'Existing.cs'),line:1,column:14}]}};}),
+    provider('find_implementations',{solutionPath:{type:'string'},sourceFile:{type:'string'},symbolName:{type:'string'},line:{type:'integer'}},
+      ['solutionPath','sourceFile'],()=>({success:true,data:{implementations:[{name:'Implementation',file:join(f.project,'Existing.cs'),line:1,column:14}]}}))
+  ];
+  r.ctx.tools.include({get:n=>definitions.find(x=>x.name===n),getAll:()=>definitions});
+  const cap=payload(await callKnowledge(r.ctx,r.agent,capsTool));
+  assert.deepEqual(cap.semantic_mcp.tools.roslyn,['search_symbols','find_references','find_implementations']);
+  const result=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject'}));
+  assert.equal(result.result,'navigation-hints',JSON.stringify(result));
+  assert.deepEqual(result.symbols,[]);
+  assert.deepEqual(result.relationships,[]);
+  const nav=result.provider_navigation;
+  assert.equal(nav.authority,'live-mcp-navigation-only');
+  assert.equal(nav.provider_revision_verified,false);
+  assert.equal(nav.hints.length,3);
+  assert.equal(nav.hints[0].path,'Existing.cs');
+  assert.equal(nav.hints[1].kind,'reference');
+  assert.equal(nav.capture.checkout_head_at_capture,git(f.project,'rev-parse','HEAD'));
+  assert.equal(nav.hints[2].kind,'implementation');
+  assert.equal(calls.length,3);
+  assert.ok(cli(f.project,['validate']).ok);
+  const stored=JSON.parse(command(f.project,python,['-c',
+    "import sqlite3,json; db=sqlite3.connect('.knowledge/tmp/semantic-index-v1.sqlite3'); print(db.execute('select payload from semantic_navigation_observations').fetchone()[0])"]));
+  assert.equal(stored.hints.length,3);
+  assert.equal(stored.authority,'live-mcp-navigation-only');
+  // An explicit compilation scope never consumes a workspace observation.
+  const explicit=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject',configuration:'Release'}));
+  assert.equal(explicit.provider_navigation,undefined);
+  assert.equal(calls.length,3);
+  // Multiple solutions require an explicit selection, not a guess.
+  writeFileSync(join(f.project,'Other.sln'),'other solution');
+  const ambiguous=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject'}));
+  assert.equal(ambiguous.provider_navigation.providers.roslyn,'provider-solution-unavailable-or-ambiguous');
+  assert.equal(calls.length,3);
+  const explicitSolution=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject',solution:'Fixture.sln'}));
+  assert.equal(explicitSolution.result,'navigation-hints');
+  assert.equal(calls.length,6);
+  // Actual DSH tool policy is consulted for every nested dispatch.
+  let blocked=true;
+  r.ctx.on('tools/pre-execute',async(exec,next)=>blocked&&exec.name==='mcp__roslyn__search_symbols'
+    ? {kind:'deny',reason:'fixture policy'}:next());
+  const denied=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject',solution:'Fixture.sln'}));
+  assert.equal(denied.provider_navigation.providers.roslyn,'provider-call-failed');
+  assert.equal(denied.provider_navigation.hints.length,0);
+  assert.equal(calls.length,6);
+  blocked=false;
+  r.model.semanticQuery={query:'AlphaProject',solution:'Fixture.sln'};
+  await r.send('Inspect AlphaProject C# symbol');
+  const event=r.agent.session.snapshotEvents().findLast(e=>e.type==='tool/result');
+  assert.ok(JSON.stringify(event.data).includes('navigation-hints'),JSON.stringify(event.data));
+  assert.equal(calls.length,9);
+});
+
+test('Serena relative paths require active project identity and changed source never becomes compiler evidence', {timeout:60000}, async t=>{
+  const f=fixture(t,'AlphaProject'),foreign=fixture(t,'AlphaProject'),r=await runtime(t,f.project);
+  let active=foreign.project, seen=[];
+  const provider=(tool,properties,required,reply)=>({
+    name:'mcp__serena__'+tool,description:'Fixture read-only '+tool,parameters:{type:'object',properties,required},
+    output:{schema:{type:'object',properties:{content:{type:'array',items:{}}},required:['content']},render:(_args,value)=>value.content},
+    execute:async args=>{seen.push(tool);return {content:[{type:'text',text:JSON.stringify(reply(args))}]};}
+  });
+  const definitions=[
+    provider('get_current_config',{},[],()=>'Current configuration:\nActive project: Project\nAvailable projects:\nProject\nActive context: ide'),
+    provider('initial_instructions',{},[],()=>`<serena>\n<active-project>\nThe project with name 'Project' at ${active} is activated.\n</active-project>\n</serena>`),
+    provider('find_symbol',{name_path_pattern:{type:'string'},include_body:{type:'boolean'}},['name_path_pattern'],
+      ()=>[{name_path:'AlphaProject',relative_path:'Existing.cs',body_location:{start_line:0,end_line:0}}]),
+    provider('find_referencing_symbols',{name_path:{type:'string'},relative_path:{type:'string'}},['name_path','relative_path'],
+      ()=>({'Existing.cs':{Class:[{name_path:'AlphaProject',body_location:{start_line:0,end_line:0},content_around_reference:'reference snippet'}]}}))
+  ];
+  r.ctx.tools.include({get:n=>definitions.find(x=>x.name===n),getAll:()=>definitions});
+  const name='mcp__knowledge__knowledge_symbols';
+  const wrong=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject'}));
+  assert.equal(wrong.provider_navigation.hints.length,0);
+  assert.equal(wrong.provider_navigation.capture,undefined);
+  assert.equal(wrong.provider_navigation.providers.serena,'wrong-active-project');
+  assert.ok(!seen.includes('find_symbol'));
+  active=f.project;
+  const correct=payload(await callKnowledge(r.ctx,r.agent,name,{query:'AlphaProject'}));
+  assert.equal(correct.result,'navigation-hints',JSON.stringify(correct));
+  assert.equal(correct.provider_navigation.hints[0].line,1);
+  assert.equal(correct.provider_navigation.hints[1].kind,'reference');
+  const input=correct.provider_navigation.hints[0];
+  writeFileSync(join(f.project,'Existing.cs'),'public class Changed {}\n');
+  const bad=spawnSync(python,['-I','-m','knowledge.core.cli','semantic-navigation','--root',f.project],
+    {cwd:f.project,input:JSON.stringify({query:'AlphaProject',hints:[input]}),encoding:'utf8'});
+  assert.notEqual(bad.status,0,bad.stdout);
+  assert.match(bad.stdout,/navigation-source-changed/);
+  assert.ok(seen.includes('find_symbol'));
 });

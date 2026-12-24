@@ -1,6 +1,7 @@
 import catalog from './read-tools.json' with { type: 'json' };
 import { collectionActions } from './confluence.js';
 import { invokeRead } from './backend.js';
+import { providerNavigation, semanticCatalog } from './semantic-providers.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
@@ -19,7 +20,7 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
     inputSchema:{type:'object',properties:{action:{type:'string',enum:collectionActions},request:{type:'object'}},required:['action','request']}};
   const definitions = (expectedRoot,session,revision) => [...catalog,collection].map(({name,description,inputSchema}) => ({
     name: 'mcp__knowledge__' + name,
-    description: '[knowledge-native-v1] '+(name === 'knowledge_context' && options.autoUpdateOnStale
+    description: '[knowledge-native-v1] '+(name==='knowledge_symbols' && options.semanticMcp ? description+' DSH can also consult existing Roslyn/Serena MCP tools for partial worktree navigation hints, separately from verified compiler evidence.' : name === 'knowledge_context' && options.autoUpdateOnStale
       ? description.replace('No mutation.', 'If the verified primary snapshot is stale or its scan has unpublished eligible candidates, DSH refreshes/imports that scan and retries once. Human decisions and conflicts require explicit review.') : description),
     parameters: {...inputSchema, additionalProperties: false},
     output: {
@@ -55,9 +56,11 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
         }else result = await read(signal);
         if (name === 'knowledge_context' && options.autoUpdateOnStale && isCurrent())
           result = await refreshContext(exec.agent,current,result,read,signal,isCurrent,args.max_bytes ?? 16000);
+        if (name === 'knowledge_symbols' && options.semanticMcp && isCurrent())
+          result = JSON.stringify(await providerNavigation(ctx,options,exec.agent,current,args,signal,isCurrent,JSON.parse(result),exec.toolStep));
         if (name === 'knowledge_capabilities') {
           const value=JSON.parse(result);
-          result=JSON.stringify({...value,native_collection:{tool:'knowledge_confluence',actions:collectionActions,canonical_writes:false}});
+          result=JSON.stringify({...value,native_collection:{tool:'knowledge_confluence',actions:collectionActions,canonical_writes:false},semantic_mcp:{enabled:options.semanticMcp,tools:semanticCatalog(ctx,exec.agent),authority:'navigation-only'}});
         }
       }
       // A host workspace switch during the read must not deliver old-project data.

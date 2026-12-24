@@ -121,6 +121,8 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `profileReads` | false | Log bounded numeric timings for the read transport and verified backend phases (no query text, paths or claims). |
 | `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
+| `semanticMcp` | true | Consult visible existing Serena/Roslyn tools for advisory worktree navigation when primary coverage is insufficient. |
+| `semanticMcpTimeoutMs` | 15000 | Shared live provider lookup deadline. |
 | `semanticLearning` | true | When false, retain context, collection/configured maintenance and direct user-rule learning but no automatic technical or Confluence review. |
 | `confluenceInstance` | Optional | Stable approved site instance ID for automatic capture. Prefer setting the same ID already used in existing Confluence Knowledge; otherwise capture uses the native cloud/site ID when supplied or the page URL origin. |
 
@@ -295,3 +297,56 @@ primary revision changes, rebuild explicitly; stale graphs are not delivered.
 With Harness, add `mcp__knowledge__knowledge_symbols` to the approved
 `readOnlyTools` list to let its managed agents use the optional tool.
 See [semantic index operations](../docs/SEMANTIC-INDEX.md).
+
+### Existing Serena / Roslyn MCP navigation
+
+No separate Roslyn analyzer installation is required for **live navigation**.
+If `serena` and/or `roslyn` are already connected to DSH and visible to the
+current agent, `knowledge_symbols` automatically consults them when the
+verified primary index is absent, partial or has no match. It uses normal DSH
+tool dispatch (including permissions), never a new MCP client or server.
+The verified offline index remains the stronger source for primary facts.
+A live result appears separately in `provider_navigation`, never in compiler
+`symbols`, `relationships`, canonical claims or evidence. It is partial,
+does not attest a compilation configuration or the server's analyzed Git
+revision, and cannot establish absence, calls, or runtime behavior.
+
+* Roslyn uses `search_symbols`, `find_references`, `find_implementations`
+  when supported by the server's live schemas. For versions requiring
+  `solutionPath`, the plugin resolves a single local .sln/.slnx (root-level
+  preferred); pass the repo-relative `solution` if ambiguous. Absolute
+  source locations must be inside the current workspace.
+* Serena uses `find_symbol`, `find_referencing_symbols`, and optional
+  `find_implementations`. The active project's root is verified using
+  `get_current_config` and, if needed, `list_queryable_projects` or
+  `initial_instructions` (only the activation message is parsed; no
+  instructions are forwarded). Activate the current workspace in Serena
+  yourself if needed; Knowledge never changes the active project.
+  Versions that cannot prove the active root may only return absolute local
+  source paths. A Serena reference location identifies the referencing
+  symbol, not necessarily the precise usage line.
+* The bridge does not run on greetings, status, initialization or updates.
+  It bounds the live lookup to 20 observations, one reference/implementation
+  hop, and a shared deadline. Unknown schemas, denied tools, unavailable
+  providers, ambiguous solutions or changed source produce partial or
+  unavailable results, not failures of ordinary Knowledge retrieval.
+* Up to 128 deduplicated observation batches are stored with source hashes,
+  local capture HEAD and provider identity in the separate
+  `semantic_navigation_observations` table of the rebuildable semantic
+  SQLite sidecar. They are revalidated before storage and **not replayed
+  as current relationships**: other source files or server state may change.
+  `/knowledge-status` exposes the count under `semantic_index.navigation_observations`.
+
+Configuration (existing DSH plugin config, no project paths):
+
+```yaml
+semanticMcp: true
+semanticMcpTimeoutMs: 15000
+```
+
+Set `semanticMcp: false` to disable live navigation and use the verified
+offline index/lexical fallback only. Inspect
+`mcp__knowledge__knowledge_capabilities` → `semantic_mcp` for the currently
+visible recognized tools. With managed Harness roles, the provider tools
+must also be permitted by the role policy; Knowledge does not bypass it.
+The supported tool names use the DSH server IDs `roslyn` and `serena`.
