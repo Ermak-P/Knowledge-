@@ -246,7 +246,8 @@ public class Logic { public int Calculate() => 5; }
             (root/'Tests/Tests.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Core/Core.csproj"/><PackageReference Include="Knowledge.Fixture.NUnit"/></ItemGroup></Project>''',encoding='utf8')
             (root/'Tests/Check.cs').write_text('''using NUnit.Framework;
 namespace Demo;
-public class Check { [SetUp] public void Setup() {} [Test] public void Verifies() { _ = new Logic().Calculate(); } }
+public class CheckBase { [SetUp] public void Setup() { _ = new Logic().Calculate(); } }
+public class Check : CheckBase { [Test] public void Verifies() {} }
 ''',encoding='utf8')
             (root/'Demo.slnx').write_text('<Solution><Project Path="Core/Core.csproj"/><Project Path="Tests/Tests.csproj"/></Solution>',encoding='utf8')
             git(root,'init','-b','main');git(root,'config','user.name','Synthetic');git(root,'config','user.email','fixture@example.invalid');git(root,'add','--all');git(root,'commit','-m','synthetic');git(root,'update-ref','refs/remotes/origin/main','HEAD');git(root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/main')
@@ -261,4 +262,6 @@ public class Check { [SetUp] public void Setup() {} [Test] public void Verifies(
                 self.assertEqual(len(test_result['tests']),1,test_result)
                 self.assertEqual(test_result['tests'][0]['test']['test']['framework'],'NUnit')
                 self.assertTrue(test_result['tests'][0]['fixture_lifecycle'])
+                self.assertEqual(test_result['tests'][0]['test']['name'],'Verifies')
+                self.assertFalse(test_result['tests'][0]['execution_coverage_verified'])
                 self.assertTrue(impact(store,query='Calculate',max_bytes=100000)['required_test_candidates'])

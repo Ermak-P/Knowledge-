@@ -170,6 +170,8 @@ def runtime(store,query='',*,max_items=20,max_bytes=16000):
                            'note':'Window-scoped reported aggregates, not live monitoring or general proof of behavior.'},'observations',rows,max_items,max_bytes)
 
 
+MAX_CLAIM_FRESHNESS_CHECKS=128
+
 def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,max_items=30,max_bytes=20000):
     require(isinstance(query,str) and len(query)<=1024,'invalid-gaps-query')
     if not store.path.is_file():return ea.unavailable('knowledge-absent','gaps')
@@ -194,25 +196,38 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
                 gap('tests','execution-artifact','No imported execution result for selected build scope','Run NUnit and import XML')
         # All rows examined; detailed current-link checks use exact endpoints.
         linked=defaultdict(set);document_linked=defaultdict(set)
+        negative=defaultdict(set);document_negative=defaultdict(set)
+        selected_solution=g[0]['solution'] if g is not None else solution
         for identifier,revisions in engineering['trace'].items():
             d=revisions[-1]['data']
             if d['status']!='active':continue
-            a=resolver.resolve(d['from']);b=resolver.resolve(d['to'],historical=d['relation']=='supersedes')
-            if a['state']!='current' or b['state'] not in ('current','historical'):
+            a,b,current=er.trace_states(resolver,d)
+            if not current:
                 gap('evidence',identifier,'Stale or unavailable reviewed link','Re-review endpoints and revise link','high');continue
+            if not er.in_build_scope(d,a,b,configuration,target,selected_solution):continue
+            failed=er.nonpassing_test_result(d,b)
             for t in (d['from'],d['to']):
-                if t['kind']=='claim':linked[t['id']].add(d['relation'])
-                elif t['kind']=='confluence':document_linked[digest(t)].add(d['relation'])
+                if t['kind']=='claim':
+                    linked[t['id']].add(d['relation'])
+                    if failed:negative[t['id']].add(b['case']['result'])
+                elif t['kind']=='confluence':
+                    document_linked[digest(t)].add(d['relation'])
+                    if failed:document_negative[digest(t)].add(b['case']['result'])
             if d['relation']=='contradicts':gap('requirements',identifier,'Reviewed discrepancy','Resolve documented/code discrepancy','high')
         checked_claims=0;unchecked_claims=0
-        for c in records['claims']:
+        # Match the diagnostic rows after verification. Prioritize a specific
+        # claim ID or statement when supplied, but count all unverified claims
+        # once the freshness budget is exhausted even for a reason/type filter.
+        ordered=sorted(records['claims'],key=lambda c:(
+            bool(query and query.casefold() not in (c['id']+' '+c['statement']).casefold()),c['id']))
+        for c in ordered:
             state=states[c['id']]
             if state['lifecycle']!='active':continue
             from .trust import effective_claim
             effective=effective_claim(c,evidence)
             if effective['status']!='CONFIRMED':gap('evidence',c['id'],'Claim is not confirmed','Review with current source evidence')
-            elif not query or query.casefold() in (c['id']+' '+c['statement']).casefold():
-                if checked_claims<128:
+            else:
+                if checked_claims<MAX_CLAIM_FRESHNESS_CHECKS:
                     checked_claims+=1
                     state_check=resolver.resolve({'kind':'claim','id':c['id'],'revision':state['revision']})
                     if state_check['state']!='current':gap('evidence',c['id'],'Current claim evidence could not be verified','Re-review source evidence','high')
@@ -224,9 +239,11 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
                 for e in docs:
                     try:confluence.verify_evidence(db,e,fresh=True)
                     except KnowledgeError:gap('requirements',c['id'],'Confluence evidence changed or unavailable','Refresh document and review claim','high');break
-                relations=set(linked[c['id']])
+                relations=set(linked[c['id']]);outcomes=set(negative[c['id']])
                 for e in docs:
-                    source=e['source'];relations.update(document_linked[digest({'kind':'confluence','identity':source['identity'],'revision':source['revision'],'snapshot':source['snapshot'],'quote':e['description']})])
+                    source=e['source'];key=digest({'kind':'confluence','identity':source['identity'],'revision':source['revision'],'snapshot':source['snapshot'],'quote':e['description']})
+                    relations.update(document_linked[key]);outcomes.update(document_negative[key])
+                if outcomes:gap('tests',c['id'],'Reviewed NUnit execution requires review: '+', '.join(sorted(outcomes)),'Inspect non-passing test results and re-review the links','high')
                 if 'implements' not in relations:gap('implementation',c['id'],'No current reviewed implementation link','Inspect C#/SQL/config and review implements link')
                 if 'verified_by' not in relations:gap('tests',c['id'],'No current reviewed test link','Inspect NUnit tests and review verified_by link')
         if confluence.validate_control(db):

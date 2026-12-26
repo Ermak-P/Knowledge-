@@ -51,10 +51,16 @@ def bind(meta,node):
 
 
 def inbound(nodes,edges,seeds,depth):
-    by_id={n['id']:n for n in nodes};incoming=defaultdict(list);children=defaultdict(list);related=defaultdict(list)
+    by_id={n['id']:n for n in nodes};incoming=defaultdict(list);children=defaultdict(list);related=defaultdict(list);fixture_owners=defaultdict(list)
     for e in edges:
         if e['kind'] in CALL_EDGES:incoming[e['to']].append((e['from'],e))
-        if e['kind']=='declares':children[e['from']].append((e['to'],e))
+        if e['kind']=='declares':
+            children[e['from']].append((e['to'],e))
+            # A change reachable from NUnit lifecycle code also affects the
+            # declaring fixture, its derived fixtures and their test methods.
+            # Use actual compiler edges, so each hop retains source evidence.
+            if (by_id[e['to']].get('test') or {}).get('is_lifecycle'):
+                fixture_owners[e['to']].append((e['from'],e))
         # Calls through a public interface may dispatch to an implementation.
         # Inverse direction is conservative and never proves actual dispatch.
         if e['kind'] in ('implements_member','overrides','implements','di_registration'):
@@ -65,9 +71,9 @@ def inbound(nodes,edges,seeds,depth):
         if i in visited:continue
         visited[i]={'distance':d,'path':path}
         if d>=depth:
-            if any(j not in visited for j,_ in incoming[i]+related[i]+children[i]):truncated=True
+            if any(j not in visited for j,_ in incoming[i]+related[i]+children[i]+fixture_owners[i]):truncated=True
             continue
-        links=incoming[i]+related[i]
+        links=incoming[i]+related[i]+fixture_owners[i]
         if by_id[i]['kind'] in ('class','struct','record','record_struct','interface','enum','delegate','project'):links+=children[i]
         for j,e in sorted(links,key=lambda v:(v[0],v[1]['kind'])):
             if j in scheduled:continue
@@ -224,13 +230,13 @@ def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solut
                     if len(observations)<max_items and (not query or query.casefold() in case['fullname'].casefold()):observations.append({'run':run['id'],'revision':data['revision'],'case':case,'mapping':'ambiguous' if ids else 'unmapped','current':data['revision']==meta['revision']})
                     continue
                 histories[ids[0]].append({'run':run['id'],'revision':data['revision'],'case':case,'observed_at':run['created_at'],'current':data['revision']==meta['revision'],'mapping':'unique-static-method-name'})
-        children=defaultdict(list);parents={};dependencies=defaultdict(list);dependency_edges=defaultdict(list);bases=defaultdict(list)
+        children=defaultdict(list);parents={};dependencies=defaultdict(list);dependency_edges=defaultdict(list);bases=defaultdict(list);declaration_edges={};inheritance_edges=defaultdict(list)
         for e in edges:
-            if e['kind']=='declares':children[e['from']].append(e['to']);parents[e['to']]=e['from']
+            if e['kind']=='declares':children[e['from']].append(e['to']);parents[e['to']]=e['from'];declaration_edges[e['to']]=e
             elif e['kind'] in CALL_EDGES:
                 dependencies[e['from']].append(e['to']);dependency_edges[e['from']].append(e)
-                if e['kind']=='inherits':bases[e['from']].append(e['to'])
-        rows=[];verify_nodes={};selected_edges=[]
+                if e['kind']=='inherits':bases[e['from']].append(e['to']);inheritance_edges[e['from']].append(e)
+        rows=[];verify_nodes={i:by_id[i] for i in visited};selected_edges=[]
         for node in selected[:max_items]:
             i=node['id'];history=histories[i];same=defaultdict(set)
             for h in history:
@@ -241,9 +247,12 @@ def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solut
                 k=queue.popleft()
                 if k in fixture:continue
                 fixture.add(k);queue.extend(bases[k])
+            if queue:truncated=True
             lifecycle=sorted({j for k in fixture for j in children[k] if (by_id[j].get('test') or {}).get('is_lifecycle')})
             deps=sorted(set(dependencies[i]+[k for j in lifecycle for k in dependencies[j]]))[:64]
-            verify_nodes.update((j,by_id[j]) for j in [i,*lifecycle,*deps])
+            verify_nodes.update((j,by_id[j]) for j in [i,*lifecycle,*deps,*fixture])
+            selected_edges.extend(declaration_edges[j] for j in [i,*lifecycle] if j in declaration_edges)
+            selected_edges.extend(e for j in fixture for e in inheritance_edges[j] if e['to'] in fixture)
             selected_edges.extend(e for j in [i,*lifecycle] for e in dependency_edges[j] if e['to'] in deps)
             rows.append({'test':bind(meta,node),'static_dependencies':[bind(meta,by_id[j]) for j in deps],
                          'fixture_lifecycle':[bind(meta,by_id[j]) for j in lifecycle],'impact_path':visited.get(i,{}).get('path',[]),

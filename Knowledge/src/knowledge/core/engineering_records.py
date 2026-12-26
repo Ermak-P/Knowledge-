@@ -288,7 +288,7 @@ class Resolver:
                 run=latest(self.db,'run').get(e['run']);require(run,'trace-test-run-unavailable')
                 case=next((x for x in run['data']['cases'] if x['id']==e['case']),None);require(case,'trace-test-case-unavailable')
                 snap=self.primary();require(snap and snap['revision']==run['data']['revision'],'trace-test-result-historical')
-                detail={'case':case,'proof':'operator-provided-nunit-xml','execution_independently_verified':False}
+                detail={'case':case,'scope':{k:run['data'][k] for k in ('revision','solution','configuration','target')},'proof':'operator-provided-nunit-xml','execution_independently_verified':False}
         except (KnowledgeError,ValueError,TypeError,KeyError,OSError) as exc:
             code=getattr(exc,'code','trace-evidence-unavailable')
             state='stale' if any(x in code for x in ('changed','stale','historical','deleted','revision')) else 'unavailable'
@@ -359,58 +359,115 @@ def decisions(store,query='',*,status='active',history=False,max_items=20,max_by
         return bounded({'ok':True,'result':'decision-memory','authority':'operator-recorded-decisions'},'decisions',matches,max_items,max_bytes)
 
 
+def trace_states(resolver,data):
+    left=resolver.resolve(data['from'])
+    right=resolver.resolve(data['to'],historical=data['relation']=='supersedes')
+    current=data['status']=='active' and left['state']=='current' and right['state'] in ('current','historical')
+    return left,right,current
+
+
+def nonpassing_test_result(data,right):
+    # A reviewed relation to an observed execution remains useful evidence,
+    # including a failure. Only a passing observation can support verification.
+    return (data['relation']=='verified_by' and data['to']['kind']=='test_result'
+            and right.get('case',{}).get('result')!='Passed')
+
+
+def build_scopes(data,left,right):
+    scopes=[]
+    for endpoint,state in ((data['from'],left),(data['to'],right)):
+        if endpoint['kind'] in ('symbol','test','test_result'):
+            scope=state.get('scope',{}) if endpoint['kind']=='test_result' else endpoint
+            scopes.append(tuple(scope.get(k) for k in ('solution','configuration','target')))
+    return set(scopes)
+
+
+def in_build_scope(data,left,right,configuration,target,solution):
+    scopes=build_scopes(data,left,right)
+    return not scopes or (solution is not None and scopes=={(solution,configuration,target)})
+
+
+def compatible_coverage(implementations,tests):
+    # Source-line implementations have no compiler scope; their current Git
+    # evidence may accompany any scoped test. Otherwise require an overlapping
+    # solution/configuration/target before reporting reviewed coverage.
+    def scopes(rows):
+        return [build_scopes(r['data'],r['from_state'],r['to_state']) for r in rows]
+    a,b=scopes(implementations),scopes(tests)
+    return bool(a and b and (any(not x for x in a) or any(not x for x in b)
+                or set().union(*a)&set().union(*b)))
+
+
 def trace(store,query='',*,include_history=False,max_items=30,max_bytes=16000):
     require(isinstance(query,str) and len(query)<=1024 and type(include_history) is bool,'invalid-trace-query')
     if not store.path.is_file():return {'ok':True,'result':'knowledge-absent','links':[],'partial':True}
     with store.canonical_connection() as db:
         resolver=Resolver(store,db);all_links=all_records(db)['trace'];rows=[];selected=set();link_total=0
-        # Traverse a bounded connected neighborhood from exact endpoints or a
-        # link ID, or list the first active links if no query was supplied.
-        for identifier,revs in all_links.items():
-            row=revs[-1]
-            if not query or query.casefold() in canonical_json(row).casefold():selected.update(digest(row['data'][k]) for k in ('from','to'))
-        frontier=set(selected)
-        for _ in range(3):
-            expanded=set()
-            for identifier,revs in all_links.items():
-                data=revs[-1]['data'];ends={digest(data[k]) for k in ('from','to')}
-                if ends&frontier:expanded|=ends
-            frontier=expanded-selected;selected|=expanded
-            if not frontier:break
-        for identifier,revs in all_links.items():
-            row=revs[-1];data=row['data']
-            if data['status']!='active' and not include_history:continue
-            if query and not any(digest(data[k]) in selected for k in ('from','to')):continue
-            link_total+=1
-            if len(rows)>=max_items*4:continue
-            left=resolver.resolve(data['from']);right=resolver.resolve(data['to'],historical=data['relation']=='supersedes')
-            rows.append({**row,'from_state':left,'to_state':right,'current':left['state']=='current' and right['state'] in ('current','historical'),'authority':'reviewed-link-not-runtime-proof',**({'history':revs} if include_history else {})})
-        # Coverage inventory also includes existing registered Confluence-backed
-        # canonical claims for which no reviewed link has been created.
+        # Coverage uses all latest active links, indexed independently from the
+        # filtered, paginated history display.
+        from collections import defaultdict
+        active=defaultdict(set);endpoints={};resolved={}
         records=store._records(db,copy=False);evidence={x['id']:x for x in records['evidence']}
-        states=life.latest(db,copy=False);coverage=[];coverage_total=0
+        states=life.latest(db,copy=False);requirements=[];q=query.casefold()
         for claim in records['claims']:
             if states[claim['id']]['lifecycle']!='active':continue
             docs=[evidence[i] for i in claim['evidence'] if i in evidence and confluence.is_binding(evidence[i].get('source'))]
-            # Native evidence includes additional source fields; is_binding is
-            # intentionally broad (kind=confluence), verify exact evidence below.
             if not docs:continue
-            matching=not query or query.casefold() in canonical_json([claim['id'],claim['statement'],*[e['source'] for e in docs]]).casefold()
+            matching=not query or q in canonical_json([claim['id'],claim['statement'],*[e['source'] for e in docs]]).casefold()
             claim_key={'kind':'claim','id':claim['id'],'revision':states[claim['id']]['revision']}
             version_keys=[claim_key,*[{'kind':'confluence','identity':e['source']['identity'],'revision':e['source']['revision'],'snapshot':e['source']['snapshot'],'quote':e['description']} for e in docs]]
-            linked=[r for r in rows if any(r['data'][k] in version_keys for k in ('from','to'))]
-            if not matching and not linked:continue
+            keys={digest(e) for e in version_keys}
+            if matching:selected.update(keys)
+            requirements.append((claim,claim_key,docs,keys,matching))
+        for identifier,revs in all_links.items():
+            row=revs[-1];data=row['data']
+            ends={digest(data[k]) for k in ('from','to')}
+            if data['status']=='active':
+                for key in ends:active[key].add(identifier)
+            if data['status']!='active' and not include_history:continue
+            endpoints[identifier]=ends
+            if not query or q in canonical_json(row).casefold():selected.update(ends)
+        frontier=set(selected)
+        for _ in range(3):
+            expanded=set()
+            for ends in endpoints.values():
+                if ends&frontier:expanded|=ends
+            frontier=expanded-selected;selected|=expanded
+            if not frontier:break
+
+        def resolve_link(identifier):
+            if identifier not in resolved:
+                row=all_links[identifier][-1];data=row['data']
+                left,right,current=trace_states(resolver,data)
+                resolved[identifier]={**row,'from_state':left,'to_state':right,'current':current,
+                    'authority':'reviewed-link-not-runtime-proof'}
+            return resolved[identifier]
+
+        for identifier,ends in endpoints.items():
+            if query and not ends&selected:continue
+            link_total+=1
+            if len(rows)>=max_items*4:continue
+            row=resolve_link(identifier)
+            rows.append({**row,**({'history':all_links[identifier]} if include_history else {})})
+        coverage=[];coverage_total=0
+        for claim,claim_key,docs,keys,matching in requirements:
+            if not matching and not keys&selected:continue
             coverage_total+=1
             if len(coverage)>=min(max_items,30):continue
+            linked=[resolve_link(identifier) for identifier in sorted(set().union(*(active[k] for k in keys)))]
             flags=[]
             for e in docs:
                 try:confluence.verify_evidence(db,e,fresh=True);flags.append(True)
                 except KnowledgeError:flags.append(False)
-            impl=[r['id'] for r in linked if r['current'] and r['data']['relation']=='implements']
-            test_links=[r['id'] for r in linked if r['current'] and r['data']['relation']=='verified_by']
+            implementations=[r for r in linked if r['current'] and r['data']['relation']=='implements']
+            tests=[r for r in linked if r['current'] and r['data']['relation']=='verified_by']
+            negative={r['id'] for r in tests if nonpassing_test_result(r['data'],r['to_state'])}
+            compatible=compatible_coverage(implementations,[r for r in tests if r['id'] not in negative])
             conflicts=[r['id'] for r in linked if r['current'] and r['data']['relation']=='contradicts']
             coverage.append({'claim':claim_key,'statement':claim['statement'],'registered_documents_current':all(flags),
-                             'implementation_links':impl,'test_links':test_links,'discrepancies':conflicts,'review_required':not all(flags) or not impl or not test_links or bool(conflicts) or any(not r['current'] for r in linked),
+                             'implementation_links':[r['id'] for r in implementations],'test_links':[r['id'] for r in tests],
+                             'test_execution_review_links':sorted(negative),'compatible_build_coverage':compatible,
+                             'discrepancies':conflicts,'review_required':not all(flags) or not compatible or bool(negative) or bool(conflicts) or any(not r['current'] for r in linked),
                              'implementation_verified_by_runtime':False})
         result={'ok':True,'result':'traceability','absence_not_proven':True,'requirements_coverage':coverage,'requirements_matched':coverage_total,
                 'partial':coverage_total>len(coverage) or link_total>len(rows),'total_matching_links':link_total,'gap_note':'Missing, stale or unlinked requirements are not proof of missing implementation.'}

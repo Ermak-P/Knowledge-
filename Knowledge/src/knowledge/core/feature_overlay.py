@@ -21,6 +21,25 @@ def changes(root,*args):
     return {path:status for status,path in zip(parts[::2],parts[1::2])}
 
 
+def index_entries(root,paths):
+    # The status of a path is unchanged when its staged bytes or mode change.
+    # Record every stage (including conflicts) for the observed changed paths.
+    # Use one Git invocation without a potentially huge argv on Windows.
+    if not paths:return {}
+    result=git.git_process(root,'ls-files','--stage','-z')
+    require(result.returncode==0,'overlay-index-unavailable')
+    entries={};requested={path.encode('utf-8'):path for path in paths}
+    for row in result.stdout.split(b'\0'):
+        if not row:continue
+        header,path=row.split(b'\t',1)
+        if path not in requested:continue
+        name=requested[path]
+        mode,oid,stage=header.decode('ascii').split()
+        require(er.revision(oid) and stage in ('0','1','2','3'),'overlay-invalid-index')
+        entries.setdefault(name,[]).append({'mode':mode,'blob':oid,'stage':int(stage)})
+    return entries
+
+
 def layers(root):
     ref,base,_=git.primary_head(root)
     require(base,'overlay-primary-unavailable')
@@ -39,7 +58,7 @@ def layers(root):
         if p:dirty.setdefault(p,'?')
     paths=set(feature)|set(primary_delta)|set(difference)|set(index)|set(dirty)
     require(len(paths)<=MAX_PATHS,'overlay-path-budget')
-    return ref,base,head,branch,fork,feature,primary_delta,difference,index,dirty
+    return ref,base,head,branch,fork,feature,primary_delta,difference,index,dirty,index_entries(root,paths)
 
 
 def eligible(p,policy):
@@ -82,10 +101,11 @@ def overlay(store,query='',*,max_items=20,max_bytes=16000):
     root=store.project.root
     # Guard project identity even though the overlay is ephemeral.
     with store.canonical_connection() as db:
-        initial=layers(root);ref,base,head,branch,fork,feature,primary_delta,difference,index,dirty=initial
+        initial=layers(root);ref,base,head,branch,fork,feature,primary_delta,difference,index,dirty,staged_entries=initial
         policy=git.inventory_policy(root);paths=sorted(set(feature)|set(primary_delta)|set(difference)|set(index)|set(dirty))
         allowed=[p for p in paths if eligible(p,policy)];rows=[];remaining=MAX_BYTES_READ
         q=query.casefold();observations={}
+        if q:allowed.sort(key=lambda p:(q not in p.casefold(),p))
         # Scope query by exact path/name or lexical declaration. Never promote
         # lexical hints to symbols/claims. Bound all IO even on large branches.
         for path in allowed:
@@ -96,16 +116,14 @@ def overlay(store,query='',*,max_items=20,max_bytes=16000):
             if len(rows)>=max_items+1:continue
             rows.append({'path':path,'primary_blob':tree_blob(root,base,path),'head_blob':tree_blob(root,head,path),
                          'feature_change':feature.get(path),'primary_since_fork':primary_delta.get(path),'head_vs_primary':difference.get(path),'staged_change':index.get(path),'working_change':dirty.get(path),
-                         'worktree':current,'authority':'temporary-worktree-observation','primary_claims_may_not_apply':True})
-        if initial!=layers(root) or policy!=git.inventory_policy(root):
-            return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
+                         'index_entries':staged_entries.get(path,[]),'worktree':current,'authority':'temporary-worktree-observation','primary_claims_may_not_apply':True})
         # Re-read observed bytes before publishing (clean status alone does not
         # detect edits to an already dirty file). No cache survives a query.
         for path,value in observations.items():
             current,_=read_current(root,path,MAX_FILE)
             if value['state']!='byte-budget' and current!=value:
                 return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
-        if (ref,base)!=(git.primary_head(root)[:2]) or head!=git.git(root,'rev-parse','HEAD',required=True) or branch!=(git.git(root,'symbolic-ref','--quiet','HEAD') or 'detached'):
+        if initial!=layers(root) or policy!=git.inventory_policy(root) or (ref,base)!=git.primary_head(root)[:2] or head!=git.git(root,'rev-parse','HEAD',required=True) or branch!=(git.git(root,'symbolic-ref','--quiet','HEAD') or 'detached'):
             return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
         info={'ok':True,'result':'feature-overlay','primary_ref':ref,'primary_revision':base,'head_revision':head,'branch':branch,'merge_base':fork,
               'fingerprint':digest([initial,observations]),'scope':'local-remote-tracking-and-worktree','canonical_writes':False,

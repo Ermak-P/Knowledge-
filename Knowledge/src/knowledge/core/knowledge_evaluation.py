@@ -9,6 +9,8 @@ from .access import consumer_scope
 from .read_snapshot import ReadSnapshot
 from . import discovery_source as git
 
+RETRIEVAL_PROFILE={'max_bytes':16000,'max_items':10,'primary':True}
+
 THRESHOLDS={'recall_at_5':.90,'recall_at_10':.95,'unsafe_current_count':0,
             'irrelevant_context_fraction':.20,'repeat_p95_ms':1000}
 
@@ -29,6 +31,7 @@ def measure(store,request):
     require(isinstance(cases,list) and 1<=len(cases)<=100 and type(repeats) is int and 2<=repeats<=10,'invalid-eval-cases')
     case_ids=set();rows=[];warm=[];bad=0;irrelevant=total=0
     revision=git.primary_head(store.project.root)[:2]
+    require(er.revision(revision[1]),'eval-primary-unavailable')
     cache=ReadSnapshot(durable=False)
     for c in cases:
         require(isinstance(c,dict) and set(c)<= {'id','task','expected','required','forbidden'} and er.ident(c.get('id')) and er.string(c.get('task'),10000) and c['id'] not in case_ids,'invalid-eval-case')
@@ -37,7 +40,7 @@ def measure(store,request):
         first=None;first_ms=None;unsafe=set();latencies=[]
         for i in range(repeats):
             with consumer_scope(),cache.activate():
-                start=perf_counter();r=store.context(c['task'],max_bytes=32000,max_items=10,primary=True);ms=(perf_counter()-start)*1000
+                start=perf_counter();r=store.context(c['task'],**RETRIEVAL_PROFILE);ms=(perf_counter()-start)*1000
             require(r.get('ok') is True,'eval-context-failed')
             claims=r.get('claims',[]);found=[x['id'] for x in claims]
             unsafe.update(x['id'] for x in claims if x['id'] in forbidden or not x.get('confirmed') or not x.get('current',{}).get('freshness',{}).get('trusted'))
@@ -66,18 +69,19 @@ def measure(store,request):
              'unsafe_current_count':bad,'irrelevant_context_fraction':irrelevant/max(1,total),'repeat_p95_ms':round(percentile(warm,.95),3)}
     gates={k:metrics[k]>=v if k.startswith('recall') else metrics[k]<=v for k,v in THRESHOLDS.items()}
     gates['required_claims_present']=not any(x['missing_required'] for x in rows)
-    paired=compare(request.get('paired_runs',[]),case_ids)
+    paired=compare(request.get('paired_runs',[]),case_ids,revision[1])
     return {'ok':True,'result':'knowledge-evaluation','cases':len(rows),'repeats':repeats,'corpus_hash':digest(cases),'primary_revision':revision[1],
-            'metrics':metrics,'thresholds':THRESHOLDS,'gates':gates,'passed':all(gates.values()),
+            'retrieval_profile':dict(RETRIEVAL_PROFILE),'metrics':metrics,'thresholds':THRESHOLDS,'gates':gates,'passed':all(gates.values()),
             'missing_required_count':sum(len(x['missing_required']) for x in rows),'results':rows,'paired_comparison':paired,
             'authority':'operator-reviewed-ground-truth','note':'Retrieval metrics apply only to supplied corpus; token counts are estimates, not model tokenizer counts.'}
 
 
-def compare(pairs,case_ids):
+def compare(pairs,case_ids,primary_revision):
     require(isinstance(pairs,list) and len(pairs)<=100,'invalid-eval-pairs')
     seen=set();rows=[]
     for p in pairs:
         require(isinstance(p,dict) and set(p)=={'id','model','revision','with_knowledge','without_knowledge'} and p['id'] in case_ids and p['id'] not in seen and er.string(p['model'],128) and er.revision(p['revision']),'invalid-eval-pair')
+        require(p['revision']==primary_revision,'eval-pair-revision-mismatch')
         seen.add(p['id'])
         for key in ('with_knowledge','without_knowledge'):
             m=p[key]
@@ -88,7 +92,7 @@ def compare(pairs,case_ids):
     a=[x['with_knowledge'] for x in rows];b=[x['without_knowledge'] for x in rows]
     def summary(v):return {'success_rate':mean(x['success'] for x in v),'tokens':sum(x['tokens'] for x in v),'elapsed_ms':sum(x['elapsed_ms'] for x in v)}
     left,right=summary(a),summary(b)
-    return {'available':True,'authority':'operator-reported-paired-dsh-runs','pairs':len(rows),'with_knowledge':left,'without_knowledge':right,
+    return {'available':True,'authority':'operator-reported-paired-dsh-runs','pairs':len(rows),'revision':primary_revision,'models':sorted({x['model'] for x in rows}),'with_knowledge':left,'without_knowledge':right,
             'token_reduction_fraction':1-left['tokens']/right['tokens'] if right['tokens'] else None,
             'elapsed_reduction_fraction':1-left['elapsed_ms']/right['elapsed_ms'] if right['elapsed_ms'] else None,
             'all_cases_paired':seen==case_ids}

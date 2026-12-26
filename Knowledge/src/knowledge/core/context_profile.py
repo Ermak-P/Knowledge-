@@ -11,7 +11,6 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
     require(type(use_dictionary) is bool,'invalid-context-dictionary-mode')
     budget=min(max_bytes,PROFILES[role][1]) if role else max_bytes
     items=min(max_items,PROFILES[role][0]) if role else max_items
-    original=task
     aliases=[]
     if use_dictionary and store.path.is_file():
         from .engineering_intelligence import expand_terms
@@ -41,7 +40,8 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
         if known and known.get(c['id'])==fp and c.get('confirmed') and c.get('current',{}).get('freshness',{}).get('trusted') and len(ev)==len(c.get('evidence_ids',[])) and not c.get('conflicts_with'):
             unchanged.append({'id':c['id'],'revision':c.get('revision'),'fingerprint':fp,'evidence_ids':c.get('evidence_ids',[])})
         else:keep.append(c)
-    result['claims']=keep
+    full_result=result
+    result={**result,'claims':keep}
     if unchanged:
         needed={i for c in keep for i in c.get('evidence_ids',[])}
         removed={i for c in unchanged for i in c['evidence_ids']}
@@ -53,5 +53,5 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
     if len(canonical_json(result).encode())>budget:
         # Metadata cannot consume the mandatory source/maintenance budget.
         # Fail closed to full, non-delta delivery, not a truncated manifest.
-        return store.context(original,budget,items,include_unconfirmed,source_paths=source_paths,primary=primary)
+        return full_result
     return result

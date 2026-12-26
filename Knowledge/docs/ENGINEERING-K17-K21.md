@@ -80,6 +80,10 @@ The compiler graph recognizes NUnit attributes from the referenced
 `nunit.framework` assembly, fixture relationships and static dependencies.
 `knowledge_tests` can query a test name or production symbol. Static
 dependency and setup paths are candidate tests, **not execution coverage**.
+Reverse impact follows the compiler's declaration and inheritance edges from
+NUnit lifecycle methods to the declaring fixture and derived fixtures. This
+also identifies tests whose only dependency is in setup or teardown. Depth
+and traversal limits still produce a partial result.
 
 Run the existing NUnit workflow separately, using its NUnit3 XML output
 (e.g. NUnit Console's `--result=TestResult.xml;format=nunit3`). No VSTest
@@ -154,8 +158,16 @@ Available relations: `implements`, `verified_by`, `documented_by`,
 A current symbol requires verified graph and Git evidence. A current
 Confluence link must match the registered latest snapshot. A current
 test result must match the current revision; a direct test-to-result link
-also checks the selected build scope and method name. These links support
-traceability, not automatic conclusions about behavior. Inspect older
+also checks the selected build scope and method name. Requirement coverage
+is calculated from all latest active links independently of display filters,
+history and pagination. A retired link is never current. The coverage output
+includes `compatible_build_coverage` (implementation and test links share a
+solution, configuration and target, or the implementation has exact unscoped
+Git evidence) and `test_execution_review_links` (current reviewed links to
+non-passing execution observations). Non-passing observations require review
+even when another passing observation exists. Retire a superseded reviewed
+link explicitly. These links support traceability, not automatic conclusions
+about behavior. Inspect older
 revisions via `knowledge traceability --root PROJECT --task ID --include-history`.
 Historical Confluence snapshots referenced by records are retained during GC.
 A source or document change can require re-review. A missing link is not

@@ -12,7 +12,10 @@ dependency is required.
 local tracked default primary (e.g. origin/develop), committed HEAD, index
 (staged), and unstaged/untracked working files. The response includes the
 branch, both revisions, Git blob IDs, changed paths with per-layer status,
-and the SHA-256 of eligible current bytes. The Git merge base distinguishes true feature commits from changes made only on primary since the fork; the head-vs-primary delta is reported separately. C# type names are lexical hints,
+and the SHA-256 of eligible current bytes. The index snapshot includes the
+mode, object ID and stage of each changed path (including conflict stages
+and an empty list for staged deletions). A staged content change invalidates
+the fingerprint even when the working file and change flags stay the same. The Git merge base distinguishes true feature commits from changes made only on primary since the fork; the head-vs-primary delta is reported separately. C# type names are lexical hints,
 not Roslyn symbols. Renames appear as delete/add. No diff content or raw
 configuration values are copied. Source exclusions, file size, path and
 total read budgets apply. Symlinks/non-regular paths are rejected. The result
@@ -61,7 +64,8 @@ closure. Confirmed and identical current claim/evidence pairs may be
 represented by ID/revision/fingerprint under `context_delivery.unchanged`;
 changed records remain full. Conflicts and unconfirmed records are never
 elided. `not_returned` does not mean retired. If the manifest cannot fit,
-the full non-delta response is returned instead. No server-side session
+the original full non-delta response is returned instead, preserving the role
+ranking and dictionary expansion. No server-side session
 fingerprint cache is trusted across a workspace switch.
 
 Native DSH no longer copies normal synchronous tool results into every
@@ -125,7 +129,12 @@ The example paired run numbers are illustrative, not measurements.
 `/knowledge-evaluate` accepts the same JSON directly. `paired_runs` is
 optional; fill it from controlled DSH trials with the same task, model and
 revision, one Knowledge-enabled and one disabled. It compares reported
-success, tokens and wall time; does not launch a model or invent a baseline.
+success, tokens and wall time; does not launch a model or invent a baseline. Each pair must have the exact
+primary revision under evaluation; mismatches are rejected. The output
+identifies the revision and models in the operator-reported comparison.
+Retrieval metrics use the default 16,000-byte, ten-item primary context
+profile (shown in `retrieval_profile`); they do not measure model token use,
+role-specific context, or end-to-end session latency.
 Use separate sessions with matching instructions and the same project state.
 
 The report includes the corpus fingerprint, first/run latency and repeated
@@ -200,8 +209,14 @@ prioritized inventory, grouped by gap type:
 - missing vocabulary and runtime observations.
 
 Freshness checks of canonical confirmed claims are bounded (up to 128
-matching claims per inventory); the report exposes unchecked counts.
-Query by exact ID or gap type/reason to narrow a large inventory. Missing
+confirmed active claims per inventory); the report exposes unchecked counts.
+Query by exact ID to prioritize a claim's freshness check. Gap type and
+reason filters are applied to the generated diagnostics, and reaching the
+freshness budget sets `partial=true` even if the filtered result is empty.
+Scoped link coverage uses only the requested solution/configuration/target
+(or the uniquely selected graph's solution); source-line links remain
+scope-independent. Current non-passing linked NUnit execution observations
+in the requested scope are explicit review gaps. Missing
 reviewed evidence never proves missing implementation or safety of a
 change. Nothing is automatically approved or retired. Existing
 `/knowledge-update` remains the only normal approved candidate import path.
