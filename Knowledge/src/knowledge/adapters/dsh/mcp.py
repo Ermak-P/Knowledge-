@@ -98,7 +98,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
 
     @server.tool()
     async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None) -> CallToolResult:
-        """Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. No mutation."""
+        """Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
         return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context), max_bytes)
 
     @server.tool()

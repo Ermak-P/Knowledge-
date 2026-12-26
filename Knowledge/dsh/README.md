@@ -71,6 +71,26 @@ there is no polling and cancellation releases that session’s interest.
 An unresolved update is reported explicitly; an
 unchanged blocked plan is not retried automatically. Follow the user's scope
 when falling back to source code.
+Before the first actual context read after the remote check interval, DSH
+checks the configured origin primary through an isolated fetch ref. A recent
+successful manual fetch satisfies the interval. If origin advanced, the
+existing scoped automatic refresh/import runs and retries the query; failure
+to reach origin leaves the last verified local remote-tracking snapshot and
+reports the remote freshness gap. Greetings, capability checks and status
+never initiate this operation. No checkout/reset or general candidate import is
+performed. Disable it independently with `remoteCheckIntervalMs: 0`.
+
+The managed context worker caches validated SQL views and lexical indexes only
+for an exact serialized readonly SQLite transaction and installed schema bytes.
+It rechecks project identity, Git revision and selected source evidence on
+every read. It never trusts a persisted validation flag; large databases or
+unavailable serialization use full validation. Changing the database
+invalidates cached views. Restart DSH after installing new Knowledge code.
+Hypothesis and exclusion diagnostics distinguish confidence policy, stale
+evidence and publication gaps. A matching Confluence paraphrase can return
+`documented` with its exact registered quote, revision and source while the
+summary remains inferred. Document text is not proof of implementation.
+
 Set `autoUpdateOnStale: false` if imports must remain exclusively human-initiated. For recovery from older store
 formats use the existing explicit migration workflows. Before first compaction
 of an important legacy store, make a verified SQLite backup and upgrade every
@@ -118,6 +138,9 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `readTimeoutMs` | `timeoutMs` | Read-only tool deadline, independent of maintenance. |
 | `updateTimeoutMs` | `maintenanceTimeoutMs` | Deadline for automatic refresh/import. |
 | `updateWaitMs` | 30000 | Time a read waits for automatic update before returning an operation ID. |
+| `persistentReads` | true | Fixed-project, managed readonly context worker; false restores one-shot reads. |
+| `readWorkerIdleMs` | 60000 | Retire an unused context worker after this interval. At most two resident projects; concurrent busy reads use one-shot transport. |
+| `remoteCheckIntervalMs` | 900000 | Check remote primary on an engineering context read at most once per 15 minutes by default; 0 disables polling on demand. |
 | `profileReads` | false | Log bounded numeric timings for the read transport and verified backend phases (no query text, paths or claims). |
 | `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |

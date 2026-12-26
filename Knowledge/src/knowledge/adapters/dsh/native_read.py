@@ -68,13 +68,53 @@ def bundle(root,request,*,force_mcp=False):
                            'rules_state':value.get('state','FAILED')},ensure_ascii=False)
     return dispatch(root,request,force_mcp=force_mcp)
 
+def worker(root, profile=False):
+    """Fixed-root, serial, readonly NDJSON reader under the DSH process owner."""
+    from ...core.read_snapshot import ReadSnapshot
+    from ...core.util import emit_json
+    cache=ReadSnapshot()
+    while True:
+        raw=sys.stdin.buffer.readline(65537)
+        if not raw:return
+        if len(raw)>65536 or not raw.endswith(b'\n'):
+            # No partial frame or unbounded buffer is consumed.
+            return
+        try:
+            frame=json.loads(raw)
+            if set(frame)!={'id','request'} or type(frame['id']) is not int:
+                return
+            request=frame['request']
+        except (ValueError,TypeError):
+            return
+        start=perf_counter()
+        metrics={} if profile else None
+        token=active.set(metrics)
+        try:
+            # Cache activation is private to the worker, never an RPC option.
+            from contextlib import nullcontext
+            args={k:request[k] for k in ('tool','arguments')} if isinstance(request,dict) and set(request)=={'tool','arguments','rules_task'} else request
+            with cache.activate() if strict_context(args) else nullcontext():
+                response=bundle(root,request)
+            result={'id':frame['id'],'response':response}
+            if profile:
+                result['profile']={'phase':'knowledge-read','elapsed_ms':round((perf_counter()-start)*1000,3),
+                                   'input_bytes':len(raw),'output_bytes':len(response.encode('utf-8')),'timings':metrics}
+            emit_json(result)
+        finally:
+            active.reset(token)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True)
     parser.add_argument('--catalog', action='store_true')
+    parser.add_argument('--worker', action='store_true')
     parser.add_argument('--profile', action='store_true')
     parser.add_argument('--mcp', action='store_true',help='Benchmark/reference MCP transport')
     args = parser.parse_args()
+    if args.worker:
+        worker(args.root,args.profile)
+        return
     if args.catalog:
         print(json.dumps(asyncio.run(catalog(args.root)), ensure_ascii=False, indent=2))
         return

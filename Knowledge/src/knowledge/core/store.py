@@ -297,6 +297,14 @@ class Store:
                            (FETCH_KEY,canonical_json({'at':life.now(),'branch':ref,'revision':revision})))
 
     @contextmanager
+    def connection_for_remote_check(self):
+        """Narrow telemetry writer; callers hold the project execution lease."""
+        from .coordination import gate
+        with gate(self.project.root):
+            with self._connection(write=True,scope='fetch-observation') as db:
+                yield db
+
+    @contextmanager
     def _connection(self, write=False, deferred=False, scope='full'):
         require(scope in ('full', 'canonical', 'observation','fetch-observation') and (not write or scope in ('full','fetch-observation')), 'invalid-connection-scope')
         from .access import require_maintainer, readonly, verify_readable_database
@@ -329,7 +337,9 @@ class Store:
             require(extension in (None,'1'),'unsupported-extension-version')
             with validation_schemas():
                 if scope=='full' or (scope=='canonical' and extension is None):self._check_control(db)
-                elif scope=='canonical':self._check_control(db, canonical_only=True)
+                elif scope=='canonical':
+                    from .read_snapshot import validate
+                    validate(self, db)
                 yield db
                 if write:
                     checkpoint('before-commit')

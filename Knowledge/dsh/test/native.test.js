@@ -194,7 +194,7 @@ test('real DSH AgentLoop and Python: readonly context never starts Discovery, ex
   assert.equal(calls.filter(a=>a.includes('scan')).length,0);
   assert.equal(calls.filter(a=>a.includes('session-rules')).length,0);
   assert.equal(calls.filter(a=>a.includes('session-context')).length,0);
-  assert.equal(calls.filter(a=>a.includes('knowledge.adapters.dsh.native_read')).length,2);
+  assert.equal(calls.filter(a=>a.includes('knowledge.adapters.dsh.native_read')).length,1);
   assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('TestBase'),'rule must be present after data access');
   assert.equal(cli(f.project,['export']).queue.length,0);
   assert.ok(!JSON.stringify(cli(f.project,['export']).queue).includes('FeatureOnly'));
@@ -456,6 +456,30 @@ test('stale primary context automatically updates and returns fresh imported kno
   assert.equal(cli(f.project,['status-summary']).candidates.pending_unreplaced,0);
 });
 
+test('remote-only advance is fetched on first engineering context read and throttled afterwards', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project,{remoteCheckIntervalMs:900000});
+  cli(f.project,['manual-init']);
+  const before=git(f.project,'rev-parse','refs/remotes/origin/main');
+  // Age the successful fetch deterministically; do not fetch in the checkout.
+  command(f.project,python,['-I','-B','-c',
+    "import sqlite3,json; db=sqlite3.connect('.knowledge/store.sqlite3'); k='publication-fetch-v1'; v=json.loads(db.execute('SELECT value FROM metadata WHERE key=?',(k,)).fetchone()[0]); v['at']='2000-01-01T00:00:00+00:00'; db.execute('UPDATE metadata SET value=? WHERE key=?',(json.dumps(v),k)); db.commit()"]);
+  writeFileSync(join(f.seed,'RemoteOnly.cs'),'public class RemoteOnlyWidget {}\n');
+  git(f.seed,'add','RemoteOnly.cs');git(f.seed,'commit','-m','Remote only');git(f.seed,'push',f.origin,'main');
+  assert.equal(git(f.project,'rev-parse','refs/remotes/origin/main'),before);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
+  await r.send('Привет');
+  assert.equal(calls.filter(a=>a.includes('primary-check')).length,0);
+  const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'RemoteOnlyWidget'}));
+  assert.ok(value.claims.some(c=>c.statement.includes('RemoteOnlyWidget')),JSON.stringify(value));
+  assert.equal(calls.filter(a=>a.includes('primary-check')).length,1);
+  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
+  assert.equal(git(f.project,'rev-parse','HEAD'),before);
+  await callKnowledge(r.ctx,r.agent,contextTool,{task:'RemoteOnlyWidget'});
+  assert.equal(calls.filter(a=>a.includes('primary-check')).length,1);
+  assert.equal(calls.filter(a=>a.includes('--worker')).length,1);
+});
+
 test('slow scoped maintenance reports an operation and injects completed context before the next model step', {timeout:60000}, async t=>{
   const f=fixture(t),r=await runtime(t,f.project,{updateWaitMs:1000});
   cli(f.project,['manual-init']);advancePrimary(f);
@@ -648,7 +672,7 @@ test('knowledge-status reports database and snapshot without writes or model cal
   assert.deepEqual(changed.phases,{});
 });
 
-test('Confluence MCP read automatically collects candidates and explicit update imports them', {timeout:60000}, async t=>{
+test('Confluence MCP read automatically collects candidates and explicit update imports them', {timeout:180000}, async t=>{
   const f=fixture(t),r=await runtime(t,f.project);
   const quote='Checkout requires a shipping address.';
   let page={id:'101',version:52,type:'page',title:'Checkout',

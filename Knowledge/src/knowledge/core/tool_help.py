@@ -16,7 +16,7 @@ SUBMISSION = {
     }],
 }
 HELP = {
-    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations. Lexical declarations do not evaluate conditional compilation; query knowledge_symbols for compiler-bound observations.', {'task': 'Find persistence configuration'}),
+    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations. Lexical declarations do not evaluate conditional compilation; query knowledge_symbols for compiler-bound observations. Filter diagnostics explain withheld matches. Documented excerpts prove the registered document text only, not implementation.', {'task': 'Find persistence configuration'}),
     'knowledge_symbols': ('Read exact Roslyn symbols and bounded inbound/outbound relationships from an optional verified primary snapshot. Match the symbol name, documentation ID, exact signature or ID. Limit to project/source_path when ambiguous. An index may be missing, stale or partial; use lexical knowledge_context and live LSP hints in that case. Never treat absence as proof.', {'query':'Calculate','direction':'incoming','depth':2}),
     'knowledge_get_claim': ('Use an ID from context. Set history=true to read revisions.', {'identifier': 'example.claim'}),
     'knowledge_get_evidence': ('Use an evidence ID from a claim.', {'identifier': 'example.evidence'}),

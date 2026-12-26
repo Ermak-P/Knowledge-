@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import discovery, discovery_history, discovery_source, discovery_freshness, publication
 from . import lifecycle as life, source_reader
-from .retrieval import ContextEngine
+from .retrieval import ContextEngine, prepare_rank
 from .util import KnowledgeError, canonical_source
 
 MAX_CHECKED = 512
@@ -18,41 +18,44 @@ MAX_CHECKED = 512
 
 @measured('git_snapshot')
 def _scope(store, db):
+    from .primary_remote import public_info
     root=store.project.root
+    remote_check=public_info(db)
     ref,revision,_=discovery_source.primary_head(root)
     if revision is None:
         return None,None
     # Only the recorded terminal primary scan can supply the global identity
     # proof. No working-tree inventory, fetch or new extraction on this path.
-    scan=next((state for _,state in discovery_history.scan_rows(
+    from .read_snapshot import derived
+    scan=derived(db,('scan',ref,revision),lambda:next((state for _,state in discovery_history.scan_rows(
         db,revision=revision,extractor=discovery_source.VERSION,newest=True)
-        if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None)
+        if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None))
     if scan is None:
         prior=next((state for _,state in discovery_history.scan_rows(
             db,extractor=discovery_source.VERSION,newest=True)
             if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None)
         return (None,{'kind':'primary-snapshot','state':'refresh-required','branch':ref,
                       'revision':revision,'scanned_revision':prior['snapshot']['revision'],
-                      'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+                      'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,
                       'publication':publication.summary(db,prior)}) if prior else (None,None)
     snapshot=scan['snapshot']
     discovery_source._validate_snapshot(snapshot)
     if not discovery_source.primary_current(root,snapshot):
         return None,{'kind':'primary-snapshot','state':'refresh-required','branch':ref,
                      'revision':revision,'scanned_revision':snapshot['revision'],
-                     'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+                     'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,
                      'publication':publication.summary(db,scan)}
-    scope=discovery._scan_scope(db,scan)
+    scope=derived(db,('scan-scope',ref,revision),lambda:discovery._scan_scope(db,scan))
     return scope,{'kind':'primary-snapshot','state':'verified','branch':ref,'revision':revision,
                   'working_tree_verified':False,'comparison':'local-remote-tracking',
-                  'last_successful_fetch':publication.fetch_info(db),'publication':publication.summary(db,scan)}
+                  'last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,'publication':derived(db,('publication',ref,revision),lambda:publication.summary(db,scan))}
 
 
-def _closure(records, ranked, limit):
+def _closure(records, ranked, limit, max_checked=MAX_CHECKED):
     claims={c['id']:c for c in records['claims']}
     selected=set()
     pending=deque(ranked[:limit])
-    while pending and len(selected)<MAX_CHECKED:
+    while pending and len(selected)<max_checked:
         identifier=pending.popleft()
         if identifier in selected:continue
         claim=claims.get(identifier)
@@ -104,11 +107,47 @@ def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
     states=life.latest(db,copy=False)
     from .trust import effective_claim
     evidence={e['id']:e for e in records['evidence']}
-    eligible={**records,'claims':[effective_claim(c,evidence) for c in records['claims'] if states[c['id']]['lifecycle']=='active']}
-    preliminary=ContextEngine().rank(eligible,task,include_unconfirmed,source_paths=source_paths,provisional=True,focus=True)
+    # Keep hypotheses and retired claims discoverable for diagnostics. They
+    # never enter the default confirmed shortlist or displace its budget.
+    from .read_snapshot import derived
+    def indexed():
+        active=[];inactive=[]
+        for original in records['claims']:
+            claim=effective_claim(original,evidence)
+            if states[claim['id']]['lifecycle']=='active':
+                active.append(claim)
+            else:inactive.append(claim)
+        return tuple(prepare_rank({**records,'claims':claims}) for claims in (active,inactive))
+    active_index,inactive_index=derived(db,'rank',indexed)
+    engine=ContextEngine()
+    # Do not let retired claims change the original active corpus ranking.
+    preliminary=engine.rank(records,task,include_unconfirmed,source_paths=source_paths,
+                           provisional=True,focus=True,prepared=active_index)
     ranked=[identifier for _,identifier,_ in preliminary]
-    identifiers=_closure(records,ranked,min(256,max(40,4*max_items)))
-    scope=discovery_freshness.identity_scope(scope,records)
+    diagnostic=[]
+    if not include_unconfirmed:
+        diagnostic.extend(identifier for _,identifier,doc in engine.rank(records,task,True,
+            source_paths=source_paths,provisional=True,focus=True,prepared=active_index)
+            if doc['claim']['status']!='CONFIRMED')
+    diagnostic.extend(identifier for _,identifier,_ in engine.rank(records,task,True,
+        source_paths=source_paths,provisional=True,focus=True,prepared=inactive_index))
+    limit=min(256,max(40,4*max_items))
+    identifiers=_closure(records,ranked,limit,MAX_CHECKED-32 if diagnostic else MAX_CHECKED)
+    # Reserve room for diagnostics even when a confirmed dependency closure
+    # fills the first budget. Verification stays bounded by MAX_CHECKED.
+    diagnostic_ids=diagnostic[:min(16,max_items+8)]
+    # Process diagnostic dependency edges with the remaining budget.
+    claims={c['id']:c for c in records['claims']}
+    identifiers.update(diagnostic_ids)
+    pending=deque(edge for i in diagnostic_ids for edge in claims[i]['depends_on']+claims[i]['conflicts_with'])
+    while pending and len(identifiers)<MAX_CHECKED:
+        identifier=pending.popleft()
+        if identifier in identifiers or identifier not in claims:continue
+        identifiers.add(identifier)
+        pending.extend(claims[identifier]['depends_on'])
+        pending.extend(claims[identifier]['conflicts_with'])
+    scope=derived(db,('identity-scope',reported['revision']),lambda:discovery_freshness.identity_scope(scope,records))
+    scope={**scope,'_evidence_sources':{}}
     _prime_sources(store.project.root,scope,records,identifiers)
     verified=life.active(store,db,records,diagnostics=True,identifiers=identifiers,verified_scope=scope)
     needed={eid for c in records['claims'] if c['id'] in identifiers for eid in c['evidence']}
@@ -116,7 +155,10 @@ def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
     for claim in verified['claims']:
         freshness=claim['_revision_state']['freshness']
         freshness['verification_scope']='primary-snapshot'
+    verified['_diagnostic_order']=diagnostic
     verified['_rank_order']=[identifier for identifier in ranked if identifier in identifiers]
     checked=len(verified['_rank_order'])
     return verified,{**reported,'candidates':len(ranked),'checked':checked,'unchecked':len(ranked)-checked,
+                     'diagnostic_candidates':len(diagnostic),
+                     'diagnostic_checked':len(set(diagnostic)&identifiers),
                      'verified_graph_records':len(identifiers),'max_checked':MAX_CHECKED}

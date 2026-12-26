@@ -64,6 +64,23 @@ def measure(root,samples,sessions,request,reference):
         for _ in range(samples):
             start=perf_counter();assert json.loads(dispatch(root,request))==reference;times.append((perf_counter()-start)*1000)
         rows['native-in-process']=stats(times)
+        argv=[sys.executable,'-I','-B','-X','utf8','-m','knowledge.adapters.dsh.native_read','--root',str(root),'--worker','--profile']
+        worker=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+        try:
+            timings=[];phases=[]
+            for i in range(samples+1):
+                start=perf_counter()
+                worker.stdin.write(json.dumps({'id':i,'request':request}).encode()+b'\n');worker.stdin.flush()
+                frame=json.loads(worker.stdout.readline())
+                assert frame['id']==i and json.loads(frame['response'])==reference
+                timings.append((perf_counter()-start)*1000);phases.append(frame['profile']['timings'])
+            rows['native-worker']={'first_ms':round(timings[0],2),**stats(timings[1:]),
+                'warm_phase_medians_ms':{key:round(statistics.median([p[key]['ms'] for p in phases[1:] if key in p]),2) for key in set().union(*(p.keys() for p in phases[1:]))}}
+        finally:
+            worker.stdin.close()
+            try:worker.wait(timeout=10)
+            except subprocess.TimeoutExpired:worker.kill();worker.wait()
+
     return rows
 
 

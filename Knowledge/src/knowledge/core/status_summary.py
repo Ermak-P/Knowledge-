@@ -6,11 +6,13 @@ from .util import KnowledgeError
 
 
 def _primary(db, root, revised):
+    from .primary_remote import public_info
     ref, revision, _ = discovery_source.primary_head(root)
     result = {'state':'UNAVAILABLE' if revision is None else 'NOT_SCANNED',
               'branch':ref, 'local_remote_revision':revision, 'remote_checked':False,
               'snapshot_revision':None, 'snapshot_captured_at':None, 'coverage_complete':None,
               'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+              'last_remote_check':public_info(db),
               'publication':{'state':'UNKNOWN','next_action':None}}
     if not revised:
         return result

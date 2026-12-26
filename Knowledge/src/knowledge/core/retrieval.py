@@ -182,6 +182,10 @@ def entry(claim):
     value={k:deepcopy(claim[k]) for k in ('id','status','type','statement','last_verified','provenance','conflicts_with','depends_on')}
     value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=list(claim['evidence']),revision=claim.get('_revision_state',{}).get('revision'))
     if '_revision_state' in claim:value['current']=deepcopy(claim['_revision_state'])
+    from .trust import DOCUMENT_PREFIX
+    if claim['provenance']['method'].startswith(DOCUMENT_PREFIX):
+        value.update(authority='registered-document-text',implementation_verified=False,
+                     document_role=claim['provenance']['method'][len(DOCUMENT_PREFIX):])
     return value
 
 
@@ -200,40 +204,50 @@ def evidence_ref(item):
         'location':_reference(item.get('location'))}
 
 
+def prepare_rank(records):
+    """Build immutable lexical postings from one verified canonical view.
+
+    Tokenization and document frequency do not depend on the query. Actual
+    evidence validity, confidence and source-path boosts are evaluated later.
+    """
+    evidence = {item['id']: item for item in records['evidence']}
+    docs = []
+    postings = {}
+    frequency = {}
+    for claim in records['claims']:
+        evidence_items = [evidence[i] for i in claim['evidence'] if i in evidence]
+        evidence_text = ' '.join(
+            ' '.join(part for part in (canonical_source(item), _reference(item.get('location')),
+                                       item.get('description', '')) if part)
+            for item in evidence_items)
+        doc = {
+            'claim': claim,
+            'id_tokens': _document_tokens(claim['id']),
+            'statement_tokens': _document_tokens(claim['statement']) if len(claim['statement']) <= 8192 else tokenize(claim['statement']),
+            'evidence_tokens': _document_tokens(evidence_text) if len(evidence_text) <= 8192 else tokenize(evidence_text),
+            'evidence_items': evidence_items,
+            'category': claim['id'].split('.', 1)[0],
+        }
+        ordinal = len(docs)
+        docs.append(doc)
+        for token in {_canonical_form(t) for t in doc['id_tokens'] | doc['statement_tokens'] | doc['evidence_tokens']}:
+            frequency[token] = frequency.get(token, 0) + 1
+            postings.setdefault(token, set()).add(ordinal)
+    return docs, frequency, postings
+
+
 class ContextEngine:
     """Read-only retrieval and context assembly over validated canonical records."""
 
     @measured('ranking')
-    def rank(self, records, task, include_unconfirmed=False, *, source_paths=(), provisional=False, focus=False):
-        claims = records['claims']
-        evidence = {item['id']: item for item in records['evidence']}
+    def rank(self, records, task, include_unconfirmed=False, *, source_paths=(), provisional=False, focus=False, prepared=None):
         task_lower = task.lower()
         primary_raw, fragment_raw = split_query(task)
         query_primary = expand(primary_raw - STOPWORDS)
         query_fragments = expand(fragment_raw - STOPWORDS) - query_primary
         query = query_primary | query_fragments
-
-        docs = []
-        for claim in claims:
-            evidence_items = [evidence[i] for i in claim['evidence'] if i in evidence]
-            evidence_text = ' '.join(
-                ' '.join(part for part in (canonical_source(item), _reference(item.get('location')),
-                                           item.get('description', '')) if part)
-                for item in evidence_items)
-            docs.append({
-                'claim': claim,
-                'id_tokens': _document_tokens(claim['id']),
-                'statement_tokens': _document_tokens(claim['statement']) if len(claim['statement']) <= 8192 else tokenize(claim['statement']),
-                'evidence_tokens': _document_tokens(evidence_text) if len(evidence_text) <= 8192 else tokenize(evidence_text),
-                'evidence_items': evidence_items,
-                'category': claim['id'].split('.', 1)[0],
-            })
+        docs, doc_frequency, postings = prepared if prepared is not None else prepare_rank(records)
         total = len(docs)
-        doc_frequency = {}
-        for doc in docs:
-            for token in {_canonical_form(t) for t in
-                          doc['id_tokens'] | doc['statement_tokens'] | doc['evidence_tokens']}:
-                doc_frequency[token] = doc_frequency.get(token, 0) + 1
 
         # A project-wide namespace/path token must not turn a focused question
         # into a match against almost every record. Retain common terms only
@@ -261,7 +275,18 @@ class ContextEngine:
             return sum(idf[_canonical_form(t)] for t in primary) + FRAGMENT_WEIGHT * sum(idf[_canonical_form(t)] for t in fragment)
 
         candidates = []
-        for doc in docs:
+        # The token postings handle the common narrow query. Exact IDs,
+        # explicit categories/types and path hints can also match without a
+        # token hit, so retain these candidates before scoring.
+        selected = set().union(*(postings.get(t, ()) for t in query))
+        for ordinal, doc in enumerate(docs):
+            claim = doc['claim']
+            if (claim['id'].lower() in task_lower or doc['category'] in query
+                    or claim['type'] in task_lower or claim['type'].replace('_', ' ') in task_lower
+                    or source_paths and any(matches_source(e, source_paths) for e in doc['evidence_items'])):
+                selected.add(ordinal)
+        for ordinal in selected:
+            doc = docs[ordinal]
             claim = doc['claim']
             if claim['status'] != CONFIRMED and not include_unconfirmed:
                 continue

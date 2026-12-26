@@ -77,7 +77,7 @@ the same readonly response contract, validation, primary-source binding,
 ranking and byte limits as MCP. Other tools and inputs that require MCP
 argument coercion keep the existing reference transport. The first context
 request can carry the session rules in the same process without expanding
-the tool response budget. No cross-request trust cache is introduced:
+the tool response budget. In the original K08 implementation no cross-request trust cache was introduced:
 candidate validation/digests are reused only for identical content within
 the current SQL snapshot. Receipt and revision ownership checks remain active.
 
@@ -98,8 +98,8 @@ Use the trusted Knowledge virtual-environment Python. The matrix varies
 history, file count and concurrent sessions separately. All measured
 transport responses are compared with the verified reference response.
 A cold process is a fresh interpreter, not an intentionally cold OS disk
-cache; the in-process measurement is diagnostic and is not a deployed
-persistent reader.
+cache; the original in-process measurement is diagnostic. The benchmark now also measures the
+deployed persistent reader protocol separately.
 
 Local Linux results (30 samples per route, synthetic primary Git source,
 10 files, one session, no change history):
@@ -123,3 +123,49 @@ alone would not remove the dominant validation cost. Keep the 1-second
 repeated-read goal open; the 12,500-fact case, remaining independent axes
 and native Windows Desktop measurements still need qualification. Do not
 relax evidence/receipt validation to reach the latency goal.
+
+
+## K13–K16: verified resident reads and query-time freshness
+
+The native managed worker holds only project-local in-memory read views. A fresh
+readonly SQL transaction is opened for each request. The SHA-256 of the exact
+serialized database in that transaction, package schema bytes, root and project
+identity bind reused structural validation and lexical postings. Changes to
+the image discard the cached views; databases over 192 MiB, unsupported
+serialization, or non-native requests retain the full validation path.
+The worker never caches the result of live Git/source freshness checks.
+There is no persisted trusted flag or schema/receipt migration.
+Writes, maintenance, recovery and explicit validation keep full checks.
+
+The benchmark reports the first worker read and warm median/p95 separately.
+After caching the exact-snapshot identity scope as well as validated records,
+the exploratory synthetic Linux in-process measurements were:
+
+| Active claims | First read | Warm median (5 reads) | Warm range |
+| --- | ---: | ---: | ---: |
+| 1,500 | 604 ms | 33 ms | 30–39 ms |
+| 12,500 | 7,162 ms | 172 ms | 165–222 ms |
+
+All six responses for each fixture were identical. The roughly 5.8 s
+receipt/control phase was absent from warm reads. These are exploratory
+samples without process startup, not a 30-sample p95 or a Windows/IPM
+measurement. The 1 s cold goal remains unmet and the 200 ms warm goal is
+not guaranteed: exact DB hashing and Git proof remain on the critical path. A new database image incurs cold
+validation again. The worker's default idle lifetime is 60 s.
+
+K14: `diagnostics.excluded_reasons`, `excluded_statuses`, bounded source
+references, unchecked diagnostic candidates and scan-wide pending counts
+explain why a match was withheld. Counts cover only the checked shortlist
+unless explicitly marked scan-wide. No missing result proves absence.
+
+K15: current registered Confluence excerpts can be found through an inferred
+search summary; `documented` returns the exact quote, source snapshot,
+revision and freshness with `implementation_verified: false`. Summaries
+never enter the confirmed-only claims list. A new registered version
+invalidates superseded documentary proof; there is no live Confluence check.
+
+K16: default 15-minute on-demand remote check before context, shared per root
+and throttled both in DSH and durable check telemetry. The remote-tracking ref
+only advances after binding/history validation. No checkout mutation or
+general pending import. Failure preserves the verified local ref and
+last-success timestamp; `/knowledge-status` reports the latest attempt.

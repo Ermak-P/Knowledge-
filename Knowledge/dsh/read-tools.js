@@ -1,15 +1,16 @@
 import catalog from './read-tools.json' with { type: 'json' };
 import { collectionActions } from './confluence.js';
-import { invokeRead } from './backend.js';
+import { createReadPool } from './read-pool.js';
 import { providerNavigation, semanticCatalog } from './semantic-providers.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project or long-lived project-bound Python process.
-export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext) {
+export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext, checkPrimary=async()=>undefined) {
   // A native collection and an external Knowledge MCP must not both expose
   // the same tool names in one host. Fail admission before registering ours.
   const existing=ctx.tools.getAll().filter(tool=>tool.name.startsWith('mcp__knowledge__'));
   if(existing.length)throw Error('Knowledge: duplicate MCP registration; remove the external Knowledge MCP when using knowledge-dsh');
+  const pool = createReadPool(ctx.subprocess,options,lifetime);
   const views = new WeakMap(), versions = new WeakMap();
   const version = session => versions.get(session) ?? 0;
   ctx.on('session/event', (session,event) => {
@@ -36,6 +37,12 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       const signal = AbortSignal.any([exec.signal,lifetime]);
       const isCurrent = () => localRoot(exec.agent) === expectedRoot && version(session) === revision;
       // Capability and help requests only describe tools; they never scan.
+      let remote;
+      if(name==='knowledge_context') {
+        remote=await checkPrimary(exec.agent,current,signal,isCurrent);
+        signal.throwIfAborted();
+        if(!isCurrent())throw Error('Knowledge: project changed during remote check; retry');
+      }
       const prepared=['knowledge_context','knowledge_get_claim','knowledge_get_evidence'].includes(name)
         ? await prepareRead(exec.agent,current,signal,name==='knowledge_context') : undefined;
       signal.throwIfAborted();
@@ -44,10 +51,10 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       if (name === 'knowledge_confluence') {
         result = JSON.stringify(await collect(exec.agent,current,args,signal));
       } else {
-        const read = (readSignal,limit) => invokeRead(ctx.subprocess,options,current,name,limit===undefined?args:{...args,max_bytes:limit},readSignal);
+        const read = (readSignal,limit) => pool.read(current,name,limit===undefined?args:{...args,max_bytes:limit},readSignal);
         if(prepared?.task){
           try{
-            const combined=JSON.parse(await invokeRead(ctx.subprocess,options,current,name,args,signal,prepared.task));
+            const combined=JSON.parse(await pool.read(current,name,args,signal,prepared.task));
             if(!isCurrent())throw Error('Knowledge: project changed during bundled read');
             prepared.accept(combined);
             result=combined.response;
@@ -56,6 +63,19 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
         }else result = await read(signal);
         if (name === 'knowledge_context' && options.autoUpdateOnStale && isCurrent())
           result = await refreshContext(exec.agent,current,result,read,signal,isCurrent,args.max_bytes ?? 16000);
+        if(name==='knowledge_context' && remote?.remote_check==='UNAVAILABLE'){
+          const value=JSON.parse(result);
+          // When maintenance fetched successfully in the same call, its
+          // newer source proof takes precedence over the earlier failure.
+          const fetched=value.diagnostics?.verification_scope?.last_successful_fetch?.at;
+          if(!fetched||!remote.checked_at||Date.parse(fetched)<Date.parse(remote.checked_at)){
+            value.partial=true;if(value.result==='matches')value.result='matches-with-gaps';value.diagnostics??={};
+            value.diagnostics.remote_check={state:'UNAVAILABLE',reason:remote.reason,
+              note:'Current remote revision could not be verified; local tracked snapshot only.'};
+            const encoded=JSON.stringify(value);
+            if(Buffer.byteLength(encoded,'utf8')<=(args.max_bytes??16000))result=encoded;
+          }
+        }
         if (name === 'knowledge_symbols' && options.semanticMcp && isCurrent())
           result = JSON.stringify(await providerNavigation(ctx,options,exec.agent,current,args,signal,isCurrent,JSON.parse(result),exec.toolStep));
         if (name === 'knowledge_capabilities') {

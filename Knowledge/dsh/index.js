@@ -18,6 +18,7 @@ const noop = () => {};
 export function apply(ctx, config) {
   const options = settings(config), lifetime = new AbortController();
   const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), updates = new Map(), pendingReads=new WeakMap();
+  const remoteChecks=new Map(), remoteFlights=new Map();
   // A detached/resumed delegated agent without a live tree owner is not a
   // root, and diagnostics must never throw while assembling its prompt.
   const rootOf = agent => {
@@ -66,7 +67,7 @@ export function apply(ctx, config) {
       const result = await fn();
       row.state = result.state;
       for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
-        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery'])
+        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at'])
         if (result[key] !== undefined) row[key] = result[key];
       return result;
     } catch (error) {
@@ -130,6 +131,35 @@ export function apply(ctx, config) {
     });
     await state.contextJob;
   }
+  async function checkPrimary(agent,root,signal,isCurrent) {
+    if(!options.autoUpdateOnStale||!options.remoteCheckIntervalMs)return;
+    const cached=remoteChecks.get(root);
+    if(cached && performance.now()<cached.until)return cached.result;
+    const owner=rootOf(agent);
+    const session=active.get(owner?.session)?.root===root?owner.session:agent.session;
+    const state=active.get(session)?.root===root?active.get(session):{root,agent,report:{}};
+    if(active.get(session)!==state)status.set(session,{root,report:state.report});
+    const operationSignal=signalFor(agent.session,signal);
+    const result=await subscribeUpdate(remoteFlights,root,operationSignal,lifetime.signal,workerSignal=>
+      serialized(root,workerSignal,async()=>{
+        const value=await stage(state,'Remote Check',workerSignal,()=>invoke(ctx.subprocess,
+          {...options,timeoutMs:Math.min(options.updateTimeoutMs,30000)},root,'primary-check',
+          {interval_ms:options.remoteCheckIntervalMs},workerSignal));
+        const report=value??{state:'COMPLETED_WITH_GAPS',reason:state.report['Remote Check']?.reason??'remote-check-failed',remote_check:'UNAVAILABLE'};
+        // Backend also persists the successful/failed clock. Host throttle avoids
+        // launching Python for each query inside the interval.
+        const age=value?.checked_at ? Date.now()-Date.parse(value.checked_at) : NaN;
+        const duration=value?.remote_check && Number.isFinite(age) && age>=0 ? Math.max(0,options.remoteCheckIntervalMs-age) : Math.min(options.remoteCheckIntervalMs,60000);
+        remoteChecks.delete(root);
+        remoteChecks.set(root,{until:performance.now()+duration,result:report});
+        while(remoteChecks.size>64)remoteChecks.delete(remoteChecks.keys().next().value);
+        return report;
+      }));
+    operationSignal.throwIfAborted();
+    if(!isCurrent())throw Error('Knowledge: project changed during remote check');
+    return result;
+  }
+
   function directive(raw) {
     const value=JSON.parse(raw).maintenance;
     if (['refresh','import'].includes(value?.action) && typeof value.revision==='string' &&
@@ -261,7 +291,7 @@ export function apply(ctx, config) {
       const state=active.get(rootOf(agent)?.session);
       if (state?.root===root && args.action==='register_snapshot') state.confluenceRegistered=true;
       return result;
-    }), refreshContext);
+    }), refreshContext, checkPrimary);
 
   // Instruct the model to request Knowledge only when project facts/rules
   // matter. The advisory snapshot is delivered after an actual data read;
@@ -270,9 +300,9 @@ export function apply(ctx, config) {
     name: 'knowledge-project-context', order: 800, interpolate: false, required: true,
     text: ({agent}) => {
       if (!agent || !localRoot(agent)) return '';
-      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical declarations for a compiled symbol or business definition; conditional compilation is not evaluated on the lexical path. If Knowledge lacks a direct answer, state the limit instead of looping. Honor requests to use only Knowledge. ';
+      let guidance = 'For Confluence page study, read actual pages using the configured Confluence MCP. When semantic learning is enabled, recognized full page results with native IDs, versions and bodies are collected automatically at turn end. For /knowledge-confluence with URLs or IDs, fetch only the requested pages; previously registered snapshots awaiting analysis are resumed automatically. If automatic capture is disabled or cannot recognize a page, use mcp__knowledge__knowledge_confluence to register exact full snapshots and analyze using returned snapshot coverage chunks; fetch real missing metadata if possible. Never fabricate metadata, page content or coverage. Collection only queues candidates; /knowledge-update imports validated candidates. Report missing MCP capabilities or incomplete results. For project-specific engineering work, call mcp__knowledge__knowledge_context before relying on project knowledge, planning or changing code. Greetings and general questions do not require Knowledge. Search once with specific domain terms or identifiers; only refine once for the same missing fact. Do not repeat broad paraphrased searches or mistake lexical declarations for a compiled symbol or business definition; conditional compilation is not evaluated on the lexical path. If Knowledge lacks confirmed evidence, inspect filtered diagnostics and documented excerpts. A document search summary is inferred; its quote establishes only registered document text. State the limit instead of looping. Honor requests to use only Knowledge. ';
       if(options.semanticAnalyzer||options.semanticMcp&&ctx.tools.getAll(agent).some(t=>['mcp__roslyn__search_symbols','mcp__serena__find_symbol'].includes(t.name))) guidance += 'For C# symbols, DI or callers, use mcp__knowledge__knowledge_symbols with the exact symbol name or signature and optional source path. Verified primary compiler evidence is separate from live MCP navigation hints (worktree, unknown compilation scope). Unavailable or partial results fall back to lexical context and permitted source navigation. A reference is not necessarily a call or runtime behavior. ';
-      if (options.autoUpdateOnStale) guidance += 'If Knowledge detects a stale verified primary snapshot or pending publication of verified scan candidates, the plugin automatically refreshes or imports only that scan and retries the context request once. If still running, a progress receipt identifies the operation and the completed context is delivered before the next step, without polling. Conflicts and human decisions require explicit review. If publication remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
+      if (options.autoUpdateOnStale) guidance += 'On an engineering context read Knowledge may check the remote primary at a bounded interval. A failed remote check leaves the last verified local snapshot usable with a freshness warning. If Knowledge detects a stale verified primary snapshot or pending publication of verified scan candidates, the plugin automatically refreshes or imports only that scan and retries the context request once. If still running, a progress receipt identifies the operation and the completed context is delivered before the next step, without polling. Conflicts and human decisions require explicit review. If publication remains unresolved, report the limitation and continue according to the user task; do not retry maintenance in the same turn. ';
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
@@ -429,6 +459,7 @@ export function apply(ctx, config) {
           if (state?.root === root) {
             state.context = undefined;state.contextJob = undefined;state.discovery = undefined;
           }
+          remoteChecks.delete(root);
           const error = result.import?.state === 'BLOCKED' || result.discovery?.reason === 'primary-branch-unavailable' || result.storage?.ok === false;
           return {kind:error?'error':'success',text:JSON.stringify(result,null,2)};
         } catch (error) {

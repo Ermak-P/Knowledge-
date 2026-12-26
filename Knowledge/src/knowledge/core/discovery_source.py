@@ -124,7 +124,7 @@ def inventory_policy(root):
     return {**source_reader.policy(root,LIMIT),'excluded_dirs':sorted(EXCLUDED),'suffixes':sorted(SUFFIXES)}
 
 
-def primary_head(root,refresh=False,*,binding=None):
+def primary_head(root,refresh=False,*,binding=None,expected_remote=None):
     """Fetch into an isolated ref; advance the tracked ref only after validation."""
     ref=git(root,'symbolic-ref','--quiet','refs/remotes/origin/HEAD')
     prefix='refs/remotes/origin/'
@@ -149,6 +149,10 @@ def primary_head(root,refresh=False,*,binding=None):
                 if result.returncode==0:
                     incoming=git(root,'rev-parse','--verify',staged+'^{commit}',required=True)
                     verify(root,binding,incoming,allow_remote_change=True)
+                    if expected_remote is not None:
+                        from .repository_binding import remote_key, check_history
+                        require(remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
+                        if revision:check_history(root,revision,incoming,primary=True)
                     require(git_process(root,'update-ref',ref,incoming,revision or '0'*len(incoming)).returncode==0,
                             'repository-ref-changed-during-fetch')
                     revision=incoming

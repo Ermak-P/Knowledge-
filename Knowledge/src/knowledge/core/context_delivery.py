@@ -19,6 +19,44 @@ def relevant(task,claim,evidence,query,source_paths):
     return claim['id'].casefold() in task.casefold() or bool(expand(tokenize(text))&query)
 
 
+def documented_matches(records, evidence, task, query, source_paths, limit):
+    """Return original current Confluence text alongside a search summary.
+
+    A summary is never promoted into the confirmed claim list. The proof
+    establishes what the registered document says, not runtime behavior.
+    """
+    from .confluence import is_binding
+    from .discovery_freshness import CURRENT_EVIDENCE
+    from .trust import DOCUMENT_PREFIX
+    rows=[]
+    claims={c['id']:c for c in records['claims']}
+    order=records.get('_diagnostic_order',list(claims))
+    for identifier in order:
+        claim=claims.get(identifier)
+        if claim is None:continue
+        method=claim['provenance']['method']
+        if claim['status']!='INFERRED' or not method.startswith(DOCUMENT_PREFIX):
+            continue
+        if not relevant(task,claim,evidence,query,source_paths):
+            continue
+        checks=claim.get('_revision_state',{}).get('freshness',{}).get('evidence',{})
+        for identifier in claim['evidence']:
+            proof=evidence.get(identifier)
+            if (not proof or not is_binding(proof['source']) or proof['status']!='active'
+                    or checks.get(identifier) not in CURRENT_EVIDENCE):
+                continue
+            rows.append({'claim_id':claim['id'], 'revision':claim['_revision_state']['revision'],
+                         'status':'INFERRED', 'confirmed':False, 'search_summary':claim['statement'],
+                         'quote':proof['description'], 'role':method[len(DOCUMENT_PREFIX):],
+                         'authority':'registered-document-text', 'quote_verified':True, 'implementation_verified':False,
+                         'evidence_id':identifier, 'source':proof['source'],
+                         'content_hash':proof['content_hash'], 'location':proof['location'],
+                         'freshness':checks[identifier]})
+            if len(rows)>=limit:return rows
+            break
+    return rows
+
+
 def prune(result):
     ids={i for claim in result['claims'] for i in claim['evidence_ids']}
     result['evidence']=[e for e in result['evidence'] if e['id'] in ids]
@@ -62,7 +100,8 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
     filtered=[]
     query=expand(tokenize(task)-STOPWORDS)
     for note in records.get('_excluded',[]):
-        claim=note['claim']
+        from .trust import effective_claim
+        claim=effective_claim(note['claim'],evidence)
         if relevant(task,claim,evidence,query,source_paths):
             filtered.append({'id':claim['id'],'revision':note['revision'],'status':claim['status'],'lifecycle':note['lifecycle'],
                 'reason':note['reason'],'freshness':note['freshness'],'depends_on':list(claim['depends_on']),
@@ -72,12 +111,30 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
     if not include_unconfirmed:
         for claim in records['claims']:
             if claim['status']!='CONFIRMED' and relevant(task,claim,evidence,query,source_paths):
-                filtered.append({'id':claim['id'],'revision':claim.get('_revision_state',{}).get('revision'),'status':claim['status'],'reason':'status-policy','next':'review evidence; no automatic promotion'})
+                filtered.append({'id':claim['id'],'revision':claim.get('_revision_state',{}).get('revision'),'status':claim['status'],'reason':'status-policy',
+                                 'source_refs':[evidence_ref(evidence[i]) for i in claim['evidence'][:4] if i in evidence],
+                                 'next':'review evidence; no automatic promotion'})
+    # Diagnostics identify why a matching record was withheld without
+    # exposing historical statements as answers.
+    from collections import Counter
+    reasons=Counter(note['reason'] for note in filtered)
+    status_counts=Counter(note['status'] for note in filtered)
     engine=ContextEngine()
     result=engine.assemble(records,task,max_tokens=max_bytes//4,max_items=max_items,include_unconfirmed=include_unconfirmed,source_paths=source_paths,rank_order=records.get('_rank_order'))
     result['delivery_version']=2
     result['diagnostics']={'store':'available','selection':'matches' if result['claims'] else 'filtered' if filtered else 'budget-exhausted' if result['truncation']['candidates'] else 'source-or-lexical-no-match' if source_paths else 'lexical-no-match',
         'filtered':filtered[:MAX_DIAGNOSTICS],'filtered_count':len(filtered),'omitted':max(0,len(filtered)-MAX_DIAGNOSTICS)}
+    result['diagnostics']['excluded_reasons']=dict(reasons)
+    result['diagnostics']['excluded_statuses']=dict(status_counts)
+    if scope is not None and scope.get('diagnostic_candidates',0)>scope.get('diagnostic_checked',0):
+        result['diagnostics']['unchecked_diagnostic_candidates']=scope['diagnostic_candidates']-scope['diagnostic_checked']
+    if scope is not None:
+        counts=scope.get('publication',{}).get('counts',{})
+        if counts.get('pending'):
+            result['diagnostics']['pending_primary_candidates']={'count':counts['pending'],'scope':'scan-wide; query relevance not checked'}
+    if not result['claims'] and reasons.get('status-policy'):
+        result['message']='Matching knowledge was withheld by confidence policy. Inspect the claim and verify its evidence; it is not a confirmed fact.'
+        result['diagnostics']['next_action']='Inspect matching claims or use include_unconfirmed=true for hypotheses.'
     control=None
     if scope is not None:
         pub=scope.get('publication',{})
@@ -91,6 +148,8 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
         result['maintenance']=control
     if scope is not None:
         result['diagnostics']['verification_scope']=scope
+        if (scope.get('last_remote_check') or {}).get('state')=='UNAVAILABLE':
+            result['diagnostics']['remote_check']={'state':'UNAVAILABLE','note':'Remote could not be verified; local tracked snapshot only.'}
         result['knowledge_base']['fingerprint_scope']='verified-shortlist'
         if scope['state']=='refresh-required':
             result['diagnostics']['selection']='primary-snapshot-refresh-required'
@@ -145,15 +204,25 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
                 note='unresolved conflict; independent review required' if visible else 'partner context withheld: '+(hidden['reason'] if hidden else 'status-policy' if other else 'missing'))
             conflicts.append(ref)
     result['conflicts']=conflicts
+    # Keep useful document excerpts available in the default view, while
+    # preserving the existing confirmed-only claims contract.
+    slots=min(8,max_items-len(result['claims']))
+    if not include_unconfirmed and slots>0:
+        documented=documented_matches(records,evidence,task,query,source_paths,slots)
+        if documented:result['documented']=documented
     prune(result)
     while True:
-        result['partial']=bool(filtered or not result['dependencies']['complete'] or result['truncation']['dropped'] or (scope and (scope['unchecked'] or scope['state']!='verified' or scope.get('publication',{}).get('state') in ('PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED','UNKNOWN'))))
+        result['partial']=bool(result['diagnostics'].get('remote_check') or filtered or not result['dependencies']['complete'] or result['truncation']['dropped'] or (scope and (scope['unchecked'] or scope.get('diagnostic_candidates',0)>scope.get('diagnostic_checked',0) or scope['state']!='verified' or scope.get('publication',{}).get('state') in ('PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED','UNKNOWN'))))
         if result['claims']:result['result']='matches-with-gaps' if result['partial'] else 'matches'
         elif scope and scope['state']=='refresh-required':
             result['result']='primary-snapshot-refresh-required'
         elif scope and scope.get('publication',{}).get('state') in ('PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED','UNKNOWN'):
             result['result']='primary-publication-'+scope['publication']['state'].lower().replace('_','-')
             result['diagnostics']['selection']=result['result']
+        elif result.get('documented'):
+            result['result']='documented-evidence'
+            result['diagnostics']['selection']='documented-evidence'
+            result['message']='Current registered document excerpts match the query. Search summaries remain inferred; implementation is unverified.'
         elif scope and scope['unchecked']:
             result['result']='insufficient-verified-evidence';result['diagnostics']['selection']='shortlist-exhausted'
         elif result['truncation']['candidates']:
@@ -166,6 +235,14 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
         if size+len(str(estimate))-len(str(previous))<=max_bytes-1:return result
         if result['diagnostics']['filtered']:
             result['diagnostics']['filtered'].pop();result['diagnostics']['omitted']+=1;continue
+        if result.get('documented'):
+            result['documented'].pop()
+            if not result['documented']:
+                del result['documented']
+                if result['diagnostics']['selection']=='documented-evidence':
+                    result['diagnostics']['selection']='filtered'
+                    result['message']='Matching knowledge was withheld by confidence or byte budget.'
+            continue
         if result['claims']:
             result['claims'].pop();result['truncation']['reason']='byte-budget';prune(result);continue
         if control is not None:
