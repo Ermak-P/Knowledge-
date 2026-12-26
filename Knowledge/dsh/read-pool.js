@@ -99,7 +99,7 @@ export function createReadPool(subprocess, options, lifetime) {
       if(typeof value?.ok!=='boolean')throw Error('Knowledge read worker invalid result');
       if(options.profileReads && frame.profile?.phase==='knowledge-read' && Number.isFinite(frame.profile.elapsed_ms)){
         // Same opt-in numeric timing keys as the one-shot read.
-        const keys=['snapshot_digest','gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
+        const keys=['projection_load','projection_save','projection_logical_digest','snapshot_digest','gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
           'git_snapshot','git_evidence','primary_selection','ranking','assembly','serialization','rules','mcp_transport','mcp_load','mcp_registration'];
         const timings=Object.fromEntries(keys.filter(k=>Number.isFinite(frame.profile.timings?.[k]?.ms)&&Number.isSafeInteger(frame.profile.timings[k]?.calls))
           .map(k=>[k,{ms:frame.profile.timings[k].ms,calls:frame.profile.timings[k].calls}]));

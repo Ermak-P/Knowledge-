@@ -95,6 +95,9 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
             records,scope=select(store,db,canonical,task,max_items,include_unconfirmed,source_paths)
         if scope is None:
             records=life.active(store,db,canonical,diagnostics=True)
+        if primary:
+            from .read_snapshot import persist
+            persist(store,db)
     evidence={e['id']:e for e in records['evidence']};available={c['id']:c for c in records['claims']}
     excluded={n['claim']['id']:n for n in records.get('_excluded',[])}
     filtered=[]

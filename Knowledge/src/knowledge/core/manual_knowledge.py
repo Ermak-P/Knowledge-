@@ -73,6 +73,8 @@ def run(store, *, initialize):
     if (scan['state']=='COMPLETED_WITH_GAPS' or scan.get('reason')=='primary-branch-unavailable'
             or imported['state']=='BLOCKED' or not result.get('storage',{}).get('ok',True)):
         result['state']='COMPLETED_WITH_GAPS'
+    from .read_snapshot import prime
+    result['read_projection']='READY' if prime(store) else 'UNAVAILABLE'
     return result
 
 
@@ -135,6 +137,8 @@ def automatic(store,request):
     with store.observation_connection() as db:
         current=publication.current_scan(store,db,scan_id)
         state=publication.summary(db,current)
-    return {'ok':True,'state':'COMPLETED_WITH_GAPS' if imported['state']=='BLOCKED' or
+    from .read_snapshot import prime
+    projection=prime(store)
+    return {'ok':True,'read_projection':'READY' if projection else 'UNAVAILABLE','state':'COMPLETED_WITH_GAPS' if imported['state']=='BLOCKED' or
             state['state'] in ('UNKNOWN','PENDING','COMMITTED','BLOCKED','REVIEW_REQUIRED') or scan['state']=='COMPLETED_WITH_GAPS' else 'COMPLETED',
             'discovery':scan,'import':{k:v for k,v in imported.items() if k!='publication'},'publication':state}

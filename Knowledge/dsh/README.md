@@ -80,12 +80,27 @@ reports the remote freshness gap. Greetings, capability checks and status
 never initiate this operation. No checkout/reset or general candidate import is
 performed. Disable it independently with `remoteCheckIntervalMs: 0`.
 
-The managed context worker caches validated SQL views and lexical indexes only
-for an exact serialized readonly SQLite transaction and installed schema bytes.
-It rechecks project identity, Git revision and selected source evidence on
-every read. It never trusts a persisted validation flag; large databases or
-unavailable serialization use full validation. Changing the database
-invalidates cached views. Restart DSH after installing new Knowledge code.
+The managed context worker reuses a signed, disposable read projection
+across Python/DSH restarts. `/knowledge-init`, `/knowledge-update` and scoped
+automatic maintenance prime it automatically; the first unprimed native read
+can also build it. To prime an existing database without importing candidates,
+run `python -m knowledge.core.cli prime-context --root <project>` with the
+installed Knowledge virtual environment.
+
+The projection lives outside the repository in the current OS user's
+`~/.knowledge-read-cache-v1` (Windows: `%USERPROFILE%\.knowledge-read-cache-v1`).
+It is a cache, not a second canonical database. A local HMAC key, project
+identity, exact SQL content and installed validator code/schema bind each
+projection. The OS account and installed code are the trust boundary; do not
+copy this cache/key between accounts or grant the cache directory to other
+users. A missing, altered or incompatible seal causes full validation.
+Only independently checked committed graph bytes can be reused after
+pending-only changes; live publication diagnostics are reconstructed. Large
+databases use streaming logical hashing and SQLite integrity checks, rather
+than an unbounded allocation. Current Git revision, source policy, and
+selected evidence are always verified. The cache is bounded to 12 projects
+and 512 MiB, and can be deleted without losing any knowledge.
+Restart DSH after installing new Knowledge code.
 Hypothesis and exclusion diagnostics distinguish confidence policy, stale
 evidence and publication gaps. A matching Confluence paraphrase can return
 `documented` with its exact registered quote, revision and source while the

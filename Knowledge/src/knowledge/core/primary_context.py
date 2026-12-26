@@ -27,6 +27,15 @@ def _scope(store, db):
     # Only the recorded terminal primary scan can supply the global identity
     # proof. No working-tree inventory, fetch or new extraction on this path.
     from .read_snapshot import derived
+    compiled=derived(db,('compiled-primary',ref,revision),lambda:None)
+    if compiled is not None:
+        scope,pub=compiled
+        snapshot=scope['snapshot']
+        if (snapshot.get('snapshot_kind')=='primary-commit' and snapshot.get('primary_ref')==ref
+                and snapshot.get('revision')==revision and snapshot['policy']==discovery_source.inventory_policy(root)):
+            return scope,{'kind':'primary-snapshot','state':'verified','branch':ref,'revision':revision,
+                          'working_tree_verified':False,'comparison':'local-remote-tracking',
+                          'last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,'publication':pub}
     scan=derived(db,('scan',ref,revision),lambda:next((state for _,state in discovery_history.scan_rows(
         db,revision=revision,extractor=discovery_source.VERSION,newest=True)
         if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None))
@@ -99,36 +108,47 @@ def _prime_sources(root, scope, records, identifiers):
         for path in entries:cache.setdefault(path,'not-verifiable')
 
 
+def rank_indexes(records,states):
+    from .trust import effective_claim
+    evidence={e['id']:e for e in records['evidence']}
+    active=[];inactive=[]
+    for original in records['claims']:
+        claim=effective_claim(original,evidence)
+        (active if states[claim['id']]['lifecycle']=='active' else inactive).append(claim)
+    return tuple(prepare_rank({**records,'claims':claims}) for claims in (active,inactive))
+
+
+def pack_rank(indexes):
+    # Duplicate claim/evidence bodies are not copied into the read model.
+    return [[[[doc['claim']['id'], list(doc['id_tokens']),list(doc['statement_tokens']),
+                list(doc['evidence_tokens'])] for doc in docs], frequency,
+              {word:list(ordinals) for word,ordinals in postings.items()}]
+            for docs,frequency,postings in indexes]
+
+
+def unpack_rank(packed,records):
+    from .trust import effective_claim
+    evidence={e['id']:e for e in records['evidence']}
+    claims={c['id']:effective_claim(c,evidence) for c in records['claims']}
+    return tuple(([{'claim':claims[i], 'id_tokens':a,'statement_tokens':b,'evidence_tokens':c,
+                    'category':i.split('.',1)[0], 'evidence_items':[evidence[e] for e in claims[i]['evidence'] if e in evidence]}
+                   for i,a,b,c in docs],frequency,postings) for docs,frequency,postings in packed)
+
+
 @measured('primary_selection')
 def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
     scope,reported=_scope(store,db)
     if reported is None:return None,None
     if scope is None:return {'claims':[],'evidence':[],'relationships':[],'_excluded':[]},{**reported,'candidates':0,'checked':0,'unchecked':0}
     states=life.latest(db,copy=False)
-    from .trust import effective_claim
-    evidence={e['id']:e for e in records['evidence']}
-    # Keep hypotheses and retired claims discoverable for diagnostics. They
-    # never enter the default confirmed shortlist or displace its budget.
     from .read_snapshot import derived
-    def indexed():
-        active=[];inactive=[]
-        for original in records['claims']:
-            claim=effective_claim(original,evidence)
-            if states[claim['id']]['lifecycle']=='active':
-                active.append(claim)
-            else:inactive.append(claim)
-        return tuple(prepare_rank({**records,'claims':claims}) for claims in (active,inactive))
-    active_index,inactive_index=derived(db,'rank',indexed)
+    active_index,inactive_index=derived(db,'rank',lambda:rank_indexes(records,states))
     engine=ContextEngine()
     # Do not let retired claims change the original active corpus ranking.
-    preliminary=engine.rank(records,task,include_unconfirmed,source_paths=source_paths,
+    preliminary=engine.rank(records,task,True,source_paths=source_paths,
                            provisional=True,focus=True,prepared=active_index)
-    ranked=[identifier for _,identifier,_ in preliminary]
-    diagnostic=[]
-    if not include_unconfirmed:
-        diagnostic.extend(identifier for _,identifier,doc in engine.rank(records,task,True,
-            source_paths=source_paths,provisional=True,focus=True,prepared=active_index)
-            if doc['claim']['status']!='CONFIRMED')
+    ranked=[identifier for _,identifier,doc in preliminary if include_unconfirmed or doc['claim']['status']=='CONFIRMED']
+    diagnostic=[identifier for _,identifier,doc in preliminary if not include_unconfirmed and doc['claim']['status']!='CONFIRMED']
     diagnostic.extend(identifier for _,identifier,_ in engine.rank(records,task,True,
         source_paths=source_paths,provisional=True,focus=True,prepared=inactive_index))
     limit=min(256,max(40,4*max_items))

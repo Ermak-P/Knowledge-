@@ -127,31 +127,79 @@ relax evidence/receipt validation to reach the latency goal.
 
 ## K13–K16: verified resident reads and query-time freshness
 
-The native managed worker holds only project-local in-memory read views. A fresh
-readonly SQL transaction is opened for each request. The SHA-256 of the exact
-serialized database in that transaction, package schema bytes, root and project
-identity bind reused structural validation and lexical postings. Changes to
-the image discard the cached views; databases over 192 MiB, unsupported
-serialization, or non-native requests retain the full validation path.
-The worker never caches the result of live Git/source freshness checks.
-There is no persisted trusted flag or schema/receipt migration.
-Writes, maintenance, recovery and explicit validation keep full checks.
+### K13: authenticated cold-start read projection
 
-The benchmark reports the first worker read and warm median/p95 separately.
-After caching the exact-snapshot identity scope as well as validated records,
-the exploratory synthetic Linux in-process measurements were:
+The native managed worker opens a new readonly SQL transaction for every
+request. The durable projection is a derived, disposable read model, not an
+approval or authoritative knowledge store. It binds exact SQLite content,
+the project/root, the current installed Python sources and schemas, and a
+per-user HMAC key. A persisted project-local flag, timestamp, row count or
+unsigned index is never accepted. The key and sealed JSON live outside the
+repository in the current OS user's `~/.knowledge-read-cache-v1`. On POSIX
+the directory/files must be private to the current user; on Windows the
+user profile ACL is the boundary. An attacker running arbitrary code as
+that same OS account can already modify the installation and is not isolated
+by this cache. It is not a signature of business truth. No pickle or
+executable serialization is used. At most 12 projects / 512 MiB are retained
+after successful writes, subject to normal concurrent access; a single seal
+is limited to 192 MiB.
 
-| Active claims | First read | Warm median (5 reads) | Warm range |
-| --- | ---: | ---: | ---: |
-| 1,500 | 604 ms | 33 ms | 30–39 ms |
-| 12,500 | 7,162 ms | 172 ms | 165–222 ms |
+A physical SHA-256 of the live SQL transaction is the common fast path.
+If it differs, exact logical hashes over raw table cells and schema plus
+SQLite integrity checking allow known telemetry-only changes. A separate
+committed graph digest permits unrelated pending proposals and independently
+validated operational controls to change without replaying the complete
+receipt history. This proof is never used while a COMMITTED plan awaits
+acknowledgment. Native Confluence bindings, archived revisions, candidate
+templates, committed plans, receipts and owned queue rows remain bound.
+Graph-only reuse rechecks all auxiliary control validators and reconstructs
+primary scan/publication information; it cannot preserve stale diagnostics.
+Current repository binding, tracked ref, scan policy and selected source
+evidence are checked on every read. For large DBs (>192 MiB) or SQLite
+builds without serialization, a bounded streaming logical digest (1 GiB
+of logical cells) and SQLite integrity check avoid allocating the entire
+image; oversized/unavailable/corrupt proof paths fail closed or perform
+the original validation. All application/approval writes, exports,
+recovery, explicit validate and ordinary non-native reads retain full checks.
 
-All six responses for each fixture were identical. The roughly 5.8 s
-receipt/control phase was absent from warm reads. These are exploratory
-samples without process startup, not a 30-sample p95 or a Windows/IPM
-measurement. The 1 s cold goal remains unmet and the 200 ms warm goal is
-not guaranteed: exact DB hashing and Git proof remain on the critical path. A new database image incurs cold
-validation again. The worker's default idle lifetime is 60 s.
+Native init/update/automatic publication prime the projection at the end of
+maintenance. Existing databases can be primed without importing anything:
+
+```powershell
+python -m knowledge.core.cli prime-context --root C:/Git/UMUH
+```
+
+A missing/invalid projection incurs one full validation and rebuild; data
+changes affecting committed authority require normal validation again.
+Deleting the host cache never deletes canonical data. The default resident
+worker still idles out after 60 seconds; subsequent Python interpreters can
+resume from the authenticated read model.
+
+Reproduce the 30-sample benchmark (fresh interpreter per cold sample,
+resident NDJSON worker for warm samples, exact equality with full MCP
+reference, and no receipt-replay timing in either primed route):
+
+```powershell
+python tests/benchmark_reads.py --counts 100,1500,12500 --samples 30 --k13
+```
+
+Final local Linux run, 12,500 imported active claims, 10 generated C# files,
+78,868,480-byte SQLite database, one session, 30 samples per path (warm OS
+page cache, no parallel test run):
+
+| Route | Median | p95 |
+| --- | ---: | ---: |
+| Fresh Python interpreter, sealed projection | 778.83 ms | 979.10 ms |
+| Resident worker, repeated requests | 148.53 ms | 218.93 ms |
+
+Initial seal construction took 8.325 s; the first request in the new worker
+was 704.23 ms. All measured responses exactly matched the full MCP reference;
+none of the measured paths replayed historical receipts. Earlier 30-sample
+runs returned cold p95 877.95 ms and warm p95 273.46 ms. The 1 s cold and
+200 ms repeated median targets are met; a strict 200 ms warm p95 target is
+not yet qualified on this shared Linux host (whole-image digest dominates
+outliers). These measurements do not establish native Windows performance,
+latency after a committed graph change, or a bound for oversized databases.
 
 K14: `diagnostics.excluded_reasons`, `excluded_statuses`, bounded source
 references, unchecked diagnostic candidates and scan-wide pending counts

@@ -98,7 +98,7 @@ async function execute(subprocess, config, root, argv, payload, callerSignal, ma
     // Only accept the bounded structured timing record; never log raw stderr.
     try{const m=JSON.parse(handle.collected.stderr.readFrom(0).text.trim());
       if(m.phase==='knowledge-read'){
-        const keys=['snapshot_digest','gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
+        const keys=['projection_load','projection_save','projection_logical_digest','snapshot_digest','gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
           'git_snapshot','git_evidence','primary_selection','ranking','assembly','serialization','rules','mcp_transport','mcp_load','mcp_registration'];
         const timings=Object.fromEntries(keys.filter(k=>Number.isFinite(m.timings?.[k]?.ms)&&Number.isSafeInteger(m.timings[k].calls))
           .map(k=>[k,{ms:m.timings[k].ms,calls:m.timings[k].calls}]));

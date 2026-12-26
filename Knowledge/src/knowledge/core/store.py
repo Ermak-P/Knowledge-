@@ -322,6 +322,11 @@ class Store:
                                      uri=True, timeout=0.15, factory=Connection)
                 db.execute('PRAGMA foreign_keys=ON')
                 db.execute('PRAGMA synchronous=FULL')
+                if scope=='canonical':
+                    # Connection-local, read-only mapping reduces page-copy
+                    # overhead for exact sqlite3_serialize hashing. SQLite
+                    # may safely ignore it on builds without mmap support.
+                    db.execute('PRAGMA mmap_size=201326592')
                 db.execute('BEGIN IMMEDIATE' if write and not deferred else 'BEGIN')
             if scope=='full':require(db.execute('PRAGMA quick_check').fetchone() == ('ok',), 'corrupt-database')
             metadata = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('format','project','p1','migration')"))
@@ -362,10 +367,9 @@ class Store:
         else:
             safe_tree(self.base)
 
-    @measured('receipt_validation')
-    def _check_control(self, db, *, canonical_only=False):
-        """Validate the control records inside the store's current SQL snapshot."""
-        from .confluence import validate_control,validate_candidate
+    def _check_aux_control(self,db):
+        """Independent control validators, also required for graph-only seals."""
+        from .confluence import validate_control
         validate_control(db)
         from .identity_migration import validate_archive
         archive=validate_archive(db)
@@ -376,6 +380,13 @@ class Store:
         from .transfers import PREFIX,validate as validate_transfer
         for key,payload in db.execute('SELECT key,value FROM metadata WHERE key LIKE ?', (PREFIX+'%',)):
             validate_transfer(loads(payload),key)
+        return archive
+
+    @measured('receipt_validation')
+    def _check_control(self, db, *, canonical_only=False):
+        """Validate the control records inside the store's current SQL snapshot."""
+        from .confluence import validate_candidate
+        archive=self._check_aux_control(db)
         checked = {}
         native_checked = set()
 

@@ -84,13 +84,49 @@ def measure(root,samples,sessions,request,reference):
     return rows
 
 
+def k13_measure(root,samples,request,reference):
+    """Cold = every sample starts a new Python interpreter on a primed DB.
+    Warm = one managed protocol process. Check exact response equivalence and
+    assert that historical receipts are not replayed for either route.
+    """
+    raw=json.dumps(request).encode()
+    argv=[sys.executable,'-I','-B','-X','utf8','-m','knowledge.adapters.dsh.native_read','--root',str(root),'--profile']
+    cold=[]
+    for _ in range(samples):
+        start=perf_counter()
+        result=subprocess.run(argv,input=raw,capture_output=True,check=True,timeout=600)
+        cold.append((perf_counter()-start)*1000)
+        assert json.loads(result.stdout)==reference
+        profile=json.loads(result.stderr.splitlines()[-1])
+        assert 'receipt_validation' not in profile['timings'],profile
+    worker=subprocess.Popen([*argv,'--worker'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    try:
+        warm=[]
+        for i in range(samples+1):
+            start=perf_counter()
+            worker.stdin.write(json.dumps({'id':i,'request':request}).encode()+b'\n');worker.stdin.flush()
+            frame=json.loads(worker.stdout.readline())
+            elapsed=(perf_counter()-start)*1000
+            assert frame['id']==i and json.loads(frame['response'])==reference
+            assert 'receipt_validation' not in frame['profile']['timings'],frame['profile']
+            if i:warm.append(elapsed)
+            else:first=elapsed
+        return {'cold_process':stats(cold),'resident_first_ms':round(first,2),'warm':stats(warm)}
+    finally:
+        worker.stdin.close()
+        try:worker.wait(timeout=10)
+        except subprocess.TimeoutExpired:worker.kill();worker.wait()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--counts',default='100,1500,12500')
     parser.add_argument('--samples',type=int,default=30)
     parser.add_argument('--files',type=int,default=10)
+    parser.add_argument('--k13',action='store_true',help='Measure sealed fresh-process and resident context reads only')
     parser.add_argument('--matrix',action='store_true',help='Additionally vary history, files, concurrent sessions independently at 1500 facts')
     args=parser.parse_args()
+    assert not (args.k13 and args.matrix),'K13 measures one session per fixture'
     assert args.samples>0 and args.files>0
     cases=[(int(n),args.files,0,1) for n in args.counts.split(',')]
     if args.matrix:cases += [(1500,args.files,3,1),(1500,150,0,1),(1500,args.files,0,4)]
@@ -104,7 +140,7 @@ def main():
             request={'tool':'knowledge_context','arguments':{'task':'BenchmarkWidget7'}}
             reference=json.loads(dispatch(root,request,force_mcp=True))
             assert reference['ok'] and reference['claims']
-            result=measure(root,args.samples,sessions,request,reference)
+            result=k13_measure(root,args.samples,request,reference) if args.k13 else measure(root,args.samples,sessions,request,reference)
             print(json.dumps({'fixture':{'facts':facts,'files':files,'history_rounds':history,'sessions':sessions,
                 'active_claims':actual,'database_bytes':store.path.stat().st_size},'routes':result}),flush=True)
 

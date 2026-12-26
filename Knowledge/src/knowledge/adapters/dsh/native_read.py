@@ -46,8 +46,10 @@ def strict_context(request):
 def dispatch(root,request,*,force_mcp=False):
     from . import read_contract as contract
     if not force_mcp and strict_context(request):
+        from ...core.read_snapshot import native_cache
         args=request['arguments'];budget=args.get('max_bytes',16000)
-        value=contract.run(lambda r:contract.context(r,**args,primary=True),root,budget)
+        with native_cache():
+            value=contract.run(lambda r:contract.context(r,**args,primary=True),root,budget)
         return contract.bounded_text(value,budget)
     with span('mcp_transport'):
         return asyncio.run(call(root,request)).content[0].text
@@ -72,7 +74,7 @@ def worker(root, profile=False):
     """Fixed-root, serial, readonly NDJSON reader under the DSH process owner."""
     from ...core.read_snapshot import ReadSnapshot
     from ...core.util import emit_json
-    cache=ReadSnapshot()
+    cache=ReadSnapshot(durable=True)
     while True:
         raw=sys.stdin.buffer.readline(65537)
         if not raw:return
