@@ -1,4 +1,6 @@
-# K12 · Optional Roslyn semantic graph (pilot)
+# K12/K17 · Optional Roslyn semantic graph
+
+K17 extends the original pilot. See [engineering knowledge operations](ENGINEERING-K17-K21.md) for explicit evaluated MSBuild/NuGet mode, separate committed working scope, incremental component reuse and impact/test/trace tools. The original safe Git-only mode described below remains the default.
 
 The lexical Discovery pipeline remains the default and does **not** run
 Roslyn when reading context, updating candidates or answering a greeting.

@@ -334,7 +334,7 @@ It does not issue automatic builds or update canonical knowledge. When the
 primary revision changes, rebuild explicitly; stale graphs are not delivered.
 With Harness, add `mcp__knowledge__knowledge_symbols` to the approved
 `readOnlyTools` list to let its managed agents use the optional tool.
-See [semantic index operations](../docs/SEMANTIC-INDEX.md).
+See [semantic index operations](../docs/SEMANTIC-INDEX.md) and [K17–K21 engineering operations](../docs/ENGINEERING-K17-K21.md) for evaluated/working graphs, the four additional readonly engineering tools and explicit decision, trace and NUnit result commands.
 
 ### Existing Serena / Roslyn MCP navigation
 

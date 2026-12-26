@@ -156,7 +156,7 @@ export async function providerNavigation(ctx,options,agent,root,args,signal,isCu
   const catalog=semanticCatalog(ctx,agent), hints=[], diagnostics={};
   if(!options.semanticMcp||(!catalog.roslyn.length&&!catalog.serena.length))return primary;
   if(primary.result==='semantic-byte-budget'||primary.ok!==true||Buffer.byteLength(JSON.stringify(primary))>=(args.max_bytes??16000)-512)return primary;
-  if(primary.result==='matches'&&!primary.partial)return primary;
+  if(primary.result==='matches'&&!primary.partial&&!args.compare_providers)return primary;
   const maxItems=Math.min(args.max_items??20,20),limit=args.max_bytes??16000;
   if(typeof args.query!=='string'||args.query.length>512||limit<1024||args.source_path&&(isAbsolute(args.source_path)||!fileProof(root,args.source_path,true)))return primary;
   // An explicit compilation scope is never silently emulated by a live MCP.
@@ -279,6 +279,11 @@ export async function providerNavigation(ctx,options,agent,root,args,signal,isCu
   for(const hint of hints){
     navigation.hints.push(hint);
     if(Buffer.byteLength(JSON.stringify(output))>limit-400){navigation.hints.pop();break;}
+  }
+  if(args.compare_providers){
+    const matching=navigation.hints.filter(h=>h.kind==='symbol'||h.kind==='implementation');
+    navigation.comparison={authority:'source-location-agreement-only',matched:matching.filter(h=>(primary.symbols??[]).some(n=>leaf(h.name)===n.name&&n.evidence.some(p=>p.path===h.path&&p.line===h.line&&p.content_hash===h.content_hash))).length,compared:matching.length,
+      absence_not_proven:true,compiler_equivalence_verified:false};
   }
   if(navigation.hints.length){
     // The backend revalidates source bytes and stores only an advisory graph.

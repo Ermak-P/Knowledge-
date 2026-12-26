@@ -207,3 +207,58 @@ public class FakeBuilder { public void AddScoped<T, U>() {} }
         with consumer_scope():
             self.assertTrue(sem.query(self.store,'ReleaseOnly',configuration='Release')['symbols'])
             self.assertFalse(sem.query(self.store,'DebugOnly',configuration='Release')['symbols'])
+
+
+@unittest.skipUnless(os.getenv('KNOWLEDGE_ROSLYN_ANALYZER') and shutil.which('dotnet'),
+                     'requires separately built .NET Roslyn analyzer')
+class EvaluatedRoslynFixture(unittest.TestCase):
+    def test_evaluated_msbuild_central_package_references_and_nunit_attributes(self):
+        """Use actual MSBuild/restore/compiler with a local synthetic package.
+
+        The package is a tiny test-attribute metadata fixture, not NUnit itself;
+        no test execution or external feed is needed for this compiler test.
+        """
+        import subprocess
+        from knowledge.core.engineering_analysis import impact,test_knowledge
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder).resolve();root=base/'repo';root.mkdir();pkg=base/'fixture-package';pkg.mkdir();feed=base/'feed';feed.mkdir()
+            (pkg/'Fixture.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+<TargetFramework>net10.0</TargetFramework><AssemblyName>nunit.framework</AssemblyName><PackageId>Knowledge.Fixture.NUnit</PackageId><Version>1.0.0</Version><NuGetAudit>false</NuGetAudit>
+</PropertyGroup></Project>''',encoding='utf8')
+            (pkg/'Attributes.cs').write_text('''namespace NUnit.Framework;
+public sealed class TestAttribute : System.Attribute { }
+public sealed class SetUpAttribute : System.Attribute { }
+''',encoding='utf8')
+            def dotnet(*args,cwd):
+                result=subprocess.run(['dotnet',*args],cwd=cwd,capture_output=True,timeout=180)
+                self.assertEqual(result.returncode,0,result.stdout.decode('utf-8','replace')[-4000:]+result.stderr.decode('utf-8','replace')[-1000:])
+            dotnet('pack',str(pkg/'Fixture.csproj'),'-o',str(feed),'-p:RestoreSources='+str(feed),'-p:NuGetAudit=false',cwd=pkg)
+            (root/'.gitignore').write_text('.knowledge/\n.knowledge-control.lock\nobj/\nbin/\n',encoding='utf8')
+            (root/'Directory.Build.props').write_text('''<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework><DefineConstants>$(DefineConstants);EVALUATED</DefineConstants><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>''',encoding='utf8')
+            (root/'Directory.Packages.props').write_text('''<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="Knowledge.Fixture.NUnit" Version="1.0.0"/></ItemGroup></Project>''',encoding='utf8')
+            for name in ('Core','Tests'):(root/name).mkdir()
+            (root/'Core/Core.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>',encoding='utf8')
+            (root/'Core/Logic.cs').write_text('''namespace Demo;
+#if EVALUATED
+public class Logic { public int Calculate() => 5; }
+#endif
+''',encoding='utf8')
+            (root/'Tests/Tests.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Core/Core.csproj"/><PackageReference Include="Knowledge.Fixture.NUnit"/></ItemGroup></Project>''',encoding='utf8')
+            (root/'Tests/Check.cs').write_text('''using NUnit.Framework;
+namespace Demo;
+public class Check { [SetUp] public void Setup() {} [Test] public void Verifies() { _ = new Logic().Calculate(); } }
+''',encoding='utf8')
+            (root/'Demo.slnx').write_text('<Solution><Project Path="Core/Core.csproj"/><Project Path="Tests/Tests.csproj"/></Solution>',encoding='utf8')
+            git(root,'init','-b','main');git(root,'config','user.name','Synthetic');git(root,'config','user.email','fixture@example.invalid');git(root,'add','--all');git(root,'commit','-m','synthetic');git(root,'update-ref','refs/remotes/origin/main','HEAD');git(root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/main')
+            dotnet('restore',str(root/'Tests/Tests.csproj'),'--source',str(feed),'--packages',str(base/'packages'),'-p:NuGetAudit=false',cwd=root)
+            store=initialized(root);manual_knowledge.run(store,initialize=True)
+            report=sem.build(store,{'analyzer':os.environ['KNOWLEDGE_ROSLYN_ANALYZER'],'solution':'Demo.slnx','evaluated':True})
+            self.assertEqual(report.get('projects'),2,report)
+            self.assertEqual(report['authority'],'offline-roslyn-evaluated')
+            with consumer_scope():
+                result=sem.query(store,'Calculate',max_bytes=100000);self.assertTrue(result['symbols'],result)
+                test_result=test_knowledge(store,'Calculate',max_bytes=100000)
+                self.assertEqual(len(test_result['tests']),1,test_result)
+                self.assertEqual(test_result['tests'][0]['test']['test']['framework'],'NUnit')
+                self.assertTrue(test_result['tests'][0]['fixture_lifecycle'])
+                self.assertTrue(impact(store,query='Calculate',max_bytes=100000)['required_test_candidates'])

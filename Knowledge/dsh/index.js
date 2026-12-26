@@ -306,6 +306,7 @@ export function apply(ctx, config) {
       const state = active.get(rootOf(agent)?.session);
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
+      guidance += 'For change impact use mcp__knowledge__knowledge_impact; for NUnit static dependencies and imported execution observations use knowledge_tests. For versioned requirement links and explicit architecture decisions use knowledge_traceability and knowledge_decisions. Missing links or static dependencies never prove runtime coverage. ';
       if (!options.semanticLearning) guidance += 'Automatic semantic learning is disabled. Explicit Confluence study must use the collection tool. ';
       if (!state || localRoot(agent) !== state.root || !state.context) return guidance;
       return guidance + 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
@@ -470,8 +471,8 @@ export function apply(ctx, config) {
     });
   }
   ctx.commands.register({
-    name:'knowledge-semantic-index',description:'Build the optional Roslyn index of the verified primary solution',
-    input:{hint:'Solution path, or JSON {solution,configuration,target}; empty uses the sole solution'},
+    name:'knowledge-semantic-index',description:'Build the optional Roslyn index of the primary or committed working solution',
+    input:{hint:'Solution path, or JSON {solution,configuration,target,scope,evaluated}; empty uses the sole solution'},
     handler:async({agent,rawInput,signal=lifetime.signal})=>{
       const root=localRoot(agent);
       if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
@@ -481,8 +482,8 @@ export function apply(ctx, config) {
       try{
         if(raw.length>8192)throw Error('Semantic input too large');
         request=raw.startsWith('{')?JSON.parse(raw):raw?{solution:raw}:{};
-        if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(k=>!['solution','configuration','target'].includes(k)))
-          throw Error('Only solution, configuration and target may be supplied');
+        if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(k=>!['solution','configuration','target','scope','evaluated'].includes(k)))
+          throw Error('Only solution, configuration, target, scope and evaluated may be supplied');
         const operationSignal=signalFor(agent.session,signal);
         const result=await serialized(root,operationSignal,()=>{
           if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
@@ -494,6 +495,31 @@ export function apply(ctx, config) {
       }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge semantic indexing failed'};}
     }
   });
+  for(const [name,action,description] of [
+    ['knowledge-decision','decision','Record or revise an explicitly confirmed architecture decision'],
+    ['knowledge-trace-link','trace','Record or revise an explicitly reviewed requirement trace link'],
+    ['knowledge-test-results','run','Import a scoped NUnit3 XML execution artifact']]){
+    ctx.commands.register({name,description,input:{hint:action==='run'?'JSON {path,revision,solution,configuration,target}':'JSON {id,expected_revision,data}'},
+      handler:async({agent,rawInput,signal=lifetime.signal})=>{
+        const root=localRoot(agent);
+        if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
+        try{
+          const raw=(rawInput??'').trim();if(raw.length>64000)throw Error('Knowledge input too large');
+          const request=JSON.parse(raw);
+          if(!request||typeof request!=='object'||Array.isArray(request))throw Error('Expected JSON object');
+          const fields=action==='run'?['path','revision','solution','configuration','target']:['id','expected_revision','data'];
+          if(Object.keys(request).length!==fields.length||fields.some(k=>!Object.hasOwn(request,k)))throw Error('Unexpected or missing input fields');
+          const operationSignal=signalFor(agent.session,signal);
+          const result=await serialized(root,operationSignal,()=>{
+            if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
+            return invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,
+              action==='run'?'test-results':'engineering-manage',action==='run'?request:{...request,action},operationSignal);
+          });
+          if(localRoot(agent)!==root)return {kind:'error',text:'Knowledge: workspace changed; inspect the original project.'};
+          return {kind:'success',text:JSON.stringify(result,null,2)};
+        }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge engineering operation failed'};}
+      }});
+  }
   ctx.commands.register({
     name: 'knowledge-confluence', description: 'Study Confluence pages or resume saved snapshots without fetching',
     input: {hint:'Confluence page URLs or IDs (empty: resume saved snapshots)'},

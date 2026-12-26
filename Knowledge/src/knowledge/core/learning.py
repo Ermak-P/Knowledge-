@@ -28,7 +28,9 @@ def project_rules(root,task,*,standalone=False):
             from .repository_binding import guard
             guard(memory,db)
             records=operations.current(db)
-    else:records=[]
+            from .engineering_records import decision_rules
+            decisions=decision_rules(db)
+    else:records=[];decisions=[]
     rows=[r for r in records
           if r['kind']=='instruction' and r['status']=='unbound' and not r['applicability']
           and r['provenance'].get('type')=='user-message' and not r.get('trigger')]
@@ -44,6 +46,16 @@ def project_rules(root,task,*,standalone=False):
                 if unmatched>=2:continue
                 unmatched+=1
             item={'id':row['id'],'text':row['normalized'],'source':row['provenance']['id']}
+            if len(selected)>=6:break
+            if len(canonical_json(selected+[item]).encode('utf-8'))<=3000:selected.append(item)
+        # Versioned, user-attested architecture decisions are scoped rules,
+        # not inferred facts. No all-history reads or model call on this path.
+        for row in decisions:
+            data=row['data'];scope_tokens=expand(tokenize(' '.join(data['scope'])+' '+data['decision'])-STOPWORDS)
+            if not (scope_tokens&(query|relevant) or any(x.casefold()=='project-wide' for x in data['scope'])):continue
+            item={'id':'decision:'+row['id']+':'+str(row['revision']),
+                  'text':data['decision']+'; constraints: '+('; '.join(data['constraints']) or 'none recorded')+'; review: '+data['review_when'],
+                  'source':data['source']['reference']}
             if len(selected)>=6:break
             if len(canonical_json(selected+[item]).encode('utf-8'))<=3000:selected.append(item)
         if selected:result[role]=selected

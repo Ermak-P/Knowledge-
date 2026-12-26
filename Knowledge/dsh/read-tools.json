@@ -120,12 +120,242 @@
           "default": 16000,
           "title": "Max Bytes",
           "type": "integer"
+        },
+        "scope": {
+          "default": "primary",
+          "title": "Scope",
+          "type": "string"
+        },
+        "compare_providers": {
+          "default": false,
+          "title": "Compare Providers",
+          "type": "boolean"
         }
       },
       "required": [
         "query"
       ],
       "title": "knowledge_symbolsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_impact",
+    "description": "Conservative static change impact: symbols, project consumers, public contracts, reviewed trace links and NUnit test candidates. No runtime coverage or absence proof.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
+        },
+        "source_paths": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Paths"
+        },
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base"
+        },
+        "head": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head"
+        },
+        "configuration": {
+          "default": "Debug",
+          "title": "Configuration",
+          "type": "string"
+        },
+        "target": {
+          "default": "net10.0",
+          "title": "Target",
+          "type": "string"
+        },
+        "solution": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solution"
+        },
+        "scope": {
+          "default": "primary",
+          "title": "Scope",
+          "type": "string"
+        },
+        "depth": {
+          "default": 4,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "max_items": {
+          "default": 30,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 24000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_impactArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_tests",
+    "description": "Read compiler-bound NUnit tests, static dependencies and scoped operator-imported NUnit XML observations. Possible flakiness is not a diagnosis; no actual coverage inferred.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "configuration": {
+          "default": "Debug",
+          "title": "Configuration",
+          "type": "string"
+        },
+        "target": {
+          "default": "net10.0",
+          "title": "Target",
+          "type": "string"
+        },
+        "solution": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solution"
+        },
+        "scope": {
+          "default": "primary",
+          "title": "Scope",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 20,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_testsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_traceability",
+    "description": "Read reviewed, versioned Confluence/claim/implementation/test/decision links with source freshness and coverage gaps. No mutation.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "include_history": {
+          "default": false,
+          "title": "Include History",
+          "type": "boolean"
+        },
+        "max_items": {
+          "default": 30,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_traceabilityArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_decisions",
+    "description": "Read scoped architecture decisions, reasons, constraints, rejected alternatives, provenance and review conditions. No mutation or inferred approval.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "status": {
+          "default": "active",
+          "title": "Status",
+          "type": "string"
+        },
+        "history": {
+          "default": false,
+          "title": "History",
+          "type": "boolean"
+        },
+        "max_items": {
+          "default": 20,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_decisionsArguments",
       "type": "object"
     }
   },

@@ -521,6 +521,8 @@ def collect(store,keep=2):
         for payload, in db.execute("SELECT payload FROM confluence_outbox WHERE status IN ('PREPARED','COLLECTING')"):bindings(loads(payload))
         for payload, in db.execute('SELECT payload FROM confluence_pages'):
             page=loads(payload);pinned.update(page[k] for k in ('latest_snapshot','last_analyzed_snapshot','coverage_certified_snapshot') if page.get(k))
+        from .engineering_records import referenced_snapshots
+        pinned.update(referenced_snapshots(db))
         retained={};removed=[]
         for identifier,sid,version in db.execute('SELECT snapshot,source_id,version FROM confluence_snapshots ORDER BY source_id,version DESC'):
             cf.snapshot_info(db,identifier)

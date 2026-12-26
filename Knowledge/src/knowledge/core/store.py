@@ -371,6 +371,8 @@ class Store:
         """Independent control validators, also required for graph-only seals."""
         from .confluence import validate_control
         validate_control(db)
+        from .engineering_records import validate_control as validate_engineering
+        validate_engineering(db)
         from .identity_migration import validate_archive
         archive=validate_archive(db)
         from .cr_workflow import validate_workflows
@@ -1013,7 +1015,10 @@ class Store:
         from .identity_migration import summary
         from .confluence import export as export_confluence
         with self.connection() as db:
+            from .engineering_records import all_records
+            engineering=all_records(db)
             return {'ok':True,'records':self._records(db),'identity_history':summary(db),
+                    **({'engineering':engineering} if any(engineering.values()) else {}),
                     'queue':[{'id':i,'payload':loads(p),'status':s,'binding':b} for i,p,s,b in db.execute('SELECT * FROM queue ORDER BY id')],
                     'history':[loads(p) for p, in db.execute('SELECT payload FROM history ORDER BY sequence')],**self._export_extension(db),**export_workflows(self,db),**export_confluence(db)}
 

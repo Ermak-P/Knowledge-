@@ -82,6 +82,10 @@ for source review, scope and fallback rules. Standalone Discovery remains
 lexical and partial: no LSP absence or navigation result authorizes retirement
 or automatic promotion of a claim.
 
+## Engineering knowledge (K17–K21)
+
+See [engineering knowledge operations](docs/ENGINEERING-K17-K21.md) for evaluated Roslyn indexing, impact analysis, NUnit observations, Confluence traceability, and versioned architecture decisions.
+
 ## Maintenance boundary
 
 See [large Knowledge stores and lossless storage repack](docs/KNOWLEDGE-STORAGE.md) for scoped retrieval, compressed storage compatibility, preview, approval and safe backup.

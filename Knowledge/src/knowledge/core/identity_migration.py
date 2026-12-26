@@ -42,7 +42,7 @@ DISCOVERY_BLOBS = {'discovery_runs':1, 'discovery_chunks':2}
 OPS = {'operational_current': ('id','revision','payload'),
        'operational_history': ('id','revision','payload'), 'operational_events': ('id','payload')}
 PREFIXES = ('update-by-cr:', 'operational-transfer:', 'candidate-refresh-v1:',
-            'capture-observation-v1:', 'semantic-provider-v1:', 'candidate-template-v1:')
+            'capture-observation-v1:', 'semantic-provider-v1:', 'candidate-template-v1:', 'engineering-v1:')
 LIMIT = 128*1024*1024
 P1_SQL = {
     'revisions':'CREATE TABLE revisions(id TEXT, revision INTEGER, payload TEXT NOT NULL, PRIMARY KEY(id,revision))',

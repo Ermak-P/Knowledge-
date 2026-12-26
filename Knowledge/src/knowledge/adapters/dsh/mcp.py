@@ -104,11 +104,41 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
     @server.tool()
     async def knowledge_symbols(query: str, ctx: Context, configuration: str = 'Debug', target: str = 'net10.0',
                                 solution: str | None = None, project: str | None = None, source_path: str | None = None,
-                                direction: str = 'both', depth: int = 2, max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+                                direction: str = 'both', depth: int = 2, max_items: int = 20, max_bytes: int = 16000, scope: str = 'primary', compare_providers: bool = False) -> CallToolResult:
         """Read exact Roslyn symbols and up to two hops of source-bound relationships in an optional verified primary index. No mutation; missing/partial coverage is not proof of absence."""
         from ...core.semantic_index import query as search
         return await invoke(lambda r: search(Store(r),query,configuration=configuration,target=target,solution=solution,
-            project=project,source_path=source_path,direction=direction,depth=depth,max_items=max_items,max_bytes=max_bytes),max_bytes)
+            project=project,source_path=source_path,direction=direction,depth=depth,max_items=max_items,max_bytes=max_bytes,scope_kind=scope),max_bytes)
+
+    @server.tool()
+    async def knowledge_impact(ctx: Context, query: str | None = None, source_paths: list[str] | None = None,
+                               base: str | None = None, head: str | None = None, configuration: str = 'Debug',
+                               target: str = 'net10.0', solution: str | None = None, scope: str = 'primary',
+                               depth: int = 4, max_items: int = 30, max_bytes: int = 24000) -> CallToolResult:
+        """Conservative static change impact: symbols, project consumers, public contracts, reviewed trace links and NUnit test candidates. No runtime coverage or absence proof."""
+        from ...core.engineering_analysis import impact
+        return await invoke(lambda r: impact(Store(r),query,source_paths,base,head,configuration=configuration,target=target,solution=solution,scope_kind=scope,depth=depth,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_tests(ctx: Context, query: str = '', configuration: str = 'Debug', target: str = 'net10.0',
+                              solution: str | None = None, scope: str = 'primary', max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+        """Read compiler-bound NUnit tests, static dependencies and scoped operator-imported NUnit XML observations. Possible flakiness is not a diagnosis; no actual coverage inferred."""
+        from ...core.engineering_analysis import test_knowledge
+        return await invoke(lambda r: test_knowledge(Store(r),query,configuration=configuration,target=target,solution=solution,scope_kind=scope,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_traceability(ctx: Context, query: str = '', include_history: bool = False,
+                                     max_items: int = 30, max_bytes: int = 16000) -> CallToolResult:
+        """Read reviewed, versioned Confluence/claim/implementation/test/decision links with source freshness and coverage gaps. No mutation."""
+        from ...core.engineering_records import trace
+        return await invoke(lambda r: trace(Store(r),query,include_history=include_history,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_decisions(ctx: Context, query: str = '', status: str = 'active', history: bool = False,
+                                  max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+        """Read scoped architecture decisions, reasons, constraints, rejected alternatives, provenance and review conditions. No mutation or inferred approval."""
+        from ...core.engineering_records import decisions
+        return await invoke(lambda r: decisions(Store(r),query,status=status,history=history,max_items=max_items,max_bytes=max_bytes),max_bytes)
 
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:

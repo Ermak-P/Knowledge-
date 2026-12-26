@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','test-results','impact','test-knowledge','traceability','decisions'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -41,6 +41,11 @@ def parser():
     p.add_argument('--analyzer')
     p.add_argument('--semantic-request',action='store_true',help=argparse.SUPPRESS)
     p.add_argument('--semantic-timeout',type=int,default=600)
+    p.add_argument('--evaluated',action='store_true',help='Explicitly evaluate trusted clean checkout MSBuild inputs (no restore or build targets)')
+    p.add_argument('--semantic-scope',choices=['primary','working'],default='primary')
+    p.add_argument('--source-paths',nargs='+')
+    p.add_argument('--decision-status',choices=['active','proposed','retired','superseded','all'],default='active')
+    p.add_argument('--include-history',action='store_true')
     p.add_argument('--project')
     p.add_argument('--source-path')
     p.add_argument('--direction',choices=['both','incoming','outgoing'],default='both')
@@ -87,7 +92,7 @@ def execute(a):
             if a.command=='session-rules':return session_knowledge.rules(store,value)
             return session_knowledge.review_sources(store,value)
     if a.command not in ('version', 'validate', 'context', 'lookup', 'status', 'export', 'reconcile', 'history',
-                         'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history', 'semantic-symbols'):
+                         'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history', 'semantic-symbols','impact','test-knowledge','traceability','decisions'):
         from .access import require_maintainer
         require_maintainer()
     if a.command.startswith('memory-'):
@@ -106,6 +111,24 @@ def execute(a):
                 raise KnowledgeError('unsupported-memory-teaching-field')
             return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision)
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
+    if a.command in ('engineering-manage','test-results','impact','test-knowledge','traceability','decisions'):
+        from . import engineering_records as er, engineering_analysis as ea
+        from .access import consumer_scope
+        store=Store(a.root)
+        if a.command=='engineering-manage':return er.manage(store,session_input(a))
+        if a.command=='test-results':
+            if a.input:return ea.import_results(store,a.input,a.head,a.solution,a.configuration,a.target)
+            request=session_input(a)
+            from .util import require
+            require(isinstance(request,dict) and set(request)=={'path','revision','solution','configuration','target'},'invalid-test-run-request')
+            return ea.import_results(store,request['path'],request['revision'],request['solution'],request['configuration'],request['target'])
+        with consumer_scope():
+            limits={'max_items':a.max_items,'max_bytes':a.max_bytes}
+            if a.command=='traceability':return er.trace(store,a.task or '',include_history=a.include_history,**limits)
+            if a.command=='decisions':return er.decisions(store,a.task or '',status=a.decision_status,history=a.include_history,**limits)
+            settings={'configuration':a.configuration,'target':a.target,'solution':a.solution,'scope_kind':a.semantic_scope,**limits}
+            if a.command=='impact':return ea.impact(store,a.task,a.source_paths,a.base,a.head,depth=a.depth,**settings)
+            return ea.test_knowledge(store,a.task or '',**settings)
     if a.command=='semantic-navigation':
         from .semantic_navigation import capture
         return capture(Store(a.root),session_input(a))
@@ -115,12 +138,12 @@ def execute(a):
         if a.command=='semantic-index':
             value=session_input(a) if a.input or a.semantic_request else {
                 'analyzer':a.analyzer,'solution':a.solution,'configuration':a.configuration,
-                'target':a.target,'timeout':a.semantic_timeout}
+                'target':a.target,'timeout':a.semantic_timeout,'evaluated':a.evaluated,'scope':a.semantic_scope}
             return semantic_index.build(Store(a.root),value)
         with consumer_scope():
             return semantic_index.query(Store(a.root),a.task,configuration=a.configuration,target=a.target,
                 solution=a.solution,project=a.project,source_path=a.source_path,direction=a.direction,
-                depth=a.depth,max_items=a.max_items,max_bytes=a.max_bytes)
+                depth=a.depth,max_items=a.max_items,max_bytes=a.max_bytes,scope_kind=a.semantic_scope)
     store=Store(a.root)
     from . import lifecycle as life, discovery
     if a.command.startswith('repository-bind-'):

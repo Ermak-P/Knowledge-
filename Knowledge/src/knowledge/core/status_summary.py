@@ -85,6 +85,8 @@ def inspect(root):
                                   'pending_replaced':replaced,'imported':queue.get('imported',0),
                                   'deferred':queue.get('deferred',0),'rejected':queue.get('rejected',0),
                                   'total':sum(queue.values()),'committed_plans_waiting_ack':plans.get('COMMITTED',0)}
+            from .engineering_records import status as engineering_status
+            result['engineering']=engineering_status(db)
             # Observational telemetry only; do not initialize extensions or read bodies.
             tables={name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             confluence={'pages':0,'snapshots':0,'analyzed_pages':0,'applied_pages':0,

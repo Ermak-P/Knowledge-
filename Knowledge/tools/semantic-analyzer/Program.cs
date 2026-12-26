@@ -11,11 +11,11 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Knowledge.SemanticAnalyzer;
 
 // The host supplies only immutable source texts and a conservative project model.
-// Never load/evaluate a project, execute targets, restore packages, run generators,
+// Never load/evaluate a project here, execute targets, restore packages, run generators,
 // emit binaries or contact a provider. A compilation with errors is a gap.
 internal static class Program
 {
-    private const int MaxNodes = 30000, MaxEdges = 60000;
+    private const int MaxNodes = 100000, MaxEdges = 200000;
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private static readonly SymbolDisplayFormat Format = SymbolDisplayFormat.FullyQualifiedFormat
         .WithMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeParameters |
@@ -24,13 +24,16 @@ internal static class Program
                              SymbolDisplayParameterOptions.IncludeParamsRefOut);
     private sealed record Source(string Path, string Text);
     private sealed record Coordinates(int Line, int Column);
+    private sealed record PackageReferenceFile(string Path, string Sha256, string Package, string Asset);
     private sealed record Project(string Path, string Assembly, string Target, string Configuration, string[] Constants,
         string Language, string Nullable, bool ImplicitUsings, bool AllowUnsafe, string Output, string[] References,
-        string[] FrameworkRefs, Dictionary<string, Coordinates> ReferenceLocations, Source[] Files);
+        string[] FrameworkRefs, Dictionary<string, Coordinates> ReferenceLocations, Source[] Files,
+        PackageReferenceFile[]? ReferenceFiles = null, string[]? GlobalUsings = null);
     private sealed record Request(int Version, string InputId, Project[] Projects);
     private sealed record Proof(string Path, int Line, int Column);
     private sealed record Node(string Id, string Project, string Target, string Configuration, string DocumentationId,
-        string Name, string Signature, string Kind, Proof[] Evidence);
+        string Name, string Signature, string Kind, Proof[] Evidence, string Accessibility, TestInfo? Test);
+    private sealed record TestInfo(string Framework, string FullName, string[] Attributes, bool IsTest, bool IsLifecycle);
     private sealed record Edge(string From, string To, string Kind, Proof Evidence);
     private sealed record Di(string? Caller, string Name, bool Resolved, string? Service, string? Implementation, Proof Evidence);
     private sealed record Gap(string Project, string Reason, string[]? Diagnostics = null);
@@ -45,7 +48,7 @@ internal static class Program
         {
             var request = JsonSerializer.Deserialize<Request>(Console.In.ReadToEnd(), Json)
                 ?? throw new Unsupported("invalid-request");
-            if (request.Version != 1 || request.Projects.Length > 64) throw new Unsupported("invalid-request");
+            if (request.Version != 1 || request.Projects.Length > 256) throw new Unsupported("invalid-request");
             var projects = request.Projects.ToDictionary(p => p.Path, StringComparer.Ordinal);
             var assembly = request.Projects.ToDictionary(p => p.Assembly, StringComparer.OrdinalIgnoreCase);
             var builds = new Dictionary<string, Build>(StringComparer.Ordinal);
@@ -68,6 +71,7 @@ internal static class Program
                     var packs = new List<string>();
                     var dependencyPaths = new HashSet<string>(StringComparer.Ordinal);
                     var frameworkNames = new HashSet<string>(project.FrameworkRefs, StringComparer.Ordinal) { "Microsoft.NETCore.App" };
+                    var packageFiles = new List<PackageReferenceFile>(project.ReferenceFiles ?? []);
                     var queue = new Queue<string>(project.References);
                     while (queue.TryDequeue(out var reference))
                     {
@@ -76,6 +80,7 @@ internal static class Program
                             throw new Unsupported("project-reference-unavailable");
                         refs.Add(built.Compilation.ToMetadataReference());
                         frameworkNames.UnionWith(dependency.FrameworkRefs);
+                        packageFiles.AddRange(dependency.ReferenceFiles ?? []);
                         foreach (var child in dependency.References) queue.Enqueue(child);
                     }
                     var frameworkFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -87,6 +92,29 @@ internal static class Program
                             frameworkFiles.TryAdd(Path.GetFileName(file), file);
                     }
                     refs.AddRange(frameworkFiles.Values.Order(StringComparer.Ordinal).Select(f => MetadataReference.CreateFromFile(f)));
+                    var packageHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    long packageBytes = 0;
+                    foreach (var file in packageFiles.OrderBy(f => f.Path, StringComparer.Ordinal))
+                    {
+                        var name = Path.GetFileName(file.Path);
+                        if (frameworkFiles.ContainsKey(name)) continue; // framework reference pack wins
+                        if (packageHashes.TryGetValue(name, out var previousHash))
+                        {
+                            if (previousHash != file.Sha256) throw new Unsupported("conflicting-nuget-compile-assets");
+                            continue;
+                        }
+                        var info = new FileInfo(file.Path);
+                        if (!info.Exists || info.Length > 512L * 1024 * 1024 - packageBytes || packageHashes.Count >= 512)
+                            throw new Unsupported("nuget-compile-asset-budget");
+                        var image = File.ReadAllBytes(file.Path);
+                        packageBytes += image.Length;
+                        if (packageBytes > 512L * 1024 * 1024 || Convert.ToHexString(SHA256.HashData(image)).ToLowerInvariant() != file.Sha256)
+                            throw new Unsupported("nuget-compile-asset-changed");
+                        // Read metadata from the hashed bytes, never load the assembly for execution.
+                        refs.Add(MetadataReference.CreateFromImage(ImmutableArray.CreateRange(image)));
+                        packageHashes.Add(name, file.Sha256);
+                    }
+
                     var lang = project.Language.Equals("default", StringComparison.OrdinalIgnoreCase)
                         ? (int.Parse(project.Target[3..].Split('.')[0]) + 4).ToString() + ".0"
                         : project.Language;
@@ -98,6 +126,8 @@ internal static class Program
                             "global using System; global using System.Collections.Generic; global using System.IO; " +
                             "global using System.Linq; global using System.Net.Http; global using System.Threading; global using System.Threading.Tasks;",
                             parse, "", Encoding.UTF8));
+                    if (project.GlobalUsings is { Length: > 0 })
+                        trees.Add(CSharpSyntaxTree.ParseText(string.Join("\n", project.GlobalUsings), parse, "", Encoding.UTF8));
                     var nullable = project.Nullable switch
                     {
                         "enable" => NullableContextOptions.Enable, "warnings" => NullableContextOptions.Warnings,
@@ -159,7 +189,7 @@ internal static class Program
                 var p = built.Project;
                 var projectId = Id(p, "P:" + path);
                 nodes.Add(projectId, new(projectId, path, p.Target, p.Configuration, "P:" + path,
-                    p.Assembly, p.Assembly, "project", new[] { new Proof(path, 1, 1) }));
+                    p.Assembly, p.Assembly, "project", new[] { new Proof(path, 1, 1) }, "NotApplicable", null));
                 foreach (var tree in built.Compilation.SyntaxTrees.Where(t => t.FilePath.Length != 0))
                 {
                     var model = built.Compilation.GetSemanticModel(tree);
@@ -178,7 +208,8 @@ internal static class Program
                         {
                             if (nodes.Count >= MaxNodes) throw new Unsupported("semantic-symbol-budget");
                             nodes.Add(id, new(id, path, p.Target, p.Configuration, symbol.GetDocumentationCommentId()!,
-                                symbol.Name, symbol.ToDisplayString(Format), Kind(symbol), new[] { proof }));
+                                symbol.Name, symbol.ToDisplayString(Format), Kind(symbol), new[] { proof },
+                                symbol.DeclaredAccessibility.ToString(), NUnit(symbol)));
                         }
                     }
                 }
@@ -201,7 +232,7 @@ internal static class Program
                     foreach (var syntax in tree.GetRoot().DescendantNodes())
                     {
                         var declared = Declare(model, syntax);
-                        if (declared is null && syntax is not InvocationExpressionSyntax && syntax is not BaseObjectCreationExpressionSyntax) continue;
+                        if (declared is null && syntax is not InvocationExpressionSyntax && syntax is not BaseObjectCreationExpressionSyntax && syntax is not SimpleNameSyntax) continue;
                         var proof = Span(syntax.GetLocation());
                         var id = SymbolId(declared);
                         if (declared is not null && id is not null)
@@ -251,6 +282,13 @@ internal static class Program
                                     AddEdge(service, implementation, "di_registration", proof);
                             }
                         }
+                        else if (syntax is SimpleNameSyntax nameSyntax)
+                        {
+                            var reference = model.GetSymbolInfo(nameSyntax).Symbol;
+                            // Ordinary symbol references are distinct from calls.
+                            if (reference is INamedTypeSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol or IMethodSymbol)
+                                AddEdge(Caller(model, nameSyntax), SymbolId(reference), "references", proof);
+                        }
                         else if (syntax is BaseObjectCreationExpressionSyntax creation)
                         {
                             var operation = model.GetOperation(creation) as IObjectCreationOperation;
@@ -290,6 +328,23 @@ internal static class Program
         }
     }
 
+    private static TestInfo? NUnit(ISymbol symbol)
+    {
+        if (symbol is not (IMethodSymbol or INamedTypeSymbol)) return null;
+        var attributes = symbol.GetAttributes()
+            .Select(a => a.AttributeClass)
+            .Where(a => a is not null && a.ContainingAssembly.Name.Equals("nunit.framework", StringComparison.OrdinalIgnoreCase)
+                && a.ContainingNamespace.ToDisplayString() == "NUnit.Framework")
+            .Select(a => a!.Name).Distinct().Order(StringComparer.Ordinal).ToArray();
+        if (attributes.Length == 0) return null;
+        bool test = symbol is IMethodSymbol && attributes.Any(a => a is "TestAttribute" or "TestCaseAttribute" or "TestCaseSourceAttribute" or "TheoryAttribute");
+        bool lifecycle = symbol is IMethodSymbol && attributes.Any(a => a is "SetUpAttribute" or "TearDownAttribute" or "OneTimeSetUpAttribute" or "OneTimeTearDownAttribute");
+        string name = symbol is IMethodSymbol method
+            ? method.ContainingType.ToDisplayString() + "." + method.Name
+            : symbol.ToDisplayString();
+        return new("NUnit", name, attributes, test, lifecycle);
+    }
+
     private static string Id(Project p, string doc) => "sym." + Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\0", p.Path, p.Target, p.Configuration, doc)))).ToLowerInvariant();
     private static Proof Span(Location location)
@@ -308,6 +363,8 @@ internal static class Program
         ConversionOperatorDeclarationSyntax node => model.GetDeclaredSymbol(node),
         PropertyDeclarationSyntax node => model.GetDeclaredSymbol(node),
         IndexerDeclarationSyntax node => model.GetDeclaredSymbol(node),
+        EventDeclarationSyntax node => model.GetDeclaredSymbol(node),
+        VariableDeclaratorSyntax node when model.GetDeclaredSymbol(node) is IFieldSymbol or IEventSymbol => model.GetDeclaredSymbol(node),
         _ => null
     };
     private static string Kind(ISymbol symbol) => symbol switch
@@ -317,6 +374,8 @@ internal static class Program
         IMethodSymbol m when m.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor => "constructor",
         IMethodSymbol => "method",
         IPropertySymbol => "property",
+        IFieldSymbol => "field",
+        IEventSymbol => "event",
         _ => throw new Unsupported("unsupported-symbol-kind")
     };
     private static (string Version, string[] Files) ReferencePack(string name, string target)

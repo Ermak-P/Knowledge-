@@ -330,7 +330,11 @@ test('native Knowledge tools select isolated current projects, switch workspace 
   const other=await r.harness.create('other-project',{provider:'fixture',model:'fixture'},{cwd:b.project});
   const absent=join(a.temp,'absent');mkdirSync(absent);
   const empty=await r.harness.create('empty-project',{provider:'fixture',model:'fixture'},{cwd:absent});
-  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,7);
+  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,11);
+  for(const name of ['impact','tests','traceability','decisions']){
+    const result=await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_'+name,name==='impact'?{query:'AlphaProject'}:{});
+    assert.equal(result.isError!==true,true,name);
+  }
   assert.equal(r.ctx.tools.getAll(empty).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,0);
   // The actual model-facing tool and committed tool result, not just a direct backend call.
   r.model.knowledge=true;

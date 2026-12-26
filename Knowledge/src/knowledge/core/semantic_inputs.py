@@ -12,9 +12,9 @@ from pathlib import PurePosixPath
 from . import discovery_source as git, source_reader
 from .util import KnowledgeError, require
 
-MAX_PROJECTS=64
-MAX_FILES=3000
-MAX_SOURCE_BYTES=32*1024*1024
+MAX_PROJECTS=256
+MAX_FILES=12000
+MAX_SOURCE_BYTES=64*1024*1024
 TARGET=re.compile(r'net(8|9|10)\.0\Z')
 CONFIGS=('Debug','Release')
 PROPERTY_NAMES={'TargetFramework','TargetFrameworks','AssemblyName','OutputType','DefineConstants',
@@ -137,10 +137,13 @@ def project_model(path,text,configuration,target):
                 framework_refs=sorted(set(frameworks)),reference_locations=reference_locations)
 
 
-def prepare(root,snapshot,solution,configuration,target):
+def prepare(root,snapshot,solution,configuration,target,*,evaluated=False,timeout=120):
     require(configuration in CONFIGS and isinstance(target,str) and TARGET.fullmatch(target) is not None,
             'unsupported-semantic-configuration')
     entries=snapshot['files'];policy=snapshot['policy']
+    if evaluated:
+        from . import semantic_evaluated
+        semantic_evaluated.clean(root,snapshot['revision'])
     # Also read solution filters (.slnx is not a lexical source type). Only
     # regular objects within the selected verified tree may be read.
     tree=git.git_process(root,'ls-tree','-r','-z','-l',snapshot['revision'])
@@ -193,6 +196,10 @@ def prepare(root,snapshot,solution,configuration,target):
         require(len(seen)<=MAX_PROJECTS,'semantic-project-budget')
         try:
             require(path.endswith('.csproj'),'unsupported-project-language')
+            if evaluated:
+                model,notes=semantic_evaluated.model(root,path,configuration,target,timeout,all_paths,read_many)
+                pending.extend(ref for ref in model['references'] if ref not in seen)
+                models[path]=model;gaps.extend(notes);continue
             # Do not simulate evaluated imports, custom SDKs or ambient
             # compiler settings. Generated and policy-excluded files are gaps.
             parent=PurePosixPath(path).parent
@@ -217,7 +224,7 @@ def prepare(root,snapshot,solution,configuration,target):
                 sources.append(p)
             model['files']=list(read_many(sorted(sources)).values())
             models[path]=model
-        except (KnowledgeError,UnicodeError) as exc:
+        except (KnowledgeError,UnicodeError,OSError,ValueError,TypeError,KeyError) as exc:
             gaps.append({'project':path,'reason':getattr(exc,'code','semantic-source-encoding')})
     # Duplicate assembly identities would make cross-project symbol mapping
     # ambiguous. Refuse both and let their consumers report a missing reference.
@@ -227,5 +234,6 @@ def prepare(root,snapshot,solution,configuration,target):
         if len(paths)>1:
             for p in paths:
                 del models[p];gaps.append({'project':p,'reason':'ambiguous-assembly-name'})
+    if evaluated:semantic_evaluated.clean(root,snapshot['revision'])
     return {'solution':solution,'configuration':configuration,'target':target,
             'projects':list(models.values()),'proofs':proofs,'gaps':gaps}
