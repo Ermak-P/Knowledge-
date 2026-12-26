@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','test-results','impact','test-knowledge','traceability','decisions'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -92,7 +92,7 @@ def execute(a):
             if a.command=='session-rules':return session_knowledge.rules(store,value)
             return session_knowledge.review_sources(store,value)
     if a.command not in ('version', 'validate', 'context', 'lookup', 'status', 'export', 'reconcile', 'history',
-                         'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history', 'semantic-symbols','impact','test-knowledge','traceability','decisions'):
+                         'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history', 'semantic-symbols','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate'):
         from .access import require_maintainer
         require_maintainer()
     if a.command.startswith('memory-'):
@@ -111,6 +111,27 @@ def execute(a):
                 raise KnowledgeError('unsupported-memory-teaching-field')
             return op.teach(a.root,value['text'],value['source'],scope=a.scope,shared=a.shared_root,binding=value.get('binding'),applicability=value.get('applicability'),identifier=a.id,expected_revision=a.expected_revision)
         return op.lookup(a.root,value['action'],value.get('environment',{}),shared=a.shared_root,max_items=a.max_items,max_bytes=a.max_bytes)
+    if a.command=='runtime-import':
+        from .engineering_intelligence import import_runtime
+        from .util import require
+        value={'path':a.input} if a.input else session_input(a)
+        require(isinstance(value,dict) and set(value)=={'path'},'invalid-runtime-import-request')
+        return import_runtime(Store(a.root),value['path'])
+    if a.command in ('overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate'):
+        from . import engineering_intelligence as ei, feature_overlay
+        from .access import consumer_scope
+        store=Store(a.root)
+        if a.command=='evaluate':
+            from .knowledge_evaluation import measure
+            return measure(store,session_input(a))
+        limits={'max_items':a.max_items,'max_bytes':a.max_bytes}
+        with consumer_scope():
+            if a.command=='overlay':return feature_overlay.overlay(store,a.task or '',**limits)
+            if a.command=='dictionary':return ei.dictionary(store,a.task or '',history=a.include_history,**limits)
+            if a.command=='runtime-knowledge':return ei.runtime(store,a.task or '',**limits)
+            config={'configuration':a.configuration,'target':a.target,'solution':a.solution,**limits}
+            if a.command=='architecture':return ei.architecture(store,a.task or '',scope=a.semantic_scope,**config)
+            return ei.gaps(store,a.task or '',**config)
     if a.command in ('engineering-manage','test-results','impact','test-knowledge','traceability','decisions'):
         from . import engineering_records as er, engineering_analysis as ea
         from .access import consumer_scope

@@ -320,6 +320,10 @@ not silently rebind a database after a Git history conflict or approve such a
 human decision themselves.
 
 
+### K22–K28 engineering intelligence
+
+See [K22–K28 operations](../docs/ENGINEERING-K22-K28.md) for the new readonly engineering tools and explicit overlay, term, evaluation, architecture, monitoring import and gap commands. Context results that already appear in the model tool history are referenced rather than duplicated in each native system prompt.
+
 ### Optional semantic C# navigation
 
 Set `semanticAnalyzer` to the absolute, trusted external

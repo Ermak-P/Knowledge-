@@ -29,7 +29,11 @@ def run(fn,workspace,max_bytes,consumer=True):
         return value
 
 
-def context(root,task,max_bytes=16000,max_items=10,include_unconfirmed=False,source_paths=None,primary=False):
+def context(root,task,max_bytes=16000,max_items=10,include_unconfirmed=False,source_paths=None,primary=False,role=None,known=None,use_dictionary=False):
     from ...core.store import Store
-    return Store(root).context(task,max_bytes,max_items,include_unconfirmed,
-                               source_paths=() if source_paths is None else source_paths,primary=primary)
+    if role is None and known is None and not use_dictionary:
+        return Store(root).context(task,max_bytes,max_items,include_unconfirmed,
+                                   source_paths=() if source_paths is None else source_paths,primary=primary)
+    from ...core.context_profile import deliver
+    return deliver(Store(root),task,max_bytes,max_items,include_unconfirmed,
+                   () if source_paths is None else source_paths,primary,role,known,use_dictionary)

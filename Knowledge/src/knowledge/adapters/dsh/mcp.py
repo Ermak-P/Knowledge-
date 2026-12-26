@@ -97,9 +97,9 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
         return result(await asyncio.to_thread(read_contract.run,fn,workspace,max_bytes,consumer),max_bytes)
 
     @server.tool()
-    async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None) -> CallToolResult:
-        """Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
-        return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context), max_bytes)
+    async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None, role: str | None = None, known: dict[str,str] | None = None, use_dictionary: bool = False) -> CallToolResult:
+        """Read bounded project context. Optional role (planning/coding/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
+        return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context,role,known,use_dictionary), max_bytes)
 
     @server.tool()
     async def knowledge_symbols(query: str, ctx: Context, configuration: str = 'Debug', target: str = 'net10.0',
@@ -139,6 +139,36 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
         """Read scoped architecture decisions, reasons, constraints, rejected alternatives, provenance and review conditions. No mutation or inferred approval."""
         from ...core.engineering_records import decisions
         return await invoke(lambda r: decisions(Store(r),query,status=status,history=history,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_overlay(ctx: Context, query: str = '', max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+        """Read ephemeral primary/feature/staged/dirty changes with current file hashes and lexical C# hints. Never canonical facts; query again after edit or branch change."""
+        from ...core.feature_overlay import overlay
+        return await invoke(lambda r: overlay(Store(r),query,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_dictionary(ctx: Context, query: str = '', history: bool = False, max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+        """Read project-local reviewed domain terminology, aliases, source freshness and ambiguous mappings."""
+        from ...core.engineering_intelligence import dictionary
+        return await invoke(lambda r: dictionary(Store(r),query,history=history,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_architecture(ctx: Context, query: str = '', configuration: str = 'Debug', target: str = 'net10.0', solution: str | None = None, scope: str = 'primary', max_items: int = 30, max_bytes: int = 24000) -> CallToolResult:
+        """Read static architecture map grouped by projects and cross-project compiler relationships with source proof; no runtime inference."""
+        from ...core.engineering_intelligence import architecture
+        return await invoke(lambda r: architecture(Store(r),query,configuration=configuration,target=target,solution=solution,scope=scope,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_runtime(ctx: Context, query: str = '', max_items: int = 20, max_bytes: int = 16000) -> CallToolResult:
+        """Read explicit window-scoped monitoring observations, Git revision, source and reviewed target links; not live or independently verified."""
+        from ...core.engineering_intelligence import runtime
+        return await invoke(lambda r: runtime(Store(r),query,max_items=max_items,max_bytes=max_bytes),max_bytes)
+
+    @server.tool()
+    async def knowledge_gaps(ctx: Context, query: str = '', configuration: str = 'Debug', target: str = 'net10.0', solution: str | None = None, max_items: int = 30, max_bytes: int = 20000) -> CallToolResult:
+        """Find known coverage gaps, stale links, requirements without reviewed implementation/tests and missing runtime/vocabulary evidence; not proof of absence."""
+        from ...core.engineering_intelligence import gaps
+        return await invoke(lambda r: gaps(Store(r),query,configuration=configuration,target=target,solution=solution,max_items=max_items,max_bytes=max_bytes),max_bytes)
 
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:

@@ -35,11 +35,13 @@ def strict_context(request):
     if not isinstance(request,dict) or set(request)!={'tool','arguments'} or request['tool']!='knowledge_context':return False
     args=request['arguments']
     if not isinstance(args,dict) or not isinstance(args.get('task'),str):return False
-    allowed={'task','max_bytes','max_items','include_unconfirmed','source_paths'}
+    allowed={'task','max_bytes','max_items','include_unconfirmed','source_paths','role','known','use_dictionary'}
     if set(args)-allowed:return False
     paths=args.get('source_paths')
     return (type(args.get('max_bytes',16000)) is int and type(args.get('max_items',10)) is int
-            and type(args.get('include_unconfirmed',False)) is bool and
+            and type(args.get('include_unconfirmed',False)) is bool and type(args.get('use_dictionary',False)) is bool
+            and (args.get('role') is None or isinstance(args['role'],str))
+            and (args.get('known') is None or isinstance(args['known'],dict) and all(isinstance(k,str) and isinstance(v,str) for k,v in args['known'].items())) and
             (paths is None or (isinstance(paths,list) and all(isinstance(p,str) for p in paths))))
 
 

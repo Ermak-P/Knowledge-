@@ -51,8 +51,8 @@ export function workspace(ctx, agent, requireStore = true) {
 export async function invoke(subprocess, config, root, command, payload, callerSignal) {
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
     command === 'memory-learn' ? ['--native-review'] : command === 'semantic-index' ? ['--semantic-request'] : [];
-  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, 65536, true,
-    command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536);
+  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, command==='evaluate'?1000000:65536, true,
+    command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536,command);
 }
 
 export function invokeMaintenance(subprocess, config, root, command, signal, request) {
@@ -67,7 +67,7 @@ export function invokeRead(subprocess, config, root, tool, args, signal, rulesTa
     rulesTask?2060000:1000016, false);
 }
 
-async function execute(subprocess, config, root, argv, payload, callerSignal, maxBytes, lifecycle, maxInputBytes=65536) {
+async function execute(subprocess, config, root, argv, payload, callerSignal, maxBytes, lifecycle, maxInputBytes=65536, command) {
   const input = payload === undefined ? undefined : JSON.stringify(payload);
   if (input && Buffer.byteLength(input, 'utf8') > maxInputBytes) throw Error('Knowledge input too large');
   const timeout = AbortSignal.timeout(config.timeoutMs);
@@ -118,8 +118,13 @@ async function execute(subprocess, config, root, argv, payload, callerSignal, ma
     if (!value.ok) throw Error(stdout.text.trim());
     return stdout.text.trim();
   }
-  if (outcome.exitCode !== 0 || value?.ok !== true ||
-      !['SKIPPED','COMPLETED','COMPLETED_WITH_GAPS'].includes(value.state)) {
+  const readReports=['overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate'];
+  const commandStates={'engineering-manage':['SAVED'],'test-results':['IMPORTED','EXISTING'],
+    'runtime-import':['SAVED','EXISTING'],'semantic-index':['PARTIAL']};
+  const admittedState=['SKIPPED','COMPLETED','COMPLETED_WITH_GAPS'].includes(value?.state)
+    || commandStates[command]?.includes(value?.state)
+    || (readReports.includes(command)&&typeof value?.result==='string');
+  if (outcome.exitCode !== 0 || value?.ok !== true || !admittedState) {
     // No raw stdout/stderr or user text in host logs.
     const code = typeof value?.error === 'string' && /^[a-z0-9-]{1,100}$/.test(value.error) ? value.error : 'backend-failed';
     throw Error('Knowledge: ' + code);

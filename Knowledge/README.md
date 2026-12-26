@@ -86,6 +86,8 @@ or automatic promotion of a claim.
 
 See [engineering knowledge operations](docs/ENGINEERING-K17-K21.md) for evaluated Roslyn indexing, impact analysis, NUnit observations, Confluence traceability, and versioned architecture decisions.
 
+See also [K22–K28 operations](docs/ENGINEERING-K22-K28.md) for the temporary branch overlay, context profiles/delta, domain dictionary, eval, architecture map, runtime observations and gaps.
+
 ## Maintenance boundary
 
 See [large Knowledge stores and lossless storage repack](docs/KNOWLEDGE-STORAGE.md) for scoped retrieval, compressed storage compatibility, preview, approval and safe backup.

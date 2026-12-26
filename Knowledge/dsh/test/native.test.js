@@ -330,8 +330,8 @@ test('native Knowledge tools select isolated current projects, switch workspace 
   const other=await r.harness.create('other-project',{provider:'fixture',model:'fixture'},{cwd:b.project});
   const absent=join(a.temp,'absent');mkdirSync(absent);
   const empty=await r.harness.create('empty-project',{provider:'fixture',model:'fixture'},{cwd:absent});
-  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,11);
-  for(const name of ['impact','tests','traceability','decisions']){
+  assert.equal(r.ctx.tools.getAll(r.agent).filter(tool=>tool.name.startsWith('mcp__knowledge__')).length,16);
+  for(const name of ['impact','tests','traceability','decisions','dictionary','architecture','runtime','gaps']){
     const result=await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_'+name,name==='impact'?{query:'AlphaProject'}:{});
     assert.equal(result.isError!==true,true,name);
   }
@@ -1050,4 +1050,24 @@ test('Serena relative paths require active project identity and changed source n
   assert.notEqual(bad.status,0,bad.stdout);
   assert.match(bad.stdout,/navigation-source-changed/);
   assert.ok(seen.includes('find_symbol'));
+});
+
+test('K22–K28 native context references omit duplicate payload and gaps command is readable',{timeout:60000},async t=>{
+  const f=fixture(t,'Existing'),r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);
+  r.model.contextReads=1;r.model.contextTask='Existing';
+  await r.send('Inspect Existing class with Knowledge');
+  assert.ok(JSON.stringify(r.model.calls.at(-1)).includes('context_reference'));
+  const delivery=(await r.report())['Context Delivery'];
+  assert.equal(delivery.mode,'reference-only');
+  assert.ok(delivery.deliveredBytes<delivery.fullBytes,JSON.stringify(delivery));
+  const overlay=await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_overlay',{});
+  assert.equal(payload(overlay).branch,'refs/heads/feature');
+  const term=await r.ctx.commands.find(r.agent,'knowledge-term').handler({agent:r.agent,signal:new AbortController().signal,
+    rawInput:JSON.stringify({id:'license',expected_revision:0,data:{canonical:'LicenseType',aliases:['Тип лицензии'],definition:'Reviewed term',source:{kind:'user',reference:'fixture'},targets:[],status:'active'}})});
+  assert.equal(term.kind,'success',term.text);
+  assert.equal(payload(await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_dictionary',{query:'LicenseType'})).terms.length,1);
+  const gaps=await r.ctx.commands.find(r.agent,'knowledge-gaps').handler({agent:r.agent,signal:new AbortController().signal});
+  assert.equal(gaps.kind,'success',gaps.text);
+  assert.equal(JSON.parse(gaps.text).result,'knowledge-gaps');
 });

@@ -1,0 +1,115 @@
+"""K22: disposable, read-only three-layer view, never canonical claims."""
+from pathlib import PurePosixPath
+import hashlib
+import re
+from . import discovery_source as git, engineering_records as er
+from .project import safe_path
+from .util import require, digest, KnowledgeError
+
+MAX_PATHS=2000
+MAX_FILE=512*1024
+MAX_BYTES_READ=8*1024*1024
+DECL=re.compile(r'\b(?:class|struct|interface|record(?:\s+struct)?|enum|delegate)\s+([A-Za-z_]\w*)')
+
+
+def changes(root,*args):
+    result=git.git_process(root,*args)
+    require(result.returncode==0,'overlay-git-diff-failed')
+    parts=result.stdout.decode('utf-8').split('\0')
+    require(parts.pop()=='' and len(parts)%2==0,'overlay-invalid-diff')
+    require(len(parts)//2<=MAX_PATHS,'overlay-path-budget')
+    return {path:status for status,path in zip(parts[::2],parts[1::2])}
+
+
+def layers(root):
+    ref,base,_=git.primary_head(root)
+    require(base,'overlay-primary-unavailable')
+    head=git.git(root,'rev-parse','HEAD',required=True)
+    branch=git.git(root,'symbolic-ref','--quiet','HEAD') or 'detached'
+    index=changes(root,'diff','--cached','--name-status','-z','--no-renames',head,'--')
+    fork=git.git(root,'merge-base',base,head,required=True)
+    require(er.revision(fork),'overlay-merge-base-unavailable')
+    feature=changes(root,'diff','--name-status','-z','--no-renames',fork,head,'--')
+    primary_delta=changes(root,'diff','--name-status','-z','--no-renames',fork,base,'--')
+    difference=changes(root,'diff','--name-status','-z','--no-renames',base,head,'--')
+    dirty=changes(root,'diff','--name-status','-z','--no-renames','--')
+    r=git.git_process(root,'ls-files','--others','--exclude-standard','-z')
+    require(r.returncode==0,'overlay-untracked-unavailable')
+    for p in r.stdout.decode('utf-8').split('\0'):
+        if p:dirty.setdefault(p,'?')
+    paths=set(feature)|set(primary_delta)|set(difference)|set(index)|set(dirty)
+    require(len(paths)<=MAX_PATHS,'overlay-path-budget')
+    return ref,base,head,branch,fork,feature,primary_delta,difference,index,dirty
+
+
+def eligible(p,policy):
+    return er.path_valid(p) and not git._file_exclusion(p,policy) and not any(git._directory_exclusion(q.as_posix(),policy) for q in PurePosixPath(p).parents if q!=PurePosixPath('.'))
+
+
+def tree_blob(root,commit,path):
+    # literal pathspec: a filename is never interpreted as a Git pathspec expression.
+    r=git.git_process(root,'--literal-pathspecs','ls-tree','-z',commit,'--',path)
+    require(r.returncode==0,'overlay-tree-unavailable')
+    if not r.stdout:return None
+    parts=r.stdout.decode('utf-8').rstrip('\0').split('\t',1)
+    mode,kind,oid=parts[0].split()
+    if parts[1]!=path or kind!='blob' or mode not in ('100644','100755'):return None
+    return oid
+
+
+def read_current(root,path,remaining):
+    try:
+        p=safe_path(root/path)
+        if not p.exists():return {'state':'deleted'},0
+        if not p.is_file():return {'state':'not-regular'},0
+        size=p.stat().st_size
+        if size>min(MAX_FILE,remaining):return {'state':'byte-budget'},0
+        with p.open('rb') as f:raw=f.read(min(MAX_FILE,remaining)+1)
+        if len(raw)>min(MAX_FILE,remaining):return {'state':'byte-budget'},0
+        safe_path(p)
+        value={'state':'observed','content_hash':'sha256:'+hashlib.sha256(raw).hexdigest(),'bytes':len(raw)}
+        # Only bounded lexical identifiers, not raw diffs or secret-bearing configuration.
+        if path.casefold().endswith('.cs'):
+            try:value['lexical_type_hints']=sorted(set(DECL.findall(raw.decode('utf-8-sig'))))[:64]
+            except UnicodeError:value['lexical_type_hints']=[]
+        return value,len(raw)
+    except (OSError,KnowledgeError):return {'state':'unavailable'},0
+
+
+def overlay(store,query='',*,max_items=20,max_bytes=16000):
+    require(isinstance(query,str) and len(query)<=1024,'invalid-overlay-query')
+    if not store.path.is_file():return {'ok':True,'result':'knowledge-absent','partial':True,'changes':[]}
+    root=store.project.root
+    # Guard project identity even though the overlay is ephemeral.
+    with store.canonical_connection() as db:
+        initial=layers(root);ref,base,head,branch,fork,feature,primary_delta,difference,index,dirty=initial
+        policy=git.inventory_policy(root);paths=sorted(set(feature)|set(primary_delta)|set(difference)|set(index)|set(dirty))
+        allowed=[p for p in paths if eligible(p,policy)];rows=[];remaining=MAX_BYTES_READ
+        q=query.casefold();observations={}
+        # Scope query by exact path/name or lexical declaration. Never promote
+        # lexical hints to symbols/claims. Bound all IO even on large branches.
+        for path in allowed:
+            if len(observations)>=128:break
+            current,used=read_current(root,path,remaining);remaining-=used
+            observations[path]=current
+            if q and q not in path.casefold() and not any(q in n.casefold() for n in current.get('lexical_type_hints',[])):continue
+            if len(rows)>=max_items+1:continue
+            rows.append({'path':path,'primary_blob':tree_blob(root,base,path),'head_blob':tree_blob(root,head,path),
+                         'feature_change':feature.get(path),'primary_since_fork':primary_delta.get(path),'head_vs_primary':difference.get(path),'staged_change':index.get(path),'working_change':dirty.get(path),
+                         'worktree':current,'authority':'temporary-worktree-observation','primary_claims_may_not_apply':True})
+        if initial!=layers(root) or policy!=git.inventory_policy(root):
+            return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
+        # Re-read observed bytes before publishing (clean status alone does not
+        # detect edits to an already dirty file). No cache survives a query.
+        for path,value in observations.items():
+            current,_=read_current(root,path,MAX_FILE)
+            if value['state']!='byte-budget' and current!=value:
+                return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
+        if (ref,base)!=(git.primary_head(root)[:2]) or head!=git.git(root,'rev-parse','HEAD',required=True) or branch!=(git.git(root,'symbolic-ref','--quiet','HEAD') or 'detached'):
+            return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
+        info={'ok':True,'result':'feature-overlay','primary_ref':ref,'primary_revision':base,'head_revision':head,'branch':branch,'merge_base':fork,
+              'fingerprint':digest([initial,observations]),'scope':'local-remote-tracking-and-worktree','canonical_writes':False,
+              'feature_count':len(feature),'primary_since_fork_count':len(primary_delta),'head_vs_primary_count':len(difference),'staged_count':len(index),'working_count':len(dirty),'excluded_count':len(paths)-len(allowed),
+              'unexamined_count':len(allowed)-len(observations),'partial':len(allowed)>len(observations) or any(x['state'] not in ('observed','deleted') for x in observations.values()),
+              'absence_not_proven':True,'note':'Primary facts describe primary only; feature and dirty observations are temporary. Query again after edits, branch switch, rollback or compaction.'}
+        return er.bounded(info,'changes',rows,max_items,max_bytes)

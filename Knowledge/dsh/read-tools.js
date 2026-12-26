@@ -86,7 +86,7 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       // A host workspace switch during the read must not deliver old-project data.
       signal.throwIfAborted();
       if (!isCurrent()) throw Error('Knowledge: project changed during read; retry');
-      if (name === 'knowledge_context') rememberContext(exec.agent,current,result);
+      if (name === 'knowledge_context') rememberContext(exec.agent,current,result,true);
       return {content:[{type:'text',text:result}]};
     }
   }));

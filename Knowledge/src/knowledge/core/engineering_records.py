@@ -16,7 +16,7 @@ from .access import require_maintainer
 from .semantic_index import text
 
 PREFIX='engineering-v1:'
-KINDS=('decision','trace','run')
+KINDS=('decision','trace','run','term','runtime')
 ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
 HASH=re.compile(r'[0-9a-f]{64}\Z')
 GIT=re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
@@ -97,6 +97,9 @@ def validate_data(kind,row):
         left,right=endpoint(row['from']),endpoint(row['to']);roles=RELATIONS[row['relation']]
         require(left['kind'] in roles[0] and right['kind'] in roles[1] and left!=right,'invalid-trace-relation-endpoints')
         if row['relation']=='supersedes':require(left['kind']==right['kind'],'invalid-trace-supersession')
+    elif kind in ('term','runtime'):
+        from .engineering_intelligence import validate
+        validate(kind,row)
     elif kind=='run':
         require(set(row)=={'artifact_hash','revision','solution','configuration','target','reported_at','cases','authority'}
                 and hash64(row['artifact_hash']) and revision(row['revision']) and scope_shape(row)
@@ -124,7 +127,7 @@ def all_records(db):
             row=envelope['record'];require(isinstance(row,dict) and set(row)=={'kind','id','revision','created_at','data'} and digest(row)==envelope['checksum'] and row['kind'] in KINDS and ident(row['id']) and integer(row['revision']) and string(row['created_at'],128) and k==key(row['kind'],row['id'],row['revision']),'corrupt-engineering-record')
             validate_data(row['kind'],row['data'])
             history=values[row['kind']].setdefault(row['id'],[])
-            require(row['revision']==len(history)+1 and (row['kind']!='run' or row['revision']==1),'engineering-revision-gap')
+            require(row['revision']==len(history)+1 and (row['kind'] not in ('run','runtime') or row['revision']==1),'engineering-revision-gap')
             history.append(row)
         return values
     return view(db,'engineering-v1-records',read)
@@ -155,14 +158,15 @@ def status(db):
     decision_rows=latest(db,'decision');trace_rows=latest(db,'trace');runs=latest(db,'run')
     return {'decisions':dict(Counter(r['data']['status'] for r in decision_rows.values())),
             'trace_links':dict(Counter(r['data']['status'] for r in trace_rows.values())),
+            'dictionary_terms':len(latest(db,'term')),'runtime_observations':len(latest(db,'runtime')),
             'test_runs':len(runs),'test_observations':sum(len(r['data']['cases']) for r in runs.values()),
             'note':'Counts only; query individual records for source freshness.'}
 
 def referenced_snapshots(db):
-    for kind in ('decision','trace'):
+    for kind in ('decision','trace','term','runtime'):
         for history in all_records(db)[kind].values():
             for row in history:
-                endpoints=[row['data']['source']] if kind=='decision' else [row['data']['from'],row['data']['to']]
+                endpoints=[row['data']['source']] if kind=='decision' else [row['data']['from'],row['data']['to']] if kind=='trace' else [row['data']['source'],*row['data']['targets']] if kind=='term' else row['data']['targets']
                 for e in endpoints:
                     if e['kind']=='confluence':yield e['snapshot']
 
@@ -172,7 +176,7 @@ def save(db,kind,identifier,expected,data):
     validate_data(kind,data)
     all_rows=all_records(db);history=all_rows[kind].get(identifier,[])
     require(len(history)==expected,'engineering-revision-conflict',{'current_revision':len(history)})
-    if history and kind=='run':raise KnowledgeError('immutable-test-run')
+    if history and kind in ('run','runtime'):raise KnowledgeError('immutable-engineering-observation')
     record={'kind':kind,'id':identifier,'revision':expected+1,'created_at':life.now(),'data':data}
     raw=canonical_json({'record':record,'checksum':digest(record)})
     require(len(raw.encode())<=8*1024*1024,'engineering-record-too-large')
@@ -293,7 +297,7 @@ class Resolver:
 
 
 def manage(store,request):
-    require_maintainer();require(isinstance(request,dict) and set(request)=={'action','id','expected_revision','data'} and request['action'] in ('decision','trace'),'invalid-engineering-command')
+    require_maintainer();require(isinstance(request,dict) and set(request)=={'action','id','expected_revision','data'} and request['action'] in ('decision','trace','term','runtime'),'invalid-engineering-command')
     kind=request['action'];data=request['data'];validate_data(kind,data)
     from .operations import reject_secrets
     reject_secrets(canonical_json(data))
@@ -302,7 +306,13 @@ def manage(store,request):
         guard(store,db);resolver=Resolver(store,db)
         old=latest(db,kind).get(request['id']);expected=request['expected_revision']
         require((old['revision'] if old else 0)==expected,'engineering-revision-conflict')
-        if kind=='decision':
+        if kind in ('term','runtime'):
+            from .engineering_intelligence import review_write
+            review_write(store,db,resolver,kind,old,expected,data)
+            # Runtime observations are immutable; status is intentionally absent.
+            if kind=='runtime':
+                return {'ok':True,'state':'SAVED','record':save(db,kind,request['id'],expected,data),'authority':'operator-reported-monitoring-observation'}
+        elif kind=='decision':
             if data['status']=='active' and data['source']['kind']!='user':require(resolver.resolve(data['source'])['state']=='current','decision-source-not-current')
             if data['status']=='superseded':
                 successor=latest(db,'decision').get(data['superseded_by']);require(successor and successor['id']!=request['id'] and successor['data']['status']=='active','decision-successor-not-active')

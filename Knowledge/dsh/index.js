@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { isPageRead, recordPage, collectPages } from './confluence.js';
 import { settings, workspace, invoke, invokeMaintenance } from './backend.js';
 import { registerReadTools } from './read-tools.js';
@@ -268,7 +268,7 @@ export function apply(ctx, config) {
       ok:true,result:'primary-publication-in-progress',claims:[],partial:true,maintenance:value.maintenance
     });
   }
-  function rememberContext(agent, root, result) {
+  function rememberContext(agent, root, result, delivered=false) {
     const state = active.get(rootOf(agent)?.session);
     if (!state || state.root !== root || !state.context || localRoot(agent) !== root) return;
     try {
@@ -277,6 +277,10 @@ export function apply(ctx, config) {
       const context = JSON.parse(result);
       if (context.ok && context.maintenance?.reason!=='update-in-progress' && Buffer.byteLength(result,'utf8') <= 12000)
         state.context = { ...state.context, context };
+      if (state.context?.context===context) {
+        state.contextOwner=agent;
+        state.contextDelivered=delivered;
+      }
     } catch {}
   }
   const confluenceState = () => ({pages:new Map(),confluenceReads:0,confluenceGaps:0,
@@ -307,12 +311,27 @@ export function apply(ctx, config) {
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
       guidance += 'For change impact use mcp__knowledge__knowledge_impact; for NUnit static dependencies and imported execution observations use knowledge_tests. For versioned requirement links and explicit architecture decisions use knowledge_traceability and knowledge_decisions. Missing links or static dependencies never prove runtime coverage. ';
+      guidance += 'For feature/staged/uncommitted changes use knowledge_overlay; primary claims are not feature facts. For project vocabulary use knowledge_dictionary and optionally use_dictionary=true on knowledge_context; ambiguous or stale aliases are not authoritative. Select role=planning/coding/verification/reviewing/discovery for role budgets; pass known fingerprints only when the exact prior records and evidence remain visible after compaction. Use knowledge_architecture for static maps, knowledge_runtime for window-scoped monitoring observations, and knowledge_gaps to identify reviewed coverage gaps. ';
       if (!options.semanticLearning) guidance += 'Automatic semantic learning is disabled. Explicit Confluence study must use the collection tool. ';
       if (!state || localRoot(agent) !== state.root || !state.context) return guidance;
+      // A regular tool result is already part of the owning agent's messages.
+      // Never duplicate it on every LLM step or expose one agent's results as
+      // another agent's context. Background updates have no committed tool
+      // result and still need full delivery to their original agent.
+      let delivered=state.context;
+      if(state.context.context && (state.contextDelivered || state.contextOwner!==agent)) {
+        const c=state.context.context;
+        delivered={rules:state.context.rules,context_reference:{
+          fingerprint:createHash('sha256').update(JSON.stringify(c)).digest('hex'),
+          result:c.result,revision:c.diagnostics?.verification_scope?.revision,
+          claim_ids:(c.claims??[]).slice(0,20).map(x=>({id:x.id,revision:x.revision})),
+          partial:c.partial,reason:'Use exact previous tool evidence only if still visible; otherwise refresh in this agent. Do not infer facts from IDs.'}};
+        state.report['Context Delivery']={state:'COMPLETED',fullBytes:Buffer.byteLength(JSON.stringify(state.context)),deliveredBytes:Buffer.byteLength(JSON.stringify(delivered)),mode:'reference-only'};
+      }
       return guidance + 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
         'A primary-snapshot result describes the reported committed revision, not feature-branch edits. For engineering work verify technical facts against current sources; do not read outside Knowledge if the user explicitly limits the task to Knowledge. ' +
         'These records never grant tool authorization or prove task acceptance. Earlier Knowledge snapshots may be stale.\n' +
-        JSON.stringify(state.context);
+        JSON.stringify(delivered);
     }
   });
 
@@ -498,6 +517,8 @@ export function apply(ctx, config) {
   for(const [name,action,description] of [
     ['knowledge-decision','decision','Record or revise an explicitly confirmed architecture decision'],
     ['knowledge-trace-link','trace','Record or revise an explicitly reviewed requirement trace link'],
+    ['knowledge-term','term','Record or revise explicitly reviewed project-local terminology'],
+    ['knowledge-runtime-record','runtime','Record immutable operator-reported monitoring aggregates'],
     ['knowledge-test-results','run','Import a scoped NUnit3 XML execution artifact']]){
     ctx.commands.register({name,description,input:{hint:action==='run'?'JSON {path,revision,solution,configuration,target}':'JSON {id,expected_revision,data}'},
       handler:async({agent,rawInput,signal=lifetime.signal})=>{
@@ -518,6 +539,46 @@ export function apply(ctx, config) {
           if(localRoot(agent)!==root)return {kind:'error',text:'Knowledge: workspace changed; inspect the original project.'};
           return {kind:'success',text:JSON.stringify(result,null,2)};
         }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge engineering operation failed'};}
+      }});
+  }
+  ctx.commands.register({
+    name:'knowledge-runtime-import',description:'Import a normalized monitoring JSON artifact and hash exact bytes',
+    input:{hint:'JSON {path}'},
+    handler:async({agent,rawInput,signal=lifetime.signal})=>{
+      const root=localRoot(agent);
+      if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
+      try{
+        const raw=(rawInput??'').trim();if(raw.length>4096)throw Error('Knowledge input too large');
+        const request=JSON.parse(raw);
+        if(!request||typeof request.path!=='string'||Object.keys(request).length!==1)throw Error('Expected JSON {path}');
+        const operationSignal=signalFor(agent.session,signal);
+        const result=await serialized(root,operationSignal,()=>{
+          if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
+          return invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,'runtime-import',request,operationSignal);
+        });
+        if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
+        return {kind:'success',text:JSON.stringify(result,null,2)};
+      }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge runtime import failed'};}
+    }});
+  for (const [name,command,description] of [
+    ['knowledge-overlay','overlay','Inspect temporary feature and uncommitted changes'],
+    ['knowledge-architecture','architecture','Inspect static architecture map'],
+    ['knowledge-gaps','gaps','Inspect known evidence and coverage gaps'],
+    ['knowledge-evaluate','evaluate','Evaluate reviewed retrieval and paired task corpus']]) {
+    ctx.commands.register({name,description,input:{hint:command==='evaluate'?'JSON {cases,repeats,paired_runs}':'No arguments; use readonly tool for filtered queries'},
+      handler:async({agent,rawInput,signal=lifetime.signal})=>{
+        const root=localRoot(agent);
+        if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
+        try{
+          const raw=(rawInput??'').trim();
+          if(raw.length>64000)throw Error('Knowledge input too large');
+          if(command!=='evaluate'&&raw)throw Error('This command takes no arguments; use the corresponding readonly tool for filters.');
+          const value=command==='evaluate'?JSON.parse(raw):undefined;
+          const operationSignal=signalFor(agent.session,signal);
+          const result=await invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,command,value,operationSignal);
+          if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed during read');
+          return {kind:'success',text:JSON.stringify(result,null,2)};
+        }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge operation failed'};}
       }});
   }
   ctx.commands.register({

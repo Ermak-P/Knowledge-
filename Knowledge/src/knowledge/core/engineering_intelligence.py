@@ -1,0 +1,269 @@
+"""K24/26–28: reviewed vocabulary, architecture, monitoring and gap inventory."""
+from collections import Counter,defaultdict
+from datetime import datetime
+import math
+import re
+from . import engineering_records as er, engineering_analysis as ea, semantic_index as sem
+from .util import canonical_json, digest, require, KnowledgeError
+from . import discovery_source as git
+
+def timestamp(value):
+    if not isinstance(value,str) or len(value)>64:return None
+    try:
+        t=datetime.fromisoformat(value.replace('Z','+00:00'))
+        return t if t.tzinfo else None
+    except ValueError:return None
+
+def user_source(source):
+    return isinstance(source,dict) and set(source)=={'kind','reference'} and source['kind']=='user' and er.string(source['reference'])
+
+def targets(value):
+    require(isinstance(value,list) and len(value)<=16,'invalid-engineering-targets')
+    for x in value:
+        er.endpoint(x);require(x['kind'] in ('claim','confluence','symbol','source','test','decision'),'invalid-engineering-target')
+    require(len({digest(x) for x in value})==len(value),'duplicate-engineering-target')
+
+
+def validate(kind,data):
+    if kind=='term':
+        require(set(data)=={'canonical','aliases','definition','source','targets','status'} and er.string(data['canonical'],256)
+                and er.strings(data['aliases'],32,256) and data['aliases'] and er.string(data['definition'],2048)
+                and data['status'] in ('proposed','active','retired'),'invalid-domain-term')
+        forms=[norm(x) for x in [data['canonical'],*data['aliases']]]
+        require(all(forms) and len(set(forms))==len(forms),'duplicate-domain-alias')
+        if not user_source(data['source']):
+            er.endpoint(data['source']);require(data['source']['kind'] in ('claim','confluence','source'),'invalid-domain-source')
+        targets(data['targets'])
+    elif kind=='runtime':
+        require(set(data)=={'revision','environment','window_start','window_end','source_system','query_reference','artifact_hash','measurements','targets'}
+                and er.revision(data['revision']) and er.string(data['environment'],128)
+                and er.string(data['source_system'],128) and er.string(data['query_reference'],512)
+                and er.hash64(data['artifact_hash']),'invalid-runtime-observation')
+        start=timestamp(data['window_start']);end=timestamp(data['window_end'])
+        require(start and end and start<end,'invalid-runtime-window')
+        require(isinstance(data['measurements'],list) and 0<len(data['measurements'])<=100,'invalid-runtime-measurements')
+        for m in data['measurements']:
+            require(isinstance(m,dict) and set(m)=={'metric','aggregation','value','unit','sample_count'}
+                    and er.string(m['metric'],128) and m['aggregation'] in ('count','sum','mean','min','max','p50','p90','p95','p99','rate','instant')
+                    and type(m['value']) in (int,float) and abs(m['value'])<=1e100 and math.isfinite(m['value'])
+                    and er.string(m['unit'],64) and (m['sample_count'] is None or type(m['sample_count']) is int and 0<=m['sample_count']<=10**12),
+                    'invalid-runtime-metric')
+        targets(data['targets'])
+    else:raise KnowledgeError('invalid-engineering-kind')
+
+
+def norm(value):return ' '.join(re.findall(r'\w+',value.casefold(),re.UNICODE))
+
+def term_source_current(value):
+    return value['state']=='current' and (value.get('endpoint',{}).get('kind')!='claim' or value.get('status')=='CONFIRMED')
+
+def review_write(store,db,resolver,kind,old,expected,data):
+    if kind=='term' and data['status']=='active':
+        if not user_source(data['source']):require(term_source_current(resolver.resolve(data['source'])),'dictionary-source-not-current')
+        for t in data['targets']:require(resolver.resolve(t)['state']=='current','dictionary-target-not-current')
+    elif kind=='runtime':
+        require(old is None and expected==0,'immutable-runtime-observation')
+        sha=data['revision'];require(git.git(store.project.root,'rev-parse','--verify',sha+'^{commit}',required=True)==sha,'runtime-revision-unavailable')
+        for t in data['targets']:
+            if t['kind'] in ('source','symbol','test'):require(t['revision']==sha,'runtime-target-revision-mismatch')
+            require(resolver.resolve(t)['state']=='current','runtime-target-not-current')
+        if resolver.loaded and resolver.snapshot is not None:require(git.primary_current(store.project.root,resolver.snapshot),'runtime-target-changed-during-write')
+
+
+def term_rows(store,db,query,history=False,exact=False):
+    needle=norm(query);resolver=er.Resolver(store,db);rows=[]
+    for i,versions in er.all_records(db)['term'].items():
+        row=versions[-1];d=row['data']
+        forms=[norm(x) for x in [d['canonical'],*d['aliases']]]
+        if needle and not any(' '+f+' ' in ' '+needle+' ' for f in forms) and (exact or not any(needle in f for f in forms)):continue
+        if d['status']!='active' and not history:continue
+        source={'state':'current','proof':'explicit-user-reference'} if user_source(d['source']) else resolver.resolve(d['source'])
+        proofs=[resolver.resolve(t) for t in d['targets']]
+        current=d['status']=='active' and term_source_current(source) and all(t['state']=='current' for t in proofs)
+        rows.append({**row,'current':current,'source_state':source,'target_states':proofs,**({'history':versions} if history else {})})
+    if resolver.loaded and resolver.snapshot is not None and not git.primary_current(store.project.root,resolver.snapshot):
+        return []
+    return rows
+
+
+def dictionary(store,query='',*,history=False,max_items=20,max_bytes=16000):
+    require(isinstance(query,str) and len(query)<=1024 and type(history) is bool,'invalid-dictionary-query')
+    if not store.path.is_file():return ea.unavailable('knowledge-absent','terms')
+    with store.canonical_connection() as db:
+        rows=term_rows(store,db,query,history)
+        aliases=defaultdict(set)
+        for row in rows:
+            if row['current']:
+                d=row['data']
+                for form in [d['canonical'],*d['aliases']]:aliases[norm(form)].add(row['id'])
+        conflicts=[{'alias':a,'term_ids':sorted(ids)} for a,ids in aliases.items() if len(ids)>1][:20]
+        return er.bounded({'ok':True,'result':'domain-dictionary','ambiguous_aliases':conflicts,'authority':'reviewed-project-local-vocabulary','partial':bool(conflicts),'absence_not_proven':True},'terms',rows,max_items,max_bytes)
+
+
+def expand_terms(store,task):
+    with store.canonical_connection() as db:
+        # Match complete normalized aliases, never fuzzy synonyms or hypotheses.
+        rows=term_rows(store,db,task,exact=True)
+        owners=defaultdict(set)
+        for r in rows:
+            if r['current']:
+                for alias in [r['data']['canonical'],*r['data']['aliases']]:owners[norm(alias)].add(r['id'])
+        result=[]
+        for r in rows:
+            if not r['current']:continue
+            d=r['data'];matched=[a for a in d['aliases'] if ' '+norm(a)+' ' in ' '+norm(task)+' ']
+            if matched and all(len(owners[norm(a)])==1 for a in matched):
+                result.append({'id':r['id'],'revision':r['revision'],'canonical':d['canonical'],'matched_aliases':matched})
+        return result[:8]
+
+
+def architecture(store,query='',*,configuration='Debug',target='net10.0',solution=None,scope='primary',max_items=30,max_bytes=24000):
+    require(isinstance(query,str) and len(query)<=1024,'invalid-architecture-query')
+    if not store.path.is_file():return ea.unavailable('knowledge-absent','components')
+    with store.canonical_connection() as db:
+        snap,g,reason=ea.graph(store,db,configuration,target,solution,scope)
+        if g is None:return ea.unavailable(reason,'components')
+        meta,nodes,edges=g;by_id={n['id']:n for n in nodes}
+        counts=defaultdict(Counter);rel=defaultdict(list);project_nodes={};matched_projects=set()
+        for n in nodes:
+            counts[n['project']][n['kind']]+=1
+            if query and query.casefold() in n['signature'].casefold():matched_projects.add(n['project'])
+            if n['kind']=='project':project_nodes[n['project']]=n
+        for e in edges:
+            if e['kind']=='declares':continue
+            a,b=by_id[e['from']],by_id[e['to']]
+            if a['project']!=b['project']:rel[(a['project'],b['project'],e['kind'])].append(e)
+        chosen=[p for p in sorted(counts) if not query or query.casefold() in p.casefold() or p in matched_projects]
+        selected=set(chosen[:max_items]);links=[];proofs=[]
+        for (a,b,kind),items in sorted(rel.items()):
+            if a not in selected and b not in selected:continue
+            if len(links)>=min(60,max_items*2):break
+            evidence=[]
+            for e in items[:2]:
+                p=e['evidence'];proofs.append(e)
+                evidence.append({**p,'content_hash':meta['proofs'][p['path']]['hash'],'revision':meta['revision'],'from_symbol':e['from'],'to_symbol':e['to']})
+            links.append({'from':a,'to':b,'kind':kind,'count':len(items),'evidence':evidence})
+        rows=[{'project':p,'declarations':dict(counts[p]),'project_symbol':ea.bind(meta,project_nodes[p]) if p in project_nodes else None} for p in chosen[:max_items]]
+        try:ea.verify(store,snap,meta,[project_nodes[p] for p in selected if p in project_nodes],proofs,scope)
+        except (KnowledgeError,OSError,ValueError,TypeError,KeyError):return ea.unavailable('semantic-index-invalid-or-stale','components')
+        info={'ok':True,'result':'architecture-map','authority':'static-compiler-graph','revision':meta['revision'],'scope':scope,'solution':meta['solution'],
+              'project_count':len(counts),'cross_project_relationship_groups':len(rel),'relationships':links,
+              'partial':not meta['complete'] or len(chosen)>len(selected) or len(links)<len(rel),'gaps':meta['gaps'][:8],'absence_not_proven':True,'runtime_verified':False}
+        while links and len(canonical_json(info).encode())>max_bytes//2:links.pop();info['partial']=True
+        return er.bounded(info,'components',rows,max_items,max_bytes)
+
+
+def runtime(store,query='',*,max_items=20,max_bytes=16000):
+    require(isinstance(query,str) and len(query)<=1024,'invalid-runtime-query')
+    if not store.path.is_file():return ea.unavailable('knowledge-absent','observations')
+    with store.canonical_connection() as db:
+        resolver=er.Resolver(store,db);snap=resolver.primary();rows=[]
+        for row in sorted(er.latest(db,'runtime').values(),key=lambda x:x['created_at'],reverse=True):
+            d=row['data']
+            if query and query.casefold() not in canonical_json(d).casefold():continue
+            proofs=[resolver.resolve(t) for t in d['targets']]
+            rows.append({**row,'same_primary_revision':bool(snap and snap['revision']==d['revision']),
+                         'target_states':proofs,'authority':'operator-reported-monitoring-observation',
+                         'independently_verified':False,'causation_proven':False})
+        if snap and not git.primary_current(store.project.root,snap):return ea.unavailable('runtime-primary-changed-during-read','observations')
+        return er.bounded({'ok':True,'result':'runtime-knowledge','absence_not_proven':True,
+                           'note':'Window-scoped reported aggregates, not live monitoring or general proof of behavior.'},'observations',rows,max_items,max_bytes)
+
+
+def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,max_items=30,max_bytes=20000):
+    require(isinstance(query,str) and len(query)<=1024,'invalid-gaps-query')
+    if not store.path.is_file():return ea.unavailable('knowledge-absent','gaps')
+    rows=[]
+    def gap(kind,identifier,reason,next_action,priority='review'):
+        row={'kind':kind,'id':identifier,'reason':reason,'next_action':next_action,'priority':priority,'absence_not_proven':True}
+        if not query or query.casefold() in canonical_json(row).casefold():rows.append(row)
+    with store.canonical_connection() as db:
+        resolver=er.Resolver(store,db);snap,g,reason=ea.graph(store,db,configuration,target,solution,'primary')
+        records=store._records(db,copy=False)
+        from . import lifecycle as life, confluence
+        states=life.latest(db,copy=False);evidence={e['id']:e for e in records['evidence']}
+        engineering=er.all_records(db)
+        if g is None:gap('architecture','semantic-index',reason,'Build or refresh knowledge-semantic-index','high')
+        else:
+            meta,nodes,edges=g
+            for x in meta['gaps']:gap('architecture',x['project'],x['reason'],'Inspect compiler coverage and restore inputs','high')
+            if meta['unindexed_calls']:gap('architecture','unindexed-calls',str(meta['unindexed_calls'])+' calls outside index','Inspect external/dynamic consumers')
+            test_count=sum(bool((n.get('test') or {}).get('is_test')) for n in nodes)
+            if not test_count:gap('tests','nunit-inventory','No bound NUnit test methods in selected graph','Check selected solution and package metadata')
+            if not any(r[-1]['data']['revision']==meta['revision'] and r[-1]['data']['solution']==meta['solution'] and r[-1]['data']['configuration']==configuration and r[-1]['data']['target']==target for r in engineering['run'].values()):
+                gap('tests','execution-artifact','No imported execution result for selected build scope','Run NUnit and import XML')
+        # All rows examined; detailed current-link checks use exact endpoints.
+        linked=defaultdict(set);document_linked=defaultdict(set)
+        for identifier,revisions in engineering['trace'].items():
+            d=revisions[-1]['data']
+            if d['status']!='active':continue
+            a=resolver.resolve(d['from']);b=resolver.resolve(d['to'],historical=d['relation']=='supersedes')
+            if a['state']!='current' or b['state'] not in ('current','historical'):
+                gap('evidence',identifier,'Stale or unavailable reviewed link','Re-review endpoints and revise link','high');continue
+            for t in (d['from'],d['to']):
+                if t['kind']=='claim':linked[t['id']].add(d['relation'])
+                elif t['kind']=='confluence':document_linked[digest(t)].add(d['relation'])
+            if d['relation']=='contradicts':gap('requirements',identifier,'Reviewed discrepancy','Resolve documented/code discrepancy','high')
+        checked_claims=0;unchecked_claims=0
+        for c in records['claims']:
+            state=states[c['id']]
+            if state['lifecycle']!='active':continue
+            from .trust import effective_claim
+            effective=effective_claim(c,evidence)
+            if effective['status']!='CONFIRMED':gap('evidence',c['id'],'Claim is not confirmed','Review with current source evidence')
+            elif not query or query.casefold() in (c['id']+' '+c['statement']).casefold():
+                if checked_claims<128:
+                    checked_claims+=1
+                    state_check=resolver.resolve({'kind':'claim','id':c['id'],'revision':state['revision']})
+                    if state_check['state']!='current':gap('evidence',c['id'],'Current claim evidence could not be verified','Re-review source evidence','high')
+                else:unchecked_claims+=1
+            # Only Confluence-backed claims are requirement inventory; missing
+            # explicit links do not establish lack of code/test implementation.
+            docs=[evidence[i] for i in c['evidence'] if i in evidence and confluence.is_binding(evidence[i].get('source'))]
+            if docs:
+                for e in docs:
+                    try:confluence.verify_evidence(db,e,fresh=True)
+                    except KnowledgeError:gap('requirements',c['id'],'Confluence evidence changed or unavailable','Refresh document and review claim','high');break
+                relations=set(linked[c['id']])
+                for e in docs:
+                    source=e['source'];relations.update(document_linked[digest({'kind':'confluence','identity':source['identity'],'revision':source['revision'],'snapshot':source['snapshot'],'quote':e['description']})])
+                if 'implements' not in relations:gap('implementation',c['id'],'No current reviewed implementation link','Inspect C#/SQL/config and review implements link')
+                if 'verified_by' not in relations:gap('tests',c['id'],'No current reviewed test link','Inspect NUnit tests and review verified_by link')
+        if confluence.validate_control(db):
+            for identifier,payload in db.execute('SELECT identity,payload FROM confluence_pages'):
+                from .util import loads
+                page=loads(payload)
+                if page.get('processing_status') not in ('APPLIED','ANALYZED_NO_CLAIMS','DELETED'):
+                    gap('requirements',identifier,'Registered Confluence page needs review: '+str(page.get('processing_status','UNKNOWN')),'Resume knowledge-confluence and review candidates')
+        if not engineering['term']:gap('dictionary','domain-terms','No reviewed project vocabulary','Record project-specific terminology')
+        if not engineering['runtime']:gap('runtime','monitoring','No reported runtime observations','Import scoped monitoring aggregates')
+        if snap and not sem.snapshot_current(store,snap,'primary'):return ea.unavailable('gaps-primary-changed-during-read','gaps')
+        if resolver.loaded and resolver.snapshot and not git.primary_current(store.project.root,resolver.snapshot):return ea.unavailable('gaps-primary-changed-during-read','gaps')
+    rows.sort(key=lambda r:(r['priority']!='high',r['kind'],r['id'],r['reason']))
+    return er.bounded({'ok':True,'result':'knowledge-gaps','counts_by_kind':dict(Counter(r['kind'] for r in rows)),'checked_claims':checked_claims,'unchecked_claims':unchecked_claims,'partial':bool(unchecked_claims),'absence_not_proven':True,'note':'Inventory of known review gaps; not proof of missing implementation or full coverage.'},'gaps',rows,max_items,max_bytes)
+
+def import_runtime(store,path):
+    """Import exact normalized monitoring JSON bytes; verify hash locally.
+    The measurement/deployment association is still operator-provided."""
+    from pathlib import Path
+    import hashlib
+    from .project import safe_path
+    from .util import loads
+    from .access import require_maintainer
+    require_maintainer()
+    require(isinstance(path,(str,Path)) and str(path),'invalid-runtime-artifact')
+    p=safe_path(Path(path).absolute())
+    require(p.is_file() and p.stat().st_size<=65536,'invalid-runtime-artifact')
+    raw=p.read_bytes()
+    require(len(raw)<=65536,'invalid-runtime-artifact')
+    data=loads(raw.decode('utf-8-sig'))
+    require(isinstance(data,dict) and 'artifact_hash' not in data,'invalid-runtime-artifact')
+    hashed=hashlib.sha256(raw).hexdigest();data={**data,'artifact_hash':hashed}
+    validate('runtime',data)
+    identifier='runtime-'+hashed
+    with store.canonical_connection() as db:
+        prior=er.latest(db,'runtime').get(identifier)
+        if prior:
+            require(prior['data']==data,'runtime-artifact-collision')
+            return {'ok':True,'state':'EXISTING','record':prior,'artifact_hash':hashed}
+    return er.manage(store,{'action':'runtime','id':identifier,'expected_revision':0,'data':data})

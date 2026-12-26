@@ -1,5 +1,7 @@
 # Engineering knowledge · K17–K21
 
+The later [K22–K28 operations](ENGINEERING-K22-K28.md) extend this layer with temporary worktree knowledge, evaluation, vocabulary, architecture maps, monitoring observations and gap inventory.
+
 The existing lexical Discovery and canonical claims remain authoritative for
 their own evidence. The engineering graph is an optional, rebuildable SQLite
 index. The four new native DSH / readonly MCP tools are

@@ -1,7 +1,7 @@
 [
   {
     "name": "knowledge_context",
-    "description": "Read bounded project context. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation.",
+    "description": "Read bounded project context. Optional role (planning/coding/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation.",
     "inputSchema": {
       "properties": {
         "task": {
@@ -37,6 +37,38 @@
           ],
           "default": null,
           "title": "Source Paths"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Role"
+        },
+        "known": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Known"
+        },
+        "use_dictionary": {
+          "default": false,
+          "title": "Use Dictionary",
+          "type": "boolean"
         }
       },
       "required": [
@@ -356,6 +388,185 @@
         }
       },
       "title": "knowledge_decisionsArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_overlay",
+    "description": "Read ephemeral primary/feature/staged/dirty changes with current file hashes and lexical C# hints. Never canonical facts; query again after edit or branch change.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 20,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_overlayArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_dictionary",
+    "description": "Read project-local reviewed domain terminology, aliases, source freshness and ambiguous mappings.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "history": {
+          "default": false,
+          "title": "History",
+          "type": "boolean"
+        },
+        "max_items": {
+          "default": 20,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_dictionaryArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_architecture",
+    "description": "Read static architecture map grouped by projects and cross-project compiler relationships with source proof; no runtime inference.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "configuration": {
+          "default": "Debug",
+          "title": "Configuration",
+          "type": "string"
+        },
+        "target": {
+          "default": "net10.0",
+          "title": "Target",
+          "type": "string"
+        },
+        "solution": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solution"
+        },
+        "scope": {
+          "default": "primary",
+          "title": "Scope",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 30,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 24000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_architectureArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_runtime",
+    "description": "Read explicit window-scoped monitoring observations, Git revision, source and reviewed target links; not live or independently verified.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "max_items": {
+          "default": 20,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 16000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_runtimeArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "knowledge_gaps",
+    "description": "Find known coverage gaps, stale links, requirements without reviewed implementation/tests and missing runtime/vocabulary evidence; not proof of absence.",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "default": "",
+          "title": "Query",
+          "type": "string"
+        },
+        "configuration": {
+          "default": "Debug",
+          "title": "Configuration",
+          "type": "string"
+        },
+        "target": {
+          "default": "net10.0",
+          "title": "Target",
+          "type": "string"
+        },
+        "solution": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Solution"
+        },
+        "max_items": {
+          "default": 30,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "default": 20000,
+          "title": "Max Bytes",
+          "type": "integer"
+        }
+      },
+      "title": "knowledge_gapsArguments",
       "type": "object"
     }
   },

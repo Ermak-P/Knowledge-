@@ -33,7 +33,7 @@ class EngineeringFixture(unittest.TestCase):
         (self.root/'Demo.slnx').write_text('<Solution>'+''.join(f'<Project Path="{p}/{p}.csproj" />' for p in self.projects)+'</Solution>',encoding='utf8')
         (self.root/'schema.sql').write_text('SELECT 1;\n',encoding='utf8')
         (self.root/'.gitignore').write_text('.knowledge/\n.knowledge-control.lock\nobj/\nbin/\n',encoding='utf8')
-        git(self.root,'init','-b','main');git(self.root,'config','user.name','Synthetic');git(self.root,'config','user.email','fixture@example.invalid');self.commit()
+        git(self.root,'init','-b','main');git(self.root,'config','user.name','Synthetic');git(self.root,'config','user.email','fixture@example.invalid');git(self.root,'config','core.autocrlf','false');self.commit()
         self.store=initialized(self.root);self.assertTrue(manual_knowledge.run(self.store,initialize=True)['ok'])
         self.settings={'analyzer':self.analyzer,'solution':'Demo.slnx','target':'net10.0','configuration':'Debug'}
 
@@ -144,7 +144,7 @@ class EngineeringFixture(unittest.TestCase):
         doc={**source,'quote':quote};claim={'kind':'claim','id':'cf.claim','revision':1};node=self.endpoint('Core','Work');test=self.endpoint('Tests','Checks','test')
         before=er.trace(self.store,'cf.claim',max_bytes=100000);self.assertTrue(before['requirements_coverage'][0]['review_required'])
         self.link('document',claim,doc,'documented_by');self.link('implementation',node,claim,'implements');self.link('tests',claim,test,'verified_by')
-        sql={'kind':'source','path':'schema.sql','revision':node['revision'],'content_hash':'sha256:'+hashlib.sha256((self.root/'schema.sql').read_bytes()).hexdigest(),'line':1,'quote':'SELECT 1;'}
+        sql={'kind':'source','path':'schema.sql','revision':node['revision'],'content_hash':'sha256:'+hashlib.sha256(sem.git.git_process(self.root,'show',node['revision']+':schema.sql').stdout).hexdigest(),'line':1,'quote':'SELECT 1;'}
         self.link('sql',sql,claim,'implements')
         with self.assertRaisesRegex(KnowledgeError,'trace-evidence-not-current'):self.link('fake',node,{**doc,'quote':'Fabricated sentence'},'implements')
         good=er.trace(self.store,'cf.claim',max_bytes=100000);self.assertEqual(len(good['links']),4);self.assertTrue(all(x['current'] for x in good['links']));self.assertFalse(good['requirements_coverage'][0]['review_required'])

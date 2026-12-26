@@ -36,7 +36,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
     async def test_readonly_mcp_exposes_only_consumer_tools(self):
         async with self.readonly_session() as (_,_,session):
             tools=await session.list_tools()
-            self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions','knowledge_capabilities','knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_decisions'})
+            self.assertEqual({t.name for t in tools.tools},{'knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_instructions','knowledge_capabilities','knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_decisions','knowledge_overlay','knowledge_dictionary','knowledge_architecture','knowledge_runtime','knowledge_gaps'})
 
     async def test_native_read_shares_mcp_catalog_and_contract(self):
         from knowledge.adapters.dsh.native_read import call, catalog
@@ -50,6 +50,12 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                 ('knowledge_tests', {'query':'Synthetic'}),
                 ('knowledge_traceability', {'query':'Synthetic'}),
                 ('knowledge_decisions', {'query':'NUnit'}),
+                ('knowledge_overlay', {}),
+                ('knowledge_dictionary', {}),
+                ('knowledge_architecture', {}),
+                ('knowledge_runtime', {}),
+                ('knowledge_gaps', {}),
+                ('knowledge_context', {'task':'synthetic.root0','role':'planning','known':{}}),
                 ('knowledge_context', {'task': 'synthetic.root0'}),
                 ('knowledge_get_claim', {'identifier': 'synthetic.root0'}),
                 ('knowledge_get_evidence', {'identifier': 'evidence.synthetic.root0'}),

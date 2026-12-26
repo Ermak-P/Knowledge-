@@ -16,6 +16,12 @@ TOKEN_ESTIMATION = 'utf8-bytes/4'
 # A compound identifier in the query (TargetId -> target/id) is a stronger
 # signal in its full form than in its generic parts; fragments still match
 # (retrieval is not lost), they are only down-weighted.
+from contextvars import ContextVar
+ROLE_PROFILE=ContextVar('knowledge_retrieval_role',default=None)
+ROLE_PREFERENCES={'planning':{'architecture','business_rule'},'coding':{'technical_fact'},
+                  'verification':{'business_rule','technical_fact'},'reviewing':{'architecture','business_rule'},
+                  'discovery':{'architecture','technical_fact'}}
+
 FRAGMENT_WEIGHT = 0.5
 
 _WORD = re.compile(r'[^\W_]+', re.UNICODE)
@@ -314,6 +320,10 @@ class ContextEngine:
                     breakdown['source_path'] = 20.0
             if not breakdown:
                 continue
+            # Role changes ordering of already relevant results only; never
+            # invents a match or weakens exact ID/source and freshness checks.
+            if claim['type'] in ROLE_PREFERENCES.get(ROLE_PROFILE.get(),()):
+                breakdown['role_preference']=0.75
             quality = sum(1 for item in doc['evidence_items']
                           if item['status'] == 'active'
                           and item['type'] in ('direct-authoritative', 'direct-technical')

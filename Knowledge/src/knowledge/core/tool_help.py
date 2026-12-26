@@ -2,10 +2,10 @@
 from .diagnostic_contract import contracts
 
 TOOL_NAMES = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence', 'knowledge_instructions',
-              'knowledge_capabilities', 'knowledge_symbols', 'knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_decisions', 'knowledge_scan', 'knowledge_scan_diagnostics', 'knowledge_submit_candidates',
+              'knowledge_capabilities', 'knowledge_symbols', 'knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_decisions','knowledge_overlay','knowledge_dictionary','knowledge_architecture','knowledge_runtime','knowledge_gaps', 'knowledge_scan', 'knowledge_scan_diagnostics', 'knowledge_submit_candidates',
               'knowledge_plan', 'knowledge_semantic_preflight', 'knowledge_change_review', 'knowledge_source_read', 'knowledge_confluence'}
 READ_TOOLS = {'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence',
-              'knowledge_instructions', 'knowledge_capabilities', 'knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_decisions'}
+              'knowledge_instructions', 'knowledge_capabilities', 'knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_decisions','knowledge_overlay','knowledge_dictionary','knowledge_architecture','knowledge_runtime','knowledge_gaps'}
 
 SUBMISSION = {
     'proposals': [{
@@ -22,6 +22,11 @@ HELP = {
     'knowledge_tests': ('Find NUnit compiler-bound test methods, static dependencies, lifecycle methods and explicitly imported NUnit XML observations. Mixed pass/fail at the same scope is only potential flakiness; static relation is not coverage.', {'query':'Calculate'}),
     'knowledge_traceability': ('Read reviewed versioned requirement links and their current/stale evidence. Missing links do not prove absence of implementation.', {'query':'requirement'}),
     'knowledge_decisions': ('Read explicit versioned architecture decisions, reasons, alternatives, constraints, source and review conditions. No automatic decision approval.', {'query':'NUnit'}),
+    'knowledge_overlay': ('Read temporary primary, feature, staged and dirty source changes separately. Not canonical facts.', {'query':'Calculator'}),
+    'knowledge_dictionary': ('Read reviewed project-local terminology and source freshness. Ambiguity is explicit.', {'query':'Тип лицензии'}),
+    'knowledge_architecture': ('Read static project dependency map and source-bound relationship groups.', {}),
+    'knowledge_runtime': ('Read operator-reported scoped monitoring aggregates. No live query or causal inference.', {}),
+    'knowledge_gaps': ('Inspect known architecture, requirements, implementation, test and evidence review gaps.', {}),
     'knowledge_get_claim': ('Use an ID from context. Set history=true to read revisions.', {'identifier': 'example.claim'}),
     'knowledge_get_evidence': ('Use an evidence ID from a claim.', {'identifier': 'example.evidence'}),
     'knowledge_instructions': ('Omit the tool to list available help. Omit the name for a tool overview. Specify a project instruction name to query stored instructions.', {}),
