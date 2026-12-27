@@ -5,7 +5,7 @@ import sqlite3
 from . import discovery, storage_repack
 from .access import require_maintainer
 from .plan_storage import own
-from .util import KnowledgeError, require
+from .util import KnowledgeError, digest, require
 
 
 def import_candidates(store):
@@ -116,23 +116,29 @@ def automatic(store,request):
     require_maintainer()
     require(store.path.exists(),'knowledge-store-absent')
     require(isinstance(request,dict) and request.get('action') in ('refresh','import')
-            and set(request)==({'action','revision','scan'} if request['action']=='import' else {'action','revision'})
-            and isinstance(request['revision'],str) and
-            (request['action']=='refresh' or isinstance(request['scan'],str)),
+            and isinstance(request.get('revision'),str)
+            and (set(request)=={'action','revision','scan'} and isinstance(request['scan'],str)
+                 if request['action']=='import' else set(request) in ({'action','revision','ref'},{'action','revision'})),
             'invalid-primary-publication-request')
-    _,revision,_=discovery_source.primary_head(store.project.root)
-    require(revision and revision==request['revision'],'primary-publication-source-changed')
+    ref,revision,_=discovery_source.primary_head(store.project.root)
+    require(ref and revision and revision==request['revision'],'primary-publication-source-changed')
     if request['action']=='refresh':
-        scan=discovery.automatic_scan(store)
+        # Old directives without ref proof cannot authorize publication after
+        # a default-branch switch at the same SHA. Ask for a fresh context.
+        require(request.get('ref')==digest(ref),'primary-publication-source-changed')
+        scan=discovery.automatic_scan(store,expected_primary=(ref,revision))
         if not scan.get('scan_id'):
             return {'ok':True,'state':'COMPLETED_WITH_GAPS','discovery':scan}
-        scan_id,revision=scan['scan_id'],scan['revision']
+        require((scan['branch'],scan['revision'])==(ref,revision),'primary-publication-source-changed')
+        scan_id=scan['scan_id']
     else:
         with store.observation_connection() as db:
             current=publication.current_scan(store,db,request['scan'])
             require(current['snapshot']['revision']==revision,'primary-publication-source-changed')
             scan_id=current['id']
         scan={'state':'SKIPPED','reason':'already-scanned','scan_id':scan_id,'revision':revision}
+    require(discovery_source.primary_head(store.project.root)[:2]==(ref,revision),
+            'primary-publication-source-changed')
     imported=import_primary(store,scan_id,revision)
     with store.observation_connection() as db:
         current=publication.current_scan(store,db,scan_id)

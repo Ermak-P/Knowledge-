@@ -1,4 +1,5 @@
 """Bind automatic Knowledge to a verified Git history, independently of cwd."""
+import hashlib
 import re
 from .util import canonical_json, digest, fingerprint, loads, require
 from . import discovery_source as git
@@ -59,12 +60,15 @@ def verify(root, binding, revision=None, *, allow_remote_change=False):
                 {'next_action':'Run knowledge-update to verify the remote history before using this database.'})
 
 
-def guard(store, db):
+def guard(store, db, *, bind_empty=False):
     if getattr(store.project,'global_store',False):
         return
     binding=baseline(db)
     if binding is None:
         require_enrolled(store,db)
+        if bind_empty:
+            initial(db,store.project.root)
+            binding=baseline(db)
     verify(store.project.root,binding)
 
 
@@ -81,7 +85,7 @@ def initial(db, root):
         publish(db,revision,remote_key(root))
     else:
         remote=remote_key(root)
-        head=git.git(root,'rev-parse','--verify','HEAD^{commit}') if remote else None
+        head=git.git(root,'rev-parse','--verify','HEAD^{commit}')
         if head:
             # CR-only repositories may have an origin and a checked-out commit
             # but no tracking default. Bind the local history without claiming
@@ -89,14 +93,52 @@ def initial(db, root):
             publish(db,head,remote,primary=False)
 
 
+# Schema and observational metadata alone cannot identify a previous project.
+# Anything else (including all engineering revisions and future extensions)
+# requires explicit enrollment when an existing store acquires a Git history.
+EMPTY_KEYS=frozenset(('format','project','p1','operations','confluence-schema',
+    'confluence-sync-schema','confluence-command-schema','publication-fetch-v1',
+    'primary-remote-check-v1','storage-repack-observation-v1'))
+
 def require_enrolled(store, db):
-    if not remote_key(store.project.root):
+    root=store.project.root
+    if not (git.git(root,'rev-parse','--verify','HEAD^{commit}') or remote_key(root)):
         return
     tables={name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for table in ('records','queue','scans','confluence_pages','operational_current'):
-        if table in tables and db.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():
-            require(False,'repository-binding-required',{'next_action':
-                'Use repository-bind-preview and repository-bind-apply to explicitly bind legacy data after verifying its origin.'})
+    def needs_binding():
+        for table in sorted(tables-{'metadata','sqlite_sequence'}):
+            if db.execute('SELECT 1 FROM "'+table.replace('"','""')+'" LIMIT 1').fetchone():
+                return True
+        return any(key not in EMPTY_KEYS for key, in db.execute('SELECT key FROM metadata'))
+    require(not needs_binding(),'repository-binding-required',{'next_action':
+        'Use repository-bind-preview and repository-bind-apply to explicitly bind legacy data after verifying its origin.'})
+
+
+def legacy_fingerprint(db):
+    """Bind the approval to every persisted table, including extension history.
+
+    Stream raw rows in deterministic order so large snapshots are not all held
+    in memory and unknown metadata is never silently omitted from the approval.
+    """
+    import sqlite3
+    cursor=sqlite3.Connection.cursor(db);cursor.row_factory=None
+    hashed=hashlib.sha256(b'knowledge-repository-enrollment-v2\0')
+    try:
+        tables=cursor.execute("SELECT name,sql FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()
+        for table,ddl in tables:
+            hashed.update(canonical_json([table,ddl]).encode());hashed.update(b'\n')
+            quoted='"'+table.replace('"','""')+'"'
+            columns=cursor.execute('PRAGMA table_info('+quoted+')').fetchall()
+            keys=sorted((col[5],col[1]) for col in columns if col[5])
+            order=','.join('"'+name.replace('"','""')+'"' for _,name in keys) or 'rowid'
+            for row in cursor.execute('SELECT * FROM '+quoted+' ORDER BY '+order):
+                for cell in row:
+                    raw=cell if isinstance(cell,bytes) else canonical_json(cell).encode()
+                    hashed.update(b'B' if isinstance(cell,bytes) else b'J')
+                    hashed.update(len(raw).to_bytes(8,'big'));hashed.update(raw)
+                hashed.update(b'R')
+        return 'sha256:'+hashed.hexdigest()
+    finally:cursor.close()
 
 
 def _enrollment(store, db):
@@ -107,14 +149,11 @@ def _enrollment(store, db):
     primary=revision is not None
     if not primary:
         revision=git.git(root,'rev-parse','--verify','HEAD^{commit}')
-    require(remote and revision,'repository-history-unavailable')
+    require(revision,'repository-history-unavailable')
     verify(root,{'revision':revision,'remote':None,'primary':primary},revision)
     # Never automatically reset an existing binding, even on force-push.
-    from . import lifecycle as life
-    state={'records':store._records(db),'queue':store._queue_rows(db),
-           'revisions':life.latest(db) if life.enabled(db) else {}}
     value={'project':store.project.identity,'remote':remote,'ref':ref,'revision':revision,
-           'primary':primary,'legacy_state':fingerprint(state)}
+           'primary':primary,'legacy_state':legacy_fingerprint(db)}
     return {'ok':True,'preview':value,'fingerprint':fingerprint(value)}
 
 
@@ -124,7 +163,7 @@ def enrollment_preview(store):
 
 
 def enroll(store, approval):
-    with store.connection(True) as db:
+    with store.connection(True, repository_guard=False) as db:
         result=_enrollment(store,db)
         require(result['fingerprint']==approval,'exact-repository-binding-approval-required')
         value=result['preview']

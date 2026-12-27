@@ -33,7 +33,7 @@ class PublicationTests(unittest.TestCase):
 
     def request(self,query='ExtraWidget'):
         control=self.context(query)['maintenance']
-        return {k:control[k] for k in ('action','revision','scan') if k in control}
+        return {k:control[k] for k in ('action','revision','scan','ref') if k in control}
 
     def publication(self):
         return inspect(self.root)['primary_snapshot'].get('publication',{})

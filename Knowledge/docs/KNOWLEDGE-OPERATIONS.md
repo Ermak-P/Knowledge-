@@ -95,3 +95,31 @@ Automatic capture from the old Harness is not supported. Use explicit full or in
 `knowledge memory-teach` accepts explicit user-authored text and optional declarative preserve-format bindings. The DSH tool `knowledge_instructions` reads those records; it grants no execution or resource startup permission. `memory-ingest`, `memory-rebind`, Docker/Kafka procedure templates and protocol probes have been removed. Historical operational records remain readable and their seals are checked. Historical transfer records are validated and listed by `memory-inspect`. The `memory-transfer-recover` route is removed; resolve incomplete historical transfers with the archived runtime before upgrading. The old scan command aliases and standalone worker command interfaces are removed; use `knowledge_scan` for the durable DSH workflow or `knowledge scan` for explicit synchronous operator use. Restart MCP and workers after installing updated source.
 
 Historical execution events and transfer records remain in SQLite and are validated, but lookup/inspection no longer reconstructs execution signals or binding state. Only user instructions participate in passive lookup; old observed experience candidates remain in inspection/history.
+
+### Primary snapshot and repository binding (K29–K31)
+
+A primary read with a verified scan history requires an exact scan for the
+current default ref, commit, extractor and policy. Changing the ref at the
+same commit still requires a matching scan. Legacy stores without verified
+primary history expose their working-tree/document verification scope. K25
+evaluation requires a verified primary ref and snapshot identity, an unchanged
+database snapshot throughout the corpus, and repeatable claim/evidence payloads.
+
+Refresh directives carry the requested commit SHA and a fixed-size SHA-256
+digest of the default ref (`ref`). The native DSH host preserves both, including
+with the 256-byte response budget. Import directives bind the exact scan ID.
+The maintainer rechecks the requested pair before and after the isolated fetch.
+If origin advances in the meantime, no new commit is published under the old
+request. The existing bounded retry reads the newer directive; a new request
+must authorize its publication. Older refresh directives without the ref
+digest are rejected and must be obtained again from the upgraded reader.
+
+A local Git repository with a committed HEAD is anchored even without origin.
+An empty store created before git init acquires its first binding before a
+data write or discovery checkpoint. Populated legacy stores with no established
+binding require explicit enrollment once Git history exists, including stores
+containing only engineering metadata. Enrollment is available for a local
+committed HEAD without origin. A preview binds all persisted table contents
+and the exact target history. If the approval no longer matches, obtain a
+new preview. Gitless project and shared user memory remain usable. No reset,
+database recreation or data deletion is required.

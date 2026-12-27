@@ -141,13 +141,17 @@ class Store:
         self.base, self.path = self.project.base, self.project.db
 
     @contextmanager
-    def connection(self,write=False):
+    def connection(self,write=False, *, repository_guard=True):
         from .coordination import gate
         from .access import require_maintainer, readonly
         if write:
             require_maintainer()
         with gate(self.project.root, readonly=readonly(), global_store=getattr(self.project, 'global_store', False)):
-            with self._connection(write) as db:yield db
+            with self._connection(write) as db:
+                if write and repository_guard:
+                    from .repository_binding import guard
+                    guard(self,db,bind_empty=True)
+                yield db
 
     @contextmanager
     def canonical_connection(self):

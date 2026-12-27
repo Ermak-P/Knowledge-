@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','confluence-source-status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -64,6 +64,16 @@ def execute(a):
         raise KnowledgeError('semantic-request-controls-conflict')
     if a.native_review and a.command!='memory-learn':
         raise KnowledgeError('native-review-controls-conflict')
+    if a.command=='confluence-source-status':
+        from . import confluence
+        from .access import require_maintainer
+        from .util import require
+        require_maintainer()
+        value=session_input(a)
+        require(isinstance(value,dict) and set(value)=={'action','request'}
+                and value['action'] in ('confirm_deleted','confirm_restored')
+                and isinstance(value['request'],dict),'invalid-confluence-source-status-request')
+        return confluence.dispatch(Store(a.root),value['action'],value['request'])
     if a.command=='confluence-collect':
         from . import confluence
         from .access import require_maintainer

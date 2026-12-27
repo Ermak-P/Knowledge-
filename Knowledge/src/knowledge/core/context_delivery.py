@@ -6,7 +6,7 @@ are copied into filtered diagnostics.
 """
 from . import lifecycle as life
 from .retrieval import ContextEngine,tokenize,expand,STOPWORDS,entry,evidence_ref,conflict_ref,matches_source
-from .util import canonical_json,canonical_source,require
+from .util import canonical_json,canonical_source,digest,require
 
 MAX_DEPTH=4
 MAX_DIAGNOSTICS=8
@@ -139,6 +139,9 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
         result['message']='Matching knowledge was withheld by confidence policy. Inspect the claim and verify its evidence; it is not a confirmed fact.'
         result['diagnostics']['next_action']='Inspect matching claims or use include_unconfirmed=true for hypotheses.'
     control=None
+    if scope is None:
+        result['diagnostics']['verification_scope']={'kind':'working-tree','state':'working-tree',
+            'comparison':'working-tree-and-registered-documents'}
     if scope is not None:
         pub=scope.get('publication',{})
         control={'action':'refresh' if scope['state']=='refresh-required' else
@@ -146,6 +149,9 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
                  'reason':'stale-snapshot' if scope['state']=='refresh-required' else pub.get('state','UNKNOWN').lower(),
                  'revision':scope['revision']}
         if control['action']=='import':control['scan']=pub['scan_id']
+        # The scan ID already commits to its ref. A refresh has no scan yet,
+        # so carry a fixed-size digest of the expected ref even in tiny replies.
+        if control['action']=='refresh':control['ref']=digest(scope['branch'])
         if pub.get('state')=='BLOCKED' and control['action']=='none':
             control['reason']=next(iter(pub.get('reasons',{})), 'blocked')
         result['maintenance']=control
@@ -255,7 +261,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
             minimal={'ok':True,'result':name,'claims':[],'partial':True,'maintenance':dict(control)}
             if len(canonical_json(minimal).encode())>max_bytes-1:
                 minimal['result']='budget-too-small'
-                if control['action']=='import':minimal['maintenance'].pop('reason',None)
+                minimal['maintenance'].pop('reason',None)
             require(len(canonical_json(minimal).encode())<=max_bytes-1,'context-control-budget-exceeded')
             return minimal
         minimal={'ok':True,'result':'budget-too-small','claims':[],'evidence':[],'conflicts':[],'partial':True,

@@ -134,6 +134,7 @@ def observe(store,value):
     with store.connection(True) as db:
         enable(db);row=db.execute('SELECT 1 FROM confluence_pages WHERE identity=?',(sid,)).fetchone()
         page=deepcopy(cf.page(db,sid)) if row else dict(identity=sid,instance=cf.instance_id(value['instance']),page_id=cf.page_id(value['page_id']),latest_version=0,last_analyzed_version=None,last_applied_version=None)
+        require(not cf.deleted(page),'confluence-page-confirmed-deleted')
         if version<page['latest_version']:return {'ok':True,'identity':sid,'action':'IGNORE_OLDER_METADATA','observed_version':page['latest_version']}
         if version!=page['latest_version']:
             page.pop('analysis_retry',None);page.pop('capture_issue',None)
@@ -150,7 +151,9 @@ def observe(store,value):
 def failure(store,sid,reason):
     require(reason in ('ACCESS_DENIED','TIMEOUT','UNAVAILABLE','NOT_FOUND_UNCONFIRMED','INCOMPLETE_RESPONSE'),'invalid-confluence-failure-kind')
     with store.connection(True) as db:
-        enable(db);page=deepcopy(cf.page(db,sid));page.update(last_checked=life.now(),last_error=reason,availability='verification-failed')
+        enable(db);page=deepcopy(cf.page(db,sid))
+        page.update(last_checked=life.now(),last_error=reason,last_verification_state='FAILED')
+        if not cf.deleted(page):page['availability']='verification-failed'
         save_page(db,page)
     return {'ok':True,'identity':sid,'verification_failure':reason,'knowledge_preserved':True,'deletion_inferred':False}
 
@@ -206,7 +209,7 @@ def _pending_records(db):
         if cf.is_binding(value.get('source')):
             try:cf.verify_binding(db,value['source'])
             except KnowledgeError as error:
-                if error.code in ('stale-confluence-revision','confluence-page-confirmed-deleted'):continue
+                if error.code in ('stale-confluence-revision','confluence-page-confirmed-deleted','stale-confluence-deletion-binding'):continue
                 raise
         rows.append(value)
     return rows
@@ -475,8 +478,10 @@ def confirm_deleted(store,sid,confirmation):
         else:
             generation=page.get('deletion_generation',0)+1;data=dict(identity=sid,kind='deleted',version=page['latest_version'],generation=generation,confirmation=confirmation,reported_at=life.now())
             identifier=digest(data);db.execute('INSERT INTO confluence_events VALUES (?,?,?,?,?)',(identifier,sid,'deleted',canonical_json(data),identifier));page['deletion_generation']=generation
-        page.update(availability='deleted',processing_status='DELETED',deletion_event=identifier,last_checked=life.now());save_page(db,page)
-        if not page.get('latest_snapshot'):return {'ok':True,'identity':sid,'state':'CONFIRMED_DELETED','candidates':[],'affected_evidence':0,'canonical_unchanged':True}
+        page.update(availability='deleted',processing_status='DELETED',deletion_event=identifier,
+                    last_checked=life.now(),last_error=None,last_verification_state='VERIFIED_DELETED')
+        save_page(db,page)
+        if not page.get('latest_snapshot'):return {'ok':True,'identity':sid,'state':'CONFIRMED_DELETED','deletion_event':identifier,'candidates':[],'affected_evidence':0,'canonical_unchanged':True}
         snap=cf.snapshot_info(db,page['latest_snapshot']);source=dict(kind='confluence',identity=sid,revision=snap['version'],snapshot=page['latest_snapshot'],deletion=identifier)
         records=store._records(db);states=life.latest(db);evidence={e['id']:e for e in records['evidence']};ops=[]
         affected={e['id'] for e in records['evidence'] if cf.is_binding(e['source']) and e['source']['identity']==sid and e['status']=='active'}
@@ -491,7 +496,44 @@ def confirm_deleted(store,sid,confirmation):
         if not db.execute('SELECT 1 FROM confluence_outbox WHERE id=?',(outbox,)).fetchone():
             save_outbox(db,dict(id=outbox,source=source,status='PREPARED',complete=False,deletion=True,batches=batches,candidates=[],counts={'affected_evidence':len(affected)}))
     result=resume(store,outbox)
-    return {**result,'identity':sid,'state':'CONFIRMED_DELETED','canonical_unchanged':True}
+    return {**result,'identity':sid,'state':'CONFIRMED_DELETED','deletion_event':identifier,'canonical_unchanged':True}
+
+
+def confirm_restored(store,sid,confirmation,deletion,version):
+    require(confirmation=='native-page-status-current','confluence-restoration-needs-explicit-native-status')
+    require(type(version) is int and version>0,'invalid-confluence-page-version')
+    with store.connection(True) as db:
+        enable(db);page=deepcopy(cf.page(db,sid))
+        require(cf.deleted(page) and page.get('deletion_event')==deletion,
+                'stale-confluence-restoration-binding')
+        proof=event(db,deletion)
+        require(proof['kind']=='deleted' and proof['identity']==sid,'stale-confluence-restoration-binding')
+        # A new content revision prevents reusing an old analysis checkpoint,
+        # exact candidate approval or evidence ID from before the deletion.
+        require(version>proof['version'] and version>=page['latest_version'],
+                'confluence-restoration-needs-newer-version')
+        records=store._records(db)
+        require(not any(cf.is_binding(e['source']) and e['source']['identity']==sid
+                        and e['status']=='active' for e in records['evidence']),
+                'confluence-restoration-needs-applied-deletion')
+        # The old event remains in the immutable event history. Only this
+        # exact, explicit restoration releases its tombstone.
+        for key in ('coverage_certified_snapshot','coverage_certified_hash',
+                    'coverage_certified_representation','analysis_checkpoint',
+                    'analysis_source_snapshot','analysis_reused','analysis_retry','capture_issue'):
+            page.pop(key,None)
+        restored=dict(identity=sid,kind='restored',deletion=deletion,version=version,
+                      generation=proof['generation'],confirmation=confirmation,reported_at=life.now())
+        restored_id=digest(restored)
+        db.execute('INSERT INTO confluence_events VALUES (?,?,?,?,?)',
+                   (restored_id,sid,'restored',canonical_json(restored),restored_id))
+        page.update(restored_deletion_event=deletion,restored_version=version,restoration_event=restored_id,
+                    latest_version=version,processing_status='FETCH_REQUIRED',
+                    availability='available',last_error=None,last_checked=life.now(),
+                    last_verification_state='VERIFIED_RESTORED',analysis_offset=0)
+        save_page(db,page)
+    return {'ok':True,'identity':sid,'state':'RESTORED_REQUIRES_ANALYSIS','version':version,
+            'canonical_unchanged':True}
 
 
 def dispatch(store,action,request):
@@ -500,6 +542,8 @@ def dispatch(store,action,request):
     if action=='analyze':return analyze(store,request['source'],request['findings'],request.get('complete',True),request.get('analyzed_until'),request.get('coverage'),request.get('revalidations'))
     if action=='resume_analysis':return resume(store,request['checkpoint'])
     if action=='confirm_deleted':return confirm_deleted(store,request['identity'],request.get('confirmation'))
+    if action=='confirm_restored':return confirm_restored(store,request['identity'],request.get('confirmation'),
+                                                          request.get('deletion_event'),request.get('version'))
     if action=='gc':return collect(store,request.get('keep_unreferenced',2))
     raise KnowledgeError('unsupported-confluence-action')
 

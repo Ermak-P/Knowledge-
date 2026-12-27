@@ -150,3 +150,41 @@ capture issues, not silently counted as analyzed. Use `/knowledge-status`
 to inspect `analysis_ready`, `analysis_delayed`, `capture_required`,
 `next_attempt_at`, and the bounded issue list. Analyzed pages with no claims
 and pages awaiting canonical import remain distinct.
+
+### Confirmed deletion and explicit restoration (K32)
+
+A confirmed native deletion is durable. A timeout, permission error, ordinary
+metadata observation or delayed page body cannot change it into an available
+page. Existing deletion events are honored even if an older release overwrote
+the page availability. Independent current proof remains usable; deleted proof
+is omitted from the delivered evidence list and identified in freshness
+diagnostics. The deletion candidate uses the original event until applied.
+
+Use the explicit maintainer command with a JSON input file after independently
+checking native page status. This action is not exposed by native DSH collection.
+
+```powershell
+knowledge confluence-source-status --root C:\Git\UMUH --input deletion.json
+```
+
+Example input:
+
+```json
+{"action":"confirm_deleted","request":{"identity":"<registered identity>","confirmation":"native-page-status-deleted"}}
+```
+
+The response contains the exact `deletion_event`. Apply the deletion plan
+through `/knowledge-update`. A confirmed restoration must carry that event and
+a strictly newer native page version, so old version-bound evidence, coverage
+checkpoints and approvals cannot be replayed. A restored page with the same
+version must first receive a new version on Confluence before it can be
+collected again. Old history is preserved.
+
+```json
+{"action":"confirm_restored","request":{"identity":"<registered identity>","confirmation":"native-page-status-current","deletion_event":"<exact deletion event>","version":43}}
+```
+
+Invoke the same maintainer command with this input, then fetch the current
+page, analyze it and apply the reviewed candidates. Restoration alone does
+not certify previous claims. It records a new source event and requires
+fresh analysis.

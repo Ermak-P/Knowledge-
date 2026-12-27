@@ -32,7 +32,8 @@ def measure(store,request):
     case_ids=set();rows=[];warm=[];bad=0;irrelevant=total=0
     revision=git.primary_head(store.project.root)[:2]
     require(er.revision(revision[1]),'eval-primary-unavailable')
-    cache=ReadSnapshot(durable=False)
+    cache=ReadSnapshot(durable=True)
+    corpus_snapshot=None
     for c in cases:
         require(isinstance(c,dict) and set(c)<= {'id','task','expected','required','forbidden'} and er.ident(c.get('id')) and er.string(c.get('task'),10000) and c['id'] not in case_ids,'invalid-eval-case')
         case_ids.add(c['id']);expected=ids(c,'expected',True);required=ids(c,'required') if 'required' in c else expected
@@ -42,12 +43,23 @@ def measure(store,request):
             with consumer_scope(),cache.activate():
                 start=perf_counter();r=store.context(c['task'],**RETRIEVAL_PROFILE);ms=(perf_counter()-start)*1000
             require(r.get('ok') is True,'eval-context-failed')
+            scope=r.get('diagnostics',{}).get('verification_scope',{})
+            require(scope.get('kind')=='primary-snapshot' and scope.get('state')=='verified'
+                    and (scope.get('branch'),scope.get('revision'))==revision
+                    and er.hash64(scope.get('snapshot_identity')),
+                    'eval-primary-snapshot-unverified')
+            stamp=(scope['snapshot_identity'],cache.identity)
+            require(cache.identity is not None,'eval-database-snapshot-unavailable')
+            if corpus_snapshot is None:corpus_snapshot=stamp
+            require(stamp==corpus_snapshot,'eval-database-snapshot-changed')
             claims=r.get('claims',[]);found=[x['id'] for x in claims]
+            proof=digest([claims,r.get('evidence',[]),r.get('documented',[]),
+                          r.get('dependencies'),r.get('conflicts')])
             unsafe.update(x['id'] for x in claims if x['id'] in forbidden or not x.get('confirmed') or not x.get('current',{}).get('freshness',{}).get('trusted'))
             if i==0:
-                first=r;first_ms=ms;first_ids=found
+                first=r;first_ms=ms;first_ids=found;first_proof=proof
             else:
-                require(found==first_ids,'eval-snapshot-or-ranking-changed')
+                require(found==first_ids and proof==first_proof,'eval-snapshot-or-ranking-changed')
                 warm.append(ms);latencies.append(ms)
             require(git.primary_head(store.project.root)[:2]==revision,'eval-primary-changed')
         # Repeated calls must agree on the returned ranked set, unless source
@@ -71,6 +83,7 @@ def measure(store,request):
     gates['required_claims_present']=not any(x['missing_required'] for x in rows)
     paired=compare(request.get('paired_runs',[]),case_ids,revision[1])
     return {'ok':True,'result':'knowledge-evaluation','cases':len(rows),'repeats':repeats,'corpus_hash':digest(cases),'primary_revision':revision[1],
+            'primary_ref':revision[0],'primary_snapshot':corpus_snapshot[0],
             'retrieval_profile':dict(RETRIEVAL_PROFILE),'metrics':metrics,'thresholds':THRESHOLDS,'gates':gates,'passed':all(gates.values()),
             'missing_required_count':sum(len(x['missing_required']) for x in rows),'results':rows,'paired_comparison':paired,
             'authority':'operator-reviewed-ground-truth','note':'Retrieval metrics apply only to supplied corpus; token counts are estimates, not model tokenizer counts.'}

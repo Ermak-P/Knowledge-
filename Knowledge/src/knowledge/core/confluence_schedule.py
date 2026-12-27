@@ -13,7 +13,8 @@ def clock():
 
 
 def eligible(row):
-    return (row.get('processing_status') in WORK and row.get('availability')!='deleted'
+    from .confluence import deleted
+    return (row.get('processing_status') in WORK and not deleted(row)
             and row.get('latest_snapshot') and not issue(row))
 
 

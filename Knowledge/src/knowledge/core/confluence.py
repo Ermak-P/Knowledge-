@@ -136,11 +136,29 @@ def enable(db):
     db.execute("INSERT INTO metadata VALUES ('confluence-schema',?)",(SCHEMA,))
 
 
+def deleted(page):
+    # The latest confirmed deletion is authoritative until an explicit,
+    # generation-bound restoration. This also repairs reads of legacy rows
+    # whose availability was overwritten by a timeout or stale observation.
+    event=page.get('deletion_event')
+    return bool((event and page.get('restored_deletion_event')!=event)
+                or page.get('availability')=='deleted' or page.get('processing_status')=='DELETED')
+
+
 def page(db,source_id):
     def read():
         row=db.execute('SELECT instance,page_id,latest_version,payload FROM confluence_pages WHERE identity=?',(source_id,)).fetchone()
         require(row is not None,'unknown-confluence-page',{'identity':source_id,'next_action':'Register a snapshot retrieved through Confluence MCP.'})
         data=loads(row[3]);require(data['identity']==source_id==identity(row[0],row[1]) and data['instance']==row[0] and data['page_id']==row[1] and data['latest_version']==row[2],'corrupt-confluence-page',{'identity':source_id})
+        if data.get('restored_deletion_event'):
+            from .confluence_sync import event
+            proof=event(db,data.get('restoration_event'))
+            require(proof.get('kind')=='restored' and proof.get('identity')==source_id
+                    and proof.get('deletion')==data['restored_deletion_event']
+                    and proof.get('version')==data.get('restored_version'),
+                    'corrupt-confluence-restoration-event')
+        if deleted(data):
+            data.update(availability='deleted',processing_status='DELETED')
         return data
     return view(db,('confluence-page',source_id),read)
 
@@ -195,6 +213,9 @@ def register(store,value):
             data[key]=timestamp(value[key]) if key=='modified_at' else value[key]
     with store.connection(True) as db:
         enable(db)
+        row=db.execute('SELECT 1 FROM confluence_pages WHERE identity=?',(source_id,)).fetchone()
+        if row:
+            require(not deleted(page(db,source_id)),'confluence-page-confirmed-deleted')
         old=db.execute('SELECT snapshot FROM confluence_snapshots WHERE source_id=? AND version=?',(source_id,version)).fetchone()
         require(old is None or old[0]==identifier,'confluence-version-content-conflict',{'identity':source_id,'revision':version,'next_action':'Check native version and content representation; do not overwrite the registered revision.'})
         if old:snapshot(db,old[0])
@@ -235,9 +256,9 @@ def verify_binding(db,source,fresh=True):
         if source.get('deletion'):
             from .confluence_sync import event
             proof=event(db,source['deletion'])
-            require(proof['kind']=='deleted' and proof['identity']==source['identity'] and current.get('availability')=='deleted' and current.get('deletion_event')==source['deletion'],'stale-confluence-deletion-binding')
+            require(proof['kind']=='deleted' and proof['identity']==source['identity'] and deleted(current) and current.get('deletion_event')==source['deletion'],'stale-confluence-deletion-binding')
         else:
-            require(current.get('availability')!='deleted' and current.get('processing_status')!='DELETED','confluence-page-confirmed-deleted',{'identity':source['identity'],'revision':source['revision']})
+            require(not deleted(current),'confluence-page-confirmed-deleted',{'identity':source['identity'],'revision':source['revision']})
         require(source.get('deletion') is not None or current['latest_version']==source['revision'],'stale-confluence-revision',{'identity':source['identity'],'candidate_revision':source['revision'],'observed_revision':current['latest_version'],'next_action':'Analyze the observed page revision and prepare a new exact approval; Git rescan is unnecessary.'})
     return data
 
@@ -289,7 +310,7 @@ def pending_partition(db,pending):
             del remaining[cid];skipped.append(dict(candidate=cid,reason='confluence-analysis-resume-required',details={'checkpoint':incomplete[cid],'next_action':'Resume the saved analysis outbox; do not repeat semantic analysis.'}));continue
         try:verify_binding(db,item['source'])
         except KnowledgeError as error:
-            if error.code not in ('stale-confluence-revision','confluence-page-confirmed-deleted'):raise
+            if error.code not in ('stale-confluence-revision','confluence-page-confirmed-deleted','stale-confluence-deletion-binding'):raise
             del remaining[cid];skipped.append(dict(candidate=cid,reason=error.code,details=error.details))
     blocked=[dict(code=entry['reason'],details=entry['details']) for entry in skipped] if skipped and not remaining else []
     return remaining,skipped,blocked
@@ -300,7 +321,7 @@ def evidence_freshness(store,evidence,db=None):
         with store.connection() as connection:return evidence_freshness(store,evidence,connection)
     try:
         old=verify_evidence(db,evidence,False);page_data=page(db,evidence['source']['identity'])
-        if page_data.get('availability')=='deleted':return 'confluence-page-confirmed-deleted'
+        if deleted(page_data):return 'confluence-page-confirmed-deleted'
         if page_data['latest_version']==old['version']:return 'current-registered-confluence-snapshot'
         latest=snapshot(db,page_data['latest_snapshot'])
         if latest['version']==page_data['latest_version'] and latest['content_hash']==old['content_hash'] and latest['representation']==old['representation']:return 'unchanged-content-newer-confluence-version'
@@ -335,7 +356,7 @@ def dispatch(store,action,request):
     from .repository_binding import guard
     if store.path.exists():
         with store.observation_connection() as db:guard(store,db)
-    if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','gc','register_snapshot','scope','start','next','complete_work','terms','retry','finish','analysis_outcome','capture_failure'):
+    if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','confirm_restored','gc','register_snapshot','scope','start','next','complete_work','terms','retry','finish','analysis_outcome','capture_failure'):
         from .access import require_maintainer
         require_maintainer()
         from .coordination import gate
@@ -355,7 +376,7 @@ def _dispatch(store,action,request):
     if action in ('scope','start','status','progress','diagnostics','next','complete_work','terms','retry','finish'):
         from .confluence_command import dispatch as command
         return command(store,action,request)
-    if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','gc'):
+    if action in ('observe','failure','analyze','resume_analysis','confirm_deleted','confirm_restored','gc'):
         from .confluence_sync import dispatch as sync
         return sync(store,action,request)
     if action=='register_snapshot':return register(store,request)

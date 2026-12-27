@@ -164,7 +164,8 @@ export function apply(ctx, config) {
     const value=JSON.parse(raw).maintenance;
     if (['refresh','import'].includes(value?.action) && typeof value.revision==='string' &&
         /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.revision))
-      return value.action==='refresh' ? {action:value.action,revision:value.revision} :
+      return value.action==='refresh' ? (typeof value.ref==='string' && /^[0-9a-f]{64}$/.test(value.ref)
+        ? {action:value.action,revision:value.revision,ref:value.ref} : undefined) :
         typeof value.scan==='string' && /^[0-9a-f]{64}$/.test(value.scan)
           ? {action:value.action,revision:value.revision,scan:value.scan} : undefined;
   }
@@ -199,7 +200,7 @@ export function apply(ctx, config) {
       return Buffer.byteLength(minimal,'utf8')<=maxBytes ? minimal : raw;
     };
     check();
-    const key=JSON.stringify([root,requested.revision]);
+    const key=JSON.stringify([root,requested.revision,requested.ref ?? requested.scan]);
     if(state.autoUpdateAttempted && !updates.has(key)){
       const current=await read(operationSignal);check();
       return directive(current)?unresolved(current,'already-attempted'):current;
@@ -211,7 +212,8 @@ export function apply(ctx, config) {
         // Recheck under the writer lock. If another writer advanced the
         // revision, this call does not approve a second unexpected snapshot.
         const current=directive(await read(workerSignal));
-        if(!current || current.revision!==requested.revision || (requested.action==='import' && current.scan!==requested.scan))
+        if(!current || current.action!==requested.action || current.revision!==requested.revision ||
+            current.ref!==requested.ref || current.scan!==requested.scan)
           return {state:'SKIPPED',reason:current?'source-changed':'already-current'};
         return stage(state,'Auto Update',workerSignal,()=>
           invokeMaintenance(ctx.subprocess,options,root,'auto-update',workerSignal,current));

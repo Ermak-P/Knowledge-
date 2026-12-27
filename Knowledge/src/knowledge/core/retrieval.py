@@ -186,7 +186,12 @@ def conflict_ref(claim_id, partner_id, partner_claim):
 
 def entry(claim):
     value={k:deepcopy(claim[k]) for k in ('id','status','type','statement','last_verified','provenance','conflicts_with','depends_on')}
-    value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=list(claim['evidence']),revision=claim.get('_revision_state',{}).get('revision'))
+    freshness=claim.get('_revision_state',{}).get('freshness',{}).get('evidence',{})
+    # The canonical link is retained for audit until the deletion plan is
+    # applied. A claim with independent current proof can be delivered without
+    # presenting the confirmed-deleted source as an active supporting ref.
+    evidence_ids=[i for i in claim['evidence'] if freshness.get(i)!='confluence-page-confirmed-deleted']
+    value.update(confirmed=claim['status']=='CONFIRMED',evidence_ids=evidence_ids,revision=claim.get('_revision_state',{}).get('revision'))
     if '_revision_state' in claim:value['current']=deepcopy(claim['_revision_state'])
     from .trust import DOCUMENT_PREFIX
     if claim['provenance']['method'].startswith(DOCUMENT_PREFIX):

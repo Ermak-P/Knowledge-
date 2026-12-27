@@ -221,6 +221,15 @@ class ScanSession:
 
         require_maintainer()
         root = self.store.project.root
+        if not automatic:
+            # A store may have been created before git init. Anchor an empty
+            # store before writing its first resumable discovery checkpoint.
+            from .repository_binding import baseline, guard
+            with self.store.observation_connection() as db:
+                unbound=baseline(db) is None
+            if unbound and discovery_source.git(root,'rev-parse','--verify','HEAD^{commit}'):
+                with self.store.connection(True) as db:
+                    guard(self.store,db)
         snap = snapshot if automatic else discovery_source.inventory(root, base, head)
         self.branch = snap['primary_ref'] if automatic else _branch(root, snap)
         chosen = selected if automatic else _selected_paths(root, snap, incremental)
@@ -540,7 +549,7 @@ def scan(store, scan_id=None, max_files=50, base=None, head=None, restart=False,
     return ScanSession(store).scan(scan_id, max_files, base, head, restart, incremental, retry_blocked, details=True)
 
 
-def automatic_scan(store, max_files=100):
+def automatic_scan(store, max_files=100, *, expected_primary=None):
     """Discover the remote default's committed objects without reading the feature tree."""
     from .access import require_maintainer
     from .execution_lock import ProjectExecutionLock
@@ -555,8 +564,17 @@ def automatic_scan(store, max_files=100):
         with store.observation_connection() as db:
             binding=repository_binding.baseline(db)
             if binding is None:repository_binding.require_enrolled(store,db)
+        if binding is None and discovery_source.git(root,'rev-parse','--verify','HEAD^{commit}'):
+            with store.connection(True) as db:
+                binding=repository_binding.baseline(db)
         expected_remote=repository_binding.remote_key(root)
+        if expected_primary is not None:
+            require(discovery_source.primary_head(root)[:2]==expected_primary,
+                    'primary-publication-source-changed')
         ref,revision,remote=discovery_source.primary_head(root,refresh=True,binding=binding)
+        if expected_primary is not None:
+            require((ref,revision)==expected_primary and discovery_source.primary_head(root)[:2]==expected_primary,
+                    'primary-publication-source-changed')
         require(repository_binding.remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
         if revision is None:
             return {'ok':True,'state':'SKIPPED','reason':'primary-branch-unavailable'}
@@ -581,7 +599,7 @@ def automatic_scan(store, max_files=100):
             incremental=bool(previous and previous['complete'] and file_cache.configuration(before)==file_cache.configuration(snap))
         if unchanged:
             if remote=='fetched' and (binding is None or binding['remote']!=repository_binding.remote_key(root)):
-                with store.connection(True) as db:
+                with store.connection(True, repository_guard=False) as db:
                     repository_binding.verify(root,repository_binding.baseline(db),revision,allow_remote_change=True)
                     require(repository_binding.remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
                     repository_binding.publish(db,revision,expected_remote)

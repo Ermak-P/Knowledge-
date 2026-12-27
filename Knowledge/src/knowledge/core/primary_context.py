@@ -34,19 +34,24 @@ def _scope(store, db):
         if (snapshot.get('snapshot_kind')=='primary-commit' and snapshot.get('primary_ref')==ref
                 and snapshot.get('revision')==revision and snapshot['policy']==discovery_source.inventory_policy(root)):
             return scope,{'kind':'primary-snapshot','state':'verified','branch':ref,'revision':revision,
-                          'working_tree_verified':False,'comparison':'local-remote-tracking',
+                          'snapshot_identity':snapshot['identity'],'working_tree_verified':False,'comparison':'local-remote-tracking',
                           'last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,'publication':pub}
     scan=derived(db,('scan',ref,revision),lambda:next((state for _,state in discovery_history.scan_rows(
         db,revision=revision,extractor=discovery_source.VERSION,newest=True)
         if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None))
     if scan is None:
+        # A previous primary binding is evidence of the primary-only contract,
+        # even if the default ref or extractor has since changed. Never fall
+        # through to the feature checkout on such a transition.
         prior=next((state for _,state in discovery_history.scan_rows(
-            db,extractor=discovery_source.VERSION,newest=True)
-            if state.get('source_verified') and state['snapshot'].get('primary_ref')==ref),None)
-        return (None,{'kind':'primary-snapshot','state':'refresh-required','branch':ref,
-                      'revision':revision,'scanned_revision':prior['snapshot']['revision'],
-                      'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,
-                      'publication':publication.summary(db,prior)}) if prior else (None,None)
+            db,newest=True,header_only=True)
+            if state.get('source_verified') and state['snapshot'].get('primary_ref')),None)
+        if prior is None:return None,None
+        return None,{'kind':'primary-snapshot','state':'refresh-required','branch':ref,
+                     'revision':revision,'scanned_revision':prior['snapshot']['revision'],
+                     'scanned_branch':prior['snapshot']['primary_ref'],
+                     'comparison':'local-remote-tracking','last_successful_fetch':publication.fetch_info(db),
+                     'last_remote_check':remote_check}
     snapshot=scan['snapshot']
     discovery_source._validate_snapshot(snapshot)
     if not discovery_source.primary_current(root,snapshot):
@@ -56,7 +61,7 @@ def _scope(store, db):
                      'publication':publication.summary(db,scan)}
     scope=derived(db,('scan-scope',ref,revision),lambda:discovery._scan_scope(db,scan))
     return scope,{'kind':'primary-snapshot','state':'verified','branch':ref,'revision':revision,
-                  'working_tree_verified':False,'comparison':'local-remote-tracking',
+                  'snapshot_identity':snapshot['identity'],'working_tree_verified':False,'comparison':'local-remote-tracking',
                   'last_successful_fetch':publication.fetch_info(db),'last_remote_check':remote_check,'publication':derived(db,('publication',ref,revision),lambda:publication.summary(db,scan))}
 
 

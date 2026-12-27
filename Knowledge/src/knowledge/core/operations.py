@@ -87,6 +87,8 @@ class OperationalStore(Store):
 
     def history(self, identifier):
         with self.connection() as db:
+            from .repository_binding import guard
+            guard(self,db)
             require(enabled(db), 'memory-absent')
             return [loads(p) for p, in db.execute('SELECT payload FROM operational_history WHERE id=? ORDER BY revision', (identifier,))]
 

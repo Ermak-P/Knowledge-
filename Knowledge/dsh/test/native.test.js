@@ -460,6 +460,27 @@ test('stale primary context automatically updates and returns fresh imported kno
   assert.equal(cli(f.project,['status-summary']).candidates.pending_unreplaced,0);
 });
 
+test('K31 refresh with a drifting remote does not publish the later commit in the same request', {timeout:60000}, async t=>{
+  const f=fixture(t), r=await runtime(t,f.project,{remoteCheckIntervalMs:0});
+  cli(f.project,['manual-init']);advancePrimary(f);
+  const requested=git(f.project,'rev-parse','refs/remotes/origin/main');
+  // Advance origin again without updating the project's tracking ref.
+  writeFileSync(join(f.seed,'Later.cs'),'public class LaterClass {}\n');
+  git(f.seed,'add','Later.cs');git(f.seed,'commit','-m','Later');git(f.seed,'push',f.origin,'main');
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec);return spawn(spec);});
+  const result=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'LaterClass'}));
+  assert.equal(result.partial,true);
+  assert.equal(result.claims.length,0);
+  const writes=calls.filter(spec=>spec.argv.includes('auto-update'));
+  assert.equal(writes.length,1);
+  const request=JSON.parse(writes[0].stdio.stdin.data);
+  assert.equal(request.revision,requested);
+  assert.match(request.ref,/^[0-9a-f]{64}$/);
+  assert.equal(cli(f.project,['status-summary']).primary_snapshot.state,'STALE');
+  assert.ok(!cli(f.project,['export']).records.claims.some(c=>c.statement.includes('LaterClass')));
+});
+
 test('remote-only advance is fetched on first engineering context read and throttled afterwards', {timeout:60000}, async t=>{
   const f=fixture(t), r=await runtime(t,f.project,{remoteCheckIntervalMs:900000});
   cli(f.project,['manual-init']);
