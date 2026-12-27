@@ -25,6 +25,14 @@ class K42K44(unittest.TestCase):
     decision=prior.EngineeringFixture.decision
     record_decision=prior.EngineeringFixture.record_decision
 
+    def test_open_handle_and_path_identity_agree(self):
+        from knowledge.core.file_identity import path_stamp,handle_stamp
+        path=self.root/'Core/Source.cs'
+        clone=self.root/'Core/Clone.cs';clone.write_bytes(path.read_bytes())
+        with path.open('rb') as f:
+            self.assertEqual(handle_stamp(f.fileno()),path_stamp(path))
+            self.assertNotEqual(handle_stamp(f.fileno())[:2],path_stamp(clone)[:2])
+
     def test_exact_stream_hash_and_same_size_replacement(self):
         with patch.object(ps,'MIN_STREAM_BYTES',0),read_snapshot.ReadSnapshot(durable=True).activate():
             with self.store.canonical_connection() as db:

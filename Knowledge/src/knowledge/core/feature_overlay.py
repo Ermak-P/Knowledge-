@@ -1,10 +1,10 @@
 """K22: disposable, read-only three-layer view, never canonical claims."""
 from pathlib import PurePosixPath
 import hashlib
-import os
 import re
 from . import discovery_source as git, engineering_records as er
 from .project import safe_path
+from .file_identity import path_stamp,handle_stamp
 from .util import require, digest, KnowledgeError
 
 MAX_PATHS=2000
@@ -93,27 +93,23 @@ def tree_blob(root,commit,path):
     return tree_blobs(root,commit,[path]).get(path)
 
 
-def file_stamp(info):
-    return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
-
-
 def read_current(root,path,remaining):
     used=0
     try:
         p=safe_path(root/path)
         if not p.exists():return {'state':'deleted'},0
         if not p.is_file():return {'state':'not-regular'},0
-        original=p.stat();size=original.st_size
+        original=path_stamp(p);size=original[2]
         if size>min(MAX_FILE,remaining):return {'state':'byte-budget'},0
         with p.open('rb') as f:
-            if file_stamp(os.fstat(f.fileno()))!=file_stamp(original):return {'state':'changed-during-read'},0
+            if handle_stamp(f.fileno())!=original:return {'state':'changed-during-read'},0
             # Never read a budget+1 sentinel: account for every physical byte
             # even on a racing file; fstat detects growth/truncation.
             raw=f.read(size);used=len(raw)
-            if used!=size or file_stamp(os.fstat(f.fileno()))!=file_stamp(original):
+            if used!=size or handle_stamp(f.fileno())!=original:
                 return {'state':'changed-during-read'},used
         safe_path(p)
-        if file_stamp(p.stat())!=file_stamp(original):return {'state':'changed-during-read'},used
+        if path_stamp(p)!=original:return {'state':'changed-during-read'},used
         value={'state':'observed','content_hash':'sha256:'+hashlib.sha256(raw).hexdigest(),'bytes':used}
         # Only bounded lexical identifiers, not raw diffs or secret-bearing configuration.
         if path.casefold().endswith('.cs'):

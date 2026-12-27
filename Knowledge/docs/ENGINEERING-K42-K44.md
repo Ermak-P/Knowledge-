@@ -9,7 +9,7 @@ the pre-connection identity, and file identity/size/times are checked before and
 after reading and before releasing the transaction. Timestamps are race guards,
 not validation or cache authority. WAL, journals, unsupported file identity
 and other ineligible cases retain the connection-owned fallback. Corruption
-still invalidates the sealed cache. Do not modify SQLite files outside SQLite.
+still invalidates the sealed cache. Do not modify SQLite files outside SQLite. Native Windows path and open-file identity checks use the same Win32 handle information API, rather than comparing Windows CRT fd stat with path stat. This also corrects the overlay read guard.
 The streaming check remains linear in physical file size: it is not a promise
 of constant query latency or of reduced database disk size.
 
