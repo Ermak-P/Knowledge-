@@ -54,7 +54,11 @@ def latest_observations(rows):
         # Do not infer order for un-timestamped runs. A manually selected
         # ambiguous method can never establish supersession.
         newest=max((t for t in dated if t is not None),default=None)
-        effective=[r for r,t in zip(values,dated) if t==newest and r['mapping']['unique']]
+        cases=defaultdict(set)
+        for row in values:cases[row['run']].add(row['case'])
+        # Custom NUnit display names can collide inside a run. Distinct
+        # result IDs with the same reported full name are not ordered cases.
+        effective=[r for r,t in zip(values,dated) if t==newest and r['mapping']['unique']] if all(len(ids)==1 for ids in cases.values()) else []
         for row,stamp in zip(values,dated):
             row['superseded']=bool(row['mapping']['unique'] and stamp is not None and newest is not None and stamp<newest and effective)
             if row['superseded']:row['superseded_by']=sorted({r['run'] for r in effective})

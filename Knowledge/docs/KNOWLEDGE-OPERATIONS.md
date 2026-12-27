@@ -133,3 +133,5 @@ may repeat once under the newer pair. A second change returns
 read rather than looping automatic maintenance. A stable read makes one pass.
 The check is against the local tracking ref, not a simultaneous remote-server
 transaction. Delta fingerprints also include the primary ref and snapshot ID.
+Profile/delta assembly checks the final pair again; drift there discards the
+response without adding another retry.

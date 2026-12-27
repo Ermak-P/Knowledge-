@@ -16,6 +16,11 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
         from .engineering_intelligence import expand_terms
         aliases=expand_terms(store,task)
         task=(task+' '+ ' '.join(x['canonical'] for x in aliases))[:10000]
+    # Profile/delta assembly happens after canonical context delivery. Keep a
+    # boundary check here as well; do not extend the core's retry budget.
+    from .discovery_source import primary_head
+    profiled=role is not None or known is not None or use_dictionary
+    initial=primary_head(store.project.root)[:2] if primary and profiled and store.path.is_file() else None
     from .retrieval import ROLE_PROFILE
     token=ROLE_PROFILE.set(role)
     try:result=store.context(task,budget,items,include_unconfirmed,source_paths=source_paths,primary=primary)
@@ -53,5 +58,11 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
     if len(canonical_json(result).encode())>budget:
         # Metadata cannot consume the mandatory source/maintenance budget.
         # Fail closed to full, non-delta delivery, not a truncated manifest.
-        return full_result
+        result=full_result
+    if initial is not None and result.get('result')!='primary-changed-during-read':
+        expected=(scope['branch'],scope['revision']) if scope and scope.get('kind')=='primary-snapshot' else initial
+        latest=primary_head(store.project.root)[:2]
+        if expected!=latest:
+            from .context_delivery import changed_primary
+            return changed_primary(latest,budget)
     return result

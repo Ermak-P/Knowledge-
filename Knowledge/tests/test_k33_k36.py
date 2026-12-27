@@ -47,6 +47,18 @@ class K33Reads(unittest.TestCase):
         with patch.object(context_delivery,'_context_once',wraps=real) as once:
             self.assertEqual(f.store.context('Independent',primary=True)['maintenance']['revision'],old);self.assertEqual(once.call_count,1)
 
+    def test_profile_delta_drops_claims_if_primary_changes_after_core_read(self):
+        from knowledge.core import context_profile
+        f=self.fixture();old=sources.primary_head(f.root)[1];git(f.root,'update-ref','refs/remotes/origin/develop',old)
+        real=context_profile.digest;calls=[]
+        def move(value):
+            hashed=real(value)
+            if not calls:git(f.root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/develop')
+            calls.append(1);return hashed
+        with patch.object(context_profile,'digest',side_effect=move):
+            value=context_profile.deliver(f.store,'Independent',16000,10,False,(),True,'planning',{},False)
+        self.assertTrue(calls);self.assertEqual(value['result'],'primary-changed-during-read');self.assertFalse(value['claims']);self.assertNotIn('context_delivery',value)
+
 
 class NUnitCoverage(unittest.TestCase):
     def fixture(self):
@@ -85,6 +97,15 @@ class NUnitCoverage(unittest.TestCase):
         # Equal-time contradictory results are never ordered by import time.
         tie=self.result(f,test,'Failed','2026-01-01T05:00:00Z');f.link('tie',test,tie,'verified_by')
         self.assertEqual(f.coverage()['test_execution_review_links'],['tie'])
+
+    def test_duplicate_custom_case_names_do_not_allow_supersession(self):
+        from knowledge.core import nunit_identity as ni
+        scope={'revision':'0'*40,'solution':'Demo.slnx','configuration':'Debug','target':'net10.0'}
+        base={'binding':'test','scope':scope,'fullname':'custom name','method':'Demo.Tests.Checks','mapping':{'unique':True}}
+        rows=[{**base,'run':'first','case':'a','outcome':'Failed','reported_at':'2026-01-01T04:00:00Z'},
+              {**base,'run':'first','case':'b','outcome':'Passed','reported_at':'2026-01-01T04:00:00Z'},
+              {**base,'run':'second','case':'c','outcome':'Passed','reported_at':'2026-01-01T05:00:00Z'}]
+        self.assertFalse(any(row['superseded'] for row in ni.latest_observations(rows)))
 
     def test_cycle_and_closed_edge_cannot_transfer_execution(self):
         f=self.fixture();claim,test,_=self.chain(f);run=self.result(f,test,'Failed');f.link('execution',test,run,'verified_by')

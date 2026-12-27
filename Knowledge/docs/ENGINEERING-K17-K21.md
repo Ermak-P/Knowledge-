@@ -242,6 +242,8 @@ solution, configuration and TFM supersedes an older dated observation. The
 older run remains in the report with `superseded` and `superseded_by`. Without
 reliable order, opposing results remain visible; import order is not run order.
 Distinct parameter sets are never allowed to erase each other's outcomes.
+If a run reports distinct cases with the same custom full name, no case in
+that group can supersede an earlier observation by timestamp alone.
 Direct requirement-to-result links remain reviewed observations, not exact
 method identity. They cannot silently supersede other runs.
 

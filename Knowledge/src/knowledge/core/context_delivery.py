@@ -96,6 +96,10 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
         result=_context_once(store,task,max_bytes,max_items,include_unconfirmed,source_paths,primary=True,pair=pair)
         latest=primary_head(store.project.root)[:2]
         if pair==latest:return result
+    return changed_primary(latest,max_bytes)
+
+
+def changed_primary(latest,max_bytes):
     result={'ok':True,'result':'primary-changed-during-read','claims':[],'evidence':[],'partial':True}
     scope={'kind':'primary-snapshot','state':'changed-during-read','branch':latest[0],'revision':latest[1]}
     detailed={**result,'diagnostics':{'verification_scope':scope,'next_action':'Retry knowledge_context on the current primary.'}}
