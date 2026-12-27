@@ -222,3 +222,45 @@ a different project. Bounded storage: 5,000 immutable engineering revisions
 and 64 MiB. Retire/revise, do not edit SQLite payloads manually. Existing
 `/knowledge-init` and `/knowledge-update` remain the usual lexical maintenance
 workflow; semantic analysis and engineering writes are explicitly requested.
+
+## Scoped NUnit execution review (K34–K35)
+
+`knowledge_traceability` and `knowledge_gaps` share one coverage calculation.
+A requirement can have a reviewed implementation and static test link without
+an observed successful execution. A current, exact `verified_by` link from the
+requirement to a test and from that **same versioned test** to a result carries
+the run ID, parameterized case, build scope and outcome into requirement
+coverage. Test-to-test cycles and unrelated graph paths do not transfer results.
+`static_test_links_without_mapped_execution`, `test_execution_observations`,
+`test_execution_review_links` and `successful_execution_observed` distinguish
+these states. Failed, Skipped, Inconclusive, stale and ambiguous observations
+require review; passing reported XML is not independently verified execution.
+
+Only an explicitly later, timezone-aware NUnit `end-time` (or `start-time` when
+`end-time` is absent) for the same exact bound method, case name, commit,
+solution, configuration and TFM supersedes an older dated observation. The
+older run remains in the report with `superseded` and `superseded_by`. Without
+reliable order, opposing results remain visible; import order is not run order.
+Distinct parameter sets are never allowed to erase each other's outcomes.
+Direct requirement-to-result links remain reviewed observations, not exact
+method identity. They cannot silently supersede other runs.
+
+`knowledge_impact` filters every reviewed edge by solution, configuration and
+TFM, retaining source-line links that have no compilation scope. XML method
+names are matched against test methods in the selected compiler graph. A name
+that matches overloads or multiple projects is ambiguous even if the XML case
+contains argument text. No signature is guessed from displayed arguments.
+For an explicit operator choice on a test-to-result `verified_by` trace, add:
+
+```json
+{"test_mapping":{"author":"reviewer-id","reason":"Reviewed the exact method and source assembly for this run"}}
+```
+
+This is an optional field inside the trace data, with exact endpoints and the
+usual reviewed `reason` and `status`. It is stored as part of the immutable
+engineering revision. The link can report `current=true` with
+`test_mapping.kind=operator-reviewed` and `unique=false`; this is not a unique
+static mapping or independently proven execution, so it remains a review gap.
+Existing ambiguous links without this review remain in history, but are no
+longer treated as current until explicitly re-reviewed. `knowledge_tests`
+reports the same ambiguous name and any operator choices.

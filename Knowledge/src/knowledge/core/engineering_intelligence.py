@@ -176,8 +176,8 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
     require(isinstance(query,str) and len(query)<=1024,'invalid-gaps-query')
     if not store.path.is_file():return ea.unavailable('knowledge-absent','gaps')
     rows=[]
-    def gap(kind,identifier,reason,next_action,priority='review'):
-        row={'kind':kind,'id':identifier,'reason':reason,'next_action':next_action,'priority':priority,'absence_not_proven':True}
+    def gap(kind,identifier,reason,next_action,priority='review',**details):
+        row={'kind':kind,'id':identifier,'reason':reason,'next_action':next_action,'priority':priority,'absence_not_proven':True,**details}
         if not query or query.casefold() in canonical_json(row).casefold():rows.append(row)
     with store.canonical_connection() as db:
         resolver=er.Resolver(store,db);snap,g,reason=ea.graph(store,db,configuration,target,solution,'primary')
@@ -195,24 +195,15 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
             if not any(r[-1]['data']['revision']==meta['revision'] and r[-1]['data']['solution']==meta['solution'] and r[-1]['data']['configuration']==configuration and r[-1]['data']['target']==target for r in engineering['run'].values()):
                 gap('tests','execution-artifact','No imported execution result for selected build scope','Run NUnit and import XML')
         # All rows examined; detailed current-link checks use exact endpoints.
-        linked=defaultdict(set);document_linked=defaultdict(set)
-        negative=defaultdict(set);document_negative=defaultdict(set)
+        index=er.TraceIndex(resolver,engineering['trace'])
         selected_solution=g[0]['solution'] if g is not None else solution
         for identifier,revisions in engineering['trace'].items():
             d=revisions[-1]['data']
             if d['status']!='active':continue
-            a,b,current=er.trace_states(resolver,d)
-            if not current:
+            row=index.resolve(identifier)
+            if not er.in_build_scope(d,row['from_state'],row['to_state'],configuration,target,selected_solution):continue
+            if not row['current']:
                 gap('evidence',identifier,'Stale or unavailable reviewed link','Re-review endpoints and revise link','high');continue
-            if not er.in_build_scope(d,a,b,configuration,target,selected_solution):continue
-            failed=er.nonpassing_test_result(d,b)
-            for t in (d['from'],d['to']):
-                if t['kind']=='claim':
-                    linked[t['id']].add(d['relation'])
-                    if failed:negative[t['id']].add(b['case']['result'])
-                elif t['kind']=='confluence':
-                    document_linked[digest(t)].add(d['relation'])
-                    if failed:document_negative[digest(t)].add(b['case']['result'])
             if d['relation']=='contradicts':gap('requirements',identifier,'Reviewed discrepancy','Resolve documented/code discrepancy','high')
         checked_claims=0;unchecked_claims=0
         # Match the diagnostic rows after verification. Prioritize a specific
@@ -239,13 +230,21 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
                 for e in docs:
                     try:confluence.verify_evidence(db,e,fresh=True)
                     except KnowledgeError:gap('requirements',c['id'],'Confluence evidence changed or unavailable','Refresh document and review claim','high');break
-                relations=set(linked[c['id']]);outcomes=set(negative[c['id']])
+                keys={digest({'kind':'claim','id':c['id'],'revision':state['revision']})}
                 for e in docs:
-                    source=e['source'];key=digest({'kind':'confluence','identity':source['identity'],'revision':source['revision'],'snapshot':source['snapshot'],'quote':e['description']})
-                    relations.update(document_linked[key]);outcomes.update(document_negative[key])
-                if outcomes:gap('tests',c['id'],'Reviewed NUnit execution requires review: '+', '.join(sorted(outcomes)),'Inspect non-passing test results and re-review the links','high')
-                if 'implements' not in relations:gap('implementation',c['id'],'No current reviewed implementation link','Inspect C#/SQL/config and review implements link')
-                if 'verified_by' not in relations:gap('tests',c['id'],'No current reviewed test link','Inspect NUnit tests and review verified_by link')
+                    source=e['source'];keys.add(digest({'kind':'confluence','identity':source['identity'],'revision':source['revision'],'snapshot':source['snapshot'],'quote':e['description']}))
+                coverage=index.coverage(keys,(configuration,target,selected_solution))
+                review=set(coverage['test_execution_review_links'])
+                if review:
+                    observations=[r for r in coverage['test_execution_observations'] if r['link'] in review and not r['superseded']]
+                    outcomes=sorted({r['outcome'] for r in observations})
+                    reason='Reviewed NUnit execution requires review: '+(', '.join(outcomes) if outcomes else 'method identity or source unavailable')
+                    gap('tests',c['id'],reason,'Inspect non-passing or ambiguous test results and re-review the links','high',
+                        execution_links=sorted(review),run_ids=sorted({r['run'] for r in observations}))
+                if not coverage['implementation_links']:gap('implementation',c['id'],'No current reviewed implementation link','Inspect C#/SQL/config and review implements link')
+                if not coverage['test_links']:gap('tests',c['id'],'No current reviewed test link','Inspect NUnit tests and review verified_by link')
+                elif coverage['implementation_links'] and not coverage['compatible_build_coverage'] and not review:
+                    gap('tests',c['id'],'Reviewed implementation and tests have no compatible build scope','Review links in the selected solution/configuration/target')
         if confluence.validate_control(db):
             for identifier,payload in db.execute('SELECT identity,payload FROM confluence_pages'):
                 from .util import loads

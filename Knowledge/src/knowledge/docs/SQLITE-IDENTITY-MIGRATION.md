@@ -95,14 +95,29 @@ supported recovery, never delete a journal. SQLite may checkpoint when normal
 reservations close; pre-release physical bytes and the consistent snapshot remain
 retained separately. No source SQL row is updated during migration.
 
-Preview binds source schema, every table's columns, count and ordered row digests,
+Preview binds source schema, every table's columns, count and an incremental digest of the ordered row hashes,
 logical snapshot identity, old/new identities/root, artifact hashes/locations,
 workspace/staging/original paths, rules and collision policy. Apply recomputes the
 preview, checks the exact approval, validates backup and staged state and compares
 active row digests and every archived row before publishing. Unknown/inconsistent
 data fails closed. Input/state/artifact changes require a new preview; counts
-alone do not prove preservation. The default aggregate source/file limit is
-128 MiB per source row snapshot/file; exceeding it is a blocker, not truncation.
+alone do not prove preservation. The former 128 MiB database/WAL/aggregate limit is removed. Inventory and archive
+iterate one logical SQL row at a time; SQLite uses a bounded page cache and
+file-backed temporary sorting, the backup uses page batches, and physical file
+hashes use streaming reads. New manifests store a count and SHA-256 seal per
+table instead of every row hash; existing version-1 archives and in-flight
+version-1 migration/rollback journals remain explicitly supported. Validation
+still needs the active canonical model, compact ownership indices and the
+largest individual logical payload/scan in memory (not a fixed total RAM cap).
+A migration estimates free disk space from physical and decoded logical bytes;
+large compressed rows and archived copies may expand the disk footprint.
+Disk errors or interruption before publication leave the original intact.
+
+Metadata types share a registry with repository enrollment. Successfully or
+unsuccessfully verified remote checks (`primary-remote-check-v1`), last fetch,
+repack observation and other host-local scheduling state are archived, never
+reused as fresh checks after relocation. The repository history anchor is
+retained. Invalid known values and unknown extension keys fail closed.
 
 The journal lives at `<root>/.knowledge/maintenance/identity-<transaction>.json`. BUILDING records
 prepublication progress; PREPARED plus active.json fences cutover. Publication

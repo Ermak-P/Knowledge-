@@ -130,3 +130,31 @@ class KnowledgeLoadTests(unittest.TestCase):
             self.assertEqual(recovered['identity_verification']['cached_files'],2)
             self.assertTrue(recovered['identity_verification']['complete'])
             self.assertEqual(extracts.call_count,0)
+
+
+class LargeIdentityMigration(unittest.TestCase):
+    def test_streaming_source_over_128_mib(self):
+        import shutil,sqlite3
+        from contextlib import closing
+        from knowledge.core import identity_migration as im
+        from knowledge.core.util import canonical_json
+        from knowledge.core.store import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve();root=base/'original';root.mkdir();store=initialized(root)
+            payload=canonical_json({'event':'synthetic-history','body':'x'*(1024*1024)})
+            with closing(sqlite3.connect(store.path)) as db,db:
+                db.executemany('INSERT INTO history(payload) VALUES (?)',((payload,) for _ in range(130)))
+            self.assertGreater(store.path.stat().st_size,128*1024*1024)
+            moved=base/'moved';shutil.copytree(root,moved)
+            original=Path.read_bytes
+            def bounded(path):
+                if path.stat().st_size>16*1024*1024:raise AssertionError('whole-file read of large database')
+                return original(path)
+            with patch.object(Path,'read_bytes',bounded):
+                preview=im.preview(moved,store.project.identity,base/'migration')
+                report=im.apply(moved,preview['preview'],preview['fingerprint'])
+                self.assertEqual(report['state'],'COMPLETED')
+                with Store(moved).connection() as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0],130)
+                    self.assertEqual(im.validate_archive(db)['tables']['history']['count'],130)
+                self.assertEqual(im.history(moved,'history',cursor=129,limit=1)['total'],130)

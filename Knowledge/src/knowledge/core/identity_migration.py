@@ -4,11 +4,11 @@ Only this module accepts a caller-supplied old identity. Ordinary Store access
 keeps its identity checks. Publication replaces directories under the existing
 maintenance fence, never source SQL rows. No model/provider or Harness dependency.
 """
-from collections import Counter
 from contextlib import closing
 from base64 import b64encode
 from copy import copy
 import os
+import hashlib
 from pathlib import Path, PureWindowsPath
 import shutil
 import re
@@ -41,9 +41,6 @@ DISCOVERY_SQL = {**discovery_checkpoint.TABLE_SQL, 'discovery_file_cache': disco
 DISCOVERY_BLOBS = {'discovery_runs':1, 'discovery_chunks':2}
 OPS = {'operational_current': ('id','revision','payload'),
        'operational_history': ('id','revision','payload'), 'operational_events': ('id','payload')}
-PREFIXES = ('update-by-cr:', 'operational-transfer:', 'candidate-refresh-v1:',
-            'capture-observation-v1:', 'semantic-provider-v1:', 'candidate-template-v1:', 'engineering-v1:')
-LIMIT = 128*1024*1024
 P1_SQL = {
     'revisions':'CREATE TABLE revisions(id TEXT, revision INTEGER, payload TEXT NOT NULL, PRIMARY KEY(id,revision))',
     'scans':'CREATE TABLE scans(id TEXT PRIMARY KEY,payload TEXT NOT NULL)',
@@ -63,25 +60,51 @@ def _validate_source(db, project, identity):
     # Only source validation has an identity exception; return no Store handle.
     store=Store(project.root)
     store.project=copy(project);store.project.identity=identity
-    store._check_control(db);store._records(db)
+    store._check_control(db,streaming=True);store._records(db,copy=False);cf.integrity(db)
 
 
 def _validate_staged(project, base):
-    store=Store(project.root);store.base=Path(base);store.path=store.base/'store.sqlite3'
-    with store.connection() as db:
+    store=Store(project.root);store.base=Path(base);store.path=safe_path(store.base/'store.sqlite3')
+    with closing(sqlite3.connect(store.path.as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
+        configure_stream(db);db.execute('BEGIN')
         require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'identity-destination-integrity-failed')
-    store.validate()
+        markers=dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('project','format','p1')"))
+        require(markers.get('project')==project.identity and markers.get('format')=='knowledge-sqlite-v1' and markers.get('p1')=='1','identity-destination-identity-mismatch')
+        store._check_control(db,streaming=True);store._records(db,copy=False);cf.integrity(db)
 
 
-def inventory_connection(db, project, old, knowledge_base=None):
-    from .plan_storage import APPROVAL_PREFIX, MAINTENANCE_PREFIX, PREPARED_PREFIX, SERIES_PREFIX
+def configure_stream(db):
+    db.execute('PRAGMA temp_store=FILE')
+    db.execute('PRAGMA cache_size=-8192')
+    db.execute('PRAGMA mmap_size=0')
+
+
+def iter_rows(db,table,columns):
+    # Tables and columns come only from the recognized schema. Every logical
+    # row is decoded once; packed payloads retain exact logical UTF-8 bytes.
+    cursor=db.execute('SELECT * FROM "'+table+'" ORDER BY '+','.join(str(i+1) for i in range(len(columns))))
+    try:
+        blob=DISCOVERY_BLOBS.get(table)
+        for n,row in enumerate(cursor):
+            require(all(v is None or type(v) in (str,int) or (i==blob and type(v) is bytes) for i,v in enumerate(row)), 'identity-unsupported-sql-value')
+            if blob is not None:
+                require(type(row[blob]) is bytes,'identity-unsupported-sql-value')
+                row=(*row[:blob],{'base64':b64encode(row[blob]).decode('ascii')},*row[blob+1:])
+            yield row
+            if n%256==255 and isinstance(db,Connection):db.invalidate()
+    finally:cursor.close()
+
+
+def inventory_connection(db, project, old, knowledge_base=None, *, legacy=False):
+    from . import metadata_types
+    configure_stream(db)
 
     require(isinstance(old,str) and re.fullmatch('[a-f0-9]{64}',old),'invalid-old-project-identity')
     require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'identity-source-integrity-failed')
     schema=list(db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"))
     source_tables={n for t,n,_,_ in schema if t=='table'}
     require(set(CORE)<=source_tables,'identity-source-missing-core-tables')
-    metadata=dict(db.execute('SELECT key,value FROM metadata'))
+    metadata=dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('project','format','p1','operations','confluence-schema','confluence-sync-schema','confluence-command-schema')"))
     require(metadata.get('project')==old,'identity-source-identity-mismatch',
             {'expected_old_identity':old,'stored_identity':metadata.get('project')})
     require(metadata.get('format')=='knowledge-sqlite-v1' and metadata.get('p1') in (None,'1')
@@ -89,9 +112,6 @@ def inventory_connection(db, project, old, knowledge_base=None):
     require(metadata.get('confluence-schema') in (None,*cf.SUPPORTED_SCHEMAS),'identity-unsupported-confluence-version')
     require(metadata.get('confluence-sync-schema') in (None,cs.SCHEMA),'identity-unsupported-confluence-sync-version')
     require(metadata.get(cc.META) in (None,cc.SCHEMA),'identity-unsupported-confluence-command-version')
-    metadata_prefixes=(*PREFIXES,'publication-attempt-v1:','lesson-review-v1:',cs.REFRESH,APPROVAL_PREFIX,MAINTENANCE_PREFIX,PREPARED_PREFIX,SERIES_PREFIX)
-    require(all(k in ('format','project','p1','operations','migration','confluence-schema','confluence-sync-schema','confluence-gc-registrations','repository-binding-v1','publication-fetch-v1','storage-repack-observation-v1','confluence-analysis-cursor-v1',cc.META) or k.startswith(metadata_prefixes)
-                for k in metadata),'identity-unknown-metadata-extension')
     require(not any(t in ('trigger','view') for t,_,_,_ in schema),'identity-unknown-schema-object')
     indexes=set()
     if metadata.get('confluence-schema') in cf.SUPPORTED_SCHEMAS:indexes.update(cf.INDEX_SQL)
@@ -119,85 +139,76 @@ def inventory_connection(db, project, old, knowledge_base=None):
         normalize=lambda sql:re.sub(r'\s+','',sql or '').casefold()
         recognized=[(t,n,parent,normalize(sql)) for t,n,parent,sql in known.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name')]
         require([(t,n,parent,normalize(sql)) for t,n,parent,sql in schema]==recognized,'identity-unrecognized-schema-definition')
-    rows={};manifest={}
-    for table,columns in expected.items():
+    manifest={};counts={'record_kinds':{},'queue_dispositions':{},'plan_states':{},'cr_states':{},'transfer_states':{}}
+    groups={'records':(1,'record_kinds'),'queue':(2,'queue_dispositions'),'plans':(2,'plan_states')}
+    unresolved=[];global_hash=hashlib.sha256();global_hash.update(b'{');logical_bytes=0
+    # Same logical digest as the v1 JSON map, with a compact per-table seal
+    # instead of a list of every hash. Legacy pending journals remain readable.
+    def increment(group,key):counts[group][key]=counts[group].get(key,0)+1
+    from .store import shape, empty
+    for table,columns in sorted(expected.items()):
         require(tuple(r[1] for r in db.execute('PRAGMA table_info("'+table+'")'))==columns,
                 'identity-unsupported-table-columns',{'table':table})
-        values=list(db.execute('SELECT * FROM "'+table+'" ORDER BY '+','.join(str(i+1) for i in range(len(columns)))))
-        blob = DISCOVERY_BLOBS.get(table)
-        require(all(all(v is None or type(v) in (str,int) or (i==blob and type(v) is bytes)
-                        for i,v in enumerate(row)) for row in values),'identity-unsupported-sql-value')
-        if blob is not None:
-            require(all(type(row[blob]) is bytes for row in values),'identity-unsupported-sql-value')
-            values=[(*row[:blob], {'base64':b64encode(row[blob]).decode('ascii')}, *row[blob+1:]) for row in values]
-        rows[table]=values
-        manifest[table]={'columns':list(columns),'count':len(values),
-                         'rows':[digest(list(row)) for row in values],
-                         'disposition':'active-identical-and-archived' if table in ('records','revisions','history') or table in cf.TABLES else 'historical-only'}
-    require(len(canonical_json(rows).encode())<=LIMIT,'identity-source-too-large')
-    _validate_source(db,project,old)
-    # Check every historical revision, not only the latest projection.
-    if 'revisions' in rows:
-        from .store import shape, empty
-        previous={}
-        for identifier,revision,payload in rows['revisions']:
-            v=loads(payload);require(v['id']==identifier and v['revision']==revision
-                and revision==previous.get(identifier,0)+1 and v['lifecycle'] in ('active','retired','superseded'),
-                'identity-corrupt-revision-history')
-            records=empty();records[v['kind']]=[v['record']];shape(records);previous[identifier]=revision
-        for identifier,payload in rows['scans']:
-            state=discovery_history.decode(db,identifier,payload)
-            require(isinstance(state,dict) and state.get('id')==identifier and re.fullmatch('[a-f0-9]{64}',identifier)
+        if manifest:global_hash.update(b',')
+        global_hash.update(canonical_json(table).encode()+b':[')
+        hashed=hashlib.sha256();total=0;previous=None;old_hashes=[] if legacy else None
+        if table in ('operational_current','operational_events'):
+            counts['operational_statuses' if table=='operational_current' else 'operational_event_versions']={}
+        for row in iter_rows(db,table,columns):
+            body=canonical_json(row).encode();h=hashlib.sha256(body).digest();logical_bytes+=len(body)
+            if total:global_hash.update(b',')
+            global_hash.update(body);hashed.update(h);total+=1
+            if legacy:old_hashes.append(h.hex())
+            if table in groups:
+                column,group=groups[table];increment(group,row[column])
+            if table=='metadata':
+                key,payload=row;metadata_types.validate(key,payload)
+                if key.startswith('operational-transfer:'):increment('transfer_states',loads(payload)['phase'])
+                if key.startswith('update-by-cr:'):
+                    value=loads(payload);increment('cr_states',value['state'])
+                    for item in value['artifacts']:
+                        relative=Path(item['path']).relative_to('.knowledge');p=safe_path((knowledge_base or project.base)/relative)
+                        require(p.is_file() and 'sha256:'+m.file_hash(p)==item['hash'],'identity-missing-or-changed-cr-artifact',{'path':str(p)})
+            elif table=='revisions':
+                identifier,revision,payload=row;v=loads(payload)
+                require(v['id']==identifier and v['revision']==revision and revision==(previous[1]+1 if previous and previous[0]==identifier else 1)
+                    and v['lifecycle'] in ('active','retired','superseded'),'identity-corrupt-revision-history')
+                records=empty();records[v['kind']]=[v['record']];shape(records);previous=(identifier,revision)
+            elif table=='scans':
+                identifier,payload=row;state=discovery_history.decode(db,identifier,payload)
+                require(isinstance(state,dict) and state.get('id')==identifier and re.fullmatch('[a-f0-9]{64}',identifier)
                     and state.get('extractor') in ('dotnet-lexical-v1','dotnet-lexical-v2','dotnet-lexical-v3')
                     and isinstance(state.get('snapshot'),dict) and isinstance(state.get('coverage'),dict)
                     and isinstance(state.get('observations'),list) and type(state.get('complete')) is bool,'identity-unsupported-scan')
-    if 'discovery_runs' in rows:
-        from .discovery import _load_checkpoint
-        require(all(_load_checkpoint(db,row[0]) is not None for row in rows['discovery_runs']),
-                'identity-corrupt-discovery-checkpoint')
-    for k,payload in rows['metadata']:
-        if k.startswith('operational-transfer:'):
-            require(loads(payload)['phase']=='completed','identity-transfer-recovery-required',{'key':k})
-        if k.startswith('update-by-cr:'):
-            for item in loads(payload)['artifacts']:
-                relative=Path(item['path']).relative_to('.knowledge')
-                p=safe_path((knowledge_base or project.base)/relative)
-                require(p.is_file() and p.stat().st_size<=LIMIT and 'sha256:'+m.sha(p.read_bytes())==item['hash'],'identity-missing-or-changed-cr-artifact',{'path':str(p)})
-    counts={key:dict(Counter(row[column] for row in rows[table]))
-            for table,column,key in (('records',1,'record_kinds'),('queue',2,'queue_dispositions'),('plans',2,'plan_states'))}
-    for table,key in (('operational_current','operational_statuses'),('operational_events','operational_event_versions')):
-        if table in rows:
-            grouped={}
-            for row in rows[table]:
+            elif table=='discovery_runs':
+                from .discovery import _load_checkpoint
+                require(_load_checkpoint(db,row[0]) is not None,'identity-corrupt-discovery-checkpoint')
+            elif table in ('operational_current','operational_events'):
                 item=loads(row[-1]);label=item.get('status','event-without-version' if 'version' not in item else str(item['version']))
-                grouped[label]=grouped.get(label,0)+1
-            counts[key]=grouped
-    counts['cr_states']={};counts['transfer_states']={}
-    for key,payload in rows['metadata']:
-        for prefix,field,target in (('update-by-cr:','state','cr_states'),('operational-transfer:','phase','transfer_states')):
-            if key.startswith(prefix):
-                state=loads(payload)[field];counts[target][state]=counts[target].get(state,0)+1
-    unresolved=[]
-    for identifier,kind,payload in rows['records']:
-        if kind!='evidence':continue
-        evidence=loads(payload)
-        for field in ('source','location'):
-            ref=evidence.get(field)
-            if isinstance(ref,dict):ref=ref.get('reference')
-            if isinstance(ref,str) and (Path(ref).is_absolute() or PureWindowsPath(ref).is_absolute()):
-                unresolved.append({'id':identifier,'field':field,'reference_hash':digest(ref),'disposition':'preserved unchanged; absolute binding unresolved'})
+                increment('operational_statuses' if table=='operational_current' else 'operational_event_versions',label)
+            elif table=='records' and row[1]=='evidence':
+                evidence=loads(row[2])
+                for field in ('source','location'):
+                    ref=evidence.get(field)
+                    if isinstance(ref,dict):ref=ref.get('reference')
+                    if isinstance(ref,str) and (Path(ref).is_absolute() or PureWindowsPath(ref).is_absolute()):
+                        unresolved.append({'id':row[0],'field':field,'reference_hash':digest(ref),'disposition':'preserved unchanged; absolute binding unresolved'})
+        global_hash.update(b']')
+        manifest[table]={'columns':list(columns),'count':total,
+            **({'rows':old_hashes} if legacy else {'rows_digest':hashed.hexdigest()}),
+            'disposition':'active-identical-and-archived' if table in ('records','revisions','history') or table in cf.TABLES else 'historical-only'}
+    global_hash.update(b'}')
+    _validate_source(db,project,old)
     return {'schema':[list(row) for row in schema],'tables':manifest,'counts':counts,'unresolved_evidence':unresolved,
-            'old_identity':old,'logical_identity':digest(rows)},rows
+            'old_identity':old,'logical_identity':global_hash.hexdigest(),**({} if legacy else {'logical_row_bytes':logical_bytes})},expected
 
 
-def inventory(root, old):
+def inventory(root, old, *, legacy=False):
     project=Project(root);safe_tree(project.base)
     require(project.db.is_file(),'knowledge-absent')
-    require(project.db.stat().st_size<=LIMIT,'identity-source-file-too-large')
-    wal=safe_path(project.base/'store.sqlite3-wal')
-    require(not wal.exists() or wal.stat().st_size<=LIMIT,'identity-source-wal-too-large')
+    safe_path(project.base/'store.sqlite3-wal')
     with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True,timeout=.15,factory=Connection)) as db:
-        db.execute('BEGIN');result,_=inventory_connection(db,project,old)
+        db.execute('BEGIN');result,_=inventory_connection(db,project,old,legacy=legacy)
     return {'ok':True,'database':str(project.db),'root':str(project.root),
             'expected_identity':project.identity,**result,'read_only':True}
 
@@ -212,8 +223,7 @@ def files(folder):
             if p.name in ('writer.lock','init.lock') or p.name.endswith('-shm'):continue
             primary='store.sqlite3'
             if primary and p.parent==folder and p.name in (primary,primary+'-wal',primary+'-journal'):continue
-            require(p.stat().st_size<=LIMIT,'identity-artifact-too-large')
-            result[p.relative_to(folder).as_posix()]=m.sha(p.read_bytes())
+            result[p.relative_to(folder).as_posix()]=m.file_hash(p)
     return result
 
 
@@ -232,11 +242,11 @@ def preview(root,old,workspace):
         return _preview(project,old,workspace)
 
 
-def _preview(project,old,workspace):
+def _preview(project,old,workspace,*,legacy=False):
     require(old!=project.identity,'identity-already-matches')
     require(not (project.root/'.ai').exists(),'identity-legacy-state-requires-separate-resolution')
     work=outside(workspace,project)
-    result=inventory(project.root,old)
+    result=inventory(project.root,old,legacy=legacy)
     existing=m.status(project.root)
     require(all(j.get('status')=='COMPLETED' for j in existing['transactions']),'identity-existing-maintenance-recovery-required')
     identity_journals=list((project.runtime.maintenance).glob('identity-*.json'))
@@ -271,19 +281,11 @@ def physical_copy(source,target):
         relative=p.relative_to(source);dest=target/relative
         if p.name in ('writer.lock','init.lock'):continue
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        require(p.stat().st_size<=LIMIT,'identity-physical-file-too-large')
-        before=m.sha(p.read_bytes());shutil.copyfile(p,dest)
+        before=m.file_hash(p);shutil.copyfile(p,dest)
         with dest.open('r+b') as stream:os.fsync(stream.fileno())
-        require(before==m.sha(dest.read_bytes())==m.sha(p.read_bytes()),'identity-physical-source-changing')
+        require(before==m.file_hash(dest)==m.file_hash(p),'identity-physical-source-changing')
         manifest[relative.as_posix()]=before
     return manifest
-
-
-def rows_digest(db):
-    tables={n for n, in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    values={table:list(db.execute('SELECT * FROM '+table+' ORDER BY '+order))
-            for table,order in (('records','id'),('revisions','id,revision'),('history','sequence')) if table in tables}
-    return digest(values)
 
 
 def validate_archive(db):
@@ -295,69 +297,81 @@ def _validate_archive(db):
     has=db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='identity_archive'").fetchone()
     require(bool(row)==bool(has),'identity-archive-marker-mismatch')
     if not row:return None
-    value=loads(row[0]);require(isinstance(value,dict) and value.get('version')==1 and value.get('rule')==RULE
+    known={**CORE,**P1,**DISCOVERY,**OPS,**cf.TABLES,**cs.TABLES,**cc.TABLES}
+    value=loads(row[0]);require(isinstance(value,dict) and value.get('version') in (1,2) and value.get('rule')==RULE
         and (value.get('new_identity'),)==db.execute("SELECT value FROM metadata WHERE key='project'").fetchone()
-        and isinstance(value.get('tables'),dict) and set(CORE)<=set(value['tables'])<=set(CORE)|set(P1)|set(DISCOVERY)|set(OPS)|set(cf.TABLES)|set(cs.TABLES)|set(cc.TABLES), 'identity-corrupt-archive-marker')
-    for table,entry in value['tables'].items():
-        require(isinstance(entry,dict) and entry.get('columns')==list({**CORE,**P1,**DISCOVERY,**OPS,**cf.TABLES,**cs.TABLES,**cc.TABLES}[table])
-                and type(entry.get('count')) is int and entry['count']>=0 and isinstance(entry.get('rows'),list)
-                and len(entry['rows'])==entry['count']
-                and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in entry['rows']), 'identity-corrupt-archive-table')
+        and isinstance(value.get('tables'),dict) and set(CORE)<=set(value['tables'])<=set(known),'identity-corrupt-archive-marker')
     actual={}
+    legacy=value['version']==1
+    for table,entry in value['tables'].items():
+        require(isinstance(entry,dict) and entry.get('columns')==list(known[table]) and type(entry.get('count')) is int and entry['count']>=0
+            and (isinstance(entry.get('rows'),list) and len(entry['rows'])==entry['count'] and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in entry['rows']) if legacy else
+                 isinstance(entry.get('rows_digest'),str) and re.fullmatch('[a-f0-9]{64}',entry['rows_digest'])), 'identity-corrupt-archive-table')
+        actual[table]=[0,hashlib.sha256()]
     for table,ordinal,payload in db.execute('SELECT source_table,ordinal,payload FROM identity_archive ORDER BY source_table,ordinal'):
-        require(table in value['tables'],'identity-unknown-archived-table');items=actual.setdefault(table,[])
-        require(ordinal==len(items),'identity-archive-order-mismatch');items.append(digest(loads(payload)))
-    require(all(actual.get(t,[])==entry['rows'] for t,entry in value['tables'].items()),'identity-archive-content-mismatch')
+        require(table in actual,'identity-unknown-archived-table');entry=value['tables'][table];state=actual[table]
+        require(ordinal==state[0] and ordinal<entry['count'],'identity-archive-order-mismatch')
+        h=digest(loads(payload));state[0]+=1
+        if legacy:require(h==entry['rows'][ordinal],'identity-archive-content-mismatch')
+        else:state[1].update(bytes.fromhex(h))
+    require(all(count==value['tables'][t]['count'] and (legacy or hashed.hexdigest()==value['tables'][t]['rows_digest']) for t,(count,hashed) in actual.items()),'identity-archive-content-mismatch')
     return value
 
 
-def stage(project,snapshot,source,rows,work,txn):
-    staged=work/'staged';staged.mkdir()
-    with closing(sqlite3.connect(staged/'store.sqlite3')) as db:
+def stage(project,snapshot,source,work,txn):
+    staged=work/'staged';staged.mkdir();tables=source['tables'];legacy='rows' in tables['metadata']
+    with closing(sqlite3.connect((work/'source.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as original, closing(sqlite3.connect(staged/'store.sqlite3')) as db:
+        original.execute('BEGIN');configure_stream(original);configure_stream(db)
         db.execute('PRAGMA synchronous=FULL');create_tables(db,project.identity,historical=True)
-        for table in ('records','history'):
-            db.executemany('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in CORE[table])+')',rows[table])
-        if 'revisions' in rows:
-            for table in P1:
-                db.execute(P1_SQL[table])
-            db.executemany('INSERT INTO revisions VALUES (?,?,?)',rows['revisions'])
+        if 'revisions' in tables:
+            for table in P1:db.execute(P1_SQL[table])
             db.execute("INSERT INTO metadata VALUES ('p1','1')")
-        if 'confluence_pages' in rows:
-            version='2' if 'confluence_blobs' in rows else '1'
+        active={'records','history'}|({'revisions'} if 'revisions' in tables else set())
+        if 'confluence_pages' in tables:
+            version='2' if 'confluence_blobs' in tables else '1'
             for sql in cf.schema_sql(version):db.execute(sql)
-            for table,columns in cf.schema_tables(version).items():
-                values=rows[table]
-                if table=='confluence_pages':
-                    values=[]
-                    for row in rows[table]:
+            active.update(cf.schema_tables(version));db.execute("INSERT INTO metadata VALUES ('confluence-schema',?)",(version,))
+        from .repository_binding import baseline, KEY as REPOSITORY_KEY
+        binding=baseline(original)
+        if binding is not None:db.execute('INSERT INTO metadata VALUES (?,?)',(REPOSITORY_KEY,canonical_json(binding)))
+        db.execute('CREATE TABLE identity_archive(source_table TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source_table,ordinal))')
+        for table,entry in tables.items():
+            hashed=hashlib.sha256();count=0
+            for row in iter_rows(original,table,entry['columns']):
+                raw=canonical_json(row);h=hashlib.sha256(raw.encode()).digest()
+                if legacy:require(count<entry['count'] and h.hex()==entry['rows'][count],'identity-backup-mismatch')
+                hashed.update(h);db.execute('INSERT INTO identity_archive VALUES (?,?,?)',(table,count,raw));count+=1
+                if table in active:
+                    if table=='confluence_pages':
                         value=loads(row[-1])
                         if value.get('analysis_checkpoint'):
                             value.update(archived_analysis_checkpoint=value['analysis_checkpoint'],analysis_checkpoint=None,analysis_offset=0,processing_status='ANALYSIS_REQUIRED')
-                        values.append((*row[:-1],canonical_json(value)))
-                db.executemany('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in columns)+')',values)
-            db.execute("INSERT INTO metadata VALUES ('confluence-schema',?)",(version,))
-        from .repository_binding import baseline, KEY as REPOSITORY_KEY
-        with closing(sqlite3.connect(work/'source.sqlite3',factory=Connection)) as original:
-            binding=baseline(original)
-        if binding is not None:db.execute('INSERT INTO metadata VALUES (?,?)',(REPOSITORY_KEY,canonical_json(binding)))
-        db.execute('CREATE TABLE identity_archive(source_table TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source_table,ordinal))')
-        for table,items in rows.items():
-            db.executemany('INSERT INTO identity_archive VALUES (?,?,?)',[(table,n,canonical_json(list(row))) for n,row in enumerate(items)])
-        manifest={'version':1,'rule':RULE,'transaction':txn,'old_identity':source['old_identity'],
-                  'new_identity':project.identity,'tables':source['tables'],'original_database':str(work/'source.sqlite3'),
+                        row=(*row[:-1],canonical_json(value))
+                    db.execute('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in row)+')',row)
+            require(count==entry['count'] and (legacy or hashed.hexdigest()==entry['rows_digest']),'identity-backup-mismatch')
+            fault('identity-staged-table')
+        manifest={'version':1 if legacy else 2,'rule':RULE,'transaction':txn,'old_identity':source['old_identity'],
+                  'new_identity':project.identity,'tables':tables,'original_database':str(work/'source.sqlite3'),
                   'artifacts':snapshot['artifacts'],'workspace':str(work)}
         db.execute('INSERT INTO metadata VALUES (?,?)',(KEY,canonical_json(manifest)))
-        require(rows_digest(db)==digest({t:sorted(rows[t],key=lambda r:(r[0],r[1]) if t=='revisions' else r[0]) for t in ('records','revisions','history') if t in rows}),'identity-active-preservation-failed')
-        if 'revisions' not in rows:
+        # Compare byte-identical logical rows of the active canonical graph
+        # against the validated source seal before any publication.
+        for table in ('records','revisions','history'):
+            if table not in tables:continue
+            entry=tables[table];hashed=hashlib.sha256();count=0
+            for row in iter_rows(db,table,entry['columns']):
+                h=bytes.fromhex(digest(row));hashed.update(h)
+                if legacy:require(count<entry['count'] and h.hex()==entry['rows'][count],'identity-active-preservation-failed')
+                count+=1
+            require(count==entry['count'] and (legacy or hashed.hexdigest()==entry['rows_digest']),'identity-active-preservation-failed')
+        if 'revisions' not in tables:
             from .lifecycle import initialize_revisions
             initialize_revisions(db)
         db.commit()
-    # Preserve the explicit discovery policy, not old machine/provider enrollment.
     config=project.base/'discovery.json'
-    if config.exists():(staged/'discovery.json').write_bytes(config.read_bytes())
+    if config.exists():shutil.copyfile(config,staged/'discovery.json')
     _validate_staged(project,staged)
     return staged
-
 
 def journal_path(project,tid):
     require(isinstance(tid,str) and re.fullmatch('[a-f0-9]{32}',tid),'invalid-identity-transaction')
@@ -392,22 +406,27 @@ def apply(root,value,approval):
             require(prior['preview']==value and prior['approval']==approval and prior['state']=='COMPLETED','identity-existing-transaction-requires-recovery')
             with Store(root).connection() as db:require(validate_archive(db)['transaction']==tid,'identity-completed-destination-conflict')
             return {'ok':True,'state':'COMPLETED','result':'already-completed','transaction':tid}
-        current=_preview(project,value['old_identity'],value['workspace'])['preview']
+        legacy='rows' in value['source']['tables']['metadata']
+        current=_preview(project,value['old_identity'],value['workspace'],legacy=legacy)['preview']
         require(current==value,'identity-stale-preview')
         work=Path(value['workspace'])
+        # Estimate backup + archive + live rows before creating a transaction.
+        # Compressed source rows may expand, so use logical bytes as well.
+        physical=sum(p.stat().st_size for p in (project.db,project.base/'store.sqlite3-wal') if p.exists())
+        m.space_for(work.parent,2*physical+3*value['source'].get('logical_row_bytes',physical))
         journal={'version':1,'kind':KEY,'id':tid,'preview':value,'approval':approval,'state':'BUILDING'}
         write_json(jp,journal, compact=True);work.mkdir(mode=0o700);fault('identity-building')
         with closing(sqlite3.connect(project.db.as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
-            db.execute('BEGIN');source,rows=inventory_connection(db,project,value['old_identity'])
-            with closing(sqlite3.connect(work/'source.sqlite3')) as saved:db.backup(saved)
+            db.execute('BEGIN');source,_=inventory_connection(db,project,value['old_identity'],legacy=legacy)
+            with closing(sqlite3.connect(work/'source.sqlite3')) as saved:db.backup(saved,pages=256)
         # The backup is validated under its original identity, never rewritten.
         with closing(sqlite3.connect((work/'source.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
-            backed,_=inventory_connection(db,project,value['old_identity']);require(backed==source,'identity-backup-mismatch')
-        staged=stage(project,value,source,rows,work,tid)
+            backed,_=inventory_connection(db,project,value['old_identity'],legacy=legacy);require(backed==source,'identity-backup-mismatch')
+        staged=stage(project,value,source,work,tid)
         physical={'knowledge':physical_copy(project.base,work/'physical-knowledge')}
         write_json(work/'physical-manifest.json',physical, compact=True)
-        expected={'store.sqlite3':m.sha((staged/'store.sqlite3').read_bytes()),**files(staged)}
-        require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-source-changed-before-publication')
+        expected={'store.sqlite3':m.file_hash(staged/'store.sqlite3'),**files(staged)}
+        require(inventory(root,value['old_identity'],legacy=legacy)==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-source-changed-before-publication')
         journal.update(state='PREPARED',published_files=expected)
         write_json(jp,journal, compact=True)
         fence=project.runtime.fence;write_json(fence,{'version':1,'kind':KEY,'project':project.identity,'transaction':tid}, compact=True)
@@ -435,7 +454,7 @@ def rollback_preview(root,tid):
     with m.frozen(root) as project:
         journal=read_journal(project,tid)
         require(journal['state']=='COMPLETED' and journal['preview']['new_identity']==project.identity,'identity-rollback-not-completed')
-        actual={'store.sqlite3':m.sha(project.db.read_bytes()),**files(project.base)}
+        actual={'store.sqlite3':m.file_hash(project.db),**files(project.base)}
         require(actual==journal['published_files'],'identity-rollback-new-state-changed')
         value=rollback_value(project,journal)
         return {'ok':True,'preview':value,'fingerprint':fingerprint(value),
@@ -447,7 +466,7 @@ def recover(root,tid,rollback=False,approval=None):
 
     with m.frozen(root,recovery=True) as project:
         jp=journal_path(project,tid);journal=read_journal(project,tid)
-        value=journal['preview']
+        value=journal['preview'];legacy='rows' in value['source']['tables']['metadata']
         work=Path(value['workspace']);safe_tree(work)
         require(not work.is_relative_to(project.root),'identity-invalid-recovery-workspace')
         fence=project.runtime.fence
@@ -468,13 +487,13 @@ def recover(root,tid,rollback=False,approval=None):
                     (original/'store.sqlite3').exists() and files(original) == value['artifacts']['knowledge'])
                 if archived:
                     with closing(sqlite3.connect((original/'store.sqlite3').as_uri()+'?mode=ro',uri=True,factory=Connection)) as db:
-                        old,_=inventory_connection(db,project,value['old_identity'],original)
+                        old,_=inventory_connection(db,project,value['old_identity'],original,legacy=legacy)
                         require(old['logical_identity']==value['source']['logical_identity'],'identity-original-changed')
                     if data_entries(project.base):
                         remaining = work/'staged'
                         def published(base):
                             database = base/'store.sqlite3'
-                            return {**({'store.sqlite3': m.sha(database.read_bytes())} if database.exists() else {}), **files(base)}
+                            return {**({'store.sqlite3': m.file_hash(database)} if database.exists() else {}), **files(base)}
                         pieces = [published(base) for base in (project.base, remaining, work/'rolled-back-new')]
                         require(sum(map(len, pieces)) == len(journal['published_files']) and
                                 {**pieces[0], **pieces[1], **pieces[2]} == journal['published_files'],
@@ -486,8 +505,8 @@ def recover(root,tid,rollback=False,approval=None):
             require(not (prior.keys() & live.keys()) and {**prior, **live} == value['artifacts']['knowledge'],
                     'identity-original-changed')
             move_entries(original, project.base)
-        else:require(inventory(root,value['old_identity'])==value['source'],'identity-original-unavailable')
-        require(inventory(root,value['old_identity'])==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-rollback-validation-failed')
+        else:require(inventory(root,value['old_identity'],legacy=legacy)==value['source'],'identity-original-unavailable')
+        require(inventory(root,value['old_identity'],legacy=legacy)==value['source'] and files(project.base)==value['artifacts']['knowledge'],'identity-rollback-validation-failed')
         journal['state']='ROLLED_BACK';write_json(jp,journal, compact=True);fence.unlink()
         return {'ok':True,'state':'ROLLED_BACK','transaction':tid,'warning':'Original identity mismatch is restored intentionally; no data was initialized or rescanned.'}
 

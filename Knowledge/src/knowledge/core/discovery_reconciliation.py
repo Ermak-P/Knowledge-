@@ -237,7 +237,7 @@ def _reconcile(store, db, scan, records, states, scope):
     return {'ok':True,'scan':scan['id'],'complete':scan['complete'],'claims':out,'source':scan['snapshot'],'canonical_unchanged':True,'negative_evidence_gaps':negative_gaps,'proposal':proposal}
 
 
-def candidate_refreshes(db, payloads=None):
+def candidate_refreshes(db, payloads=None, *, streaming=False):
     """Validate exact replacement links once per SQL snapshot, in linear time."""
     def build():
         links={}
@@ -248,23 +248,37 @@ def candidate_refreshes(db, payloads=None):
             require(isinstance(old,str) and isinstance(new,str) and old!=new and key==REFRESH_PREFIX+old,'corrupt-candidate-refresh')
             links[old]=value
         required=set(links)|{row['replacement'] for row in links.values()}
-        if payloads is None:
-            # Bulk-read each distinct endpoint once, not two SQL queries and
-            # two JSON decodes per link.
-            items={}
+        if streaming:
+            # Keep compact identities/signatures, not a second decoded queue.
+            signatures={};sources={}
             ids=sorted(required)
             for offset in range(0,len(ids),500):
                 batch=ids[offset:offset+500]
-                items.update((cid,loads(raw)) for cid,raw in db.execute(
-                    'SELECT id,payload FROM queue WHERE id IN ('+','.join('?' for _ in batch)+')',batch))
-        else:items=payloads
-        require(required<=items.keys(),'corrupt-candidate-refresh')
-        signatures={cid:proposal_identity(items[cid]) for cid in required
-                    if items[cid]['version']==2 and items[cid]['source'] is not None}
-        for old,row in links.items():
-            new=row['replacement'];first,second=items[old],items[new]
-            require(old in signatures and new in signatures and signatures[old]==signatures[new]
-                    and first['source']['identity']!=second['source']['identity'],'corrupt-candidate-refresh')
+                for cid,raw in db.execute('SELECT id,payload FROM queue WHERE id IN ('+','.join('?' for _ in batch)+')',batch):
+                    item=loads(raw)
+                    if item['version']==2 and item['source'] is not None:
+                        signatures[cid]=proposal_identity(item);sources[cid]=item['source']['identity']
+            for old,row in links.items():
+                new=row['replacement']
+                require(old in signatures and new in signatures and signatures[old]==signatures[new] and sources[old]!=sources[new],'corrupt-candidate-refresh')
+        else:
+            if payloads is None:
+                # Bulk-read each distinct endpoint once, not two SQL queries and
+                # two JSON decodes per link.
+                items={}
+                ids=sorted(required)
+                for offset in range(0,len(ids),500):
+                    batch=ids[offset:offset+500]
+                    items.update((cid,loads(raw)) for cid,raw in db.execute(
+                        'SELECT id,payload FROM queue WHERE id IN ('+','.join('?' for _ in batch)+')',batch))
+            else:items=payloads
+            require(required<=items.keys(),'corrupt-candidate-refresh')
+            signatures={cid:proposal_identity(items[cid]) for cid in required
+                        if items[cid]['version']==2 and items[cid]['source'] is not None}
+            for old,row in links.items():
+                new=row['replacement'];first,second=items[old],items[new]
+                require(old in signatures and new in signatures and signatures[old]==signatures[new]
+                        and first['source']['identity']!=second['source']['identity'],'corrupt-candidate-refresh')
         from .confluence_sync import refresh_links
         links.update(refresh_links(db))
         visited=set()

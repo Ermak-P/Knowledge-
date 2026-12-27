@@ -18,10 +18,8 @@ def info(db):
     if not row:return None
     try:data=loads(row[0])
     except (KnowledgeError,ValueError,TypeError):return None
-    if not isinstance(data,dict) or set(data)!={'at','branch','revision','remote','state'} or data['state'] not in ('VERIFIED','UNAVAILABLE'):
-        return None
-    if not all(isinstance(data[k],str) for k in ('at','branch','revision','remote')):return None
-    return data
+    from .metadata_types import fetch_shape
+    return data if fetch_shape(data,remote=True) else None
 
 
 def public_info(db):

@@ -17,11 +17,11 @@ MAX_CHECKED = 512
 
 
 @measured('git_snapshot')
-def _scope(store, db):
+def _scope(store, db, pair=None):
     from .primary_remote import public_info
     root=store.project.root
     remote_check=public_info(db)
-    ref,revision,_=discovery_source.primary_head(root)
+    ref,revision=discovery_source.primary_head(root)[:2] if pair is None else pair
     if revision is None:
         return None,None
     # Only the recorded terminal primary scan can supply the global identity
@@ -141,8 +141,8 @@ def unpack_rank(packed,records):
 
 
 @measured('primary_selection')
-def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
-    scope,reported=_scope(store,db)
+def select(store,db,records,task,max_items,include_unconfirmed,source_paths,*,pair=None):
+    scope,reported=_scope(store,db,pair)
     if reported is None:return None,None
     if scope is None:return {'claims':[],'evidence':[],'relationships':[],'_excluded':[]},{**reported,'candidates':0,'checked':0,'unchecked':0}
     states=life.latest(db,copy=False)
@@ -171,7 +171,7 @@ def select(store,db,records,task,max_items,include_unconfirmed,source_paths):
         identifiers.add(identifier)
         pending.extend(claims[identifier]['depends_on'])
         pending.extend(claims[identifier]['conflicts_with'])
-    scope=derived(db,('identity-scope',reported['revision']),lambda:discovery_freshness.identity_scope(scope,records))
+    scope=derived(db,('identity-scope',reported['branch'],reported['snapshot_identity']),lambda:discovery_freshness.identity_scope(scope,records))
     scope={**scope,'_evidence_sources':{}}
     _prime_sources(store.project.root,scope,records,identifiers)
     verified=life.active(store,db,records,diagnostics=True,identifiers=identifiers,verified_scope=scope)

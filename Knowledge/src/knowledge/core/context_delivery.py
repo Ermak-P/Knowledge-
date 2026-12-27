@@ -85,6 +85,24 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
                 and (not marker or (0<len(line)<=9 and line.isascii() and line.isdigit() and line[0]!='0')),
                 'invalid-source-path-hints')
     source_paths=frozenset(source_paths)
+    if not primary or not store.path.exists():
+        return _context_once(store,task,max_bytes,max_items,include_unconfirmed,source_paths,primary=primary)
+    from .discovery_source import primary_head
+    # Pin the local tracking ref and immutable commit for the entire read,
+    # including ranking, byte pruning and projection persistence. At most one
+    # retry; a continuously moving ref never delivers the previous facts.
+    for _ in range(2):
+        pair=primary_head(store.project.root)[:2]
+        result=_context_once(store,task,max_bytes,max_items,include_unconfirmed,source_paths,primary=True,pair=pair)
+        latest=primary_head(store.project.root)[:2]
+        if pair==latest:return result
+    result={'ok':True,'result':'primary-changed-during-read','claims':[],'evidence':[],'partial':True}
+    scope={'kind':'primary-snapshot','state':'changed-during-read','branch':latest[0],'revision':latest[1]}
+    detailed={**result,'diagnostics':{'verification_scope':scope,'next_action':'Retry knowledge_context on the current primary.'}}
+    return detailed if len(canonical_json(detailed).encode())<=max_bytes-1 else result
+
+
+def _context_once(store,task,max_bytes,max_items,include_unconfirmed,source_paths,*,primary=False,pair=None):
     if not store.path.exists():
         return {'ok':True,'result':'store-absent','claims':[],'evidence':[],'conflicts':[],'partial':True,'diagnostics':{'store':'absent','selection':'store-absent'}}
     scope=None
@@ -92,7 +110,7 @@ def context(store,task,max_bytes,max_items,include_unconfirmed,source_paths=(),*
         canonical=store._records(db,copy=False)
         if primary:
             from .primary_context import select
-            records,scope=select(store,db,canonical,task,max_items,include_unconfirmed,source_paths)
+            records,scope=select(store,db,canonical,task,max_items,include_unconfirmed,source_paths,pair=pair)
         if scope is None:
             records=life.active(store,db,canonical,diagnostics=True)
         if primary:

@@ -14,6 +14,7 @@ from .sqlite_snapshot import view
 from .util import canonical_json,digest,loads,require,KnowledgeError
 from .access import require_maintainer
 from .semantic_index import text
+from . import nunit_identity as ni
 
 PREFIX='engineering-v1:'
 KINDS=('decision','trace','run','term','runtime')
@@ -93,10 +94,15 @@ def validate_data(kind,row):
         else:
             endpoint(source);require(source['kind'] in ('confluence','source','claim'),'invalid-decision-source')
     elif kind=='trace':
-        require(set(row)=={'from','to','relation','reason','status'} and row['relation'] in RELATIONS and string(row['reason']) and row['status'] in ('active','retired'),'invalid-trace-link')
+        require(set(row) in ({'from','to','relation','reason','status'},{'from','to','relation','reason','status','test_mapping'}) and row['relation'] in RELATIONS and string(row['reason']) and row['status'] in ('active','retired'),'invalid-trace-link')
         left,right=endpoint(row['from']),endpoint(row['to']);roles=RELATIONS[row['relation']]
         require(left['kind'] in roles[0] and right['kind'] in roles[1] and left!=right,'invalid-trace-relation-endpoints')
         if row['relation']=='supersedes':require(left['kind']==right['kind'],'invalid-trace-supersession')
+        if 'test_mapping' in row:
+            review=row['test_mapping']
+            require(row['relation']=='verified_by' and left['kind']=='test' and right['kind']=='test_result'
+                    and isinstance(review,dict) and set(review)=={'author','reason'} and string(review['author'],256)
+                    and string(review['reason']),'invalid-trace-test-mapping-review')
     elif kind in ('term','runtime'):
         from .engineering_intelligence import validate
         validate(kind,row)
@@ -189,7 +195,7 @@ def save(db,kind,identifier,expected,data):
 
 class Resolver:
     def __init__(self,store,db):
-        self.store=store;self.db=db;self.snapshot=None;self.loaded=False;self.graphs={};self.states=None;self.claim_scope=None;self.claim_records=None;self.resolved={}
+        self.store=store;self.db=db;self.snapshot=None;self.loaded=False;self.graphs={};self.states=None;self.claim_scope=None;self.claim_records=None;self.resolved={};self.test_names={}
     def primary(self):
         if not self.loaded:
             from .semantic_index import scope
@@ -225,6 +231,14 @@ class Resolver:
         require(entry and entry.get('hash') and entry.get('primary_blob'),'trace-source-unavailable')
         raw=next(git.primary_blobs(self.store.project.root,{path:entry}))[1]
         require('sha256:'+hashlib.sha256(raw).hexdigest()==entry['hash'],'trace-source-integrity-mismatch');return raw
+    def test_mapping(self,data,left,right):
+        if data['relation']!='verified_by' or data['from']['kind']!='test' or data['to']['kind']!='test_result':return None
+        test=data['from']
+        if left['state']!='current' or right['state']!='current':return {'kind':'unavailable','unique':False}
+        if any(right['scope'][k]!=test[k] for k in ni.SCOPE):return {'kind':'scope-mismatch','unique':False}
+        key=tuple(test[k] for k in ni.SCOPE)
+        if key not in self.test_names:self.test_names[key]=ni.index(self.graph(test)[1])
+        return ni.mapping(self.test_names[key],right['case'],test['id'],data.get('test_mapping'))
     def resolve(self,e,*,historical=False):
         endpoint(e);k=(digest(e),historical)
         if k not in self.resolved:self.resolved[k]=self._resolve(e,historical=historical)
@@ -287,12 +301,13 @@ class Resolver:
             elif kind=='test_result':
                 run=latest(self.db,'run').get(e['run']);require(run,'trace-test-run-unavailable')
                 case=next((x for x in run['data']['cases'] if x['id']==e['case']),None);require(case,'trace-test-case-unavailable')
+                detail={'scope':{k:run['data'][k] for k in ni.SCOPE}}
                 snap=self.primary();require(snap and snap['revision']==run['data']['revision'],'trace-test-result-historical')
-                detail={'case':case,'scope':{k:run['data'][k] for k in ('revision','solution','configuration','target')},'proof':'operator-provided-nunit-xml','execution_independently_verified':False}
+                detail={'case':case,'scope':detail['scope'],'reported_at':run['data']['reported_at'],'proof':'operator-provided-nunit-xml','execution_independently_verified':False}
         except (KnowledgeError,ValueError,TypeError,KeyError,OSError) as exc:
             code=getattr(exc,'code','trace-evidence-unavailable')
             state='stale' if any(x in code for x in ('changed','stale','historical','deleted','revision')) else 'unavailable'
-            detail={'reason':code}
+            detail={**detail,'reason':code}
         return {'endpoint':e,'state':state,**detail}
 
 
@@ -318,12 +333,10 @@ def manage(store,request):
                 successor=latest(db,'decision').get(data['superseded_by']);require(successor and successor['id']!=request['id'] and successor['data']['status']=='active','decision-successor-not-active')
         elif data['status']=='active':
             require(resolver.resolve(data['from'])['state']=='current' and resolver.resolve(data['to'],historical=data['relation']=='supersedes')['state'] in ('current','historical'),'trace-evidence-not-current')
-            if data['relation']=='verified_by' and data['from']['kind']=='test' and data['to']['kind']=='test_result':
-                from .engineering_analysis import method_name
-                test=data['from'];run=latest(db,'run')[data['to']['run']]['data']
-                case=next(x for x in run['cases'] if x['id']==data['to']['case'])
-                require(all(run[k]==test[k] for k in ('revision','solution','configuration','target'))
-                        and method_name(case)==resolver.resolve(test)['test_name'],'trace-test-result-mismatch')
+            mapping=resolver.test_mapping(data,resolver.resolve(data['from']),resolver.resolve(data['to']))
+            if mapping is not None:
+                require(mapping['kind'] not in ('scope-mismatch','unmapped','mismatch','unavailable'),'trace-test-result-mismatch')
+                require(mapping['kind']!='ambiguous','trace-test-result-ambiguous-review-required')
         # Do not let a caller create already-retired history or rewrite a terminal revision.
         require(old is not None or data['status'] not in ('retired','superseded'),'engineering-terminal-without-history')
         require(old is None or old['data']['status'] not in ('retired','superseded'),'engineering-terminal-record')
@@ -362,7 +375,8 @@ def decisions(store,query='',*,status='active',history=False,max_items=20,max_by
 def trace_states(resolver,data):
     left=resolver.resolve(data['from'])
     right=resolver.resolve(data['to'],historical=data['relation']=='supersedes')
-    current=data['status']=='active' and left['state']=='current' and right['state'] in ('current','historical')
+    mapping=resolver.test_mapping(data,left,right)
+    current=data['status']=='active' and left['state']=='current' and right['state'] in ('current','historical') and (mapping is None or mapping['kind'] in ('unique-static-method-name','operator-reviewed'))
     return left,right,current
 
 
@@ -393,10 +407,75 @@ def compatible_coverage(implementations,tests):
     # solution/configuration/target before reporting reviewed coverage.
     def scopes(rows):
         return [build_scopes(r['data'],r['from_state'],r['to_state']) for r in rows]
-    a,b=scopes(implementations),scopes(tests)
+    a,b=([x for x in scopes(rows) if len(x)<=1] for rows in (implementations,tests))
     return bool(a and b and (any(not x for x in a) or any(not x for x in b)
                 or set().union(*a)&set().union(*b)))
 
+
+
+class TraceIndex:
+    """Current reviewed edges indexed by *exact* endpoint version, independent
+    of the display query and budgets. NUnit coverage is a single explicit hop
+    requirement -> test -> result; arbitrary graph paths cannot prove a run.
+    """
+    def __init__(self,resolver,links):
+        from collections import defaultdict
+        self.resolver=resolver;self.links=links;self.adjacent=defaultdict(set);self.resolved={}
+        for identifier,revs in links.items():
+            data=revs[-1]['data']
+            if data['status']=='active':
+                for endpoint in (data['from'],data['to']):self.adjacent[digest(endpoint)].add(identifier)
+
+    def resolve(self,identifier):
+        if identifier not in self.resolved:
+            row=self.links[identifier][-1];data=row['data']
+            left,right,current=trace_states(self.resolver,data)
+            mapping=self.resolver.test_mapping(data,left,right)
+            self.resolved[identifier]={**row,'from_state':left,'to_state':right,'current':current,
+                **({'test_mapping':mapping} if mapping is not None else {}),'authority':'reviewed-link-not-runtime-proof'}
+        return self.resolved[identifier]
+
+    def coverage(self,keys,scope=None):
+        def scoped(row):
+            return scope is None or in_build_scope(row['data'],row['from_state'],row['to_state'],*scope)
+        linked=[self.resolve(i) for i in sorted(set().union(*(self.adjacent[k] for k in keys)))]
+        linked=[row for row in linked if scoped(row)]
+        implementations=[r for r in linked if r['current'] and r['data']['relation']=='implements']
+        tests=[r for r in linked if r['current'] and r['data']['relation']=='verified_by']
+        static=[r for r in tests if r['data']['to']['kind']=='test']
+        executions={};unresolved=set()
+        def execution(row,via=None):
+            d=row['data']
+            if d['relation']!='verified_by' or d['to']['kind']!='test_result' or not scoped(row):return
+            if not row['current']:
+                unresolved.add(row['id']);return
+            b=row['to_state'];case=b['case'];mapping=row.get('test_mapping',{'kind':'reviewed-direct-execution','unique':False})
+            item=executions.setdefault(row['id'],{'link':row['id'],'via_test_links':[], 'binding':digest(d['from']),
+                'test':d['from'] if d['from']['kind']=='test' else None,'run':d['to']['run'],'case':d['to']['case'],
+                'fullname':case['fullname'],'method':ni.method_name(case),'outcome':case['result'],
+                'reported_at':b['reported_at'],'scope':b['scope'],'mapping':mapping,'execution_independently_verified':False})
+            if via is not None and via not in item['via_test_links']:item['via_test_links'].append(via)
+        for row in linked:execution(row)
+        for row in static:
+            test=row['data']['to'];key=digest(test)
+            for identifier in sorted(self.adjacent[key]):
+                other=self.resolve(identifier)
+                if other['data']['from']==test:execution(other,row['id'])
+        observations=ni.latest_observations(list(executions.values()))
+        effective=[r for r in observations if not r['superseded']]
+        negative={r['link'] for r in effective if r['outcome']!='Passed' or r['mapping']['kind']=='operator-reviewed'}|unresolved
+        # Static coverage and runtime outcome remain independent. Directly
+        # linked passing artifacts retain their prior reviewed coverage role.
+        compatible=compatible_coverage(implementations,[*static,*[r for r in tests if r['data']['to']['kind']=='test_result' and r['id'] not in negative]])
+        conflicts=[r['id'] for r in linked if r['current'] and r['data']['relation']=='contradicts']
+        executed_test_links={link for row in effective for link in row['via_test_links'] if row['mapping']['unique']}
+        return {'implementation_links':[r['id'] for r in implementations],'test_links':[r['id'] for r in tests],
+                'static_test_links':[r['id'] for r in static],'static_test_links_without_mapped_execution':sorted({r['id'] for r in static}-executed_test_links),'test_execution_links':sorted(executions),
+                'test_execution_review_links':sorted(negative),'test_execution_observations':observations,
+                'test_execution_outcomes':sorted({r['outcome'] for r in effective}),
+                'successful_execution_observed':bool(effective) and not negative and all(r['outcome']=='Passed' for r in effective),
+                'execution_independently_verified':False,'compatible_build_coverage':compatible,
+                'discrepancies':conflicts,'review_required':not compatible or bool(negative) or bool(conflicts) or any(not r['current'] for r in linked)}
 
 def trace(store,query='',*,include_history=False,max_items=30,max_bytes=16000):
     require(isinstance(query,str) and len(query)<=1024 and type(include_history) is bool,'invalid-trace-query')
@@ -405,8 +484,7 @@ def trace(store,query='',*,include_history=False,max_items=30,max_bytes=16000):
         resolver=Resolver(store,db);all_links=all_records(db)['trace'];rows=[];selected=set();link_total=0
         # Coverage uses all latest active links, indexed independently from the
         # filtered, paginated history display.
-        from collections import defaultdict
-        active=defaultdict(set);endpoints={};resolved={}
+        index=TraceIndex(resolver,all_links);endpoints={}
         records=store._records(db,copy=False);evidence={x['id']:x for x in records['evidence']}
         states=life.latest(db,copy=False);requirements=[];q=query.casefold()
         for claim in records['claims']:
@@ -422,8 +500,6 @@ def trace(store,query='',*,include_history=False,max_items=30,max_bytes=16000):
         for identifier,revs in all_links.items():
             row=revs[-1];data=row['data']
             ends={digest(data[k]) for k in ('from','to')}
-            if data['status']=='active':
-                for key in ends:active[key].add(identifier)
             if data['status']!='active' and not include_history:continue
             endpoints[identifier]=ends
             if not query or q in canonical_json(row).casefold():selected.update(ends)
@@ -435,39 +511,24 @@ def trace(store,query='',*,include_history=False,max_items=30,max_bytes=16000):
             frontier=expanded-selected;selected|=expanded
             if not frontier:break
 
-        def resolve_link(identifier):
-            if identifier not in resolved:
-                row=all_links[identifier][-1];data=row['data']
-                left,right,current=trace_states(resolver,data)
-                resolved[identifier]={**row,'from_state':left,'to_state':right,'current':current,
-                    'authority':'reviewed-link-not-runtime-proof'}
-            return resolved[identifier]
-
         for identifier,ends in endpoints.items():
             if query and not ends&selected:continue
             link_total+=1
             if len(rows)>=max_items*4:continue
-            row=resolve_link(identifier)
+            row=index.resolve(identifier)
             rows.append({**row,**({'history':all_links[identifier]} if include_history else {})})
         coverage=[];coverage_total=0
         for claim,claim_key,docs,keys,matching in requirements:
             if not matching and not keys&selected:continue
             coverage_total+=1
             if len(coverage)>=min(max_items,30):continue
-            linked=[resolve_link(identifier) for identifier in sorted(set().union(*(active[k] for k in keys)))]
             flags=[]
             for e in docs:
                 try:confluence.verify_evidence(db,e,fresh=True);flags.append(True)
                 except KnowledgeError:flags.append(False)
-            implementations=[r for r in linked if r['current'] and r['data']['relation']=='implements']
-            tests=[r for r in linked if r['current'] and r['data']['relation']=='verified_by']
-            negative={r['id'] for r in tests if nonpassing_test_result(r['data'],r['to_state'])}
-            compatible=compatible_coverage(implementations,[r for r in tests if r['id'] not in negative])
-            conflicts=[r['id'] for r in linked if r['current'] and r['data']['relation']=='contradicts']
+            summary=index.coverage(keys)
             coverage.append({'claim':claim_key,'statement':claim['statement'],'registered_documents_current':all(flags),
-                             'implementation_links':[r['id'] for r in implementations],'test_links':[r['id'] for r in tests],
-                             'test_execution_review_links':sorted(negative),'compatible_build_coverage':compatible,
-                             'discrepancies':conflicts,'review_required':not all(flags) or not compatible or bool(negative) or bool(conflicts) or any(not r['current'] for r in linked),
+                             **summary,'review_required':not all(flags) or summary['review_required'],
                              'implementation_verified_by_runtime':False})
         result={'ok':True,'result':'traceability','absence_not_proven':True,'requirements_coverage':coverage,'requirements_matched':coverage_total,
                 'partial':coverage_total>len(coverage) or link_total>len(rows),'total_matching_links':link_total,'gap_note':'Missing, stale or unlinked requirements are not proof of missing implementation.'}

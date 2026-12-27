@@ -15,16 +15,18 @@ def remote_key(root):
     return digest(url) if url else None
 
 
+def validate_value(value):
+    require(isinstance(value,dict) and set(value) in ({'revision','remote'},{'revision','remote','primary'}) and
+            type(value.get('primary',True)) is bool and
+            isinstance(value['revision'],str) and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}',value['revision']) and
+            (value['remote'] is None or isinstance(value['remote'],str) and re.fullmatch('[0-9a-f]{64}',value['remote'])),
+            'repository-binding-corrupt')
+    return value
+
+
 def baseline(db):
     row = db.execute('SELECT value FROM metadata WHERE key=?', (KEY,)).fetchone()
-    if row:
-        value = loads(row[0])
-        require(isinstance(value,dict) and set(value) in ({'revision','remote'},{'revision','remote','primary'}) and
-                type(value.get('primary',True)) is bool and
-                isinstance(value['revision'],str) and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}',value['revision']) and
-                (value['remote'] is None or isinstance(value['remote'],str) and re.fullmatch('[0-9a-f]{64}',value['remote'])),
-                'repository-binding-corrupt')
-        return value
+    if row:return validate_value(loads(row[0]))
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scans'").fetchone():
         return None
     # Existing databases already have a trusted historical primary commit.
@@ -93,13 +95,6 @@ def initial(db, root):
             publish(db,head,remote,primary=False)
 
 
-# Schema and observational metadata alone cannot identify a previous project.
-# Anything else (including all engineering revisions and future extensions)
-# requires explicit enrollment when an existing store acquires a Git history.
-EMPTY_KEYS=frozenset(('format','project','p1','operations','confluence-schema',
-    'confluence-sync-schema','confluence-command-schema','publication-fetch-v1',
-    'primary-remote-check-v1','storage-repack-observation-v1'))
-
 def require_enrolled(store, db):
     root=store.project.root
     if not (git.git(root,'rev-parse','--verify','HEAD^{commit}') or remote_key(root)):
@@ -109,7 +104,8 @@ def require_enrolled(store, db):
         for table in sorted(tables-{'metadata','sqlite_sequence'}):
             if db.execute('SELECT 1 FROM "'+table.replace('"','""')+'" LIMIT 1').fetchone():
                 return True
-        return any(key not in EMPTY_KEYS for key, in db.execute('SELECT key FROM metadata'))
+        from .metadata_types import belongs_to_project
+        return any(belongs_to_project(key) for key, in db.execute('SELECT key FROM metadata'))
     require(not needs_binding(),'repository-binding-required',{'next_action':
         'Use repository-bind-preview and repository-bind-apply to explicitly bind legacy data after verifying its origin.'})
 

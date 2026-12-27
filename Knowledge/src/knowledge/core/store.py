@@ -389,7 +389,7 @@ class Store:
         return archive
 
     @measured('receipt_validation')
-    def _check_control(self, db, *, canonical_only=False):
+    def _check_control(self, db, *, canonical_only=False, streaming=False):
         """Validate the control records inside the store's current SQL snapshot."""
         from .confluence import validate_candidate
         archive=self._check_aux_control(db)
@@ -400,6 +400,9 @@ class Store:
             # A byte-identical queue payload already validated in this SQL
             # snapshot can reuse its immutable validation result. Noncanonical
             # or changed bytes always take the canonical validation path.
+            if streaming:
+                normalized=candidate(item,historical=True);hashed=digest(normalized)
+                return hashed,normalized,hashed
             key=raw if raw is not None and raw in checked else canonical_json(item)
             if key not in checked:
                 normalized=candidate(item,historical=True)
@@ -407,7 +410,8 @@ class Store:
             return key,*checked[key]
 
         def validate_native(item,key):
-            if key not in native_checked:
+            if streaming:validate_candidate(db,item,fresh=False)
+            elif key not in native_checked:
                 validate_candidate(db,item,fresh=False)
                 native_checked.add(key)
 
@@ -443,8 +447,15 @@ class Store:
                 for value in plan['resolved'].values():
                     if value is not None:validated(value)
             require(plan['included']==(list(plan['candidates']) if not plan['blocked'] else []), 'corrupt-plan-inclusion')
-            plans[pid]=(plan,state)
+            plans[pid]=(None if streaming else plan,state)
             included_ids[pid]=set(plan['included'])
+        from functools import lru_cache
+        @lru_cache(maxsize=1)
+        def plan_payload(pid):
+            return loads(db.execute('SELECT payload FROM plans WHERE id=?',(pid,)).fetchone()[0]) if streaming else plans[pid][0]
+        # Migration validates all pending candidates but retains only IDs and
+        # SQL-backed lookups, not their full payloads and plan copies.
+        owned_ids=set().union(*included_ids.values()) if streaming else None
         queue=[];queued={}
         def queue_rows():
             sql='SELECT id,payload,status,binding FROM queue'
@@ -462,16 +473,24 @@ class Store:
         for cid, payload, status, binding in queue_rows():
             raw=loads(payload)
             key,item,hashed=validated(raw,payload)
-            if not canonical_only:item=deepcopy(item)
+            if not canonical_only and not streaming:item=deepcopy(item)
             validate_native(item,key if item==raw else canonical_json(item))
             require(valid_identity(cid,hashed) and status in ('pending','imported','rejected','deferred'), 'corrupt-queue')
             require((status == 'imported') == (binding is not None), 'corrupt-queue-binding')
             if binding:
                 bound=plans.get(binding)
                 require(bound is not None and bound[1] in ('COMMITTED','ACKNOWLEDGED') and
-                        cid in included_ids[binding] and bound[0]['candidates'][cid]==item, 'corrupt-queue-binding')
-            if not canonical_only:queue.append((cid,status,payload,item))
-            queued[cid]=(status,raw,binding)
+                        cid in included_ids[binding] and plan_payload(binding)['candidates'][cid]==item, 'corrupt-queue-binding')
+            if not canonical_only and not streaming:queue.append((cid,status,payload,item))
+            if not streaming:queued[cid]=(status,raw,binding)
+            elif cid in owned_ids:queued[cid]=(status,None,binding)
+        if streaming:
+            class QueueLookup(dict):
+                def get(self,cid,default=None):
+                    row=super().get(cid)
+                    if row is None:return default
+                    return row[0],loads(db.execute('SELECT payload FROM queue WHERE id=?',(cid,)).fetchone()[0]),row[2]
+            queued=QueueLookup(queued)
         if not canonical_only:
             for payload, in db.execute('SELECT payload FROM history'):
                 require(isinstance(loads(payload),dict),'corrupt-history')
@@ -479,7 +498,13 @@ class Store:
         if life.enabled(db):
             if not canonical_only:
                 from .discovery_reconciliation import validate_capture_receipts,candidate_refreshes
-                view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db,{cid:row[1] for cid,row in queued.items()})
+                if streaming:
+                    from .discovery_reconciliation import validate_capture_receipt
+                    for key,payload in db.execute("SELECT key,value FROM metadata WHERE key LIKE 'capture-observation-v1:%'"):
+                        validate_capture_receipt(key,loads(payload))
+                    candidate_refreshes(db,streaming=True)
+                else:
+                    view(db,'capture-receipts',lambda:validate_capture_receipts(db));candidate_refreshes(db,{cid:row[1] for cid,row in queued.items()})
                 from .providers import semantic_bindings
                 semantic_bindings(db)
             revisions={};states={}
@@ -493,13 +518,20 @@ class Store:
                         and isinstance(row.get('reason'),str) and bool(row['reason'].strip())
                         and (row.get('source') is None or isinstance(row['source'],dict))
                         and isinstance(row.get('plan'),str), 'corrupt-revision-history')
-                revisions[identifier,number]=row;states[identifier]=row
+                revisions[identifier,number]=None if streaming else row;states[identifier]=row
+            if streaming:
+                class RevisionLookup(dict):
+                    def __getitem__(self,key):
+                        super().__getitem__(key)
+                        return loads(db.execute('SELECT payload FROM revisions WHERE id=? AND revision=?',key).fetchone()[0])
+                    def get(self,key,default=None):return self[key] if key in self else default
+                revisions=RevisionLookup(revisions)
             view(db,'latest-revisions',lambda:states)
             rows=view(db,'canonical-rows',lambda:[(i,k,loads(p)) for i,k,p in db.execute('SELECT id,kind,payload FROM records ORDER BY id')])
             require(set(states)=={r[0] for r in rows},'revision-identity-mismatch')
             for identifier,kind,payload in rows:
                 require(states[identifier]['record']==payload and states[identifier]['kind']==kind,'canonical-revision-mismatch')
-            receipts=dict(db.execute('SELECT plan,payload FROM receipts'))
+            receipts={pid:None for pid, in db.execute('SELECT plan FROM receipts')} if streaming else dict(db.execute('SELECT plan,payload FROM receipts'))
             require(set(receipts)=={pid for pid,(_,state) in plans.items() if state!='PREPARED'},'receipt-plan-mismatch')
             self._records(db, copy=False)
             unowned=set(revisions)
@@ -508,8 +540,8 @@ class Store:
                     identifier,number,raw=loads(payload);key=(identifier,number)
                     require(revisions.get(key)==loads(raw),'identity-archived-revision-mismatch')
                     unowned.discard(key)
-            for pid,payload in receipts.items():
-                plan,state=plans[pid]
+            for pid,payload in (db.execute('SELECT plan,payload FROM receipts') if streaming else receipts.items()):
+                plan=plan_payload(pid);state=plans[pid][1]
                 require(plan_receipts.matches(pid,payload,plan),'receipt-plan-mismatch')
                 self._verify_committed(pid,plan,state,queued,revisions,unowned)
             for key in unowned:
@@ -519,12 +551,13 @@ class Store:
                         and row['reason'] in ('preserved historical payload; verification time unknown',
                                               'preserved P0 payload; verification time unknown'),
                         'unowned-historical-revision')
-            view(db,'historical-revisions',lambda:revisions)
-            view(db,'receipt-plans',lambda:[(pid,plans[pid][0]) for pid in sorted(receipts)])
+            if not streaming:
+                view(db,'historical-revisions',lambda:revisions)
+                view(db,'receipt-plans',lambda:[(pid,plans[pid][0]) for pid in sorted(receipts)])
         if not canonical_only:
-            view(db,'validated-queue',lambda:queue)
+            if not streaming:view(db,'validated-queue',lambda:queue)
             from .confluence_sync import validate_relations
-            validate_relations(db,queue)
+            validate_relations(db,((cid,status,raw,loads(raw)) for cid,raw,status,_ in queue_rows()) if streaming else queue)
         return queue
 
     def init(self):
@@ -955,7 +988,7 @@ class Store:
             if effective['version']==1:
                 for kind,records in effective['records'].items():
                     for record in records:
-                        versions=(v for (identifier,_),v in revisions.items() if identifier==record['id'])
+                        versions=(revisions[key] for key in revisions if key[0]==record['id'])
                         require(any(v['record']==record and v['kind']==kind for v in versions),'historical-receipt-payload-mismatch')
                 continue
             for op in effective['operations']:

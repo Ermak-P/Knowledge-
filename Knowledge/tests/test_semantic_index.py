@@ -248,6 +248,7 @@ public class Logic { public int Calculate() => 5; }
 namespace Demo;
 public class CheckBase { [SetUp] public void Setup() { _ = new Logic().Calculate(); } }
 public class Check : CheckBase { [Test] public void Verifies() {} }
+public class Ambiguous { [Test] public void Checks(int x) {} [Test] public void Checks(string x) {} }
 ''',encoding='utf8')
             (root/'Demo.slnx').write_text('<Solution><Project Path="Core/Core.csproj"/><Project Path="Tests/Tests.csproj"/></Solution>',encoding='utf8')
             git(root,'init','-b','main');git(root,'config','user.name','Synthetic');git(root,'config','user.email','fixture@example.invalid');git(root,'add','--all');git(root,'commit','-m','synthetic');git(root,'update-ref','refs/remotes/origin/main','HEAD');git(root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/main')
@@ -265,3 +266,20 @@ public class Check : CheckBase { [Test] public void Verifies() {} }
                 self.assertEqual(test_result['tests'][0]['test']['name'],'Verifies')
                 self.assertFalse(test_result['tests'][0]['execution_coverage_verified'])
                 self.assertTrue(impact(store,query='Calculate',max_bytes=100000)['required_test_candidates'])
+            # Real compiler symbols, synthetic NUnit3 XML (offline fixture).
+            # The XML supplies a parameterized name but no exact overload ID.
+            from knowledge.core import engineering_analysis as ea, engineering_records as er
+            revision=report['revision'];xml=base/'nunit.xml'
+            xml.write_text('<test-run><test-suite type="Assembly" name="Tests.dll"><test-case fullname="Demo.Ambiguous.Checks(1)" classname="Demo.Ambiguous" methodname="Checks" result="Failed"/></test-suite></test-run>',encoding='utf8')
+            run=ea.import_results(store,xml,revision,'Demo.slnx','Debug','net10.0')['run']
+            mapped=ea.test_knowledge(store,'Ambiguous',max_bytes=100000)
+            self.assertEqual(mapped['unmapped_or_ambiguous_test_results'],1)
+            self.assertEqual(len(mapped['tests']),2)
+            with store.connection() as db:case=er.latest(db,'run')[run]['data']['cases'][0]['id']
+            selected={'kind':'test','id':mapped['tests'][0]['test']['id'],'revision':revision,'solution':'Demo.slnx','configuration':'Debug','target':'net10.0'}
+            request={'action':'trace','id':'overload','expected_revision':0,'data':{'from':selected,'to':{'kind':'test_result','run':run,'case':case},'relation':'verified_by','reason':'Reviewed test link','status':'active'}}
+            with self.assertRaisesRegex(KnowledgeError,'ambiguous-review-required'):er.manage(store,request)
+            request['data']['test_mapping']={'author':'Fixture operator','reason':'Explicit selected overload'};er.manage(store,request)
+            row=er.trace(store,max_bytes=100000)['links'][0]
+            self.assertEqual(row['test_mapping']['kind'],'operator-reviewed');self.assertFalse(row['test_mapping']['unique'])
+

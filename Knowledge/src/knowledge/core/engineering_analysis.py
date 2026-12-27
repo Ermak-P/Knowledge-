@@ -11,6 +11,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from . import semantic_index as sem, engineering_records as er, discovery_source as git
 from .project import safe_path
+from . import nunit_identity as ni
 from .access import require_maintainer
 from .util import canonical_json,digest,require,KnowledgeError
 
@@ -132,8 +133,9 @@ def impact(store,query=None,source_paths=None,base=None,head=None,*,configuratio
                     relevant=any(er.digest(e) in reached or (hop==0 and (e.get('id') in visited or e.get('path') in paths)) for e in ends)
                     if not relevant:continue
                     seen.add(row['id'])
-                    both=[resolver.resolve(x) for x in ends]
-                    if any(x['state']!='current' for x in both):stale_links+=1;continue
+                    left,right,current=er.trace_states(resolver,data)
+                    if not er.in_build_scope(data,left,right,configuration,target,meta['solution']):continue
+                    if not current or right['state']!='current':stale_links+=1;continue
                     for e in ends:
                         if e['kind'] in ('confluence','claim','decision'):
                             next_reached.add(er.digest(e))
@@ -199,8 +201,7 @@ def import_results(store,path,revision,solution,configuration,target):
     return {'ok':True,'state':'EXISTING' if old else 'IMPORTED','run':identifier,'cases':len(cases),'revision':revision,'execution_independently_verified':False}
 
 
-def method_name(case):
-    return case['method'] or case['fullname'].split('(',1)[0]
+method_name=ni.method_name
 
 
 def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solution=None,scope_kind='primary',max_items=20,max_bytes=16000):
@@ -214,22 +215,33 @@ def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solut
             rows=[{'run':r['id'],'revision':r['data']['revision'],'solution':r['data']['solution'],'case':c,'mapped':False,'current':False}
                   for r in runs for c in r['data']['cases'] if not query or query.casefold() in c['fullname'].casefold()]
             return er.bounded({**unavailable(reason,'tests'),'result_authority':'operator-provided-nunit-xml'},'observations',rows,max_items,max_bytes)
-        meta,nodes,edges=g;by_id={n['id']:n for n in nodes};all_tests=[n for n in nodes if (n.get('test') or {}).get('is_test')];by_name=defaultdict(list)
-        for n in all_tests:by_name[n['test']['full_name']].append(n['id'])
+        meta,nodes,edges=g;by_id={n['id']:n for n in nodes};all_tests=[n for n in nodes if (n.get('test') or {}).get('is_test')];by_name=ni.index(all_tests)
         seeds={n['id'] for n in nodes if query and matches(n,query)}
         visited,proofs,truncated=inbound(nodes,edges,seeds,6) if seeds else ({},[],False)
         selected=[n for n in all_tests if not query or query.casefold() in n['test']['full_name'].casefold() or n['id'] in visited]
         histories=defaultdict(list);unmapped=0;observations=[]
+        # A reviewed choice never turns an ambiguous name into a unique XML
+        # mapping. Surface it alongside the unresolved inventory observation.
+        manual=defaultdict(list);resolver=er.Resolver(store,db)
+        if scope_kind=='primary':
+            for row in er.latest(db,'trace').values():
+                d=row['data']
+                if d['status']!='active' or 'test_mapping' not in d or not all(d['from'].get(k)==meta[k] for k in ni.SCOPE):continue
+                left,right,current=er.trace_states(resolver,d);m=resolver.test_mapping(d,left,right)
+                if current and m and m['kind']=='operator-reviewed':
+                    manual[d['to']['run'],d['to']['case']].append({'link':row['id'],**m})
         for run in sorted(runs,key=lambda r:r['created_at']):
             data=run['data']
             if data['solution']!=meta['solution']:continue
             for case in data['cases']:
-                ids=by_name.get(method_name(case),[])
-                if len(ids)!=1:
-                    unmapped+=1
-                    if len(observations)<max_items and (not query or query.casefold() in case['fullname'].casefold()):observations.append({'run':run['id'],'revision':data['revision'],'case':case,'mapping':'ambiguous' if ids else 'unmapped','current':data['revision']==meta['revision']})
+                ids=by_name.get(method_name(case),[]);mapped=ni.mapping(by_name,case)
+                observation={'run':run['id'],'revision':data['revision'],'case':case,'observed_at':run['created_at'],'current':data['revision']==meta['revision'],'mapping':mapped['kind']}
+                if not mapped['unique']:
+                    unmapped+=1;choices=manual[run['id'],case['id']]
+                    if len(observations)<max_items and (not query or query.casefold() in case['fullname'].casefold()):observations.append({**observation,'same_revision':observation['current'],'current':False,'operator_choices':choices})
+                    for choice in choices:histories[choice['symbol_id']].append({**observation,'mapping':'operator-reviewed','mapping_review':choice})
                     continue
-                histories[ids[0]].append({'run':run['id'],'revision':data['revision'],'case':case,'observed_at':run['created_at'],'current':data['revision']==meta['revision'],'mapping':'unique-static-method-name'})
+                histories[ids[0]].append(observation)
         children=defaultdict(list);parents={};dependencies=defaultdict(list);dependency_edges=defaultdict(list);bases=defaultdict(list);declaration_edges={};inheritance_edges=defaultdict(list)
         for e in edges:
             if e['kind']=='declares':children[e['from']].append(e['to']);parents[e['to']]=e['from'];declaration_edges[e['to']]=e
@@ -240,7 +252,7 @@ def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solut
         for node in selected[:max_items]:
             i=node['id'];history=histories[i];same=defaultdict(set)
             for h in history:
-                if h['current']:same[h['case']['fullname']].add(h['case']['result'])
+                if h['current'] and h['mapping']=='unique-static-method-name':same[h['case']['fullname']].add(h['case']['result'])
             possible=any({'Passed','Failed'}<=v for v in same.values())
             fixture=set();queue=deque([parents[i]] if i in parents else [])
             while queue and len(fixture)<64:

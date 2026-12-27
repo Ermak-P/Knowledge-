@@ -123,3 +123,13 @@ committed HEAD without origin. A preview binds all persisted table contents
 and the exact target history. If the approval no longer matches, obtain a
 new preview. Gitless project and shared user memory remain usable. No reset,
 database recreation or data deletion is required.
+
+### Primary changes during context delivery (K33)
+
+A primary context read pins the local tracked ref **and** SHA before selecting
+facts and checks both after final byte pruning and projection persistence. It
+may repeat once under the newer pair. A second change returns
+`primary-changed-during-read`, empty claims and `partial: true`; retry in a new
+read rather than looping automatic maintenance. A stable read makes one pass.
+The check is against the local tracking ref, not a simultaneous remote-server
+transaction. Delta fingerprints also include the primary ref and snapshot ID.

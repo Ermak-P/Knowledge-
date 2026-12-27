@@ -26,7 +26,7 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
     # No prior records are trusted or retained on the server.
     full_bytes=len(canonical_json(result).encode());claims=result.get('claims',[])
     scope=result.get('diagnostics',{}).get('verification_scope')
-    stable_scope=(scope or {}).get('revision')
+    stable_scope=[(scope or {}).get(k) for k in ('kind','branch','revision','snapshot_identity')]
     evidence={e['id']:e for e in result.get('evidence',[])}
     manifest={};unchanged=[];keep=[]
     for c in claims:
