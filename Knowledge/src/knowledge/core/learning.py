@@ -3,8 +3,7 @@ from datetime import datetime
 from . import operations, lifecycle as life, discovery_source, discovery_history, source_reader
 from .discovery_reconciliation import CandidateIndex, equivalent_candidate
 from .retrieval import expand, tokenize, STOPWORDS
-from .store import normalized
-from .util import canonical_json, digest, require, KnowledgeError
+from .util import canonical_json, digest, normalized, require, KnowledgeError
 
 METHOD='harness-reviewed-source-v1'
 PROVENANCE={'actor':'harness-review','method':METHOD}

@@ -199,6 +199,42 @@ def next_work(store):
     return {**status(store),'work':None}
 
 
+def complete_discovery_batch(db, run, work, result, kind, origin):
+    """Persist one bounded search/children page and schedule the next cursor."""
+    pages=result.get('pages',[]);require(isinstance(pages,list) and len(pages)<=1000,'confluence-discovery-batch-too-large')
+    require(type(result.get('has_more')) is bool,'confluence-pagination-completion-required')
+    for page in pages:
+        try:discovered(db,run,page,origin)
+        except KnowledgeError as error:
+            if error.code not in ('confluence-page-outside-approved-instance','confluence-page-outside-approved-space'):raise
+            run['skipped_outside_scope']=run.get('skipped_outside_scope',0)+1
+    cursor=result.get('next_cursor')
+    require(not result['has_more'] or isinstance(cursor,str) and 0<len(cursor)<=2048 and cursor!=work['cursor'],'confluence-pagination-cursor-required')
+    if result['has_more']:
+        next_id=digest(['confluence-work-v1',run['id'],kind,work['target'],cursor])
+        require(not db.execute('SELECT 1 FROM confluence_work WHERE id=?',(next_id,)).fetchone(),'confluence-pagination-cycle-or-repeated-cursor')
+        enqueue(db,run,kind,work['target'],origin,cursor)
+    work['coverage_exhausted']=not result['has_more']
+
+
+def record_page_result(db, run, item, data, outcome, kind, sid, origin):
+    """Classify one observed page and enqueue its remaining work."""
+    version=data['version'];baseline=item['baseline_analyzed']
+    item.update(version=version,classification='new' if not baseline else 'unchanged' if baseline==version else 'changed')
+    if kind=='metadata':
+        enqueue(db,run,'children',sid,origin)
+        action=outcome['action'];skipped=action=='SKIP'
+        item.update(native_version_changed=bool(baseline and baseline!=version),state='UNCHANGED' if skipped else 'PENDING_ANALYSIS')
+        if skipped and baseline:item['classification']='unchanged'
+        save_seen(db,item)
+        next_kind={'FETCH_CONTENT':'content','RESUME_ANALYSIS':'analysis'}.get(action)
+        if next_kind:enqueue(db,run,next_kind,sid,origin)
+    else:
+        if outcome['sync']['action']!='SKIP_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
+        else:item.update(state='UNCHANGED_CONTENT',classification='unchanged',analysis_reused=True)
+        save_seen(db,item)
+
+
 def complete_work(store,identifier,result):
     require(isinstance(result,dict) and set(result)<= {'page','pages','next_cursor','has_more','snapshot','findings','complete','terms','reason','references','analyzed_until','coverage','revalidations'},'invalid-confluence-work-result')
     with store.connection() as db:
@@ -258,35 +294,9 @@ def complete_work(store,identifier,result):
             if page_work:work.pop('failure',None)
             if kind=='root':discovered(db,run,result['page'],'mandatory')
             elif kind in ('children','search'):
-                pages=result.get('pages',[]);require(isinstance(pages,list) and len(pages)<=1000,'confluence-discovery-batch-too-large')
-                require(type(result.get('has_more')) is bool,'confluence-pagination-completion-required')
-                for page in pages:
-                    try:discovered(db,run,page,origin)
-                    except KnowledgeError as error:
-                        if error.code not in ('confluence-page-outside-approved-instance','confluence-page-outside-approved-space'):raise
-                        run['skipped_outside_scope']=run.get('skipped_outside_scope',0)+1
-                cursor=result.get('next_cursor')
-                require(not result['has_more'] or isinstance(cursor,str) and 0<len(cursor)<=2048 and cursor!=work['cursor'],'confluence-pagination-cursor-required')
-                if result['has_more']:
-                    next_id=digest(['confluence-work-v1',run['id'],kind,work['target'],cursor])
-                    require(not db.execute('SELECT 1 FROM confluence_work WHERE id=?',(next_id,)).fetchone(),'confluence-pagination-cycle-or-repeated-cursor')
-                    enqueue(db,run,kind,work['target'],origin,cursor)
-                work['coverage_exhausted']=not result['has_more']
+                complete_discovery_batch(db,run,work,result,kind,origin)
             elif kind in ('metadata','content'):
-                version=data['version'];baseline=item['baseline_analyzed']
-                item.update(version=version,classification='new' if not baseline else 'unchanged' if baseline==version else 'changed')
-                if kind=='metadata':
-                    enqueue(db,run,'children',sid,origin)
-                    action=outcome['action'];skipped=action=='SKIP'
-                    item.update(native_version_changed=bool(baseline and baseline!=version),state='UNCHANGED' if skipped else 'PENDING_ANALYSIS')
-                    if skipped and baseline:item['classification']='unchanged'
-                    save_seen(db,item)
-                    next_kind={'FETCH_CONTENT':'content','RESUME_ANALYSIS':'analysis'}.get(action)
-                    if next_kind:enqueue(db,run,next_kind,sid,origin)
-                else:
-                    if outcome['sync']['action']!='SKIP_ANALYSIS':enqueue(db,run,'analysis',sid,origin)
-                    else:item.update(state='UNCHANGED_CONTENT',classification='unchanged',analysis_reused=True)
-                    save_seen(db,item)
+                record_page_result(db,run,item,data,outcome,kind,sid,origin)
             elif kind=='analysis':
                 complete=outcome.get('analysis_complete',True)
                 item.update(state='ANALYZED' if complete else 'PARTIAL_ANALYSIS',counts={k:outcome.get(k,0) for k in ('new_claim_candidates','existing_claims_enriched','duplicates_prevented','conflicts_detected')},questions=outcome.get('clarification_questions',[]));save_seen(db,item)

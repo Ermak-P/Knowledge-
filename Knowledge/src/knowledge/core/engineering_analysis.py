@@ -91,6 +91,53 @@ def changed_paths(root,base,head):
     paths=sorted(set(result.stdout.decode('utf-8').split('\0'))-{''});require(len(paths)<=2000,'impact-path-budget');return paths
 
 
+def affected_projects(by_id, edges, seeds, visited, proofs, depth):
+    # Project reference graph is separate from call paths; direct/indirect
+    # project consumers are conservative when a single method changes.
+    owners={by_id[i]['project'] for i in seeds};project_queue=deque((p,0) for p in sorted(owners));project_depth={}
+    consumers=defaultdict(list)
+    for e in edges:
+        if e['kind']=='project_reference':consumers[by_id[e['to']]['project']].append((by_id[e['from']]['project'],e))
+    while project_queue and len(project_depth)<MAX_VISITED:
+        p,d=project_queue.popleft()
+        if p in project_depth:continue
+        project_depth[p]=d
+        if d<depth:
+            for consumer,e in consumers[p]:proofs.append(e);project_queue.append((consumer,d+1))
+    for i,v in visited.items():project_depth[by_id[i]['project']]=min(project_depth.get(by_id[i]['project'],v['distance']),v['distance'])
+    return project_depth
+
+
+
+def linked_requirements(store, db, meta, visited, paths, scope_kind, configuration, target):
+    rules=[];decisions=[];stale_links=0
+    if scope_kind=='primary':
+        resolver=er.Resolver(store,db)
+        links=[r for r in er.latest(db,'trace').values() if r['data']['status']=='active']
+        reached=set();seen=set()
+        # Expand reviewed current links from affected symbols/sources to rules,
+        # Confluence and decisions; stale links never authorize traversal.
+        for hop in range(3):
+            next_reached=set()
+            for row in links:
+                if row['id'] in seen:continue
+                data=row['data'];ends=(data['from'],data['to'])
+                relevant=any(er.digest(e) in reached or (hop==0 and (e.get('id') in visited or e.get('path') in paths)) for e in ends)
+                if not relevant:continue
+                seen.add(row['id'])
+                left,right,current=er.trace_states(resolver,data)
+                if not er.in_build_scope(data,left,right,configuration,target,meta['solution']):continue
+                if not current or right['state']!='current':stale_links+=1;continue
+                for e in ends:
+                    if e['kind'] in ('confluence','claim','decision'):
+                        next_reached.add(er.digest(e))
+                        (decisions if e['kind']=='decision' else rules).append({'link':row['id'],'relation':data['relation'],'requirement':resolver.resolve(e)})
+            if not next_reached-reached:break
+            reached|=next_reached
+    return rules,decisions,stale_links
+
+
+
 def impact(store,query=None,source_paths=None,base=None,head=None,*,configuration='Debug',target='net10.0',solution=None,
            scope_kind='primary',depth=4,max_items=30,max_bytes=24000):
     require((query is None or sem.text(query,1024)) and (source_paths is None or isinstance(source_paths,list) and len(source_paths)<=128 and all(er.path_valid(p) for p in source_paths))
@@ -105,43 +152,9 @@ def impact(store,query=None,source_paths=None,base=None,head=None,*,configuratio
         seeds={n['id'] for n in nodes if (query and matches(n,query)) or any(p['path'] in paths for p in n['evidence'])}
         covered={p['path'] for i in seeds for p in by_id[i]['evidence']};missing=sorted(paths-covered)
         visited,proofs,truncated=inbound(nodes,edges,seeds,depth)
-        # Project reference graph is separate from call paths; direct/indirect
-        # project consumers are conservative when a single method changes.
-        owners={by_id[i]['project'] for i in seeds};project_queue=deque((p,0) for p in sorted(owners));project_depth={}
-        consumers=defaultdict(list)
-        for e in edges:
-            if e['kind']=='project_reference':consumers[by_id[e['to']]['project']].append((by_id[e['from']]['project'],e))
-        while project_queue and len(project_depth)<MAX_VISITED:
-            p,d=project_queue.popleft()
-            if p in project_depth:continue
-            project_depth[p]=d
-            if d<depth:
-                for consumer,e in consumers[p]:proofs.append(e);project_queue.append((consumer,d+1))
-        for i,v in visited.items():project_depth[by_id[i]['project']]=min(project_depth.get(by_id[i]['project'],v['distance']),v['distance'])
-        ids=sorted(visited,key=lambda i:(visited[i]['distance'],i));resolver=er.Resolver(store,db)
-        rules=[];decisions=[];stale_links=0
-        if scope_kind=='primary':
-            links=[r for r in er.latest(db,'trace').values() if r['data']['status']=='active']
-            reached=set();seen=set()
-            # Expand reviewed current links from affected symbols/sources to rules,
-            # Confluence and decisions; stale links never authorize traversal.
-            for hop in range(3):
-                next_reached=set()
-                for row in links:
-                    if row['id'] in seen:continue
-                    data=row['data'];ends=(data['from'],data['to'])
-                    relevant=any(er.digest(e) in reached or (hop==0 and (e.get('id') in visited or e.get('path') in paths)) for e in ends)
-                    if not relevant:continue
-                    seen.add(row['id'])
-                    left,right,current=er.trace_states(resolver,data)
-                    if not er.in_build_scope(data,left,right,configuration,target,meta['solution']):continue
-                    if not current or right['state']!='current':stale_links+=1;continue
-                    for e in ends:
-                        if e['kind'] in ('confluence','claim','decision'):
-                            next_reached.add(er.digest(e))
-                            (decisions if e['kind']=='decision' else rules).append({'link':row['id'],'relation':data['relation'],'requirement':resolver.resolve(e)})
-                if not next_reached-reached:break
-                reached|=next_reached
+        project_depth=affected_projects(by_id,edges,seeds,visited,proofs,depth)
+        ids=sorted(visited,key=lambda i:(visited[i]['distance'],i))
+        rules,decisions,stale_links=linked_requirements(store,db,meta,visited,paths,scope_kind,configuration,target)
         # Only return verified source evidence. Limit actual delivered paths;
         # traversal through unreturned nodes is still described as conservative.
         try:verify(store,snap,meta,[by_id[i] for i in set(ids)|{projects[p] for p in project_depth if p in projects}],proofs,scope_kind)
@@ -204,6 +217,78 @@ def import_results(store,path,revision,solution,configuration,target):
 method_name=ni.method_name
 
 
+def test_histories(store, db, meta, runs, by_name, scope_kind, query, max_items):
+    histories=defaultdict(list);unmapped=0;observations=[]
+    # A reviewed choice never turns an ambiguous name into a unique XML
+    # mapping. Surface it alongside the unresolved inventory observation.
+    manual=defaultdict(list);resolver=er.Resolver(store,db)
+    if scope_kind=='primary':
+        for row in er.latest(db,'trace').values():
+            d=row['data']
+            if d['status']!='active' or 'test_mapping' not in d or not all(d['from'].get(k)==meta[k] for k in ni.SCOPE):continue
+            left,right,current=er.trace_states(resolver,d);m=resolver.test_mapping(d,left,right)
+            if current and m and m['kind']=='operator-reviewed':
+                manual[d['to']['run'],d['to']['case']].append({'link':row['id'],**m})
+    for run in sorted(runs,key=lambda r:r['created_at']):
+        data=run['data']
+        if data['solution']!=meta['solution']:continue
+        for case in data['cases']:
+            ids=by_name.get(method_name(case),[]);mapped=ni.mapping(by_name,case)
+            observation={'run':run['id'],'revision':data['revision'],'case':case,'observed_at':run['created_at'],'current':data['revision']==meta['revision'],'mapping':mapped['kind']}
+            if not mapped['unique']:
+                unmapped+=1;choices=manual[run['id'],case['id']]
+                if len(observations)<max_items and (not query or query.casefold() in case['fullname'].casefold()):observations.append({**observation,'same_revision':observation['current'],'current':False,'operator_choices':choices})
+                for choice in choices:histories[choice['symbol_id']].append({**observation,'mapping':'operator-reviewed','mapping_review':choice})
+                continue
+            histories[ids[0]].append(observation)
+    return histories,unmapped,observations
+
+
+
+class FixtureIndex:
+    """Declaration, inheritance and dependency edges for NUnit fixture inspection."""
+
+    def __init__(self, edges):
+        self.children=defaultdict(list);self.parents={};self.dependencies=defaultdict(list);self.dependency_edges=defaultdict(list);self.bases=defaultdict(list);self.declaration_edges={};self.inheritance_edges=defaultdict(list)
+        for e in edges:
+            if e['kind']=='declares':self.children[e['from']].append(e['to']);self.parents[e['to']]=e['from'];self.declaration_edges[e['to']]=e
+            elif e['kind'] in CALL_EDGES:
+                self.dependencies[e['from']].append(e['to']);self.dependency_edges[e['from']].append(e)
+                if e['kind']=='inherits':self.bases[e['from']].append(e['to']);self.inheritance_edges[e['from']].append(e)
+
+    def inspect(self, i, by_id):
+        fixture=set();queue=deque([self.parents[i]] if i in self.parents else [])
+        while queue and len(fixture)<64:
+            k=queue.popleft()
+            if k in fixture:continue
+            fixture.add(k);queue.extend(self.bases[k])
+        truncated=bool(queue)
+        lifecycle=sorted({j for k in fixture for j in self.children[k] if (by_id[j].get('test') or {}).get('is_lifecycle')})
+        deps=sorted(set(self.dependencies[i]+[k for j in lifecycle for k in self.dependencies[j]]))[:64]
+        verified_ids=[i,*lifecycle,*deps,*fixture]
+        selected_edges=[self.declaration_edges[j] for j in [i,*lifecycle] if j in self.declaration_edges]
+        selected_edges.extend(e for j in fixture for e in self.inheritance_edges[j] if e['to'] in fixture)
+        selected_edges.extend(e for j in [i,*lifecycle] for e in self.dependency_edges[j] if e['to'] in deps)
+        return lifecycle,deps,verified_ids,selected_edges,truncated
+
+
+def describe_tests(meta, by_id, selected, visited, histories, fixture_index, max_items, truncated):
+    rows=[];verify_nodes={i:by_id[i] for i in visited};selected_edges=[]
+    for node in selected[:max_items]:
+        i=node['id'];history=histories[i];same=defaultdict(set)
+        for h in history:
+            if h['current'] and h['mapping']=='unique-static-method-name':same[h['case']['fullname']].add(h['case']['result'])
+        possible=any({'Passed','Failed'}<=v for v in same.values())
+        lifecycle,deps,verified_ids,edges,fixture_truncated=fixture_index.inspect(i,by_id)
+        truncated=truncated or fixture_truncated
+        verify_nodes.update((j,by_id[j]) for j in verified_ids)
+        selected_edges.extend(edges)
+        rows.append({'test':bind(meta,node),'static_dependencies':[bind(meta,by_id[j]) for j in deps],
+                     'fixture_lifecycle':[bind(meta,by_id[j]) for j in lifecycle],'impact_path':visited.get(i,{}).get('path',[]),
+                     'history':history[-20:],'history_count':len(history),'potential_flaky':possible,'flaky_basis':'mixed pass/fail for the same case at this revision and compilation scope','execution_coverage_verified':False})
+    return rows,verify_nodes,selected_edges,truncated
+
+
 def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solution=None,scope_kind='primary',max_items=20,max_bytes=16000):
     require(isinstance(query,str) and len(query)<=1024,'invalid-test-query')
     if not store.path.is_file():return unavailable('knowledge-absent','tests')
@@ -219,56 +304,9 @@ def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solut
         seeds={n['id'] for n in nodes if query and matches(n,query)}
         visited,proofs,truncated=inbound(nodes,edges,seeds,6) if seeds else ({},[],False)
         selected=[n for n in all_tests if not query or query.casefold() in n['test']['full_name'].casefold() or n['id'] in visited]
-        histories=defaultdict(list);unmapped=0;observations=[]
-        # A reviewed choice never turns an ambiguous name into a unique XML
-        # mapping. Surface it alongside the unresolved inventory observation.
-        manual=defaultdict(list);resolver=er.Resolver(store,db)
-        if scope_kind=='primary':
-            for row in er.latest(db,'trace').values():
-                d=row['data']
-                if d['status']!='active' or 'test_mapping' not in d or not all(d['from'].get(k)==meta[k] for k in ni.SCOPE):continue
-                left,right,current=er.trace_states(resolver,d);m=resolver.test_mapping(d,left,right)
-                if current and m and m['kind']=='operator-reviewed':
-                    manual[d['to']['run'],d['to']['case']].append({'link':row['id'],**m})
-        for run in sorted(runs,key=lambda r:r['created_at']):
-            data=run['data']
-            if data['solution']!=meta['solution']:continue
-            for case in data['cases']:
-                ids=by_name.get(method_name(case),[]);mapped=ni.mapping(by_name,case)
-                observation={'run':run['id'],'revision':data['revision'],'case':case,'observed_at':run['created_at'],'current':data['revision']==meta['revision'],'mapping':mapped['kind']}
-                if not mapped['unique']:
-                    unmapped+=1;choices=manual[run['id'],case['id']]
-                    if len(observations)<max_items and (not query or query.casefold() in case['fullname'].casefold()):observations.append({**observation,'same_revision':observation['current'],'current':False,'operator_choices':choices})
-                    for choice in choices:histories[choice['symbol_id']].append({**observation,'mapping':'operator-reviewed','mapping_review':choice})
-                    continue
-                histories[ids[0]].append(observation)
-        children=defaultdict(list);parents={};dependencies=defaultdict(list);dependency_edges=defaultdict(list);bases=defaultdict(list);declaration_edges={};inheritance_edges=defaultdict(list)
-        for e in edges:
-            if e['kind']=='declares':children[e['from']].append(e['to']);parents[e['to']]=e['from'];declaration_edges[e['to']]=e
-            elif e['kind'] in CALL_EDGES:
-                dependencies[e['from']].append(e['to']);dependency_edges[e['from']].append(e)
-                if e['kind']=='inherits':bases[e['from']].append(e['to']);inheritance_edges[e['from']].append(e)
-        rows=[];verify_nodes={i:by_id[i] for i in visited};selected_edges=[]
-        for node in selected[:max_items]:
-            i=node['id'];history=histories[i];same=defaultdict(set)
-            for h in history:
-                if h['current'] and h['mapping']=='unique-static-method-name':same[h['case']['fullname']].add(h['case']['result'])
-            possible=any({'Passed','Failed'}<=v for v in same.values())
-            fixture=set();queue=deque([parents[i]] if i in parents else [])
-            while queue and len(fixture)<64:
-                k=queue.popleft()
-                if k in fixture:continue
-                fixture.add(k);queue.extend(bases[k])
-            if queue:truncated=True
-            lifecycle=sorted({j for k in fixture for j in children[k] if (by_id[j].get('test') or {}).get('is_lifecycle')})
-            deps=sorted(set(dependencies[i]+[k for j in lifecycle for k in dependencies[j]]))[:64]
-            verify_nodes.update((j,by_id[j]) for j in [i,*lifecycle,*deps,*fixture])
-            selected_edges.extend(declaration_edges[j] for j in [i,*lifecycle] if j in declaration_edges)
-            selected_edges.extend(e for j in fixture for e in inheritance_edges[j] if e['to'] in fixture)
-            selected_edges.extend(e for j in [i,*lifecycle] for e in dependency_edges[j] if e['to'] in deps)
-            rows.append({'test':bind(meta,node),'static_dependencies':[bind(meta,by_id[j]) for j in deps],
-                         'fixture_lifecycle':[bind(meta,by_id[j]) for j in lifecycle],'impact_path':visited.get(i,{}).get('path',[]),
-                         'history':history[-20:],'history_count':len(history),'potential_flaky':possible,'flaky_basis':'mixed pass/fail for the same case at this revision and compilation scope','execution_coverage_verified':False})
+        histories,unmapped,observations=test_histories(store,db,meta,runs,by_name,scope_kind,query,max_items)
+        fixture_index=FixtureIndex(edges)
+        rows,verify_nodes,selected_edges,truncated=describe_tests(meta,by_id,selected,visited,histories,fixture_index,max_items,truncated)
         try:verify(store,snap,meta,list(verify_nodes.values()),proofs+selected_edges,scope_kind)
         except (KnowledgeError,ValueError,TypeError,KeyError,OSError):return unavailable('semantic-index-invalid-or-stale','tests')
         return er.bounded({'ok':True,'result':'test-knowledge','graph_authority':meta['authority'],'graph_selection':meta.get('graph_selection'),'evaluated':bool(meta.get('evaluated')),'revision':meta['revision'],'workspace_scope':scope_kind,'solution':meta['solution'],

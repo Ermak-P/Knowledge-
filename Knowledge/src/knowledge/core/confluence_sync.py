@@ -1,5 +1,8 @@
 """Durable native-page analysis and candidate outbox; no remote/LLM client."""
 from copy import deepcopy
+from . import confluence_proposals
+from .confluence_proposals import role_of, evidence_id
+
 from . import confluence as cf,lifecycle as life
 from .util import require,KnowledgeError,canonical_json,loads,digest
 
@@ -235,18 +238,6 @@ def on_snapshot(store,source):
     return {'action':'SKIP_ANALYSIS' if reused else 'ANALYZE','analysis_reused':reused,'refreshed_candidates':refreshed,'applied':False}
 
 
-def role_of(claim,evidence):
-    method=claim['provenance']['method']
-    if method.startswith('confluence-documentation-v1:'):return method.split(':',1)[1]
-    if claim['type']=='business_rule':return 'requirement'
-    if claim['type']=='architecture':return 'architecture'
-    if any(not cf.is_binding(e.get('source')) for e in evidence):return 'implementation'
-    return 'documentation'
-
-
-def evidence_id(claim,source,quote,role):return 'cf.evidence.'+digest([claim,source['identity'],source['snapshot'],quote,role])[:48]
-
-
 def source_now(page):return dict(kind='confluence',identity=page['identity'],revision=page['latest_version'],snapshot=page['latest_snapshot'])
 
 
@@ -265,85 +256,9 @@ def _pending_records(db):
     return rows
 
 
-def build_proposals(store,db,source,findings,complete,reviews=None,coverage_checkpoint=None):
-    data=cf.verify_binding(db,source);records=store._records(db);states=life.latest(db)
-    canonical={c['id']:c for c in records['claims']};proofs={e['id']:e for e in records['evidence']};known=dict(canonical)
-    canonical_evidence=set(proofs);findings=list(findings)
-    normalized=[];review_token=None
-    for r in reviews or []:
-        require(isinstance(r,dict) and set(r)=={'evidence','expected','verdict','quote','reason'},'invalid-confluence-revalidation')
-        old=proofs.get(r['evidence']);state=states.get(r['evidence'])
-        require(old is not None and state and state['lifecycle']=='active' and state['revision']==r['expected'] and type(r['expected']) is int,'stale-confluence-evidence-revalidation')
-        require(cf.is_binding(old['source']) and old['source']['identity']==source['identity'] and old['status']=='active','confluence-revalidation-wrong-source')
-        require(r['verdict'] in ('retained','changed','removed','superseded') and isinstance(r['quote'],str) and 0<len(r['quote'])<=8192 and r['quote'] in data['content'] and isinstance(r['reason'],str) and 0<len(r['reason'])<=2000,'confluence-revalidation-needs-targeted-current-evidence')
-        normalized.append({**r,'old_record_hash':digest(old)})
-        if r['verdict']=='retained':
-            for cid in old['substantiates']:
-                c=canonical[cid];findings.append(dict(statement=c['statement'],type=c['type'],role=role_of(c,[proofs[i] for i in c['evidence']]),quote=r['quote']))
-    if normalized:
-        require(len({r['evidence'] for r in normalized})==len(normalized),'duplicate-confluence-evidence-revalidation')
-        group=dict(identity=source['identity'],kind='evidence-revalidation',source=source,coverage_checkpoint=coverage_checkpoint,reviews=sorted(normalized,key=lambda r:r['evidence']))
-        review_token=digest(group);db.execute('INSERT OR IGNORE INTO confluence_events VALUES (?,?,?,?,?)',(review_token,source['identity'],group['kind'],canonical_json(group),review_token))
-    for value in _pending_records(db):
-        for op in value.get('operations',[]):
-            if op['kind']=='claims' and op['payload'] and op['action']=='add':known.setdefault(op['id'],op['payload'])
-            if op['kind']=='evidence' and op['payload']:proofs.setdefault(op['id'],op['payload'])
-    by_statement={}
-    for claim in known.values():
-        if claim['id'] not in states or states[claim['id']]['lifecycle']=='active':by_statement.setdefault(claim['statement'],[]).append(claim)
-    touched={};eops={};new_count=0;enriched=0;duplicates=0
-    for finding in findings:
-        require(isinstance(finding,dict) and {'statement','quote','role'}<=set(finding)<= {'statement','quote','role','type','conflicts_with','question'},'invalid-confluence-finding')
-        statement=finding['statement'];quote=finding['quote'];role=finding['role'];kind=finding.get('type','business_rule' if role=='requirement' else 'architecture' if role in ('architecture','rationale') else 'technical_fact')
-        require(isinstance(statement,str) and 0<len(statement)<=4096 and isinstance(quote,str) and 0<len(quote)<=8192 and quote in data['content'],'confluence-finding-not-source-supported')
-        require(role in cf.ROLES and kind in ('business_rule','architecture','technical_fact'),'invalid-confluence-finding-role')
-        candidates=by_statement.get(statement,[]);require(len(candidates)<=1,'confluence-ambiguous-existing-claim')
-        old=candidates[0] if candidates else None
-        if old:
-            prior_role=role_of(old,[proofs[i] for i in old['evidence'] if i in proofs])
-            require(old['type']==kind and prior_role==role,'confluence-claim-scope-conflict',{'claim':old['id'],'existing_role':prior_role,'proposed_role':role,'next_action':'Clarify meaning/scope; do not merge requirements, historical statements and implemented behavior.'})
-            claim=touched.setdefault(old['id'],deepcopy(old))
-        else:
-            cid='cf.claim.'+digest([store.project.identity,statement,kind,role])[:40]
-            claim=dict(id=cid,statement=statement,type=kind,status='INFERRED' if role in ('implementation','historical','proposed') or statement.strip()!=quote.strip() else 'CONFIRMED',evidence=[],
-                       provenance={'actor':'knowledge-confluence','method':'confluence-documentation-v1:'+role},last_verified=None if role in ('implementation','historical','proposed') or statement.strip()!=quote.strip() else data['retrieved_at'][:10],depends_on=[],conflicts_with=[])
-            touched[cid]=claim;by_statement[statement]=[claim];new_count+=1
-        eid=evidence_id(claim['id'],source,quote,role)
-        evidence=dict(id=eid,type='supporting' if role=='implementation' else 'direct-authoritative',status='active',source={**source,'reference':data['url'],'role':role},
-                      location='normalized-text#offset='+str(data['content'].index(quote)),content_hash=data['content_hash'],description=quote,substantiates=[claim['id']],captured_at=data['retrieved_at'],
-                      provenance={'actor':'knowledge-confluence','method':'confluence-documentation-v1:'+role})
-        if eid not in claim['evidence']:claim['evidence'].append(eid);enriched+=int(old is not None)
-        else:duplicates+=1
-        prior=proofs.get(eid)
-        if prior!=evidence:eops[eid]=life.op('update' if eid in canonical_evidence else 'add','evidence',eid,states[eid]['revision'] if eid in states else 0,evidence)
-        conflicts=finding.get('conflicts_with',[])
-        require(isinstance(conflicts,list) and all(isinstance(i,str) for i in conflicts),'invalid-confluence-conflict-targets')
-        if conflicts:claim.update(status='NEEDS_HUMAN_CONFIRMATION',last_verified=None)
-        for target in conflicts:
-            require(target in canonical and target!=claim['id'] and states[target]['lifecycle']=='active','unknown-confluence-conflict-target')
-            other=touched.setdefault(target,deepcopy(canonical[target]))
-            require(role_of(other,[proofs[i] for i in other['evidence'] if i in proofs])==role,'confluence-conflict-scope-needs-clarification',{'claim':target,'proposed_role':role})
-            if target not in claim['conflicts_with']:claim['conflicts_with'].append(target)
-            if claim['id'] not in other['conflicts_with']:other['conflicts_with'].append(claim['id'])
-    reviewed={r['evidence']:r for r in (reviews or [])}
-    if complete:
-        for claim in canonical.values():
-            affected=[proofs[i] for i in claim['evidence'] if cf.is_binding(proofs[i]['source']) and proofs[i]['source']['identity']==source['identity'] and i in reviewed and reviewed[i]['verdict']!='retained' and proofs[i]['status']=='active']
-            if not affected:continue
-            updated=touched.setdefault(claim['id'],deepcopy(claim));removed={e['id'] for e in affected}
-            updated['evidence']=[i for i in updated['evidence'] if i not in removed]
-            for old in affected:eops[old['id']]=life.op('update','evidence',old['id'],states[old['id']]['revision'],{**old,'status':'retracted' if reviewed[old['id']]['verdict']=='removed' else 'superseded'})
-            if not updated['evidence']:updated.update(status='NEEDS_HUMAN_CONFIRMATION',last_verified=None,evidence=list(claim['evidence']))
-    cops=[]
-    for cid,claim in touched.items():
-        if canonical.get(cid)==claim or (cid not in canonical and known.get(cid)==claim):continue
-        cops.append(life.op('update' if cid in canonical else 'add','claims',cid,states[cid]['revision'] if cid in states else 0,claim))
-    ops=list(eops.values())+cops
-    # Batches allow 10k operations. Split the projection, never facts;
-    # the ordinary plan validates/applies the complete pending graph atomically.
-    batches=[life.batch(ops[i:i+1000],'Reviewed Confluence '+source['identity']+' revision '+str(source['revision']),{**source,'revalidation':review_token} if review_token else source) for i in range(0,len(ops),1000)]
-    questions=[f.get('question') or 'Clarify '+f['role']+' contradiction against '+', '.join(f['conflicts_with']) for f in findings if f.get('conflicts_with')]
-    return batches,dict(new_claim_candidates=new_count,existing_claims_enriched=enriched,duplicates_prevented=duplicates,operations=len(ops),conflicts_detected=sum(len(f.get('conflicts_with',[])) for f in findings),clarification_questions=questions)
+def build_proposals(store, db, source, findings, complete, reviews=None, coverage_checkpoint=None):
+    return confluence_proposals.build_proposals(store, db, source, findings, complete, reviews,
+                                                coverage_checkpoint, _pending_records)
 
 
 def _outbox(db,identifier,*,row=None):

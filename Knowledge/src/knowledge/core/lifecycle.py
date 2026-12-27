@@ -16,7 +16,7 @@ def enabled(db):
 
 
 def envelope(value):
-    from .store import shape, empty
+    from .record_schema import shape, empty
     require(isinstance(value,dict) and set(value)=={'version','operation','operations','reason','source'}, 'invalid-candidate-envelope')
     require(type(value['version']) is int and value['version']==2 and value['operation']=='batch','unsupported-operation')
     require(isinstance(value['reason'],str) and bool(value['reason'].strip()),'reason-required')
@@ -127,7 +127,7 @@ def initialize_revisions(db):
     db.execute('CREATE TABLE revisions(id TEXT, revision INTEGER, payload TEXT NOT NULL, PRIMARY KEY(id,revision))')
     db.execute('CREATE TABLE scans(id TEXT PRIMARY KEY,payload TEXT NOT NULL)')
     db.execute('CREATE TABLE reviews(sequence INTEGER PRIMARY KEY,payload TEXT NOT NULL)')
-    from .store import empty
+    from .record_schema import empty
     records=empty()
     for identifier,kind,payload in db.execute('SELECT id,kind,payload FROM records'):
         record=loads(payload)
@@ -227,7 +227,7 @@ def active(store,db,records,diagnostics=False,*,identifiers=None,verified_scope=
 
 def validate_model(records,states):
     """Validate full references and the current graph separately from historical edges."""
-    from .store import shape
+    from .record_schema import shape
     shape(records)
     claims={r['id']:r for r in records['claims']};evidence={r['id']:r for r in records['evidence']}
     require(set(states)=={r['id'] for rs in records.values() for r in rs},'revision-identity-mismatch')

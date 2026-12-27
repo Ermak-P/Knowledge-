@@ -21,7 +21,8 @@ from .sqlite_snapshot import Connection, view
 from . import confluence as cf
 from . import confluence_sync as cs
 from . import confluence_command as cc
-from . import discovery_history, discovery_checkpoint, discovery_cache
+from . import discovery_history, discovery_checkpoint, discovery_cache, metadata_types
+from .record_schema import shape, empty
 
 KEY = 'sqlite-identity-migration-v1'
 RULE = 'canonical-and-revisions-active-control-objects-historical-v1'
@@ -95,10 +96,8 @@ def iter_rows(db,table,columns):
     finally:cursor.close()
 
 
-def inventory_connection(db, project, old, knowledge_base=None, *, legacy=False):
-    from . import metadata_types
-    configure_stream(db)
-
+def recognized_schema(db, old):
+    """Read and validate the source schema without running its DDL."""
     require(isinstance(old,str) and re.fullmatch('[a-f0-9]{64}',old),'invalid-old-project-identity')
     require(db.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'identity-source-integrity-failed')
     schema=list(db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"))
@@ -139,13 +138,56 @@ def inventory_connection(db, project, old, knowledge_base=None, *, legacy=False)
         normalize=lambda sql:re.sub(r'\s+','',sql or '').casefold()
         recognized=[(t,n,parent,normalize(sql)) for t,n,parent,sql in known.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name')]
         require([(t,n,parent,normalize(sql)) for t,n,parent,sql in schema]==recognized,'identity-unrecognized-schema-definition')
+    return schema,expected
+
+
+def validate_inventory_row(db, table, row, previous, project, knowledge_base, increment, unresolved):
+    """Check typed historical rows during the streaming identity inventory."""
+    if table=='metadata':
+        key,payload=row;metadata_types.validate(key,payload)
+        if key.startswith('operational-transfer:'):increment('transfer_states',loads(payload)['phase'])
+        if key.startswith('update-by-cr:'):
+            value=loads(payload);increment('cr_states',value['state'])
+            for item in value['artifacts']:
+                relative=Path(item['path']).relative_to('.knowledge');p=safe_path((knowledge_base or project.base)/relative)
+                require(p.is_file() and 'sha256:'+m.file_hash(p)==item['hash'],'identity-missing-or-changed-cr-artifact',{'path':str(p)})
+    elif table=='revisions':
+        identifier,revision,payload=row;v=loads(payload)
+        require(v['id']==identifier and v['revision']==revision and revision==(previous[1]+1 if previous and previous[0]==identifier else 1)
+            and v['lifecycle'] in ('active','retired','superseded'),'identity-corrupt-revision-history')
+        records=empty();records[v['kind']]=[v['record']];shape(records);previous=(identifier,revision)
+    elif table=='scans':
+        identifier,payload=row;state=discovery_history.decode(db,identifier,payload)
+        require(isinstance(state,dict) and state.get('id')==identifier and re.fullmatch('[a-f0-9]{64}',identifier)
+            and state.get('extractor') in ('dotnet-lexical-v1','dotnet-lexical-v2','dotnet-lexical-v3')
+            and isinstance(state.get('snapshot'),dict) and isinstance(state.get('coverage'),dict)
+            and isinstance(state.get('observations'),list) and type(state.get('complete')) is bool,'identity-unsupported-scan')
+    elif table=='discovery_runs':
+        from .discovery import _load_checkpoint
+        require(_load_checkpoint(db,row[0]) is not None,'identity-corrupt-discovery-checkpoint')
+    elif table in ('operational_current','operational_events'):
+        item=loads(row[-1]);label=item.get('status','event-without-version' if 'version' not in item else str(item['version']))
+        increment('operational_statuses' if table=='operational_current' else 'operational_event_versions',label)
+    elif table=='records' and row[1]=='evidence':
+        evidence=loads(row[2])
+        for field in ('source','location'):
+            ref=evidence.get(field)
+            if isinstance(ref,dict):ref=ref.get('reference')
+            if isinstance(ref,str) and (Path(ref).is_absolute() or PureWindowsPath(ref).is_absolute()):
+                unresolved.append({'id':row[0],'field':field,'reference_hash':digest(ref),'disposition':'preserved unchanged; absolute binding unresolved'})
+    return previous
+
+
+def inventory_connection(db, project, old, knowledge_base=None, *, legacy=False):
+    configure_stream(db)
+
+    schema,expected=recognized_schema(db,old)
     manifest={};counts={'record_kinds':{},'queue_dispositions':{},'plan_states':{},'cr_states':{},'transfer_states':{}}
     groups={'records':(1,'record_kinds'),'queue':(2,'queue_dispositions'),'plans':(2,'plan_states')}
     unresolved=[];global_hash=hashlib.sha256();global_hash.update(b'{');logical_bytes=0
     # Same logical digest as the v1 JSON map, with a compact per-table seal
     # instead of a list of every hash. Legacy pending journals remain readable.
     def increment(group,key):counts[group][key]=counts[group].get(key,0)+1
-    from .store import shape, empty
     for table,columns in sorted(expected.items()):
         require(tuple(r[1] for r in db.execute('PRAGMA table_info("'+table+'")'))==columns,
                 'identity-unsupported-table-columns',{'table':table})
@@ -161,38 +203,7 @@ def inventory_connection(db, project, old, knowledge_base=None, *, legacy=False)
             if legacy:old_hashes.append(h.hex())
             if table in groups:
                 column,group=groups[table];increment(group,row[column])
-            if table=='metadata':
-                key,payload=row;metadata_types.validate(key,payload)
-                if key.startswith('operational-transfer:'):increment('transfer_states',loads(payload)['phase'])
-                if key.startswith('update-by-cr:'):
-                    value=loads(payload);increment('cr_states',value['state'])
-                    for item in value['artifacts']:
-                        relative=Path(item['path']).relative_to('.knowledge');p=safe_path((knowledge_base or project.base)/relative)
-                        require(p.is_file() and 'sha256:'+m.file_hash(p)==item['hash'],'identity-missing-or-changed-cr-artifact',{'path':str(p)})
-            elif table=='revisions':
-                identifier,revision,payload=row;v=loads(payload)
-                require(v['id']==identifier and v['revision']==revision and revision==(previous[1]+1 if previous and previous[0]==identifier else 1)
-                    and v['lifecycle'] in ('active','retired','superseded'),'identity-corrupt-revision-history')
-                records=empty();records[v['kind']]=[v['record']];shape(records);previous=(identifier,revision)
-            elif table=='scans':
-                identifier,payload=row;state=discovery_history.decode(db,identifier,payload)
-                require(isinstance(state,dict) and state.get('id')==identifier and re.fullmatch('[a-f0-9]{64}',identifier)
-                    and state.get('extractor') in ('dotnet-lexical-v1','dotnet-lexical-v2','dotnet-lexical-v3')
-                    and isinstance(state.get('snapshot'),dict) and isinstance(state.get('coverage'),dict)
-                    and isinstance(state.get('observations'),list) and type(state.get('complete')) is bool,'identity-unsupported-scan')
-            elif table=='discovery_runs':
-                from .discovery import _load_checkpoint
-                require(_load_checkpoint(db,row[0]) is not None,'identity-corrupt-discovery-checkpoint')
-            elif table in ('operational_current','operational_events'):
-                item=loads(row[-1]);label=item.get('status','event-without-version' if 'version' not in item else str(item['version']))
-                increment('operational_statuses' if table=='operational_current' else 'operational_event_versions',label)
-            elif table=='records' and row[1]=='evidence':
-                evidence=loads(row[2])
-                for field in ('source','location'):
-                    ref=evidence.get(field)
-                    if isinstance(ref,dict):ref=ref.get('reference')
-                    if isinstance(ref,str) and (Path(ref).is_absolute() or PureWindowsPath(ref).is_absolute()):
-                        unresolved.append({'id':row[0],'field':field,'reference_hash':digest(ref),'disposition':'preserved unchanged; absolute binding unresolved'})
+            previous=validate_inventory_row(db,table,row,previous,project,knowledge_base,increment,unresolved)
         global_hash.update(b']')
         manifest[table]={'columns':list(columns),'count':total,
             **({'rows':old_hashes} if legacy else {'rows_digest':hashed.hexdigest()}),

@@ -98,7 +98,7 @@ class Deduplication(unittest.TestCase):
         self.store.apply(plan['fingerprint'],plan['fingerprint']);self.assertEqual(self.store.lookup('claims','a')['record']['last_verified'],'2026-11-14')
 
     def test_schema_integrity_rechecked_after_transaction(self):
-        import knowledge.core.store as module
+        import knowledge.core.record_schema as module
         from shutil import copytree
         with tempfile.TemporaryDirectory() as temp:
             schemas=Path(temp)/'schemas';copytree(module.SCHEMAS,schemas)

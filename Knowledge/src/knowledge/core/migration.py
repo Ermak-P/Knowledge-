@@ -11,7 +11,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 from .project import Project, safe_tree
-from .store import Store, GROUPS, SCHEMAS, validate_records, candidate, create_tables, checkpoint, publish_directory
+from .store import Store, candidate, create_tables, checkpoint, publish_directory
+from .record_schema import GROUPS, SCHEMAS, validate_records
 from .validation import MANIFEST
 from .util import canonical_json, loads, fingerprint, digest, require, read_document
 

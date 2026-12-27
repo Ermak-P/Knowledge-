@@ -14,7 +14,7 @@ from . import lifecycle as life, confluence, discovery_source as git
 from .sqlite_snapshot import view
 from .util import canonical_json,digest,loads,require,KnowledgeError
 from .access import require_maintainer
-from .semantic_index import text
+from .semantic_contract import text
 from . import nunit_identity as ni
 
 PREFIX='engineering-v1:'

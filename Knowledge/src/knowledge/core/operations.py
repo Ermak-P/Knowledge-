@@ -13,9 +13,9 @@ import sqlite3
 import tempfile
 import time
 from .project import Project, safe_tree
-from .store import Store, create_tables, normalized
+from .store import Store, create_tables
 from .coordination import gate
-from .util import KnowledgeError, canonical_json, digest, loads, require
+from .util import KnowledgeError, canonical_json, digest, loads, normalized, require
 from .sqlite_snapshot import view
 
 VERSION = '1'

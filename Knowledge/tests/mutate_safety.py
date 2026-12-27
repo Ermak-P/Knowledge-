@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PRIMARY='test_automatic_learning.PrimaryTests.'
 USER='test_automatic_learning.UserLearningTests.'
 MUTANTS=[
-    ('wrong approval accepted','store.py',"require(approval == pid, 'exact-approval-required')","require(True, 'exact-approval-required')",
+    ('wrong approval accepted','store_plans.py',"require(approval == pid, 'exact-approval-required')","require(True, 'exact-approval-required')",
      'test_core.CoreTests.test_wrong_approval_never_applies'),
     ('primary hash ignored','learning.py',"entry is not None and entry.get('hash') in row['hashes']","entry is not None",PRIMARY+'test_wrong_primary_hash_rejects_lesson'),
     ('source line ignored','learning.py',"0<line<=len(lines) and bool(e['description']) and lines[line-1].strip()==e['description']","bool(e['description'])",PRIMARY+'test_wrong_source_line_rejects_lesson'),

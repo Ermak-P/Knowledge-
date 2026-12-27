@@ -4,8 +4,13 @@ import sys
 import os
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
+
+def normalized(statement):
+    """Historical operational-memory identity; intentionally unchanged."""
+    return ' '.join(unicodedata.normalize('NFKC', statement).casefold().split())
 
 def canonical_json(value):
     try:
