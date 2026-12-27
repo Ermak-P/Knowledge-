@@ -195,7 +195,7 @@ def save(db,kind,identifier,expected,data):
 
 class Resolver:
     def __init__(self,store,db):
-        self.store=store;self.db=db;self.snapshot=None;self.loaded=False;self.graphs={};self.states=None;self.claim_scope=None;self.claim_records=None;self.resolved={};self.test_names={}
+        self.store=store;self.db=db;self.snapshot=None;self.loaded=False;self.graphs={};self.states=None;self.claim_scope=None;self.claim_records=None;self.claim_evidence=None;self.resolved={};self.test_names={}
     def primary(self):
         if not self.loaded:
             from .semantic_index import scope
@@ -259,8 +259,10 @@ class Resolver:
                     require(old,'trace-claim-revision-unavailable');row=loads(old[0]);require(row['kind']=='claims','trace-claim-unavailable')
                 else:require(row['revision']==e['revision'] and row['lifecycle']=='active','trace-claim-revision-changed')
                 from .trust import effective_claim
-                if self.claim_records is None:self.claim_records=self.store._records(self.db,copy=False)
-                records=self.claim_records;evidence={v['id']:v for v in records['evidence']}
+                if self.claim_records is None:
+                    self.claim_records=self.store._records(self.db,copy=False)
+                    self.claim_evidence={v['id']:v for v in self.claim_records['evidence']}
+                records=self.claim_records;evidence=self.claim_evidence
                 claim=row['record'] if historical else effective_claim(row['record'],evidence)
                 detail={'statement':claim['statement'],'status':claim['status'],'proof':'canonical-claim-not-runtime-verification'}
                 if not historical:

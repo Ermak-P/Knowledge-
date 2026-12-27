@@ -1,6 +1,7 @@
 """K22: disposable, read-only three-layer view, never canonical claims."""
 from pathlib import PurePosixPath
 import hashlib
+import os
 import re
 from . import discovery_source as git, engineering_records as er
 from .project import safe_path
@@ -65,34 +66,61 @@ def eligible(p,policy):
     return er.path_valid(p) and not git._file_exclusion(p,policy) and not any(git._directory_exclusion(q.as_posix(),policy) for q in PurePosixPath(p).parents if q!=PurePosixPath('.'))
 
 
+def tree_blobs(root,commit,paths):
+    """Batch literal paths, with an argv cap safe for Windows CreateProcess."""
+    found={};batch=[];size=0
+    def read(items):
+        if not items:return
+        requested=set(items)
+        r=git.git_process(root,'--literal-pathspecs','ls-tree','-z',commit,'--',*items)
+        require(r.returncode==0,'overlay-tree-unavailable')
+        for row in r.stdout.decode('utf-8').split('\0'):
+            if not row:continue
+            header,path=row.split('\t',1);mode,kind,oid=header.split()
+            if path in requested and kind=='blob' and mode in ('100644','100755'):
+                require(er.revision(oid),'overlay-invalid-tree-blob');found[path]=oid
+    for path in paths:
+        # Account for quoting and UTF-16 code units; leave command/root headroom.
+        cost=len(path.encode('utf-16-le'))+8
+        if batch and (size+cost>16000 or len(batch)>=128):
+            read(batch);batch=[];size=0
+        batch.append(path);size+=cost
+    read(batch)
+    return found
+
+
 def tree_blob(root,commit,path):
-    # literal pathspec: a filename is never interpreted as a Git pathspec expression.
-    r=git.git_process(root,'--literal-pathspecs','ls-tree','-z',commit,'--',path)
-    require(r.returncode==0,'overlay-tree-unavailable')
-    if not r.stdout:return None
-    parts=r.stdout.decode('utf-8').rstrip('\0').split('\t',1)
-    mode,kind,oid=parts[0].split()
-    if parts[1]!=path or kind!='blob' or mode not in ('100644','100755'):return None
-    return oid
+    return tree_blobs(root,commit,[path]).get(path)
+
+
+def file_stamp(info):
+    return info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns
 
 
 def read_current(root,path,remaining):
+    used=0
     try:
         p=safe_path(root/path)
         if not p.exists():return {'state':'deleted'},0
         if not p.is_file():return {'state':'not-regular'},0
-        size=p.stat().st_size
+        original=p.stat();size=original.st_size
         if size>min(MAX_FILE,remaining):return {'state':'byte-budget'},0
-        with p.open('rb') as f:raw=f.read(min(MAX_FILE,remaining)+1)
-        if len(raw)>min(MAX_FILE,remaining):return {'state':'byte-budget'},0
+        with p.open('rb') as f:
+            if file_stamp(os.fstat(f.fileno()))!=file_stamp(original):return {'state':'changed-during-read'},0
+            # Never read a budget+1 sentinel: account for every physical byte
+            # even on a racing file; fstat detects growth/truncation.
+            raw=f.read(size);used=len(raw)
+            if used!=size or file_stamp(os.fstat(f.fileno()))!=file_stamp(original):
+                return {'state':'changed-during-read'},used
         safe_path(p)
-        value={'state':'observed','content_hash':'sha256:'+hashlib.sha256(raw).hexdigest(),'bytes':len(raw)}
+        if file_stamp(p.stat())!=file_stamp(original):return {'state':'changed-during-read'},used
+        value={'state':'observed','content_hash':'sha256:'+hashlib.sha256(raw).hexdigest(),'bytes':used}
         # Only bounded lexical identifiers, not raw diffs or secret-bearing configuration.
         if path.casefold().endswith('.cs'):
             try:value['lexical_type_hints']=sorted(set(DECL.findall(raw.decode('utf-8-sig'))))[:64]
             except UnicodeError:value['lexical_type_hints']=[]
-        return value,len(raw)
-    except (OSError,KnowledgeError):return {'state':'unavailable'},0
+        return value,used
+    except (OSError,KnowledgeError):return {'state':'unavailable'},used
 
 
 def overlay(store,query='',*,max_items=20,max_bytes=16000):
@@ -111,23 +139,35 @@ def overlay(store,query='',*,max_items=20,max_bytes=16000):
         for path in allowed:
             if len(observations)>=128:break
             current,used=read_current(root,path,remaining);remaining-=used
+            if current['state']=='changed-during-read':return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
             observations[path]=current
             if q and q not in path.casefold() and not any(q in n.casefold() for n in current.get('lexical_type_hints',[])):continue
             if len(rows)>=max_items+1:continue
-            rows.append({'path':path,'primary_blob':tree_blob(root,base,path),'head_blob':tree_blob(root,head,path),
+            rows.append({'path':path,
                          'feature_change':feature.get(path),'primary_since_fork':primary_delta.get(path),'head_vs_primary':difference.get(path),'staged_change':index.get(path),'working_change':dirty.get(path),
                          'index_entries':staged_entries.get(path,[]),'worktree':current,'authority':'temporary-worktree-observation','primary_claims_may_not_apply':True})
+        selected_paths=[row['path'] for row in rows]
+        primary_blobs=tree_blobs(root,base,selected_paths)
+        head_blobs=primary_blobs if head==base else tree_blobs(root,head,selected_paths)
+        for row in rows:
+            row.update(primary_blob=primary_blobs.get(row['path']),head_blob=head_blobs.get(row['path']))
         # Re-read observed bytes before publishing (clean status alone does not
         # detect edits to an already dirty file). No cache survives a query.
+        verification_remaining=MAX_BYTES_READ
         for path,value in observations.items():
-            current,_=read_current(root,path,MAX_FILE)
-            if value['state']!='byte-budget' and current!=value:
+            if value['state']=='byte-budget':continue
+            # The second pass can never allocate more than the observed size.
+            # For deleted/unavailable paths, also detect a new regular file.
+            limit=min(verification_remaining,value.get('bytes',0))
+            current,used=read_current(root,path,limit);verification_remaining-=used
+            if current!=value:
                 return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
         if initial!=layers(root) or policy!=git.inventory_policy(root) or (ref,base)!=git.primary_head(root)[:2] or head!=git.git(root,'rev-parse','HEAD',required=True) or branch!=(git.git(root,'symbolic-ref','--quiet','HEAD') or 'detached'):
             return {'ok':True,'result':'overlay-changed-during-read','partial':True,'changes':[]}
         info={'ok':True,'result':'feature-overlay','primary_ref':ref,'primary_revision':base,'head_revision':head,'branch':branch,'merge_base':fork,
               'fingerprint':digest([initial,observations]),'scope':'local-remote-tracking-and-worktree','canonical_writes':False,
               'feature_count':len(feature),'primary_since_fork_count':len(primary_delta),'head_vs_primary_count':len(difference),'staged_count':len(index),'working_count':len(dirty),'excluded_count':len(paths)-len(allowed),
-              'unexamined_count':len(allowed)-len(observations),'partial':len(allowed)>len(observations) or any(x['state'] not in ('observed','deleted') for x in observations.values()),
+              'unexamined_count':len(allowed)-len(observations),'read_budget_bytes':MAX_BYTES_READ,'read_bytes':MAX_BYTES_READ-remaining,
+              'verification_read_bytes':MAX_BYTES_READ-verification_remaining,'budget_skipped_count':sum(x['state']=='byte-budget' for x in observations.values()),'partial':len(allowed)>len(observations) or any(x['state'] not in ('observed','deleted') for x in observations.values()),
               'absence_not_proven':True,'note':'Primary facts describe primary only; feature and dirty observations are temporary. Query again after edits, branch switch, rollback or compaction.'}
         return er.bounded(info,'changes',rows,max_items,max_bytes)

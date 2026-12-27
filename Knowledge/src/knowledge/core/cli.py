@@ -51,6 +51,7 @@ def parser():
     p.add_argument('--source-path')
     p.add_argument('--direction',choices=['both','incoming','outgoing'],default='both')
     p.add_argument('--depth',type=int,default=2)
+    p.add_argument('--cursor',help='Version-bound knowledge gaps continuation')
     return p
 
 
@@ -61,6 +62,8 @@ def session_input(a,limit=65536):
 
 
 def execute(a):
+    if a.cursor is not None and a.command!='gaps':
+        raise KnowledgeError('cursor-requires-gaps')
     if a.force_repack and a.command!='manual-update':
         raise KnowledgeError('force-repack-requires-manual-update')
     if a.semantic_request and a.command!='semantic-index':
@@ -144,7 +147,7 @@ def execute(a):
             if a.command=='runtime-knowledge':return ei.runtime(store,a.task or '',**limits)
             config={'configuration':a.configuration,'target':a.target,'solution':a.solution,**limits}
             if a.command=='architecture':return ei.architecture(store,a.task or '',scope=a.semantic_scope,**config)
-            return ei.gaps(store,a.task or '',**config)
+            return ei.gaps(store,a.task or '',cursor=a.cursor,**config)
     if a.command in ('engineering-manage','test-results','impact','test-knowledge','traceability','decisions'):
         from . import engineering_records as er, engineering_analysis as ea
         from .access import consumer_scope

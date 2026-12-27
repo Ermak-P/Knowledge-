@@ -12,7 +12,10 @@ def rules(store,payload):
     require(isinstance(task,str) and bool(task.strip()) and len(task)<=10000,'invalid-learning-task')
     if not store.path.exists():
         return {'ok':True,'state':'SKIPPED','reason':'knowledge-store-absent'}
-    return {'ok':True,'state':'COMPLETED','rules':learning.project_rules(store.project.root,task,standalone=True).get('agent',[])}
+    selected=learning.project_rules(store.project.root,task,standalone=True)
+    result={'ok':True,'state':'COMPLETED','rules':selected.get('agent',[])}
+    if 'agent' in selected.get('rule_diagnostics',{}):result['rules_diagnostics']=selected['rule_diagnostics']['agent']
+    return result
 
 
 def context(store,payload):

@@ -19,6 +19,7 @@ TOKEN_ESTIMATION = 'utf8-bytes/4'
 from contextvars import ContextVar
 ROLE_PROFILE=ContextVar('knowledge_retrieval_role',default=None)
 ROLE_PREFERENCES={'planning':{'architecture','business_rule'},'coding':{'technical_fact'},
+                  'testing':{'business_rule','technical_fact'},'refactoring':{'architecture','technical_fact'},
                   'verification':{'business_rule','technical_fact'},'reviewing':{'architecture','business_rule'},
                   'discovery':{'architecture','technical_fact'}}
 

@@ -83,7 +83,7 @@ class Model extends LlmAdapter {
     }
     if (this.knowledge || this.contextReads || this.semanticQuery) {
       const name=this.semanticQuery?'mcp__knowledge__knowledge_symbols':this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
-      const args=this.semanticQuery?JSON.stringify(this.semanticQuery):this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing'}) : '{}';
+      const args=this.semanticQuery?JSON.stringify(this.semanticQuery):this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing',...(this.contextRole?{role:this.contextRole}:{})}) : '{}';
       if(this.semanticQuery)this.semanticQuery=undefined;
       else if (this.contextReads) this.contextReads--;
       else this.knowledge=false;
@@ -1128,4 +1128,39 @@ test('K40 four native DSH sessions use isolated root/lane results',{timeout:6000
   assert.equal(payload(beta).terms.length,0);
   await r.ctx.workingDirectory.set(agents[2],b.project);
   assert.equal(payload(await callKnowledge(r.ctx,agents[2],'mcp__knowledge__knowledge_dictionary',{query:'AlphaTerm'})).terms.length,0);
+});
+
+test('K39 native Testing and Refactoring roles, omitted decisions and session reset',{timeout:60000},async t=>{
+  const f=fixture(t,'Existing'),r=await runtime(t,f.project,{remoteCheckIntervalMs:0});
+  cli(f.project,['manual-init']);
+  const decision=await r.ctx.commands.find(r.agent,'knowledge-decision').handler({agent:r.agent,signal:new AbortController().signal,
+    rawInput:JSON.stringify({id:'nunit-policy',expected_revision:0,data:{decision:'Use NUnit',reason:'Project standard',scope:['project-wide'],constraints:['Do not use VSTest'],alternatives:['VSTest rejected'],source:{kind:'user',reference:'Fixture operator'},status:'active',review_when:'When operator changes the framework',review_due:null,superseded_by:null}})});
+  assert.equal(decision.kind,'success',decision.text);
+  for(let i=0;i<6;i++)cli(f.project,['memory-teach'],JSON.stringify({text:'Existing NUnit task fixture '+i,source:{type:'user-message',id:'session:'+i}}));
+  r.model.contextReads=1;r.model.contextTask='Existing NUnit';r.model.contextRole='testing';
+  await r.send('Inspect Existing NUnit task');
+  assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('rules_diagnostics'));
+  assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('nunit-policy'));
+  const fresh=await r.harness.create('k39-fresh-session',{provider:'fixture',model:'fixture'},{cwd:f.project});
+  for(const role of ['testing','refactoring']){
+    const args={task:'Existing',role};
+    const full=payload(await callKnowledge(r.ctx,r.agent,contextTool,args));
+    assert.equal(full.context_delivery.role,role);
+    assert.ok(full.claims.length,JSON.stringify(full));
+    assert.ok(full.evidence.length);
+    const delta=payload(await callKnowledge(r.ctx,r.agent,contextTool,{...args,known:full.context_delivery.fingerprints}));
+    assert.ok(delta.context_delivery.unchanged.length);
+    const restored=payload(await callKnowledge(r.ctx,fresh,contextTool,args));
+    assert.deepEqual(restored.claims,full.claims);
+    assert.deepEqual(restored.evidence,full.evidence);
+  }
+  const handler=r.ctx.commands.find(r.agent,'knowledge-gaps').handler;
+  assert.equal((await handler({agent:r.agent,rawInput:'bad cursor'})).kind,'error');
+  const report=payload(await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_gaps',{max_items:1}));
+  assert.ok(report.details_cursor);
+  const detail=payload(await callKnowledge(r.ctx,r.agent,'mcp__knowledge__knowledge_gaps',{max_items:1,cursor:report.details_cursor}));
+  assert.equal(detail.gap_offset,1);
+  const cliDetail=await handler({agent:r.agent,rawInput:report.details_cursor});
+  assert.equal(cliDetail.kind,'success',cliDetail.text);
+  assert.equal(JSON.parse(cliDetail.text).gap_offset,1);
 });

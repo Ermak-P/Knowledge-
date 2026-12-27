@@ -91,7 +91,8 @@ def bundle(root,request,*,force_mcp=False):
         # The context's byte budget applies to the original tool response,
         # not these private host-only fields.
         return json.dumps({'ok':True,'response':response,'rules':value.get('rules'),
-                           'rules_state':value.get('state','FAILED')},ensure_ascii=False)
+                           'rules_state':value.get('state','FAILED'),
+                           **({'rules_diagnostics':value['rules_diagnostics']} if 'rules_diagnostics' in value else {})},ensure_ascii=False)
     return dispatch(root,request,force_mcp=force_mcp)
 
 def worker(root, profile=False):

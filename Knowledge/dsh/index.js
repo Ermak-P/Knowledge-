@@ -117,7 +117,7 @@ export function apply(ctx, config) {
         if(active.get(session)===state)state.report.Context={state:'FAILED',reason:'bundled-read-failed',elapsedMs:Math.round(performance.now()-start),bundled:true};
       },accept(value){
         if(active.get(session)!==state || state.task!==task || localRoot(agent)!==root)return;
-        if(value.rules_state==='COMPLETED' && Array.isArray(value.rules))state.context={rules:value.rules};
+        if(value.rules_state==='COMPLETED' && Array.isArray(value.rules))state.context={rules:value.rules,...(value.rules_diagnostics?{rules_diagnostics:value.rules_diagnostics}:{})};
         state.report.Context={state:value.rules_state,elapsedMs:Math.round(performance.now()-start),bundled:true};
       }};
     }
@@ -126,7 +126,7 @@ export function apply(ctx, config) {
       const result = await run(state, 'session-rules', { task }, operationSignal);
       if (result.state === 'COMPLETED' && state.task === task && localRoot(state.agent) === root &&
           active.get(session) === state)
-        state.context = { rules: result.rules };
+        state.context = { rules: result.rules,...(result.rules_diagnostics?{rules_diagnostics:result.rules_diagnostics}:{}) };
       return result;
     });
     await state.contextJob;
@@ -313,7 +313,7 @@ export function apply(ctx, config) {
       if (state && localRoot(agent) === state.root && state.confluenceGaps)
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
       guidance += 'For change impact use mcp__knowledge__knowledge_impact; for NUnit static dependencies and imported execution observations use knowledge_tests. For versioned requirement links and explicit architecture decisions use knowledge_traceability and knowledge_decisions. Missing links or static dependencies never prove runtime coverage. ';
-      guidance += 'For feature/staged/uncommitted changes use knowledge_overlay; primary claims are not feature facts. For project vocabulary use knowledge_dictionary and optionally use_dictionary=true on knowledge_context; ambiguous or stale aliases are not authoritative. Select role=planning/coding/verification/reviewing/discovery for role budgets; pass known fingerprints only when the exact prior records and evidence remain visible after compaction. Use knowledge_architecture for static maps, knowledge_runtime for window-scoped monitoring observations, and knowledge_gaps to identify reviewed coverage gaps. ';
+      guidance += 'For feature/staged/uncommitted changes use knowledge_overlay; primary claims are not feature facts. For project vocabulary use knowledge_dictionary and optionally use_dictionary=true on knowledge_context; ambiguous or stale aliases are not authoritative. Select role=planning/testing/coding/refactoring/verification/reviewing/discovery for role budgets; pass known fingerprints only when the exact prior records and evidence remain visible after compaction. Use knowledge_architecture for static maps, knowledge_runtime for window-scoped monitoring observations, and knowledge_gaps to identify reviewed coverage gaps; follow next_cursor for unchecked claims and details_cursor for omitted findings. Rules diagnostics identify omitted decisions or potential overlaps; inspect knowledge_decisions when needed and honor newer applicable user instructions. ';
       if (!options.semanticLearning) guidance += 'Automatic semantic learning is disabled. Explicit Confluence study must use the collection tool. ';
       if (!state || localRoot(agent) !== state.root || !state.context) return guidance;
       // A regular tool result is already part of the owning agent's messages.
@@ -323,7 +323,7 @@ export function apply(ctx, config) {
       let delivered=state.context;
       if(state.context.context && (state.contextDelivered || state.contextOwner!==agent)) {
         const c=state.context.context;
-        delivered={rules:state.context.rules,context_reference:{
+        delivered={rules:state.context.rules,...(state.context.rules_diagnostics?{rules_diagnostics:state.context.rules_diagnostics}:{}),context_reference:{
           fingerprint:createHash('sha256').update(JSON.stringify(c)).digest('hex'),
           result:c.result,revision:c.diagnostics?.verification_scope?.revision,
           claim_ids:(c.claims??[]).slice(0,20).map(x=>({id:x.id,revision:x.revision})),
@@ -568,17 +568,18 @@ export function apply(ctx, config) {
     ['knowledge-architecture','architecture','Inspect static architecture map'],
     ['knowledge-gaps','gaps','Inspect known evidence and coverage gaps'],
     ['knowledge-evaluate','evaluate','Evaluate reviewed retrieval and paired task corpus']]) {
-    ctx.commands.register({name,description,input:{hint:command==='evaluate'?'JSON {cases,repeats,paired_runs}':'No arguments; use readonly tool for filtered queries'},
+    ctx.commands.register({name,description,input:{hint:command==='evaluate'?'JSON {cases,repeats,paired_runs}':command==='gaps'?'Optional next_cursor or details_cursor from this command; use readonly tool for filters':'No arguments; use readonly tool for filtered queries'},
       handler:async({agent,rawInput,signal=lifetime.signal})=>{
         const root=localRoot(agent);
         if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
         try{
           const raw=(rawInput??'').trim();
           if(raw.length>64000)throw Error('Knowledge input too large');
-          if(command!=='evaluate'&&raw)throw Error('This command takes no arguments; use the corresponding readonly tool for filters.');
+          if(command!=='evaluate'&&command!=='gaps'&&raw)throw Error('This command takes no arguments; use the corresponding readonly tool for filters.');
+          if(command==='gaps'&&raw&&!/^g1\.\d{1,10}\.\d{1,10}\.[a-f0-9]{64}$/.test(raw))throw Error('Invalid gaps cursor');
           const value=command==='evaluate'?JSON.parse(raw):undefined;
           const operationSignal=signalFor(agent.session,signal);
-          const result=await invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,command,value,operationSignal);
+          const result=await invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,command,value,operationSignal,command==='gaps'&&raw?['--cursor',raw]:[]);
           if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed during read');
           return {kind:'success',text:JSON.stringify(result,null,2)};
         }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge operation failed'};}

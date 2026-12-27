@@ -98,7 +98,7 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
 
     @server.tool()
     async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None, role: str | None = None, known: dict[str,str] | None = None, use_dictionary: bool = False) -> CallToolResult:
-        """Read bounded project context. Optional role (planning/coding/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
+        """Read bounded project context. Optional role (planning/testing/coding/refactoring/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
         return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context,role,known,use_dictionary), max_bytes)
 
     @server.tool()
@@ -165,10 +165,10 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
         return await invoke(lambda r: runtime(Store(r),query,max_items=max_items,max_bytes=max_bytes),max_bytes)
 
     @server.tool()
-    async def knowledge_gaps(ctx: Context, query: str = '', configuration: str = 'Debug', target: str = 'net10.0', solution: str | None = None, max_items: int = 30, max_bytes: int = 20000) -> CallToolResult:
-        """Find known coverage gaps, stale links, requirements without reviewed implementation/tests and missing runtime/vocabulary evidence; not proof of absence."""
+    async def knowledge_gaps(ctx: Context, query: str = '', configuration: str = 'Debug', target: str = 'net10.0', solution: str | None = None, max_items: int = 30, max_bytes: int = 20000, cursor: str | None = None) -> CallToolResult:
+        """Find known coverage gaps and stale evidence. Follow next_cursor to check remaining claims and details_cursor for omitted findings (same filters); restart without cursor if stale. Not proof of absence."""
         from ...core.engineering_intelligence import gaps
-        return await invoke(lambda r: gaps(Store(r),query,configuration=configuration,target=target,solution=solution,max_items=max_items,max_bytes=max_bytes),max_bytes)
+        return await invoke(lambda r: gaps(Store(r),query,configuration=configuration,target=target,solution=solution,max_items=max_items,max_bytes=max_bytes,cursor=cursor),max_bytes)
 
     @server.tool()
     async def knowledge_get_claim(identifier: str, ctx: Context, history: bool = False, max_bytes: int = 16000) -> CallToolResult:

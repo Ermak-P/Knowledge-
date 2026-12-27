@@ -2,7 +2,7 @@
 from .util import canonical_json, digest, require
 from . import engineering_records as er
 
-PROFILES={'planning':(12,20000),'coding':(10,16000),'verification':(8,14000),'reviewing':(12,20000),'discovery':(8,14000)}
+PROFILES={'planning':(12,20000),'testing':(12,18000),'coding':(10,16000),'refactoring':(10,16000),'verification':(8,14000),'reviewing':(12,20000),'discovery':(8,14000)}
 
 
 def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,primary,role,known,use_dictionary):

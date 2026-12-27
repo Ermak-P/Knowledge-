@@ -1,7 +1,7 @@
 [
   {
     "name": "knowledge_context",
-    "description": "Read bounded project context. Optional role (planning/coding/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation.",
+    "description": "Read bounded project context. Optional role (planning/testing/coding/refactoring/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation.",
     "inputSchema": {
       "properties": {
         "task": {
@@ -525,7 +525,7 @@
   },
   {
     "name": "knowledge_gaps",
-    "description": "Find known coverage gaps, stale links, requirements without reviewed implementation/tests and missing runtime/vocabulary evidence; not proof of absence.",
+    "description": "Find known coverage gaps and stale evidence. Follow next_cursor to check remaining claims and details_cursor for omitted findings (same filters); restart without cursor if stale. Not proof of absence.",
     "inputSchema": {
       "properties": {
         "query": {
@@ -564,6 +564,18 @@
           "default": 20000,
           "title": "Max Bytes",
           "type": "integer"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
         }
       },
       "title": "knowledge_gapsArguments",

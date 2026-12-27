@@ -148,6 +148,56 @@ def observe(store,value):
     return {'ok':True,'identity':sid,'version':version,'action':action,'content_retrieval_required':action=='FETCH_CONTENT','semantic_analysis_required':action!='SKIP','live_verification':'client-reported MCP metadata, not independently attested'}
 
 
+def review_gaps(db):
+    """Diagnose durable coverage and unfinished work, not presentation status.
+
+    An observation can legitimately overwrite APPLIED with UNCHANGED. Reused
+    coverage must still refer to a verified completed outbox and identical
+    registered content. Deletion does not imply that its candidates were applied.
+    """
+    from collections import defaultdict
+    from .confluence_coverage import verify
+    queued=defaultdict(set);unfinished=defaultdict(set)
+    enabled=validate_control(db)
+    if enabled:
+        replaced=refresh_links(db)
+        for cid,sid,status,plan in db.execute("""SELECT c.candidate,c.source_id,q.status,p.status
+                FROM confluence_candidates c LEFT JOIN queue q ON q.id=c.candidate
+                LEFT JOIN plans p ON p.id=q.binding
+                WHERE q.status IN ('pending','deferred') OR p.status='COMMITTED' OR q.id IS NULL"""):
+            if cid not in replaced or plan=='COMMITTED':
+                queued[sid].add('committed-awaiting-ack' if plan=='COMMITTED' else status or 'missing-candidate')
+        for sid,status in db.execute("SELECT source_id,status FROM confluence_outbox WHERE status IN ('COLLECTING','PREPARED')"):
+            unfinished[sid].add(status)
+    for sid, in db.execute('SELECT identity FROM confluence_pages ORDER BY identity'):
+        page=cf.page(db,sid)
+        if page.get('availability')=='verification-failed' or page.get('last_error'):
+            yield sid,'Registered Confluence page verification failed','Retry metadata/content verification; do not infer deletion'
+        if not cf.deleted(page):
+            certified=False
+            try:
+                if (enabled and page.get('last_analyzed_version')==page['latest_version']
+                        and page.get('latest_snapshot') and page.get('last_analysis_checkpoint')):
+                    current=cf.snapshot_info(db,page['latest_snapshot'])
+                    checkpoint=_outbox(db,page['last_analysis_checkpoint'])
+                    source=checkpoint['source']
+                    if (current['version']==page['latest_version'] and checkpoint['status']=='DONE'
+                            and checkpoint.get('complete') and not checkpoint.get('deletion')
+                            and source['identity']==sid and source['snapshot']==page.get('coverage_certified_snapshot')
+                            and current['content_hash']==page.get('coverage_certified_hash')
+                            and current['representation']==page.get('coverage_certified_representation')):
+                        cert=verify(db,source,checkpoint.get('coverage_certificate'))
+                        certified=(cert['content_hash']==current['content_hash'] and cert['representation']==current['representation'])
+            except (KnowledgeError,KeyError,TypeError,ValueError):
+                certified=False
+            if not certified:
+                yield sid,'Registered Confluence page needs current certified analysis: '+str(page.get('processing_status','UNKNOWN')),'Resume knowledge-confluence and review coverage'
+        if unfinished[sid]:
+            yield sid,'Confluence analysis has unfinished checkpoints: '+', '.join(sorted(unfinished[sid])),'Resume analysis and candidate submission'
+        if queued[sid]:
+            yield sid,'Confluence candidates require disposition or acknowledgment: '+', '.join(sorted(queued[sid])),'Review pending candidates; run /knowledge-update or recover the committed plan'
+
+
 def failure(store,sid,reason):
     require(reason in ('ACCESS_DENIED','TIMEOUT','UNAVAILABLE','NOT_FOUND_UNCONFIRMED','INCOMPLETE_RESPONSE'),'invalid-confluence-failure-kind')
     with store.connection(True) as db:

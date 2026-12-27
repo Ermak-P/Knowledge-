@@ -235,3 +235,68 @@ paired runs and monitoring values in tests are synthetic. CI separately
 qualifies actual SDK Roslyn on Windows/Linux. Run the new functional
 tests on real repositories and collect actual DSH eval pairs before
 claiming the target token/latency/quality improvements.
+
+## K37–K39 · Complete diagnostics, bounded worktree reads, role delivery
+
+### Gap continuation
+
+A single report checks at most 128 active confirmed claims. The first batch
+also contains the non-confirmed claims and inventory-wide diagnostics. In
+each batch, `checked_claims`, `unchecked_claims`, `total_confirmed_claims`,
+`claim_offset` and `next_claim_offset` track the freshness traversal; they are
+not counts of returned findings. `found_count`, `returned_count`,
+`remaining_gap_count` and `gap_offset` describe this batch's findings.
+
+- Follow `details_cursor` to retrieve more findings **from the same batch**.
+  If no finding fits the byte budget, increase the budget first.
+- Follow `next_cursor` to reach the next 128 claims. Finish both streams to
+  inspect every finding; an empty filtered batch is not proof of absence.
+- Pass the same query, configuration, target and solution. Cursors bind
+  repository/store identity, logical database contents, runtime release,
+  primary revision and source state. A stale cursor requires restarting
+  without a cursor. Offsets are advisory, never durable evidence or receipts.
+
+```powershell
+knowledge gaps --root C:\Git\UMUH
+knowledge gaps --root C:\Git\UMUH --cursor <cursor-from-previous-response>
+```
+
+DSH: `/knowledge-gaps` then `/knowledge-gaps <cursor>`; for filtered requests
+use `knowledge_gaps` with the same arguments and the returned cursor.
+
+Confluence review is based on certified coverage of the current content and
+completed checkpoints, not the last displayed processing status. Pending
+candidates, incomplete outboxes and failed verification remain visible,
+including after an UNCHANGED observation. Retired/proposed/stale dictionary
+entries do not satisfy the usable-vocabulary check.
+
+### Overlay
+
+Separate 8 MiB budgets apply to reading worktree bytes and verifying observed
+bytes again. A budget-skipped file is not reopened; a changed or deleted
+observed file invalidates the response. `read_bytes`, `verification_read_bytes`
+and `budget_skipped_count` expose actual accounting. Committed blob IDs are
+retrieved in bounded literal-path Git batches; no worktree bytes are promoted
+to primary authority.
+
+### Role delivery
+
+Supported roles: planning, testing, coding, refactoring, verification,
+reviewing and discovery. Testing favors business rules and technical facts
+(12 items / 18,000 bytes); Refactoring favors architecture and technical facts
+(10 items / 16,000 bytes). Use the same role across a delta request; only pass
+known fingerprints when the exact earlier claim and evidence are still
+available. After compaction or a new session, re-request full context or
+retrieve claim/evidence by ID. Static evidence never proves RED or GREEN.
+
+Explicit direct instructions and user-attested scoped architecture decisions
+compete for a bounded six-item/3,000-byte rules list. Newer overlapping direct
+instructions have priority. `rules_diagnostics` in standalone DSH and
+`projectInstructionsDiagnostics` in Harness identify omitted applicable
+decisions and potentially overlapping instructions. Inspect omitted decisions
+using `knowledge_decisions`; overlapping scope is not a proven contradiction.
+The current direct request remains authoritative. The diagnostic payload is
+separate from the rules budget and does not grant tool authority.
+
+Reproduce with `python -m unittest discover -s tests`, `npm test` in dsh,
+and `python tests/benchmark_k37_k39.py` (with src and tests on PYTHONPATH).

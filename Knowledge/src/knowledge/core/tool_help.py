@@ -16,7 +16,7 @@ SUBMISSION = {
     }],
 }
 HELP = {
-    'knowledge_context': ('Find bounded relevant claims and evidence. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations. Lexical declarations do not evaluate conditional compilation; query knowledge_symbols for compiler-bound observations. Filter diagnostics explain withheld matches. Documented excerpts prove the registered document text only, not implementation.', {'task': 'Find persistence configuration'}),
+    'knowledge_context': ('Find bounded relevant claims and evidence. Choose role planning/testing/coding/refactoring/verification/reviewing/discovery when applicable. If native C# LSP is available, pass up to 32 exact repo-relative .cs/.csproj paths as source_paths; append #L<one-based line> to match the precise stored Evidence location. Hints do not bypass freshness or prove semantic relations. Lexical declarations do not evaluate conditional compilation; query knowledge_symbols for compiler-bound observations. Filter diagnostics explain withheld matches. Documented excerpts prove the registered document text only, not implementation.', {'task': 'Find persistence configuration'}),
     'knowledge_symbols': ('Read exact Roslyn symbols and bounded inbound/outbound relationships from an optional verified primary snapshot. Match the symbol name, documentation ID, exact signature or ID. Limit to project/source_path when ambiguous. An index may be missing, stale or partial; use lexical knowledge_context and live LSP hints in that case. Never treat absence as proof.', {'query':'Calculate','direction':'incoming','depth':2}),
     'knowledge_impact': ('Read conservative static change impact, project consumers, public contracts, linked requirements and NUnit candidates. Use exact symbol query or repo paths; optional base/head exact commits. Missing graph coverage is not proof of no impact.', {'query':'Calculate'}),
     'knowledge_tests': ('Find NUnit compiler-bound test methods, static dependencies, lifecycle methods and explicitly imported NUnit XML observations. Mixed pass/fail at the same scope is only potential flakiness; static relation is not coverage.', {'query':'Calculate'}),
@@ -26,7 +26,7 @@ HELP = {
     'knowledge_dictionary': ('Read reviewed project-local terminology and source freshness. Ambiguity is explicit.', {'query':'Тип лицензии'}),
     'knowledge_architecture': ('Read static project dependency map and source-bound relationship groups.', {}),
     'knowledge_runtime': ('Read operator-reported scoped monitoring aggregates. No live query or causal inference.', {}),
-    'knowledge_gaps': ('Inspect known architecture, requirements, implementation, test and evidence review gaps.', {}),
+    'knowledge_gaps': ('Inspect known architecture, requirements, implementation, test and evidence review gaps. Follow next_cursor to check more confirmed claims and details_cursor for omitted findings in the same batch; restart after source/filter changes.', {}),
     'knowledge_get_claim': ('Use an ID from context. Set history=true to read revisions.', {'identifier': 'example.claim'}),
     'knowledge_get_evidence': ('Use an evidence ID from a claim.', {'identifier': 'example.evidence'}),
     'knowledge_instructions': ('Omit the tool to list available help. Omit the name for a tool overview. Specify a project instruction name to query stored instructions.', {}),

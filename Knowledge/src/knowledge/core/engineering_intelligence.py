@@ -172,32 +172,52 @@ def runtime(store,query='',*,max_items=20,max_bytes=16000):
 
 MAX_CLAIM_FRESHNESS_CHECKS=128
 
-def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,max_items=30,max_bytes=20000):
+def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,max_items=30,max_bytes=20000,cursor=None):
     require(isinstance(query,str) and len(query)<=1024,'invalid-gaps-query')
     if not store.path.is_file():return ea.unavailable('knowledge-absent','gaps')
+    from . import gap_pagination as paging
     rows=[]
     def gap(kind,identifier,reason,next_action,priority='review',**details):
         row={'kind':kind,'id':identifier,'reason':reason,'next_action':next_action,'priority':priority,'absence_not_proven':True,**details}
         if not query or query.casefold() in canonical_json(row).casefold():rows.append(row)
     with store.canonical_connection() as db:
-        resolver=er.Resolver(store,db);snap,g,reason=ea.graph(store,db,configuration,target,solution,'primary')
+        resolver=er.Resolver(store,db)
         records=store._records(db,copy=False)
         from . import lifecycle as life, confluence
+        from .trust import effective_claim
         states=life.latest(db,copy=False);evidence={e['id']:e for e in records['evidence']}
+        source_version=paging.source_stamp(store,evidence)
+        stamp=paging.version(store,db,source_version,[query,configuration,target,solution],MAX_CLAIM_FRESHNESS_CHECKS)
+        start,gap_offset=paging.decode(cursor,stamp)
+        # Active confirmed claims are a deterministic, exact traversal; a
+        # specific query prioritizes matching IDs/statements, not exclusions.
+        ordered=sorted((c for c in records['claims'] if states[c['id']]['lifecycle']=='active'),key=lambda c:(
+            bool(query and query.casefold() not in (c['id']+' '+c['statement']).casefold()),c['id']))
+        confirmed=[];unconfirmed=[]
+        for c in ordered:
+            (confirmed if effective_claim(c,evidence)['status']=='CONFIRMED' else unconfirmed).append(c)
+        total=len(confirmed)
+        require(start==0 or start<total and start%MAX_CLAIM_FRESHNESS_CHECKS==0,'invalid-gaps-cursor')
+        batch=confirmed[start:start+MAX_CLAIM_FRESHNESS_CHECKS]
+        checked_claims=len(batch);unchecked_claims=total-start-checked_claims
+        # Non-claim and unconfirmed diagnostics belong to the first batch
+        # only. A separate details cursor pages any truncated findings.
+        snap,g,reason=ea.graph(store,db,configuration,target,solution,'primary')
         engineering=er.all_records(db)
-        if g is None:gap('architecture','semantic-index',reason,'Build or refresh knowledge-semantic-index','high')
-        else:
-            meta,nodes,edges=g
-            for x in meta['gaps']:gap('architecture',x['project'],x['reason'],'Inspect compiler coverage and restore inputs','high')
-            if meta['unindexed_calls']:gap('architecture','unindexed-calls',str(meta['unindexed_calls'])+' calls outside index','Inspect external/dynamic consumers')
-            test_count=sum(bool((n.get('test') or {}).get('is_test')) for n in nodes)
-            if not test_count:gap('tests','nunit-inventory','No bound NUnit test methods in selected graph','Check selected solution and package metadata')
-            if not any(r[-1]['data']['revision']==meta['revision'] and r[-1]['data']['solution']==meta['solution'] and r[-1]['data']['configuration']==configuration and r[-1]['data']['target']==target for r in engineering['run'].values()):
-                gap('tests','execution-artifact','No imported execution result for selected build scope','Run NUnit and import XML')
+        if start==0:
+            if g is None:gap('architecture','semantic-index',reason,'Build or refresh knowledge-semantic-index','high')
+            else:
+                meta,nodes,edges=g
+                for x in meta['gaps']:gap('architecture',x['project'],x['reason'],'Inspect compiler coverage and restore inputs','high')
+                if meta['unindexed_calls']:gap('architecture','unindexed-calls',str(meta['unindexed_calls'])+' calls outside index','Inspect external/dynamic consumers')
+                test_count=sum(bool((n.get('test') or {}).get('is_test')) for n in nodes)
+                if not test_count:gap('tests','nunit-inventory','No bound NUnit test methods in selected graph','Check selected solution and package metadata')
+                if not any(r[-1]['data']['revision']==meta['revision'] and r[-1]['data']['solution']==meta['solution'] and r[-1]['data']['configuration']==configuration and r[-1]['data']['target']==target for r in engineering['run'].values()):
+                    gap('tests','execution-artifact','No imported execution result for selected build scope','Run NUnit and import XML')
         # All rows examined; detailed current-link checks use exact endpoints.
         index=er.TraceIndex(resolver,engineering['trace'])
         selected_solution=g[0]['solution'] if g is not None else solution
-        for identifier,revisions in engineering['trace'].items():
+        for identifier,revisions in (engineering['trace'].items() if start==0 else ()):
             d=revisions[-1]['data']
             if d['status']!='active':continue
             row=index.resolve(identifier)
@@ -205,24 +225,13 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
             if not row['current']:
                 gap('evidence',identifier,'Stale or unavailable reviewed link','Re-review endpoints and revise link','high');continue
             if d['relation']=='contradicts':gap('requirements',identifier,'Reviewed discrepancy','Resolve documented/code discrepancy','high')
-        checked_claims=0;unchecked_claims=0
-        # Match the diagnostic rows after verification. Prioritize a specific
-        # claim ID or statement when supplied, but count all unverified claims
-        # once the freshness budget is exhausted even for a reason/type filter.
-        ordered=sorted(records['claims'],key=lambda c:(
-            bool(query and query.casefold() not in (c['id']+' '+c['statement']).casefold()),c['id']))
-        for c in ordered:
+        for c in (unconfirmed if start==0 else [])+batch:
             state=states[c['id']]
-            if state['lifecycle']!='active':continue
-            from .trust import effective_claim
-            effective=effective_claim(c,evidence)
-            if effective['status']!='CONFIRMED':gap('evidence',c['id'],'Claim is not confirmed','Review with current source evidence')
+            if effective_claim(c,evidence)['status']!='CONFIRMED':
+                gap('evidence',c['id'],'Claim is not confirmed','Review with current source evidence')
             else:
-                if checked_claims<MAX_CLAIM_FRESHNESS_CHECKS:
-                    checked_claims+=1
-                    state_check=resolver.resolve({'kind':'claim','id':c['id'],'revision':state['revision']})
-                    if state_check['state']!='current':gap('evidence',c['id'],'Current claim evidence could not be verified','Re-review source evidence','high')
-                else:unchecked_claims+=1
+                state_check=resolver.resolve({'kind':'claim','id':c['id'],'revision':state['revision']})
+                if state_check['state']!='current':gap('evidence',c['id'],'Current claim evidence could not be verified','Re-review source evidence','high')
             # Only Confluence-backed claims are requirement inventory; missing
             # explicit links do not establish lack of code/test implementation.
             docs=[evidence[i] for i in c['evidence'] if i in evidence and confluence.is_binding(evidence[i].get('source'))]
@@ -245,18 +254,23 @@ def gaps(store,query='',*,configuration='Debug',target='net10.0',solution=None,m
                 if not coverage['test_links']:gap('tests',c['id'],'No current reviewed test link','Inspect NUnit tests and review verified_by link')
                 elif coverage['implementation_links'] and not coverage['compatible_build_coverage'] and not review:
                     gap('tests',c['id'],'Reviewed implementation and tests have no compatible build scope','Review links in the selected solution/configuration/target')
-        if confluence.validate_control(db):
-            for identifier,payload in db.execute('SELECT identity,payload FROM confluence_pages'):
-                from .util import loads
-                page=loads(payload)
-                if page.get('processing_status') not in ('APPLIED','ANALYZED_NO_CLAIMS','DELETED'):
-                    gap('requirements',identifier,'Registered Confluence page needs review: '+str(page.get('processing_status','UNKNOWN')),'Resume knowledge-confluence and review candidates')
-        if not engineering['term']:gap('dictionary','domain-terms','No reviewed project vocabulary','Record project-specific terminology')
-        if not engineering['runtime']:gap('runtime','monitoring','No reported runtime observations','Import scoped monitoring aggregates')
+        if start==0:
+            if confluence.validate_control(db):
+                from .confluence_sync import review_gaps
+                for identifier,why,action in review_gaps(db):
+                    gap('requirements',identifier,why,action)
+            if not any(r['current'] for r in term_rows(store,db,'')):
+                gap('dictionary','domain-terms','No usable active project vocabulary backed by current sources and targets','Review or record project-specific terminology')
+            if not engineering['runtime']:gap('runtime','monitoring','No reported runtime observations','Import scoped monitoring aggregates')
         if snap and not sem.snapshot_current(store,snap,'primary'):return ea.unavailable('gaps-primary-changed-during-read','gaps')
         if resolver.loaded and resolver.snapshot and not git.primary_current(store.project.root,resolver.snapshot):return ea.unavailable('gaps-primary-changed-during-read','gaps')
+        if source_version!=paging.source_stamp(store,evidence):return ea.unavailable('gaps-source-changed-during-read','gaps')
     rows.sort(key=lambda r:(r['priority']!='high',r['kind'],r['id'],r['reason']))
-    return er.bounded({'ok':True,'result':'knowledge-gaps','counts_by_kind':dict(Counter(r['kind'] for r in rows)),'checked_claims':checked_claims,'unchecked_claims':unchecked_claims,'partial':bool(unchecked_claims),'absence_not_proven':True,'note':'Inventory of known review gaps; not proof of missing implementation or full coverage.'},'gaps',rows,max_items,max_bytes)
+    return paging.result({'ok':True,'result':'knowledge-gaps','counts_by_kind':dict(Counter(r['kind'] for r in rows)),
+        'checked_claims':checked_claims,'unchecked_claims':unchecked_claims,'total_confirmed_claims':total,
+        'claim_offset':start,'next_claim_offset':start+checked_claims,'absence_not_proven':True,
+        'note':'Counts describe this batch. Follow next_cursor for freshness and details_cursor for omitted findings. Not proof of missing implementation or prior verification.'},
+        rows,stamp,start,gap_offset,total,MAX_CLAIM_FRESHNESS_CHECKS,max_items,max_bytes)
 
 def import_runtime(store,path):
     """Import exact normalized monitoring JSON bytes; verify hash locally.

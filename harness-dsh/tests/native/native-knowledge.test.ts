@@ -74,6 +74,21 @@ test('native Harness learns a durable user instruction in feature and delivers i
   const second=await run('second.txt','Create second.txt')
   assert.equal(second.knowledgeDiscovery.before.status,'skipped')
   assert.equal(delivered,true,'saved rule must be delivered to a later agent')
+  // Saturate the rule budget with newer direct instructions. The legacy
+  // Harness delivery must preserve the omitted decision diagnostics too.
+  const inputCli=(command,input)=>JSON.parse(execFileSync(python,['-I','-B','-X','utf8','-m','knowledge.core.cli',command,'--root',root],
+    {encoding:'utf8',input:JSON.stringify(input)}))
+  inputCli('engineering-manage',{action:'decision',id:'project-policy',expected_revision:0,data:{
+    decision:'Use the approved project policy',reason:'Operator decision',scope:['project-wide'],constraints:['Keep existing behavior'],
+    alternatives:[],source:{kind:'user',reference:'fixture'},status:'active',review_when:'Operator changes policy',review_due:null,superseded_by:null}})
+  for(let i=0;i<6;i++)inputCli('memory-teach',{text:'Create third.txt project instruction '+i,source:{type:'user-message',id:'fixture:'+i}})
+  let diagnosticsDelivered=false
+  script.inspectRequest=options=>{
+    const messages=JSON.stringify(options.messages)
+    if(messages.includes('projectInstructionsDiagnostics')&&messages.includes('project-policy')&&messages.includes('omitted_decisions'))diagnosticsDelivered=true
+  }
+  await run('third.txt','Create third.txt')
+  assert.equal(diagnosticsDelivered,true,'omitted decision must be visible in an actual Harness role activation')
   const journal=handoffJournal.snapshot().runs.find(r=>r.runId===second.runId)
   if(journal)assert.ok(journal.steps.some(s=>s.stage==='knowledge-before'))
 })

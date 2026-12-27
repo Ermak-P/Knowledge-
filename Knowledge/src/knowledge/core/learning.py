@@ -1,4 +1,5 @@
 """Passive user teaching and reviewed primary-source candidate collection."""
+from datetime import datetime
 from . import operations, lifecycle as life, discovery_source, discovery_history, source_reader
 from .discovery_reconciliation import CandidateIndex, equivalent_candidate
 from .retrieval import expand, tokenize, STOPWORDS
@@ -20,7 +21,8 @@ def project_rules(root,task,*,standalone=False):
            'coding':'code implementation coding class method architecture',
            'verification':'test verification validation check requirements',
            'reviewing':'review test architecture implementation requirements',
-           'refactoring':'refactoring code architecture duplication'}
+           'refactoring':'refactoring code architecture duplication contract consumers',
+           'discovery':'discovery source changes candidates provenance'}
     if standalone:roles={'agent':''}
     memory=operations.OperationalStore(root)
     if memory.path.exists():
@@ -35,30 +37,49 @@ def project_rules(root,task,*,standalone=False):
           if r['kind']=='instruction' and r['status']=='unbound' and not r['applicability']
           and r['provenance'].get('type')=='user-message' and not r.get('trigger')]
     query=expand(tokenize(task)-STOPWORDS)
-    tokens={r['id']:expand(tokenize(r['normalized'])-STOPWORDS) for r in rows}
-    result={}
+    # Rank both sources in the same bounded list. Prefer newer direct
+    # instructions when their applicability overlaps a recorded decision.
+    direct=[{'item':{'id':r['id'],'text':r['normalized'],'source':r['provenance']['id']},
+             'tokens':expand(tokenize(r['normalized'])-STOPWORDS),'time':r['updated'],
+             'decision':False,'wide':False} for r in rows]
+    recorded=[]
+    for row in decisions:
+        d=row['data']
+        recorded.append({'item':{'id':'decision:'+row['id']+':'+str(row['revision']),
+            'text':d['decision']+'; constraints: '+('; '.join(d['constraints']) or 'none recorded')+'; review: '+d['review_when'],
+            'source':d['source']['reference']},
+            'tokens':expand(tokenize(' '.join(d['scope']+[d['decision']]+d['constraints']))-STOPWORDS),
+            'time':datetime.fromisoformat(row['created_at'].replace('Z','+00:00')).timestamp(),
+            'record_id':row['id'],'decision':True,'wide':any(x.casefold()=='project-wide' for x in d['scope'])})
+    result={};omitted={};diagnostics={}
     for role,terms in roles.items():
         relevant=expand(tokenize(terms)-STOPWORDS)
-        ranked=sorted(rows,key=lambda r:(2*len(tokens[r['id']]&relevant)+len(tokens[r['id']]&query),r['updated'],r['id']),reverse=True)
-        selected=[];unmatched=0
-        for row in ranked:
-            if not tokens[row['id']]&(query|relevant):
-                if unmatched>=2:continue
-                unmatched+=1
-            item={'id':row['id'],'text':row['normalized'],'source':row['provenance']['id']}
+        def score(r):return 2*len(r['tokens']&relevant)+len(r['tokens']&query)
+        applicable=[r for r in recorded if r['wide'] or score(r)]
+        matches=[r for r in direct if score(r)]
+        def overlaps(r,d):return d['wide'] or bool(r['tokens']&d['tokens'])
+        overlapping=[d for d in applicable if any(overlaps(r,d) for r in matches)]
+        protected={r['item']['id'] for r in matches if any(r['time']>=d['time'] and overlaps(r,d) for d in applicable)}
+        ranked=sorted(matches+applicable,key=lambda r:(
+            r['item']['id'] in protected,max(score(r),int(r['wide'])),r['time'],not r['decision'],r['item']['id']),reverse=True)
+        fallback=sorted((r for r in direct if not score(r)),key=lambda r:(r['time'],r['item']['id']),reverse=True)[:2]
+        selected=[]
+        for row in ranked+fallback:
             if len(selected)>=6:break
-            if len(canonical_json(selected+[item]).encode('utf-8'))<=3000:selected.append(item)
-        # Versioned, user-attested architecture decisions are scoped rules,
-        # not inferred facts. No all-history reads or model call on this path.
-        for row in decisions:
-            data=row['data'];scope_tokens=expand(tokenize(' '.join(data['scope'])+' '+data['decision'])-STOPWORDS)
-            if not (scope_tokens&(query|relevant) or any(x.casefold()=='project-wide' for x in data['scope'])):continue
-            item={'id':'decision:'+row['id']+':'+str(row['revision']),
-                  'text':data['decision']+'; constraints: '+('; '.join(data['constraints']) or 'none recorded')+'; review: '+data['review_when'],
-                  'source':data['source']['reference']}
-            if len(selected)>=6:break
-            if len(canonical_json(selected+[item]).encode('utf-8'))<=3000:selected.append(item)
+            if len(canonical_json(selected+[row['item']]).encode('utf-8'))<=3000:selected.append(row['item'])
+        ids={x['id'] for x in selected}
+        missing=[d['record_id'] for d in applicable if d['item']['id'] not in ids]
         if selected:result[role]=selected
+        if missing:omitted[role]=len(missing)
+        if missing or overlapping:
+            diagnostics[role]={'omitted_decisions':len(missing),'omitted_decision_ids':missing[:3],
+                'omitted_relevant_instructions':sum(r['item']['id'] not in ids for r in matches),
+                'potentially_overlapping_decisions':len(overlapping),
+                'potentially_overlapping_decision_ids':[d['record_id'] for d in overlapping[:3]],
+                'precedence':'Current user request and newer applicable direct user instructions take precedence. Overlap is not proof of contradiction.',
+                'next_action':'Use knowledge_decisions (query by decision ID or scope) to inspect omitted or overlapping decisions; verify conflicts with the user.'}
+    if omitted:result['omitted_decisions']=omitted
+    if diagnostics:result['rule_diagnostics']=diagnostics
     return result
 
 
