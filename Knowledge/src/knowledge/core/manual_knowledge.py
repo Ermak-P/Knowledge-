@@ -1,6 +1,7 @@
 """Authorized initialization and maintenance, shared by CLI and DSH."""
 from collections import Counter
 import sqlite3
+from time import perf_counter
 
 from . import discovery, storage_repack
 from .access import require_maintainer
@@ -16,9 +17,11 @@ def import_candidates(store):
     interrupted COMMITTED import can be acknowledged without approving again.
     """
     with own(store):
+        started=perf_counter()
         with store.observation_connection() as db:
             interrupted = db.execute("SELECT 1 FROM plans WHERE status='COMMITTED' LIMIT 1").fetchone()
         recovered = len(store.recover()['recovered']) if interrupted else 0
+        recovery_ms=round((perf_counter()-started)*1000,3)
         with store.observation_connection() as db:
             # Historical primary refresh predecessors remain pending for audit.
             # Do not generate enormous empty plans when only those remain.
@@ -27,7 +30,7 @@ def import_candidates(store):
                 "(SELECT 1 FROM metadata WHERE key='candidate-refresh-v1:'||queue.id) LIMIT 1"
             ).fetchone()
         if not pending:
-            return {'state':'SKIPPED','reason':'no-unreplaced-pending','imported':0,'recovered':recovered}
+            return {'state':'SKIPPED','reason':'no-unreplaced-pending','imported':0,'recovered':recovered,'recovery_ms':recovery_ms}
         snapshot = None
 
         def observe(value):
@@ -35,7 +38,7 @@ def import_candidates(store):
             snapshot = value
 
         plan = store.prepare(reconcile_git=True, observe_source=observe,track_import=True)
-        report = {'fingerprint':plan['fingerprint'],'imported':0,'recovered':recovered,
+        report = {'fingerprint':plan['fingerprint'],'imported':0,'recovered':recovered,'recovery_ms':recovery_ms,
                   'skipped':dict(Counter(row['reason'] for row in plan['skipped'])),
                   'eligible':len(plan['candidates'])}
         if not plan['ok']:
@@ -48,33 +51,45 @@ def import_candidates(store):
         return {**report,'state':'ACKNOWLEDGED','imported':len(plan['included'])}
 
 
-def run(store, *, initialize):
+def run(store, *, initialize, force_repack=False):
     require_maintainer()
+    require(not (initialize and force_repack),'force-repack-requires-manual-update')
     created = not store.path.exists()
     if initialize:
         store.init()
     else:
         require(not created,'knowledge-store-absent')
     before = store.path.stat().st_size
+    timings={}
+    started=perf_counter()
     scan = discovery.automatic_scan(store)
+    timings['discovery']=round((perf_counter()-started)*1000,3)
+    started=perf_counter()
     imported = import_candidates(store)
+    timings['import_and_recovery']=round((perf_counter()-started)*1000,3)
     result = {'ok':True,'state':'COMPLETED','created':created,'discovery':scan,'import':imported,
               'file_bytes_before':before}
     if not initialize:
         # Update authorizes lossless compaction, including configured DSH maintenance.
         # The preview and write share one exclusive transaction.
+        started=perf_counter()
         try:
-            result['storage'] = storage_repack.compact(store, vacuum=True)
+            result['storage'] = storage_repack.compact(store, vacuum=True,
+                skip_unchanged=not force_repack and imported['state']!='BLOCKED')
         except (KnowledgeError,OSError,sqlite3.DatabaseError) as error:
             # Import/acknowledgment is already durable. Report it even when
             # compaction or the post-commit VACUUM failed; never retry implicitly.
             result['storage'] = {'ok':False,'error':getattr(error,'code','storage-repack-failed')}
+        timings['storage']=round((perf_counter()-started)*1000,3)
     result['file_bytes_after'] = store.path.stat().st_size
     if (scan['state']=='COMPLETED_WITH_GAPS' or scan.get('reason')=='primary-branch-unavailable'
             or imported['state']=='BLOCKED' or not result.get('storage',{}).get('ok',True)):
         result['state']='COMPLETED_WITH_GAPS'
     from .read_snapshot import prime
+    started=perf_counter()
     result['read_projection']='READY' if prime(store) else 'UNAVAILABLE'
+    timings['read_projection']=round((perf_counter()-started)*1000,3)
+    result['timings_ms']=timings
     return result
 
 

@@ -29,6 +29,7 @@ def parser():
     p.add_argument('--incremental',action='store_true')
     p.add_argument('--automatic',action='store_true',help='Scan exact changes without preparing or applying knowledge')
     p.add_argument('--restart',action='store_true')
+    p.add_argument('--force-repack',action='store_true',help='Run full lossless compaction during manual-update even on unchanged storage')
     p.add_argument('--disposition',choices=['pending','rejected','deferred'])
     p.add_argument('--reason')
     p.add_argument('--decision',choices=['confirm','reject'])
@@ -60,6 +61,8 @@ def session_input(a,limit=65536):
 
 
 def execute(a):
+    if a.force_repack and a.command!='manual-update':
+        raise KnowledgeError('force-repack-requires-manual-update')
     if a.semantic_request and a.command!='semantic-index':
         raise KnowledgeError('semantic-request-controls-conflict')
     if a.native_review and a.command!='memory-learn':
@@ -203,7 +206,7 @@ def execute(a):
         return automatic(store,session_input(a))
     if a.command in ('manual-init','manual-update'):
         from .manual_knowledge import run
-        return run(store,initialize=a.command=='manual-init')
+        return run(store,initialize=a.command=='manual-init',force_repack=a.force_repack)
     if a.command=='upgrade-preview':return life.upgrade_preview(store)
     if a.command=='upgrade-apply':return life.upgrade(store,a.approve)
     if a.command=='review':return life.dispose(store,a.id,a.disposition,a.reason)

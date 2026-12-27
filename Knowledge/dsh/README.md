@@ -44,7 +44,7 @@ Open the desired local project root in DSH. Native human commands include:
 | --- | --- |
 | `/knowledge-init` | Create the database if absent, discover the configured remote default, validate and import eligible candidates. Safe to repeat; does not erase existing data. |
 | `/knowledge-confluence [page URLs or IDs]` | With arguments, read the specified pages through the configured MCP. Without arguments, resume analysis of already registered snapshots directly from SQLite. Requires an existing store. Does not import candidates. |
-| `/knowledge-update` | Refresh Discovery, recover interrupted acknowledgment, validate and import eligible candidates, then compact the database losslessly and VACUUM. Requires an existing store. |
+| `/knowledge-update [--force-repack]` | Refresh Discovery, recover interrupted acknowledgment, validate and import eligible candidates. Skip physical compaction only on verified unchanged storage with no free pages; force lossless repack and VACUUM with `--force-repack`. Requires an existing store. |
 
 Init and update run directly in the current local workspace, without a model call. Confluence study uses the current agent and its configured MCP/model.
 Invoking either explicitly authorizes applying the exact validated candidate plan
@@ -80,9 +80,9 @@ reports the remote freshness gap. Greetings, capability checks and status
 never initiate this operation. No checkout/reset or general candidate import is
 performed. Disable it independently with `remoteCheckIntervalMs: 0`.
 
-The managed context worker reuses a signed, disposable read projection
+The managed context and engineering workers reuse a signed, disposable read projection
 across Python/DSH restarts. `/knowledge-init`, `/knowledge-update` and scoped
-automatic maintenance prime it automatically; the first unprimed native read
+automatic maintenance prime it automatically; the first unprimed native context read
 can also build it. To prime an existing database without importing candidates,
 run `python -m knowledge.core.cli prime-context --root <project>` with the
 installed Knowledge virtual environment.
@@ -98,7 +98,7 @@ Only independently checked committed graph bytes can be reused after
 pending-only changes; live publication diagnostics are reconstructed. Large
 databases use streaming logical hashing and SQLite integrity checks, rather
 than an unbounded allocation. Current Git revision, source policy, and
-selected evidence are always verified. The cache is bounded to 12 projects
+selected evidence are always verified. The cache is bounded to 12 sealed entries (read models and maintenance proofs)
 and 512 MiB, and can be deleted without losing any knowledge.
 Restart DSH after installing new Knowledge code.
 Hypothesis and exclusion diagnostics distinguish confidence policy, stale
@@ -153,8 +153,8 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `readTimeoutMs` | `timeoutMs` | Read-only tool deadline, independent of maintenance. |
 | `updateTimeoutMs` | `maintenanceTimeoutMs` | Deadline for automatic refresh/import. |
 | `updateWaitMs` | 30000 | Time a read waits for automatic update before returning an operation ID. |
-| `persistentReads` | true | Fixed-project, managed readonly context worker; false restores one-shot reads. |
-| `readWorkerIdleMs` | 60000 | Retire an unused context worker after this interval. At most two resident projects; concurrent busy reads use one-shot transport. |
+| `persistentReads` | true | Fixed-project managed readonly workers for context and canonical engineering reads; false restores one-shot reads. |
+| `readWorkerIdleMs` | 60000 | Retire an unused worker after this interval. At most four resident workers globally, independent context/engineering lanes per root; concurrent busy reads use one-shot transport. |
 | `remoteCheckIntervalMs` | 900000 | Check remote primary on an engineering context read at most once per 15 minutes by default; 0 disables polling on demand. |
 | `profileReads` | false | Log bounded numeric timings for the read transport and verified backend phases (no query text, paths or claims). |
 | `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |

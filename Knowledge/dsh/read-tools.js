@@ -4,7 +4,7 @@ import { createReadPool } from './read-pool.js';
 import { providerNavigation, semanticCatalog } from './semantic-providers.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
-// No global selected project or long-lived project-bound Python process.
+// No global selected project; each bounded worker range binds one fixed root.
 export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext, checkPrimary=async()=>undefined) {
   // A native collection and an external Knowledge MCP must not both expose
   // the same tool names in one host. Fail admission before registering ours.

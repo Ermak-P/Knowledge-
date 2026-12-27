@@ -8,6 +8,23 @@ from time import perf_counter
 from ...core.read_metrics import span,active
 from ...core.tool_help import READ_TOOLS
 
+# Keep in sync with dsh/read-pool.js. Only exact, readonly canonical handlers
+# may reuse structural views; instructions/capabilities and writes never do.
+POOLED_READ_TOOLS = frozenset({
+    'knowledge_context', 'knowledge_get_claim', 'knowledge_get_evidence',
+    'knowledge_symbols', 'knowledge_impact', 'knowledge_tests',
+    'knowledge_traceability', 'knowledge_decisions', 'knowledge_overlay',
+    'knowledge_dictionary', 'knowledge_architecture', 'knowledge_runtime',
+    'knowledge_gaps',
+})
+assert POOLED_READ_TOOLS <= READ_TOOLS
+
+
+def pooled_request(request):
+    return (isinstance(request,dict) and set(request)=={'tool','arguments'}
+            and isinstance(request['tool'],str) and request['tool'] in POOLED_READ_TOOLS
+            and isinstance(request['arguments'],dict))
+
 
 async def catalog(root):
     from .mcp import create_server
@@ -53,8 +70,13 @@ def dispatch(root,request,*,force_mcp=False):
         with native_cache():
             value=contract.run(lambda r:contract.context(r,**args,primary=True),root,budget)
         return contract.bounded_text(value,budget)
-    with span('mcp_transport'):
-        return asyncio.run(call(root,request)).content[0].text
+    # Keep MCP argument validation and output shaping even on the optimized
+    # engineering path. The context-local cache affects only canonical SQL.
+    from contextlib import nullcontext
+    from ...core.read_snapshot import native_cache
+    with native_cache() if not force_mcp and pooled_request(request) else nullcontext():
+        with span('mcp_transport'):
+            return asyncio.run(call(root,request)).content[0].text
 
 
 def bundle(root,request,*,force_mcp=False):
@@ -97,7 +119,7 @@ def worker(root, profile=False):
             # Cache activation is private to the worker, never an RPC option.
             from contextlib import nullcontext
             args={k:request[k] for k in ('tool','arguments')} if isinstance(request,dict) and set(request)=={'tool','arguments','rules_task'} else request
-            with cache.activate() if strict_context(args) else nullcontext():
+            with cache.activate() if pooled_request(args) else nullcontext():
                 response=bundle(root,request)
             result={'id':frame['id'],'response':response}
             if profile:

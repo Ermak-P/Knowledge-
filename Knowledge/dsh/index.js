@@ -459,12 +459,13 @@ export function apply(ctx, config) {
   });
   for (const [name, command, description] of [
     ['knowledge-init','manual-init','Create the project Knowledge database, discover primary source and import validated candidates'],
-    ['knowledge-update','manual-update','Refresh Knowledge, import validated candidates and compact the database without data loss']
+    ['knowledge-update','manual-update','Refresh Knowledge, import validated candidates and compact if needed (--force-repack to always compact)']
   ]) {
     ctx.commands.register({
       name, description,
       handler: async ({agent, rawInput, signal}) => {
-        if (rawInput?.trim()) return {kind:'error',text:'Knowledge: this command takes no arguments.'};
+        const raw=rawInput?.trim(), forceRepack=command==='manual-update' && raw==='--force-repack';
+        if (raw && !forceRepack) return {kind:'error',text:command==='manual-update'?'Knowledge: use /knowledge-update [--force-repack].':'Knowledge: this command takes no arguments.'};
         let root;
         try { root = workspace(ctx,agent,false); }
         catch { return {kind:'error',text:'Knowledge: invalid local workspace.'}; }
@@ -473,7 +474,7 @@ export function apply(ctx, config) {
         try {
           const result = await serialized(root,operationSignal,() => {
             if (workspace(ctx,agent,false) !== root) throw Error('Knowledge: workspace changed before start.');
-            return invokeMaintenance(ctx.subprocess,options,root,command,operationSignal);
+            return invokeMaintenance(ctx.subprocess,options,root,command,operationSignal,undefined,forceRepack);
           });
           // Never display a result from a previous workspace.
           if (workspace(ctx,agent,false) !== root) return {kind:'error',text:'Knowledge: workspace changed; inspect the original project for the operation result.'};

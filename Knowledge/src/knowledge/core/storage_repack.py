@@ -8,6 +8,7 @@ VACUUM returns freed pages only after the transaction commits.
 import hashlib
 import sqlite3
 from contextlib import closing
+from time import perf_counter
 from .plan_storage import own
 from .store import Store
 from .storage_codec import (pack, shared_pack, template, template_id, put_template,
@@ -134,28 +135,61 @@ def _rewrite(db,value,templates):
     return changed
 
 
-def _compact(store,vacuum,expected=None):
+def _compact(store,vacuum,expected=None,*,skip_unchanged=False):
+    from . import maintenance_seal, storage_health
+    timings={}
+    def phase(name,start):
+        timings[name]=round((perf_counter()-start)*1000,3)
     with own(store):
         before=store.path.stat().st_size
+        if skip_unchanged and expected is None:
+            started=perf_counter()
+            # The exclusive lease covers both the proof check and any fallback.
+            # Observation mode does not silently perform full receipt validation.
+            with store.observation_connection() as db:
+                from .repository_binding import guard
+                guard(store,db)
+                health=storage_health.space(db)
+                unchanged=(not vacuum or health['free_bytes']==0) and maintenance_seal.matches(store,db,vacuum)
+            phase('maintenance_proof',started)
+            if unchanged:
+                return {'ok':True,'state':'SKIPPED','reason':'verified-unchanged-storage',
+                        'rows_repacked':0,'saved_payload_bytes':0,'file_bytes_before':before,
+                        'file_bytes_after':store.path.stat().st_size,'timings_ms':timings}
+        started=perf_counter()
         with store.connection(True) as db:
+            phase('validation',started)
+            started=perf_counter()
             templates=templates_for_repack(db)
             value=selection(db,store.project.identity,vacuum,templates)
+            phase('selection',started)
             if expected is not None:
                 require(value==expected,'stale-storage-repack-preview')
+            started=perf_counter()
             changed=_rewrite(db,value,templates)
-            from .storage_health import mark
-            mark(db)
+            storage_health.mark(db)
+            phase('rewrite_and_integrity',started)
+            started=perf_counter()
+            proof=maintenance_seal.capture(store,db,value['vacuum'])
+            phase('seal_capture',started)
+        started=perf_counter()
         if value['vacuum']:
             with closing(sqlite3.connect(store.path.as_uri()+'?mode=rw',uri=True,timeout=.15)) as db:
-                if db.execute('PRAGMA freelist_count').fetchone()[0]:db.execute('VACUUM')
-        return {'ok':True,'rows_repacked':changed,'saved_payload_bytes':value['saved_payload_bytes'],
+                if storage_health.space(db)['free_bytes']:db.execute('VACUUM')
+        phase('vacuum',started)
+        started=perf_counter()
+        sealed=maintenance_seal.publish(store,proof)
+        phase('seal_publish',started)
+        return {'ok':True,'state':'COMPLETED','reason':'full-repack',
+                'maintenance_proof':'READY' if sealed else 'UNAVAILABLE',
+                'rows_repacked':changed,'saved_payload_bytes':value['saved_payload_bytes'],
                 'file_bytes_before':before,'file_bytes_after':store.path.stat().st_size,
-                'approval':fingerprint(value)}
+                'approval':fingerprint(value),'timings_ms':timings}
 
 
-def compact(store, *, vacuum=False):
-    """Direct operator-authorized lossless repack: seal and rewrite in one lease."""
-    return _compact(store,vacuum)
+def compact(store, *, vacuum=False, skip_unchanged=False):
+    """Direct repack, or proof-checked routine maintenance under one lease."""
+    return _compact(store,vacuum,skip_unchanged=skip_unchanged)
 
 
 def apply(root,value,approval):

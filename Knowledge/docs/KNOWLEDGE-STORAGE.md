@@ -47,10 +47,26 @@ files. Do not copy the live database while a writer is active. Test the upgraded
 runtime and preview on a separate copy first.
 
 In native DSH, `/knowledge-update` explicitly authorizes a lossless repack plus
-VACUUM after discovery and candidate import. The command calculates and applies
-the exact selection under one exclusive maintenance lease. It reports bytes
-before and after; no historical rows are deleted. For a manually reviewed
-preview-only workflow, use the commands below.
+VACUUM after discovery, interrupted-commit recovery and candidate import.
+A successfully completed lossless repack issues a small authenticated
+maintenance proof in the local user's disposable read-cache directory. The
+next update can skip selection/rewrite only if the raw SQLite rows (including
+payload encoding, pending data, history, schema and project identity), installed
+validator/codec release and live repository binding still match, integrity_check
+passes, and there are no free pages to reclaim. Only the two live remote-fetch
+observations are excluded from the raw digest; their shape is checked separately.
+Neither an unchanged Git SHA nor a database-local marker can authorize skipping.
+A missing, invalid, oversized or changed proof falls back to full compaction.
+Discovery and import/recovery always run before this check.
+
+The command reports `storage.state`, `storage.reason`, byte counts and
+`timings_ms` for discovery, import/recovery, storage and projection; full
+compaction includes validation, selection, rewrite/integrity and VACUUM timings.
+No historical rows are deleted. To always calculate and apply the exact
+selection under the exclusive maintenance lease, use
+`/knowledge-update --force-repack` in DSH or
+`knowledge manual-update --root <project> --force-repack` in the CLI.
+For a manually reviewed preview-only workflow use the commands below.
 
 From the installed, upgraded Python environment:
 

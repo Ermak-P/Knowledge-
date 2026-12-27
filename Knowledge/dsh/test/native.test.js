@@ -1092,3 +1092,40 @@ test('K22–K28 native context references omit duplicate payload and gaps comman
   assert.equal(gaps.kind,'success',gaps.text);
   assert.equal(JSON.parse(gaps.text).result,'knowledge-gaps');
 });
+
+test('K41 DSH update exposes no-op reason and explicit force-repack',{timeout:60000},async t=>{
+  const f=fixture(t),r=await runtime(t,f.project);
+  cli(f.project,['manual-init']);
+  const handler=r.ctx.commands.find(r.agent,'knowledge-update').handler;
+  const update=rawInput=>handler({agent:r.agent,rawInput,signal:new AbortController().signal});
+  const first=await update('');assert.equal(first.kind,'success',first.text);
+  assert.equal(JSON.parse(first.text).storage.state,'COMPLETED');
+  const second=await update('');assert.equal(second.kind,'success',second.text);
+  assert.equal(JSON.parse(second.text).storage.reason,'verified-unchanged-storage',second.text);
+  const forced=await update('--force-repack');assert.equal(forced.kind,'success',forced.text);
+  assert.equal(JSON.parse(forced.text).storage.state,'COMPLETED');
+  assert.equal((await update('--unknown')).kind,'error');
+  assert.equal((await r.ctx.commands.find(r.agent,'knowledge-init').handler({agent:r.agent,rawInput:'--force-repack'})).kind,'error');
+});
+
+test('K40 four native DSH sessions use isolated root/lane results',{timeout:60000},async t=>{
+  const a=fixture(t,'Alpha'),b=fixture(t,'Beta'),r=await runtime(t,a.project,{remoteCheckIntervalMs:0});
+  cli(a.project,['manual-init']);cli(b.project,['manual-init']);
+  const agents=[r.agent,...await Promise.all([a.project,a.project,b.project].map((cwd,i)=>
+    r.harness.create('k40-session-'+i,{provider:'fixture',model:'fixture'},{cwd})))];
+  const saved=await r.ctx.commands.find(r.agent,'knowledge-term').handler({agent:r.agent,signal:new AbortController().signal,
+    rawInput:JSON.stringify({id:'alpha-term',expected_revision:0,data:{canonical:'AlphaTerm',aliases:['Alpha'],definition:'Project A only',source:{kind:'user',reference:'fixture'},targets:[],status:'active'}})});
+  assert.equal(saved.kind,'success',saved.text);
+  const [gaps,context,dictionary,beta]=await Promise.all([
+    callKnowledge(r.ctx,agents[0],'mcp__knowledge__knowledge_gaps',{}),
+    callKnowledge(r.ctx,agents[1],contextTool,{task:'Alpha'}),
+    callKnowledge(r.ctx,agents[2],'mcp__knowledge__knowledge_dictionary',{query:'AlphaTerm'}),
+    callKnowledge(r.ctx,agents[3],'mcp__knowledge__knowledge_dictionary',{query:'AlphaTerm'})
+  ]);
+  assert.equal(payload(gaps).result,'knowledge-gaps');
+  assert.ok(payload(context).claims.some(c=>c.statement.includes('Alpha')));
+  assert.equal(payload(dictionary).terms.length,1);
+  assert.equal(payload(beta).terms.length,0);
+  await r.ctx.workingDirectory.set(agents[2],b.project);
+  assert.equal(payload(await callKnowledge(r.ctx,agents[2],'mcp__knowledge__knowledge_dictionary',{query:'AlphaTerm'})).terms.length,0);
+});

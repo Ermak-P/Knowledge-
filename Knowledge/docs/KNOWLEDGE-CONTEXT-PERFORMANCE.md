@@ -217,3 +217,32 @@ and throttled both in DSH and durable check telemetry. The remote-tracking ref
 only advances after binding/history validation. No checkout mutation or
 general pending import. Failure preserves the verified local ref and
 last-success timestamp; `/knowledge-status` reports the latest attempt.
+
+## K40–K41: engineering reads and unchanged maintenance
+
+Native DSH now admits an explicit allowlist of canonical readonly engineering
+tools to the same validated snapshot mechanism as context (dictionary, gaps,
+overlay, impact, symbols, tests, traceability, decisions, architecture,
+runtime and claim/evidence lookup). Their argument validation and response
+contract remain MCP-owned. Every request opens a new readonly SQL transaction
+and checks live repository binding; no final response or Git/topology result is
+cached. Context and engineering have distinct fixed-root worker lanes; busy
+lanes fall back to their own managed one-shot process. At most four resident
+workers are retained globally, with the existing idle, cancellation and timeout
+boundaries. Instruction/capability requests remain on the ordinary transport.
+
+The opt-in benchmark includes a populated dictionary, synthetic compiler graph,
+single and four independent worker sessions, reference MCP equality,
+p50/p95, transport overhead and Linux worker peak RSS. The full reference
+run is deliberately expensive. The synthetic analyzer qualifies transport and
+read-authority reuse, not real Roslyn execution.
+
+```text
+python tests/benchmark_k40_k41.py --facts 12500 --samples 30 --reference-samples 30 --reference-sessions 4 --sessions 4 --updates
+```
+
+For K41 the second unchanged update first verifies the authenticated full raw
+storage digest, runtime release, repository binding and SQLite integrity; only
+then skips physical selection/rewrite. Discovery, import and recovery always
+run, and `--force-repack` bypasses the optimization. For details see
+[KNOWLEDGE-STORAGE.md](KNOWLEDGE-STORAGE.md).

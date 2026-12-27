@@ -48,16 +48,17 @@ export function workspace(ctx, agent, requireStore = true) {
 
 // No temporary input files, shell quoting, or provider credentials.
 // Managed range covers Python and its Git children on Windows and Linux.
-export async function invoke(subprocess, config, root, command, payload, callerSignal) {
+export async function invoke(subprocess, config, root, command, payload, callerSignal, extraFlags=[]) {
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
     command === 'memory-learn' ? ['--native-review'] : command === 'semantic-index' ? ['--semantic-request'] : [];
-  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags], payload, callerSignal, command==='evaluate'?1000000:65536, true,
+  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags,...extraFlags], payload, callerSignal, command==='evaluate'?1000000:65536, true,
     command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536,command);
 }
 
-export function invokeMaintenance(subprocess, config, root, command, signal, request) {
+export function invokeMaintenance(subprocess, config, root, command, signal, request, forceRepack=false) {
   if (!['manual-init','manual-update','auto-update'].includes(command)) throw Error('Invalid Knowledge maintenance command');
-  return invoke(subprocess, {...config,timeoutMs:command==='auto-update'?config.updateTimeoutMs:config.maintenanceTimeoutMs}, root, command, request, signal);
+  if (forceRepack && command!=='manual-update') throw Error('Force repack requires manual update');
+  return invoke(subprocess, {...config,timeoutMs:command==='auto-update'?config.updateTimeoutMs:config.maintenanceTimeoutMs}, root, command, request, signal, forceRepack?['--force-repack']:[]);
 }
 
 export function invokeRead(subprocess, config, root, tool, args, signal, rulesTask) {
