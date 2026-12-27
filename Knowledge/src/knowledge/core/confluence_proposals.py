@@ -4,13 +4,13 @@ The caller owns the source-bound transaction and pending-candidate selection.
 This module constructs a projection, never approves or applies a plan.
 """
 from copy import deepcopy
-from . import confluence as cf, lifecycle as life
+from . import confluence as cf, lifecycle as life, trust
 from .util import canonical_json, digest, require
 
 
 def role_of(claim, evidence):
     method = claim['provenance']['method']
-    if method.startswith('confluence-documentation-v1:'):
+    if method.startswith(trust.DOCUMENT_PREFIX):
         return method.split(':', 1)[1]
     if claim['type'] == 'business_rule':
         return 'requirement'
@@ -117,9 +117,9 @@ class ProposalBuilder:
                      'next_action': 'Clarify meaning/scope; do not merge requirements, historical statements and implemented behavior.'})
             return self.touched.setdefault(old['id'], deepcopy(old)), True
         cid = 'cf.claim.' + digest([self.project, statement, kind, role])[:40]
-        inferred = role in ('implementation', 'historical', 'proposed') or statement.strip() != quote.strip()
+        inferred = trust.document_is_inferred(role, statement, quote)
         claim = dict(id=cid, statement=statement, type=kind, status='INFERRED' if inferred else 'CONFIRMED',
-                     evidence=[], provenance={'actor': 'knowledge-confluence', 'method': 'confluence-documentation-v1:' + role},
+                     evidence=[], provenance={'actor': 'knowledge-confluence', 'method': trust.document_method(role)},
                      last_verified=None if inferred else self.data['retrieved_at'][:10], depends_on=[], conflicts_with=[])
         self.touched[cid] = claim
         self.by_statement[statement] = [claim]
@@ -134,7 +134,7 @@ class ProposalBuilder:
                         location='normalized-text#offset=' + str(data['content'].index(quote)),
                         content_hash=data['content_hash'], description=quote, substantiates=[claim['id']],
                         captured_at=data['retrieved_at'],
-                        provenance={'actor': 'knowledge-confluence', 'method': 'confluence-documentation-v1:' + role})
+                        provenance={'actor': 'knowledge-confluence', 'method': trust.document_method(role)})
         if eid not in claim['evidence']:
             claim['evidence'].append(eid)
             self.enriched += int(existing)

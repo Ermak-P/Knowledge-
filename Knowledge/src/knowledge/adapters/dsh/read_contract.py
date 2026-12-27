@@ -1,6 +1,6 @@
 """Shared bounded readonly response contract, independent of MCP transport."""
 from ...core.access import consumer_scope
-from ...core.util import KnowledgeError, canonical_json, require
+from ...core.util import KnowledgeError, canonical_json, fit_read_response, require
 from ...core.read_metrics import span
 
 
@@ -8,12 +8,8 @@ def bounded_text(value,max_bytes=16000):
     with span('serialization'):
         if type(max_bytes) is not int or not 256<=max_bytes<=1000000:
             value={'ok':False,'error':'invalid-byte-budget','details':{'argument':'max_bytes','minimum':256,'maximum':1000000}}
-        elif len(canonical_json(value).encode())>max_bytes:
-            if value.get('ok') is False and value.get('error'):
-                value={'ok':False,'error':value['error'],'details_truncated':True}
-            else:
-                value={'ok':False,'error':'response-budget-exceeded','partial':True,
-                       'next_action':'Reduce the diagnostic page size. Observe durable mutation status before retrying.'}
+        else:
+            value = fit_read_response(value, max_bytes)
         return canonical_json(value)
 
 

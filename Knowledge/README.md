@@ -172,4 +172,6 @@ project subset, explicit coverage limitations and qualification.
 
 See [K42–K44 qualification and operations](docs/ENGINEERING-K42-K44.md) for large SQLite snapshots, historical capacity, evaluated graph selection and controlled DSH experiments.
 
+See [K45–K47 trust and protocol fixes](docs/ENGINEERING-K45-K47.md) for consistent confidence, impact response budgets, and maintenance input validation.
+
 See the [structural refactoring and verification report](docs/STRUCTURAL-REFACTORING.md) for responsibility boundaries, repeatable complexity diagnostics, and unchanged-contract checks.

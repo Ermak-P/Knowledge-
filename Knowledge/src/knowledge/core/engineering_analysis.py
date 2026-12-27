@@ -32,6 +32,24 @@ def graph(store,db,configuration,target,solution,kind):
 def unavailable(reason,field):return {'ok':True,'result':reason,'partial':True,field:[],'fallback':sem.FALLBACK,'absence_not_proven':True}
 
 
+def unavailable_impact(reason, paths, max_bytes):
+    """Reserve room for the reason and path count before echoing paths."""
+    result = {**unavailable(reason, 'affected'),
+              'requested_path_count': len(paths), 'requested_paths': []}
+    # The explanatory note is optional at small budgets; keep the reason,
+    # conservative authority and fallback tool whenever they fit.
+    if len(canonical_json(result).encode()) > max_bytes:
+        result['fallback'] = {key: sem.FALLBACK[key] for key in ('tool', 'coverage')}
+    if len(canonical_json(result).encode()) > max_bytes:
+        del result['fallback']
+    for path in sorted(paths)[:128]:
+        result['requested_paths'].append(path)
+        if len(canonical_json(result).encode()) > max_bytes:
+            result['requested_paths'].pop()
+            break
+    return result
+
+
 def matches(n,q):
     return q in (n['id'],n['documentation_id'],n['name'],n['signature'],n['signature'].replace('global::',''))
 
@@ -142,12 +160,15 @@ def impact(store,query=None,source_paths=None,base=None,head=None,*,configuratio
            scope_kind='primary',depth=4,max_items=30,max_bytes=24000):
     require((query is None or sem.text(query,1024)) and (source_paths is None or isinstance(source_paths,list) and len(source_paths)<=128 and all(er.path_valid(p) for p in source_paths))
             and (base is None)==(head is None) and (query or source_paths or base) and type(depth) is int and 1<=depth<=8,'invalid-impact-query')
-    if not store.path.is_file():return unavailable('knowledge-absent','affected')
+    er.validate_budget(max_items, max_bytes)
     paths=set(source_paths or [])
+    if not store.path.is_file():
+        return unavailable_impact('knowledge-absent', paths, max_bytes)
+
     if base:paths.update(changed_paths(store.project.root,base,head))
     with store.canonical_connection() as db:
         snap,g,reason=graph(store,db,configuration,target,solution,scope_kind)
-        if g is None:return {**unavailable(reason,'affected'),'requested_paths':sorted(paths)[:128]}
+        if g is None:return unavailable_impact(reason, paths, max_bytes)
         meta,nodes,edges=g;by_id={n['id']:n for n in nodes};projects={n['project']:n['id'] for n in nodes if n['kind']=='project'}
         seeds={n['id'] for n in nodes if (query and matches(n,query)) or any(p['path'] in paths for p in n['evidence'])}
         covered={p['path'] for i in seeds for p in by_id[i]['evidence']};missing=sorted(paths-covered)
@@ -158,7 +179,7 @@ def impact(store,query=None,source_paths=None,base=None,head=None,*,configuratio
         # Only return verified source evidence. Limit actual delivered paths;
         # traversal through unreturned nodes is still described as conservative.
         try:verify(store,snap,meta,[by_id[i] for i in set(ids)|{projects[p] for p in project_depth if p in projects}],proofs,scope_kind)
-        except (KnowledgeError,ValueError,TypeError,KeyError,OSError):return unavailable('semantic-index-invalid-or-stale','affected')
+        except (KnowledgeError,ValueError,TypeError,KeyError,OSError):return unavailable_impact('semantic-index-invalid-or-stale', paths, max_bytes)
         tests=[{'symbol_id':i,'name':by_id[i]['test']['full_name'],'distance':visited[i]['distance'],'reason':'static-dependency-path','execution_coverage':False} for i in ids if (by_id[i].get('test') or {}).get('is_test')]
         contracts=[i for i in ids if by_id[i].get('accessibility') in ('Public','Protected','ProtectedOrInternal') or by_id[i]['kind']=='interface']
         result={'ok':True,'result':'impact' if seeds else 'impact-unmapped','authority':'conservative-static-roslyn-impact','graph_authority':meta['authority'],'graph_selection':meta.get('graph_selection'),'evaluated':bool(meta.get('evaluated')),'revision':meta['revision'],'workspace_scope':scope_kind,'configuration':configuration,'target':target,'solution':meta['solution'],

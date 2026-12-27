@@ -21,6 +21,16 @@ def canonical_json(value):
         raise KnowledgeError('invalid-json-value') from e
 
 
+def fit_read_response(value, max_bytes):
+    """Enforce an already validated JSON byte budget at a read boundary."""
+    if len(canonical_json(value).encode('utf-8')) <= max_bytes:
+        return value
+    if value.get('ok') is False and value.get('error'):
+        return {'ok': False, 'error': value['error'], 'details_truncated': True}
+    return {'ok': False, 'error': 'response-budget-exceeded', 'partial': True,
+            'next_action': 'Reduce the diagnostic page size. Observe durable mutation status before retrying.'}
+
+
 def emit_json(value):
     """CLI protocol bytes stay UTF-8 even with a redirected Windows ANSI stream."""
     text=canonical_json(value)+'\n'

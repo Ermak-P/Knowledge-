@@ -121,6 +121,33 @@ class EngineeringFixture(unittest.TestCase):
         self.assertEqual(by_id[self.symbol_id('Core','Work')]['distance'],0);self.assertEqual(by_id[self.symbol_id('App','Work')]['distance'],1);self.assertEqual(by_id[self.symbol_id('Tests','Checks')]['distance'],2)
         self.assertEqual(result['unmapped_paths'],['Missing.cs']);self.assertTrue(result['partial']);self.assertTrue(result['required_test_candidates']);self.assertIn(self.symbol_id('Core','Work'),result['public_contracts']);self.assertEqual(before,self.store.path.read_bytes())
 
+    def test_k46_impact_bounds_missing_stale_and_available_graphs(self):
+        from knowledge.adapters.dsh.native_read import dispatch
+        from knowledge.core.util import canonical_json
+        paths = ['Core/Source.cs', *[f'Исходники/Модуль{i:03}.cs' for i in range(20)]]
+        for budget in (256, 512, 2048):
+            with self.subTest(stage='missing', budget=budget):
+                result = ea.impact(self.store, source_paths=paths, max_bytes=budget)
+                self.assertEqual(result['result'], 'semantic-index-unavailable')
+                self.assertEqual(result['requested_path_count'], len(paths))
+                self.assertLessEqual(len(canonical_json(result).encode()), budget)
+        self.build()
+        before = self.store.path.read_bytes()
+        for budget in (256, 512, 2048):
+            with self.subTest(stage='available', budget=budget):
+                result = ea.impact(self.store, source_paths=paths, max_bytes=budget)
+                self.assertLessEqual(len(canonical_json(result).encode()), budget)
+                self.assertTrue(result['partial'])
+            with self.subTest(stage='stale', budget=budget), patch.object(sem, 'snapshot_current', return_value=False):
+                result = ea.impact(self.store, source_paths=paths, max_bytes=budget)
+                native = dispatch(self.root, {'tool':'knowledge_impact',
+                    'arguments':{'source_paths':paths,'max_bytes':budget}})
+                self.assertEqual(result, json.loads(native))
+                self.assertEqual(result['result'], 'semantic-index-invalid-or-stale')
+                self.assertEqual(result['requested_path_count'], len(paths))
+                self.assertLessEqual(len(native.encode()), budget)
+        self.assertEqual(before, self.store.path.read_bytes())
+
     def test_k19_nunit_artifact_history_and_potential_flaky(self):
         self.build();head=git(self.root,'rev-parse','HEAD').strip();xml=self.base/'nunit.xml'
         for outcome in ('Passed','Failed'):

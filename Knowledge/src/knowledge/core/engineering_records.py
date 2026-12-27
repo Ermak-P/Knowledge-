@@ -470,8 +470,14 @@ def manage(store,request):
     return {'ok':True,'state':'SAVED','record':row,'authority':'explicit-maintainer-record'}
 
 
+def validate_budget(max_items, max_bytes):
+    require(type(max_items) is int and 1 <= max_items <= 100
+            and type(max_bytes) is int and 256 <= max_bytes <= 1000000,
+            'invalid-engineering-budget')
+
+
 def bounded(result,field,rows,max_items,max_bytes):
-    require(type(max_items) is int and 1<=max_items<=100 and type(max_bytes) is int and 256<=max_bytes<=1000000,'invalid-engineering-budget')
+    validate_budget(max_items, max_bytes)
     result[field]=[];result['matched_count']=len(rows);result['partial']=result.get('partial',False)
     for row in rows[:max_items]:
         result[field].append(row)

@@ -2,7 +2,17 @@ import argparse
 import sqlite3
 from pathlib import Path
 from . import maintenance as m
-from .util import KnowledgeError,loads,read_text,emit_json
+from .util import KnowledgeError,loads,read_text,emit_json,require
+
+def required_input(args):
+    """Read an explicit preview document only after maintainer authorization."""
+    details = {'argument': '--input', 'command': args.command}
+    require(args.input is not None, 'maintenance-input-required', details)
+    try:
+        return loads(read_text(args.input))
+    except OSError as error:
+        raise KnowledgeError('maintenance-input-unavailable', details) from error
+
 
 def main():
     p=argparse.ArgumentParser(description='Approved Knowledge maintenance')
@@ -24,7 +34,7 @@ def main():
         if a.command in ('storage-repack-preview','storage-repack'):
             from . import storage_repack
             value=(storage_repack.preview(a.root,a.vacuum) if a.command=='storage-repack-preview'
-                   else storage_repack.apply(a.root,loads(read_text(a.input)),a.approve))
+                   else storage_repack.apply(a.root,required_input(a),a.approve))
         elif a.command in ('storage', 'plans-preview', 'plans-clean'):
             from . import plan_storage
             if a.command == 'storage':
@@ -32,7 +42,7 @@ def main():
             elif a.command == 'plans-preview':
                 value = plan_storage.preview(a.root, a.keep_recent, a.older_than_days, a.include_undated, a.compact_receipts, a.vacuum)
             else:
-                value = plan_storage.clean(a.root, loads(read_text(a.input)), a.approve)
+                value = plan_storage.clean(a.root, required_input(a), a.approve)
         elif a.command == 'runtime-migrate':
             from .runtime_migration import migrate
             value = migrate(a.root, a.offline)
@@ -40,7 +50,7 @@ def main():
             from . import identity_migration as im
             if a.command=='identity-inventory':value=im.inventory(a.root,a.old_identity)
             elif a.command=='identity-preview':value=im.preview(a.root,a.old_identity,a.workspace)
-            elif a.command=='identity-apply':value=im.apply(a.root,loads(read_text(a.input)),a.approve)
+            elif a.command=='identity-apply':value=im.apply(a.root,required_input(a),a.approve)
             elif a.command=='identity-history':value=im.history(a.root,a.table,a.cursor,a.limit,a.contents)
             elif a.command=='identity-rollback-preview':value=im.rollback_preview(a.root,a.transaction)
             else:value=im.recover(a.root,a.transaction,a.command=='identity-rollback',a.approve)
@@ -49,7 +59,7 @@ def main():
             manifest,_=m.read_backup(a.archive,Project(a.root))
             value={'ok':True,'state':'VERIFIED','manifest':manifest}
         elif a.command.endswith('-preview'):value=m.preview(a.root,a.command.removesuffix('-preview'),a.destination,a.archive,a.recovery)
-        elif a.command=='apply':value=m.apply(a.root,loads(read_text(a.input)),a.approve)
+        elif a.command=='apply':value=m.apply(a.root,required_input(a),a.approve)
         elif a.command in ('status','recover'):value=getattr(m,a.command)(a.root)
         else:
             from .. import __version__

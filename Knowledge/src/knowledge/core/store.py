@@ -482,12 +482,12 @@ class Store:
         with self.canonical_connection() as db:
             records = self._records(db)
             item = next((r for r in records[kind] if r['id']==identifier),None)
+            if item and kind == 'claims':
+                from .trust import effective_claim
+                item = effective_claim(item, {e['id']:e for e in records['evidence']})
             if life.enabled(db):
                 from .discovery_freshness import freshness
                 state=life.latest(db).get(identifier)
-                from .trust import effective_claim
-                if item and kind=='claims':
-                    item=effective_claim(item,{e['id']:e for e in records['evidence']})
                 return {'ok':True,'result':'found' if item else 'no-match','record':item,'revision':state,
                         'freshness':freshness(self.project.root,item,records,db=db) if item and kind=='claims' else None}
         return {'ok':True,'result':'found' if item else 'no-match','record':item}

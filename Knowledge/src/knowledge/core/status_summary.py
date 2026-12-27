@@ -29,6 +29,24 @@ def _primary(db, root, revised):
     return result
 
 
+def _effective_status_sql(db):
+    from .trust import DOCUMENT_PREFIX, INFERRED_METHODS, quote_matches
+    db.create_function('knowledge_quote_matches', 2, quote_matches, deterministic=True)
+    methods = tuple(sorted(INFERRED_METHODS))
+    placeholders = ','.join('?' for _ in methods)
+    # Use a binary prefix comparison (SQLite LIKE is normally case-insensitive).
+    sql = f"""CASE WHEN json_extract(c.payload,'$.status')='CONFIRMED' AND (
+        json_extract(c.payload,'$.provenance.method') IN ({placeholders}) OR
+        (substr(json_extract(c.payload,'$.provenance.method'),1,?) = ? COLLATE BINARY
+         AND NOT EXISTS (SELECT 1 FROM json_each(c.payload,'$.evidence') i
+            JOIN records e ON e.id=i.value AND e.kind='evidence'
+            WHERE json_extract(e.payload,'$.status')='active' AND
+            knowledge_quote_matches(json_extract(c.payload,'$.statement'),
+                                    json_extract(e.payload,'$.description'))))
+        ) THEN 'INFERRED' ELSE json_extract(c.payload,'$.status') END"""
+    return sql, (*methods, len(DOCUMENT_PREFIX), DOCUMENT_PREFIX)
+
+
 def inspect(root):
     with consumer_scope():
         store=Store(root)
@@ -43,24 +61,15 @@ def inspect(root):
             revised=lifecycle.enabled(db)
             result['database']['revision_tracking']=revised
             records=dict(db.execute('SELECT kind,COUNT(*) FROM records GROUP BY kind'))
-            from .trust import MODEL_METHODS, DOCUMENT_PREFIX
-            methods=tuple(sorted(MODEL_METHODS))+(DOCUMENT_PREFIX+'implementation',DOCUMENT_PREFIX+'historical',DOCUMENT_PREFIX+'proposed')
-            status_sql="""CASE WHEN json_extract(c.payload,'$.status')='CONFIRMED' AND (
-                json_extract(c.payload,'$.provenance.method') IN (?,?,?,?,?) OR
-                (json_extract(c.payload,'$.provenance.method') LIKE 'confluence-documentation-v1:%'
-                 AND NOT EXISTS (SELECT 1 FROM json_each(c.payload,'$.evidence') i
-                    JOIN records e ON e.id=i.value AND e.kind='evidence'
-                    WHERE json_extract(e.payload,'$.status')='active' AND
-                    trim(json_extract(e.payload,'$.description'))=trim(json_extract(c.payload,'$.statement'))))
-                ) THEN 'INFERRED' ELSE json_extract(c.payload,'$.status') END"""
+            status_sql, parameters = _effective_status_sql(db)
             if revised:
                 groups=db.execute("SELECT "+status_sql+""",
                                             json_extract(r.payload,'$.lifecycle'),COUNT(*)
                                      FROM records c LEFT JOIN revisions r ON r.id=c.id AND r.revision=
                                        (SELECT MAX(revision) FROM revisions WHERE id=c.id)
-                                     WHERE c.kind='claims' GROUP BY 1,2""",methods)
+                                     WHERE c.kind='claims' GROUP BY 1,2""",parameters)
             else:
-                groups=db.execute("SELECT "+status_sql+",'legacy',COUNT(*) FROM records c WHERE kind='claims' GROUP BY 1",methods)
+                groups=db.execute("SELECT "+status_sql+",'legacy',COUNT(*) FROM records c WHERE kind='claims' GROUP BY 1",parameters)
             counts=list(groups)
             active=sum(n for _,state,n in counts if state=='active')
             confirmed=sum(n for status,state,n in counts if status=='CONFIRMED' and state=='active')

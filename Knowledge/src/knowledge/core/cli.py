@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 from .. import __version__
 from .store import Store
-from .util import loads, emit_json, KnowledgeError, read_text
+from .util import loads, emit_json, KnowledgeError, read_text, fit_read_response
 
 
 def parser():
@@ -343,6 +343,8 @@ def main():
         result=execute(args)
     except (KnowledgeError,OSError,TypeError,KeyError,ValueError) as e:
         result={'ok':False,'error':getattr(e,'code','input-or-filesystem-error'),'details':getattr(e,'details',None)}
+    if args.command == 'impact' and 256 <= args.max_bytes <= 1000000:
+        result = fit_read_response(result, args.max_bytes)
     emit_json(result)
     return 0 if result['ok'] else 1
 

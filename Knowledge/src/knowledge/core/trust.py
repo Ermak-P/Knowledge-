@@ -5,18 +5,39 @@ MODEL_METHODS = frozenset(('harness-reviewed-source-v1', 'dsh-reviewed-source-v1
 DOCUMENT_PREFIX = 'confluence-documentation-v1:'
 HUMAN_METHOD = 'human-reviewed-source-v1'
 
+INFERRED_DOCUMENT_ROLES = frozenset(('implementation', 'historical', 'proposed'))
+INFERRED_METHODS = MODEL_METHODS | frozenset(DOCUMENT_PREFIX + role for role in INFERRED_DOCUMENT_ROLES)
+
+
+def document_method(role):
+    return DOCUMENT_PREFIX + role
+
+
+def quote_matches(statement, quote):
+    """Compare exact document text after trimming Python Unicode whitespace."""
+    return isinstance(statement, str) and isinstance(quote, str) and statement.strip() == quote.strip()
+
+
+def document_is_inferred(role, statement, quote):
+    return role in INFERRED_DOCUMENT_ROLES or not quote_matches(statement, quote)
+
 
 def effective_claim(claim, evidence=None):
+    if claim['status'] != 'CONFIRMED':
+        return claim
     method = claim['provenance']['method']
-    inferred=method in MODEL_METHODS or method in (DOCUMENT_PREFIX+'implementation',DOCUMENT_PREFIX+'historical',DOCUMENT_PREFIX+'proposed')
+    if method in INFERRED_METHODS:
+        return dict(claim, status='INFERRED', last_verified=None)
     if method.startswith(DOCUMENT_PREFIX) and evidence is not None:
         # A model-selected quote confirms the document text, not a paraphrase.
-        supported=any((proof:=evidence.get(i)) is not None and
-                      proof['status']=='active' and proof['description'].strip()==claim['statement'].strip()
-                      for i in claim['evidence'])
-        inferred=inferred or not supported
-    if claim['status'] == 'CONFIRMED' and inferred:
-        return dict(claim, status='INFERRED', last_verified=None)
+        supported = any(
+            (proof := evidence.get(i)) is not None
+            and proof['status'] == 'active'
+            and quote_matches(claim['statement'], proof['description'])
+            for i in claim['evidence']
+        )
+        if not supported:
+            return dict(claim, status='INFERRED', last_verified=None)
     return claim
 
 
