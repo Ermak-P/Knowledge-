@@ -321,6 +321,8 @@ class Store:
         try:
             if read_only:
                 verify_readable_database(self.path)
+            from . import physical_snapshot
+            opened=physical_snapshot.capture(self.path) if scope=='canonical' else None
             with span('sqlite_open'):
                 db = sqlite3.connect(self.path.as_uri() + ('?mode=ro' if read_only else '?mode=rw'),
                                      uri=True, timeout=0.15, factory=Connection)
@@ -342,6 +344,7 @@ class Store:
             legacy_base = self.project.root/'.ai'
             if legacy_base.exists() and any(legacy_base.iterdir()):
                 require('migration' in metadata, 'ambiguous-dual-stores')
+            if scope=='canonical':physical_snapshot.bind(db,self.path,opened)
             extension=metadata.get('p1')
             require(extension in (None,'1'),'unsupported-extension-version')
             with validation_schemas():
@@ -350,6 +353,8 @@ class Store:
                     from .read_snapshot import validate
                     validate(self, db)
                 yield db
+                if getattr(db,'_physical_streamed',False):
+                    require(physical_snapshot.capture(self.path)==opened,'database-changed-during-read')
                 if write:
                     checkpoint('before-commit')
                 db.commit()

@@ -81,6 +81,17 @@ class Model extends LlmAdapter {
     if (request.purpose === 'knowledge-learning') {
       yield* message(JSON.stringify(this.reviewResponse));return;
     }
+    if(this.parallelContexts){
+      const tasks=this.parallelContexts;this.parallelContexts=undefined;
+      const name='mcp__knowledge__knowledge_context';
+      for(const [index,task] of tasks.entries()){
+        const id='parallel-'+this.calls.length+'-'+index,args=JSON.stringify({task});
+        yield {type:'block-start',index,blockType:'tool-call'};
+        yield {type:'tool-call-delta',index,id,name,argumentsDelta:args};
+        yield {type:'block-end',index,block:{type:'tool-call',id,name,arguments:args}};
+      }
+      yield {type:'finish',reason:{kind:'tool-calls'}};return;
+    }
     if (this.knowledge || this.contextReads || this.semanticQuery) {
       const name=this.semanticQuery?'mcp__knowledge__knowledge_symbols':this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
       const args=this.semanticQuery?JSON.stringify(this.semanticQuery):this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing',...(this.contextRole?{role:this.contextRole}:{})}) : '{}';
@@ -1163,4 +1174,69 @@ test('K39 native Testing and Refactoring roles, omitted decisions and session re
   const cliDetail=await handler({agent:r.agent,rawInput:report.details_cursor});
   assert.equal(cliDetail.kind,'success',cliDetail.text);
   assert.equal(JSON.parse(cliDetail.text).gap_offset,1);
+});
+
+test('K44 overlapping context queries in a native turn receive both deferred replies',{timeout:60000},async t=>{
+  const f=fixture(t),r=await runtime(t,f.project,{updateWaitMs:1000,remoteCheckIntervalMs:0});
+  cli(f.project,['manual-init']);
+  writeFileSync(join(f.seed,'AlphaUnique.cs'),'public class AlphaUnique {}\n');
+  writeFileSync(join(f.seed,'BetaUnique.cs'),'public class BetaUnique {}\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','two independent classes');git(f.seed,'push',f.origin,'main');
+  git(f.project,'fetch','origin');
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess),updates=[];
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    if(!spec.argv.includes('auto-update'))return spawn(spec);
+    updates.push(spec.argv);
+    // Delay the real CLI entry, not just the result; both original queries
+    // must see the stale revision while the shared maintenance is pending.
+    return spawn({...spec,argv:[python,'-I','-B','-c',
+      'import time,runpy,sys;time.sleep(3);sys.argv=sys.argv[1:];runpy.run_module("knowledge.core.cli",run_name="__main__")',
+      ...spec.argv.slice(spec.argv.indexOf('knowledge.core.cli'))]});
+  });
+  r.model.parallelContexts=['AlphaUnique','BetaUnique'];
+  await r.send('Investigate AlphaUnique and BetaUnique');
+  const progress=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result').map(e=>{
+    try{return JSON.parse(e.data.message.content[0].text);}catch{return {};}
+  }).filter(x=>x.maintenance?.reason==='update-in-progress');
+  assert.equal(progress.length,2,JSON.stringify(progress));
+  assert.equal(progress[0].maintenance.operation_id,progress[1].maintenance.operation_id);
+  assert.notEqual(progress[0].maintenance.request_id,progress[1].maintenance.request_id);
+  assert.equal(updates.length,1);
+  const finalPrompt=JSON.stringify(r.model.calls.at(-1));
+  assert.ok(finalPrompt.includes('completed_contexts'));
+  for(const p of progress)assert.ok(finalPrompt.includes(p.maintenance.request_id));
+  for(const name of ['AlphaUnique','BetaUnique']){
+    const claim=cli(f.project,['export']).records.claims.find(c=>c.statement.includes(name));
+    assert.ok(claim);assert.ok(finalPrompt.includes(claim.statement));
+  }
+  const timing=(await r.report())['Turn Timing'];
+  assert.equal(timing.knowledge_calls,2);
+  assert.ok(timing.first_model_ms<=timing.first_knowledge_ms);
+  assert.ok(timing.elapsedMs>=timing.first_knowledge_ms);
+  assert.equal(timing.usage_complete,false,'scripted model does not report actual usage');
+  await r.send('Hello');
+  // The current system prompt must not reuse a deferred reply from the
+  // prior turn, even though earlier committed messages remain in history.
+  assert.equal((await r.report())['Turn Timing'].knowledge_calls,0);
+  assert.equal((await r.report())['Context Delivery'],undefined);
+});
+
+test('K44 controlled evaluation profiles expose only their intended knowledge capabilities',{timeout:60000},async t=>{
+  const f=fixture(t);cli(f.project,['manual-init']);
+  const options={semanticLearning:false,autoUpdateOnStale:false,semanticMcp:false,remoteCheckIntervalMs:0};
+  const full=await runtime(t,f.project,{...options,evaluationProfile:'full'});
+  const role=await runtime(t,f.project,{...options,evaluationProfile:'role-delta'});
+  const graph=await runtime(t,f.project,{...options,evaluationProfile:'role-delta-graph'});
+  for(const runtime of [full,role,graph]){
+    const tools=runtime.ctx.tools.getAll(runtime.agent).map(x=>x.name);
+    assert.equal(tools.includes('mcp__knowledge__knowledge_confluence'),false);
+    assert.equal(tools.includes('mcp__knowledge__knowledge_symbols'),runtime===graph);
+  }
+  const args={task:'Existing',role:'testing',use_dictionary:true};
+  const a=payload(await callKnowledge(full.ctx,full.agent,contextTool,args));
+  const b=payload(await callKnowledge(role.ctx,role.agent,contextTool,args));
+  assert.equal(a.context_delivery,undefined);
+  assert.equal(b.context_delivery.role,'testing');
+  assert.deepEqual(b.context_delivery.dictionary_aliases,[]);
+  assert.throws(()=>settings({evaluationProfile:'full'}),/evaluation requires/);
 });

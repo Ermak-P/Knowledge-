@@ -163,6 +163,8 @@ def inspect(root):
             result['next_action']='/knowledge-update'
         elif result['primary_snapshot']['state']=='CURRENT_WITH_GAPS':
             result['next_action']='review-discovery-coverage'
+        elif result['engineering'].get('capacity',{}).get('warning'):
+            result['next_action']=result['engineering']['capacity']['next_action']
         elif result['storage']['recommended']:
             result['next_action']='/knowledge-update'
         else:

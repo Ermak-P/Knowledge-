@@ -212,6 +212,31 @@ public class FakeBuilder { public void AddScoped<T, U>() {} }
 @unittest.skipUnless(os.getenv('KNOWLEDGE_ROSLYN_ANALYZER') and shutil.which('dotnet'),
                      'requires separately built .NET Roslyn analyzer')
 class EvaluatedRoslynFixture(unittest.TestCase):
+    def test_real_outer_tfm_import_and_conditional_project_reference(self):
+        from knowledge.core import semantic_evaluated as ev
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            (root/'Directory.Build.props').write_text(
+                '<Project><PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks></PropertyGroup></Project>',encoding='utf8')
+            for name in ('Core','Dependency'):
+                (root/name).mkdir()
+                (root/name/'Code.cs').write_text('public class '+name+' {}',encoding='utf8')
+            (root/'Dependency/Dependency.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"/>',encoding='utf8')
+            (root/'Core/Core.csproj').write_text(
+                '''<Project Sdk="Microsoft.NET.Sdk"><ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">'''
+                '<ProjectReference Include="../Dependency/Dependency.csproj"/></ItemGroup></Project>',encoding='utf8')
+            paths={p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
+            def read_many(items):
+                return {p:{'path':p,'text':(root/p).read_text(encoding='utf8')} for p in items}
+            outer=ev.eval_project(root,'Core/Core.csproj','Debug',None,60)['Properties']
+            self.assertEqual(set(outer['TargetFrameworks'].split(';')),{'net9.0','net10.0'})
+            with self.assertRaisesRegex(KnowledgeError,'semantic-target-not-declared'):
+                ev.model(root,'Core/Core.csproj','Debug','net8.0',60,paths,read_many)
+            good,_=ev.model(root,'Core/Core.csproj','Debug','net10.0',60,paths,read_many)
+            other,_=ev.model(root,'Core/Core.csproj','Debug','net9.0',60,paths,read_many)
+            self.assertEqual(good['references'],['Dependency/Dependency.csproj'])
+            self.assertEqual(other['references'],[])
+
     def test_evaluated_msbuild_central_package_references_and_nunit_attributes(self):
         """Use actual MSBuild/restore/compiler with a local synthetic package.
 

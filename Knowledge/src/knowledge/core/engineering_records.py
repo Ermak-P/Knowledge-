@@ -7,6 +7,7 @@ NUnit artifact is an execution observation, not independently witnessed executio
 """
 from datetime import date
 import hashlib
+from heapq import merge
 import re
 from pathlib import PurePosixPath
 from . import lifecycle as life, confluence, discovery_source as git
@@ -17,6 +18,7 @@ from .semantic_index import text
 from . import nunit_identity as ni
 
 PREFIX='engineering-v1:'
+ARCHIVE_PREFIX='engineering-archive-v1:'
 KINDS=('decision','trace','run','term','runtime')
 ID=re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
 HASH=re.compile(r'[0-9a-f]{64}\Z')
@@ -24,6 +26,10 @@ GIT=re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 SYMBOL=re.compile(r'sym\.[0-9a-f]{64}\Z')
 MAX_ROWS=5000
 MAX_BYTES=64*1024*1024
+RESERVE_ROWS=256
+RESERVE_BYTES=8*1024*1024
+MAX_ARCHIVE_ROWS=50000
+MAX_ARCHIVE_BYTES=256*1024*1024
 RELATIONS={
  'implements': ({'symbol','source'},{'claim','confluence'}),
  'verified_by': ({'claim','confluence','symbol','source','test'},{'test','test_result'}),
@@ -123,18 +129,61 @@ def validate_data(kind,row):
 def key(kind,identifier,version):return f'{PREFIX}{kind}:{identifier}:{version:09d}'
 
 
+def upper(prefix):return prefix[:-1]+';'
+
+
+def raw_history(db,kind=None):
+    # Both namespaces are canonical project data. An archived row has exactly
+    # the same envelope/checksum and logical key as before archival.
+    def rows(prefix):
+        start=prefix+(kind+':' if kind else '')
+        for k,raw in db.execute('SELECT key,value FROM metadata WHERE key>=? AND key<? ORDER BY key',(start,upper(start))):
+            yield PREFIX+k[len(prefix):],raw,prefix==ARCHIVE_PREFIX
+    return merge(rows(PREFIX),rows(ARCHIVE_PREFIX),key=lambda row:row[0])
+
+
+def decoded(k,raw):
+    envelope=loads(raw)
+    require(isinstance(envelope,dict) and set(envelope)=={'record','checksum'},'invalid-engineering-envelope')
+    row=envelope['record']
+    require(isinstance(row,dict) and set(row)=={'kind','id','revision','created_at','data'} and digest(row)==envelope['checksum']
+            and row['kind'] in KINDS and ident(row['id']) and integer(row['revision']) and string(row['created_at'],128)
+            and k==key(row['kind'],row['id'],row['revision']),'corrupt-engineering-record')
+    validate_data(row['kind'],row['data'])
+    return row
+
+
+def capacity(db):
+    result={}
+    for label,prefix,limit_rows,limit_bytes in [('live',PREFIX,MAX_ROWS,MAX_BYTES),('archive',ARCHIVE_PREFIX,MAX_ARCHIVE_ROWS,MAX_ARCHIVE_BYTES)]:
+        rows={}
+        for kind in KINDS:
+            start=prefix+kind+':'
+            count,size=db.execute('SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM metadata WHERE key>=? AND key<?',(start,upper(start))).fetchone()
+            rows[kind]={'rows':count,'bytes':size}
+        count=sum(r['rows'] for r in rows.values());size=sum(r['bytes'] for r in rows.values())
+        result[label]={'rows':count,'bytes':size,'row_limit':limit_rows,'byte_limit':limit_bytes,'by_kind':rows,
+                       'fraction':round(max(count/max(1,limit_rows),size/max(1,limit_bytes)),4)}
+    live=result['live'];archive=result['archive']
+    result['reserve']={'rows':min(RESERVE_ROWS,max(1,MAX_ROWS//10)),'bytes':min(RESERVE_BYTES,max(1,MAX_BYTES//8))}
+    result['warning']=('archive-near-capacity' if archive['fraction']>=.8 else 'live-reserve-reached'
+                       if live['rows']>=MAX_ROWS-result['reserve']['rows'] or live['bytes']>=MAX_BYTES-result['reserve']['bytes']
+                       else 'live-near-capacity' if live['fraction']>=.8 else None)
+    result['next_action']='engineering-archive' if result['warning'] and result['warning']!='archive-near-capacity' else (
+        'review-archive-capacity-with-maintainer' if result['warning'] else None)
+    return result
+
+
 def all_records(db):
     def read():
-        values={k:{} for k in KINDS};total=0;count=0
-        for k,raw in db.execute('SELECT key,value FROM metadata WHERE key>=? AND key<? ORDER BY key',(PREFIX,'engineering-v1;')):
-            count+=1;total+=len(raw.encode())
-            require(count<=MAX_ROWS and total<=MAX_BYTES,'engineering-record-budget')
-            envelope=loads(raw);require(isinstance(envelope,dict) and set(envelope)=={'record','checksum'},'invalid-engineering-envelope')
-            row=envelope['record'];require(isinstance(row,dict) and set(row)=={'kind','id','revision','created_at','data'} and digest(row)==envelope['checksum'] and row['kind'] in KINDS and ident(row['id']) and integer(row['revision']) and string(row['created_at'],128) and k==key(row['kind'],row['id'],row['revision']),'corrupt-engineering-record')
-            validate_data(row['kind'],row['data'])
-            history=values[row['kind']].setdefault(row['id'],[])
+        values={k:{} for k in KINDS};totals={False:[0,0],True:[0,0]};locations={}
+        for k,raw,archived in raw_history(db):
+            count,size=totals[archived];count+=1;size+=len(raw.encode());totals[archived]=[count,size]
+            require(count<=(MAX_ARCHIVE_ROWS if archived else MAX_ROWS) and size<=(MAX_ARCHIVE_BYTES if archived else MAX_BYTES),'engineering-record-budget')
+            row=decoded(k,raw);history=values[row['kind']].setdefault(row['id'],[])
             require(row['revision']==len(history)+1 and (row['kind'] not in ('run','runtime') or row['revision']==1),'engineering-revision-gap')
-            history.append(row)
+            history.append(row);locations[(row['kind'],row['id'])]=archived
+        require(not any(archived and kind not in ('run','runtime') for (kind,_),archived in locations.items()),'engineering-archive-missing-live-revision')
         return values
     return view(db,'engineering-v1-records',read)
 
@@ -147,26 +196,87 @@ def latest(db,kind):return {i:history[-1] for i,history in all_records(db)[kind]
 
 
 def decision_rules(db):
-    # The per-turn rule path must not deserialize test-run or trace histories.
-    # Independently validate the bounded decision namespace, and deliver only
-    # explicit user-attested active decisions. External source decisions are
-    # queried through knowledge_decisions with live evidence checks.
-    rows={};total=0;count=0
-    for k,raw in db.execute('SELECT key,value FROM metadata WHERE key>=? AND key<? ORDER BY key',(PREFIX+'decision:',PREFIX+'decision;')):
-        count+=1;total+=len(raw.encode());require(count<=MAX_ROWS and total<=MAX_BYTES,'engineering-decision-budget')
-        envelope=loads(raw);row=envelope['record'];require(digest(row)==envelope['checksum'] and row['kind']=='decision' and k==key('decision',row['id'],row['revision']),'corrupt-engineering-record')
-        validate_data('decision',row['data']);require(row['revision']==(rows[row['id']]['revision']+1 if row['id'] in rows else 1),'engineering-revision-gap');rows[row['id']]=row
+    # Validate the complete decision chain only; archived history never comes
+    # back as an active instruction. Do not deserialize NUnit/run histories.
+    rows={};locations={};totals={False:[0,0],True:[0,0]}
+    for k,raw,archived in raw_history(db,'decision'):
+        count,size=totals[archived];count+=1;size+=len(raw.encode());totals[archived]=[count,size]
+        require(count<=(MAX_ARCHIVE_ROWS if archived else MAX_ROWS) and size<=(MAX_ARCHIVE_BYTES if archived else MAX_BYTES),'engineering-decision-budget')
+        row=decoded(k,raw);require(row['revision']==(rows[row['id']]['revision']+1 if row['id'] in rows else 1),'engineering-revision-gap')
+        rows[row['id']]=row;locations[row['id']]=archived
+    require(not any(locations.values()),'engineering-archive-missing-live-revision')
     return [r for r in rows.values() if r['data']['status']=='active' and r['data']['source']['kind']=='user']
 
 
 def status(db):
-    from collections import Counter
-    decision_rows=latest(db,'decision');trace_rows=latest(db,'trace');runs=latest(db,'run')
-    return {'decisions':dict(Counter(r['data']['status'] for r in decision_rows.values())),
-            'trace_links':dict(Counter(r['data']['status'] for r in trace_rows.values())),
-            'dictionary_terms':len(latest(db,'term')),'runtime_observations':len(latest(db,'runtime')),
-            'test_runs':len(runs),'test_observations':sum(len(r['data']['cases']) for r in runs.values()),
-            'note':'Counts only; query individual records for source freshness.'}
+    # Observational SQL counts, not validation receipts. Only the latest
+    # revision of each mutable identity counts; archived observations count
+    # as before. Full validation checks checksums/continuity of both namespaces.
+    usage=capacity(db);result={}
+    for kind,label in [('decision','decisions'),('trace','trace_links'),('term','dictionary_terms'),('runtime','runtime_observations'),('run','test_runs')]:
+        starts=[p+kind+':' for p in (PREFIX,ARCHIVE_PREFIX)]
+        # Archived mutable revisions are superseded; count only the
+        # latest live revision. Immutable observations can be archived and
+        # remain visible in the inventory.
+        args=tuple(x for start in starts for x in (start,upper(start)))
+        if kind in ('run','runtime'):
+            sql='SELECT value FROM metadata WHERE (key>=? AND key<?) OR (key>=? AND key<?)'
+            params=args
+        else:
+            sql="""SELECT value FROM metadata WHERE key IN (
+                SELECT max(key) FROM metadata WHERE key>=? AND key<? GROUP BY substr(key,1,length(key)-10))"""
+            params=args[:2]
+        if kind in ('decision','trace'):
+            result[label]=dict(db.execute("SELECT json_extract(value,'$.record.data.status'),count(*) FROM ("+sql+") GROUP BY 1",params))
+        elif kind=='run':
+            result[label],result['test_observations']=db.execute("SELECT count(*),coalesce(sum(json_array_length(value,'$.record.data.cases')),0) FROM ("+sql+")",params).fetchone()
+        else:result[label]=db.execute("SELECT count(*) FROM ("+sql+")",params).fetchone()[0]
+    result.update(capacity=usage,validated=False,note='Observational counts only; validate the store and query individual records for checksums and source freshness.')
+    return result
+
+
+def move_to_archive(db, keys):
+    # Atomic move; preserve exactly the original value, rather than
+    # reserialize it. The caller owns a validated maintainer transaction.
+    require_maintainer()
+    count,size=db.execute('SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM metadata WHERE key>=? AND key<?',
+                           (ARCHIVE_PREFIX,upper(ARCHIVE_PREFIX))).fetchone()
+    moved=0;bytes_moved=0
+    for k in keys:
+        value=db.execute('SELECT value FROM metadata WHERE key=?',(k,)).fetchone()
+        if value is None:continue
+        raw=value[0];n=len(raw.encode())
+        require(count+moved<MAX_ARCHIVE_ROWS and size+bytes_moved+n<=MAX_ARCHIVE_BYTES,'engineering-archive-budget')
+        db.execute('INSERT INTO metadata VALUES (?,?)',(ARCHIVE_PREFIX+k[len(PREFIX):],raw))
+        db.execute('DELETE FROM metadata WHERE key=?',(k,));moved+=1;bytes_moved+=n
+    return moved,bytes_moved
+
+
+def archive(store,request):
+    """Archive old mutable revisions, optionally immutable observations older than a UTC date.
+
+    No history is deleted or trusted via a separate external path. All old IDs
+    and evidence remain in the same atomic database and are validated on read.
+    """
+    require_maintainer();require(isinstance(request,dict) and set(request)<= {'observations_before'},'invalid-engineering-archive-request')
+    cutoff=request.get('observations_before')
+    if cutoff is not None:
+        require(isinstance(cutoff,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',cutoff),'invalid-engineering-archive-date')
+        try:date.fromisoformat(cutoff)
+        except ValueError as error:raise KnowledgeError('invalid-engineering-archive-date') from error
+    with store.connection(True) as db:
+        from .repository_binding import guard
+        guard(store,db)
+        before=all_records(db);keys=[]
+        for kind,items in before.items():
+            for history in items.values():
+                rows=history if kind in ('run','runtime') and cutoff and history[0]['created_at'][:10]<cutoff else history[:-1]
+                keys.extend(key(kind,r['id'],r['revision']) for r in rows)
+        moved,size=move_to_archive(db,keys)
+        require(all_records(db)==before,'engineering-archive-verification-failed')
+        return {'ok':True,'state':'COMPLETED','archived_rows':moved,'archived_bytes':size,'capacity':capacity(db),
+                'history_preserved':True}
+
 
 def referenced_snapshots(db):
     for kind in ('decision','trace','term','runtime'):
@@ -186,11 +296,24 @@ def save(db,kind,identifier,expected,data):
     record={'kind':kind,'id':identifier,'revision':expected+1,'created_at':life.now(),'data':data}
     raw=canonical_json({'record':record,'checksum':digest(record)})
     require(len(raw.encode())<=8*1024*1024,'engineering-record-too-large')
-    # Check cumulative capacity before committing rather than producing a store
-    # that the next read cannot validate. No silent record/history deletion.
-    count,size=db.execute('SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM metadata WHERE key>=? AND key<?',(PREFIX,'engineering-v1;')).fetchone()
-    require(count<MAX_ROWS and size+len(raw.encode())<=MAX_BYTES,'engineering-record-budget')
+    # Old revisions no longer consume the live budget; archive in the
+    # SAME transaction before inserting their successor. If the archive is
+    # full, fail without changing the original record.
+    usage=capacity(db)
+    if history:
+        source_key=key(kind,identifier,expected)
+        prior=db.execute('SELECT length(CAST(value AS BLOB)) FROM metadata WHERE key=?',(source_key,)).fetchone()
+        archived=usage['archive']
+        if prior and archived['rows']<MAX_ARCHIVE_ROWS and archived['bytes']+prior[0]<=MAX_ARCHIVE_BYTES:
+            move_to_archive(db,[source_key]);usage=capacity(db)
+    live=usage['live'];reserve=usage['reserve']
+    closing=bool(history and kind in ('decision','trace','term') and data.get('status') in ('retired','superseded'))
+    max_rows=MAX_ROWS if closing else MAX_ROWS-reserve['rows']
+    max_bytes=MAX_BYTES if closing else MAX_BYTES-reserve['bytes']
+    require(live['rows']<max_rows and live['bytes']+len(raw.encode())<=max_bytes,'engineering-record-budget',
+            {'capacity':usage,'next_action':'engineering-archive'})
     db.execute('INSERT INTO metadata VALUES (?,?)',(key(kind,identifier,expected+1),raw));return record
+
 
 
 class Resolver:

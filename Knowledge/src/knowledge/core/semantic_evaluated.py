@@ -18,7 +18,7 @@ from . import discovery_source as git, semantic_inputs as legacy
 from .project import safe_path
 from .util import KnowledgeError, require
 
-PROPERTIES=('TargetFramework','AssemblyName','OutputType','DefineConstants','LangVersion','Nullable','ImplicitUsings',
+PROPERTIES=('TargetFramework','TargetFrameworks','AssemblyName','OutputType','DefineConstants','LangVersion','Nullable','ImplicitUsings',
             'AllowUnsafeBlocks','ProjectAssetsFile','RuntimeIdentifier','MSBuildProjectFullPath','MSBuildAllProjects')
 ITEMS=('Compile','ProjectReference','PackageReference','PackageVersion','FrameworkReference','Using','Analyzer','AdditionalFiles','Reference')
 MAX_ASSEMBLIES=512
@@ -37,7 +37,8 @@ def eval_project(root,path,configuration,target,timeout):
     require(not exe.is_relative_to(root),'semantic-dotnet-must-be-trusted')
     source=safe_path(root/path)
     args=[str(exe),'msbuild',str(source),'-nologo','-verbosity:quiet',f'-property:Configuration={configuration}',
-          f'-property:TargetFramework={target}','-getProperty:'+','.join(PROPERTIES),'-getItem:'+','.join(ITEMS)]
+          *([f'-property:TargetFramework={target}'] if target is not None else []),'-getProperty:'+','.join(PROPERTIES),
+          *(['-getItem:'+','.join(ITEMS)] if target is not None else [])]
     # Explicit evaluation in the existing checkout selects its real global.json,
     # imported properties, central package versions and SDK. No -target/-restore.
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
@@ -48,7 +49,9 @@ def eval_project(root,path,configuration,target,timeout):
     require(len(raw)<=16*1024*1024,'semantic-msbuild-evaluation-budget')
     try: data=json.loads(raw.decode('utf-8-sig'))
     except (UnicodeError,ValueError) as e:raise KnowledgeError('invalid-msbuild-evaluation-output') from e
-    require(isinstance(data,dict) and isinstance(data.get('Properties'),dict) and isinstance(data.get('Items'),dict),'invalid-msbuild-evaluation-output')
+    require(isinstance(data,dict) and isinstance(data.get('Properties'),dict),'invalid-msbuild-evaluation-output')
+    if target is None:data.setdefault('Items',{})
+    require(isinstance(data.get('Items'),dict),'invalid-msbuild-evaluation-output')
     return data
 
 
@@ -105,6 +108,13 @@ def package_assets(root,project,props,items,target):
 
 
 def model(root,path,configuration,target,timeout,all_paths,read_many):
+    # Evaluate the OUTER project without overriding its TargetFramework. A
+    # second scoped evaluation is only valid for an independently declared TFM.
+    outer=eval_project(root,path,configuration,None,timeout)['Properties']
+    require(repo_path(root,outer['MSBuildProjectFullPath'])==path,'semantic-msbuild-scope-mismatch')
+    declared=outer.get('TargetFrameworks') or outer.get('TargetFramework') or ''
+    frameworks={x.strip() for x in declared.split(';') if x.strip()}
+    require(target in frameworks,'semantic-target-not-declared')
     raw=eval_project(root,path,configuration,target,timeout);props=raw['Properties'];items=raw['Items']
     require(props.get('TargetFramework')==target and repo_path(root,props['MSBuildProjectFullPath'])==path,'semantic-msbuild-scope-mismatch')
     require(not props.get('RuntimeIdentifier'),'semantic-runtime-specific-input-unsupported')

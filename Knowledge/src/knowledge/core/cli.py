@@ -8,7 +8,7 @@ from .util import loads, emit_json, KnowledgeError, read_text
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','confluence-source-status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','confluence-source-status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','engineering-archive','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
     p.add_argument('--root',required=True)
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
@@ -139,7 +139,7 @@ def execute(a):
         store=Store(a.root)
         if a.command=='evaluate':
             from .knowledge_evaluation import measure
-            return measure(store,session_input(a))
+            return measure(store,session_input(a,1024*1024))
         limits={'max_items':a.max_items,'max_bytes':a.max_bytes}
         with consumer_scope():
             if a.command=='overlay':return feature_overlay.overlay(store,a.task or '',**limits)
@@ -148,11 +148,12 @@ def execute(a):
             config={'configuration':a.configuration,'target':a.target,'solution':a.solution,**limits}
             if a.command=='architecture':return ei.architecture(store,a.task or '',scope=a.semantic_scope,**config)
             return ei.gaps(store,a.task or '',cursor=a.cursor,**config)
-    if a.command in ('engineering-manage','test-results','impact','test-knowledge','traceability','decisions'):
+    if a.command in ('engineering-manage','engineering-archive','test-results','impact','test-knowledge','traceability','decisions'):
         from . import engineering_records as er, engineering_analysis as ea
         from .access import consumer_scope
         store=Store(a.root)
         if a.command=='engineering-manage':return er.manage(store,session_input(a))
+        if a.command=='engineering-archive':return er.archive(store,session_input(a))
         if a.command=='test-results':
             if a.input:return ea.import_results(store,a.input,a.head,a.solution,a.configuration,a.target)
             request=session_input(a)

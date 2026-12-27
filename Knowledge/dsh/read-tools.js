@@ -5,7 +5,7 @@ import { providerNavigation, semanticCatalog } from './semantic-providers.js';
 
 // Live DSH registry: each Agent sees only its current local initialized project.
 // No global selected project; each bounded worker range binds one fixed root.
-export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext, checkPrimary=async()=>undefined) {
+export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead, rememberContext, collect, refreshContext, checkPrimary=async()=>undefined, observeRead=()=>{}) {
   // A native collection and an external Knowledge MCP must not both expose
   // the same tool names in one host. Fail admission before registering ours.
   const existing=ctx.tools.getAll().filter(tool=>tool.name.startsWith('mcp__knowledge__'));
@@ -19,7 +19,13 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
   const collection = {name:'knowledge_confluence',
     description:'Collect Confluence source snapshots and source-bound candidates (no plan approval or canonical writes). Only exact full pages obtained from the configured Confluence MCP; snapshot returns coverage descriptors for analysis.',
     inputSchema:{type:'object',properties:{action:{type:'string',enum:collectionActions},request:{type:'object'}},required:['action','request']}};
-  const definitions = (expectedRoot,session,revision) => [...catalog,collection].map(({name,description,inputSchema}) => ({
+  // Qualification profiles isolate the experimental variable. No mutation
+  // tool is exposed in a controlled run; full and role-delta exclude graph
+  // and dictionary discovery. Manual mode is unchanged.
+  const experimental=(options.evaluationProfile??'manual')!=='manual';
+  const graphTools=new Set(['knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_traceability','knowledge_architecture','knowledge_dictionary']);
+  const visibleCatalog=experimental?catalog.filter(t=>options.evaluationProfile==='role-delta-graph'||!graphTools.has(t.name)):[...catalog,collection];
+  const definitions = (expectedRoot,session,revision) => visibleCatalog.map(({name,description,inputSchema}) => ({
     name: 'mcp__knowledge__' + name,
     description: '[knowledge-native-v1] '+(name==='knowledge_symbols' && options.semanticMcp ? description+' DSH can also consult existing Roslyn/Serena MCP tools for partial worktree navigation hints, separately from verified compiler evidence.' : name === 'knowledge_context' && options.autoUpdateOnStale
       ? description.replace('No mutation.', 'If the verified primary snapshot is stale or its scan has unpublished eligible candidates, DSH refreshes/imports that scan and retries once. Human decisions and conflicts require explicit review.') : description),
@@ -34,6 +40,11 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
       if (!expectedRoot || exec.agent?.session !== session ||
           current !== expectedRoot || version(session) !== revision)
         throw Error('Knowledge: current local project is unavailable or has changed; retry in the current project');
+      observeRead(exec.agent,name);
+      if(name==='knowledge_context'&&experimental){
+        if(options.evaluationProfile==='full')args={...args,role:null,known:null,use_dictionary:false};
+        else if(options.evaluationProfile==='role-delta')args={...args,use_dictionary:false};
+      }
       const signal = AbortSignal.any([exec.signal,lifetime]);
       const isCurrent = () => localRoot(exec.agent) === expectedRoot && version(session) === revision;
       // Capability and help requests only describe tools; they never scan.
@@ -80,7 +91,7 @@ export function registerReadTools(ctx, options, localRoot, lifetime, prepareRead
           result = JSON.stringify(await providerNavigation(ctx,options,exec.agent,current,args,signal,isCurrent,JSON.parse(result),exec.toolStep));
         if (name === 'knowledge_capabilities') {
           const value=JSON.parse(result);
-          result=JSON.stringify({...value,native_collection:{tool:'knowledge_confluence',actions:collectionActions,canonical_writes:false},semantic_mcp:{enabled:options.semanticMcp,tools:semanticCatalog(ctx,exec.agent),authority:'navigation-only'}});
+          result=JSON.stringify({...value,...(experimental?{tools:value.tools?.filter(t=>visibleCatalog.some(v=>v.name===t))}:{}),native_collection:experimental?{enabled:false}:{tool:'knowledge_confluence',actions:collectionActions,canonical_writes:false},evaluation_profile:options.evaluationProfile,semantic_mcp:{enabled:options.semanticMcp,tools:semanticCatalog(ctx,exec.agent),authority:'navigation-only'}});
         }
       }
       // A host workspace switch during the read must not deliver old-project data.

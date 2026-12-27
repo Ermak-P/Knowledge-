@@ -9,13 +9,15 @@ export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
     readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, updateWaitMs=30000, profileReads=false,
     semanticLearning = true, autoUpdateOnStale = true, confluenceInstance, semanticAnalyzer, semanticMcp=true, semanticMcpTimeoutMs=15000,
-    persistentReads=true,readWorkerIdleMs=60000,remoteCheckIntervalMs=900000 } = config ?? {};
+    persistentReads=true,readWorkerIdleMs=60000,remoteCheckIntervalMs=900000, evaluationProfile='manual' } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
   for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, semanticMcpTimeoutMs, readWorkerIdleMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
   if (semanticAnalyzer !== undefined && (typeof semanticAnalyzer!=='string' || !isAbsolute(semanticAnalyzer) || !semanticAnalyzer.toLowerCase().endsWith('.dll')))
     throw Error('Knowledge semanticAnalyzer must be an absolute trusted external DLL path');
+  if(!['manual','full','role-delta','role-delta-graph'].includes(evaluationProfile))throw Error('Invalid Knowledge evaluationProfile');
+  if(evaluationProfile!=='manual'&&(semanticLearning||autoUpdateOnStale||semanticMcp))throw Error('Knowledge evaluation requires semanticLearning=false, autoUpdateOnStale=false, semanticMcp=false and a pre-initialized snapshot');
   if(typeof persistentReads!=='boolean')throw Error('Invalid Knowledge persistentReads');
   if(!Number.isSafeInteger(remoteCheckIntervalMs)||remoteCheckIntervalMs<0||remoteCheckIntervalMs>86400000||
     remoteCheckIntervalMs>0&&remoteCheckIntervalMs<1000)throw Error('Invalid Knowledge remoteCheckIntervalMs');
@@ -25,7 +27,7 @@ export function settings(config = {}) {
   if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile };
 }
 
 export function workspace(ctx, agent, requireStore = true) {
@@ -52,7 +54,7 @@ export async function invoke(subprocess, config, root, command, payload, callerS
   const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
     command === 'memory-learn' ? ['--native-review'] : command === 'semantic-index' ? ['--semantic-request'] : [];
   return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags,...extraFlags], payload, callerSignal, command==='evaluate'?1000000:65536, true,
-    command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : 65536,command);
+    command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : command==='evaluate'?1024*1024:65536,command);
 }
 
 export function invokeMaintenance(subprocess, config, root, command, signal, request, forceRepack=false) {
@@ -99,7 +101,7 @@ async function execute(subprocess, config, root, argv, payload, callerSignal, ma
     // Only accept the bounded structured timing record; never log raw stderr.
     try{const m=JSON.parse(handle.collected.stderr.readFrom(0).text.trim());
       if(m.phase==='knowledge-read'){
-        const keys=['projection_load','projection_save','projection_logical_digest','snapshot_digest','gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
+        const keys=['projection_load','projection_save','projection_logical_digest','snapshot_digest','physical_snapshot_stream','semantic_graph_decode','gate_wait','sqlite_open','sqlite_records','graph_validation','receipt_validation','receipt_ownership',
           'git_snapshot','git_evidence','primary_selection','ranking','assembly','serialization','rules','mcp_transport','mcp_load','mcp_registration'];
         const timings=Object.fromEntries(keys.filter(k=>Number.isFinite(m.timings?.[k]?.ms)&&Number.isSafeInteger(m.timings[k].calls))
           .map(k=>[k,{ms:m.timings[k].ms,calls:m.timings[k].calls}]));

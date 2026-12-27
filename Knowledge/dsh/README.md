@@ -392,3 +392,5 @@ offline index/lexical fallback only. Inspect
 visible recognized tools. With managed Harness roles, the provider tools
 must also be permitted by the role policy; Knowledge does not bypass it.
 The supported tool names use the DSH server IDs `roslyn` and `serena`.
+
+See [K42–K44 qualification](../docs/ENGINEERING-K42-K44.md) for the exact permission categories, archive command, Turn Timing and `evaluationProfile` settings.

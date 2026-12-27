@@ -21,6 +21,7 @@ from .coordination import gate
 from .project import safe_path
 from .util import canonical_json, digest, loads, require, KnowledgeError
 from .lifecycle import now
+from .read_metrics import measured
 
 VERSION=1
 MAX_OUTPUT=96*1024*1024
@@ -180,7 +181,7 @@ def graph_seal(store,meta,nodes,edges,*,create=False):
 
 def publish(store,snapshot,prepared,result,proofs):
     path=index_path(store);path.parent.mkdir(parents=True,exist_ok=True);safe_path(path.parent)
-    key=digest([store.project.identity,prepared['solution'],prepared['configuration'],prepared['target'],prepared.get('workspace_scope','primary')])
+    key=digest([store.project.identity,prepared['solution'],prepared['configuration'],prepared['target'],prepared.get('workspace_scope','primary'),bool(prepared.get('evaluated'))])
     snapshot_id=digest([key,*token(snapshot)])
     metadata={'version':VERSION,'project':store.project.identity,'solution':prepared['solution'],
               'configuration':prepared['configuration'],'target':prepared['target'],'branch':snapshot['primary_ref'],
@@ -278,6 +279,61 @@ def unavailable(reason):
     return {'ok':True,'result':reason,'partial':True,'symbols':[],'relationships':[],'di':[],'fallback':FALLBACK}
 
 
+def graph_identity(db,store,path):
+    from .physical_snapshot import raw_size
+    from .read_snapshot import _CACHE
+    cache=_CACHE.get()
+    if cache is None:return None,None
+    size=raw_size(db)
+    # Bound resident decoded graph memory. A larger index is not cached.
+    if size>64*1024*1024:return None,None
+    try:
+        image=db.serialize()
+        if len(image)!=size:return None,None
+        return cache,(str(path),store.project.identity,hashlib.sha256(image).digest())
+    except (AttributeError,sqlite3.Error,MemoryError):return None,None
+
+
+@measured('semantic_graph_decode')
+def verified_graphs(db,store,snapshot,configuration,target,solution,kind):
+    rows=db.execute('SELECT id,payload,seal FROM semantic_snapshots WHERE revision=? LIMIT 129',(snapshot['revision'],)).fetchall()
+    require(len(rows)<=128,'semantic-index-budget')
+    graphs=[]
+    for sid,payload,seal in rows:
+        meta=loads(payload)
+        require(isinstance(meta,dict),'invalid-semantic-index-metadata')
+        if (meta.get('project'),meta.get('snapshot'),meta.get('branch'),meta.get('revision'))!=(
+                store.project.identity,snapshot['identity'],snapshot['primary_ref'],snapshot['revision']):continue
+        if meta.get('workspace_scope','primary')!=kind or meta.get('configuration')!=configuration or meta.get('target')!=target or solution and meta.get('solution')!=solution:continue
+        size=sum(db.execute('SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) FROM '+table+' WHERE snapshot=?',(sid,)).fetchone()[0] for table in ('semantic_symbols','semantic_edges'))
+        require(size+len(payload.encode())<=2*MAX_OUTPUT,'semantic-index-budget')
+        nodes=[loads(p) for p, in db.execute('SELECT payload FROM semantic_symbols WHERE snapshot=? ORDER BY id LIMIT ?',(sid,MAX_NODES+1))]
+        edges=[loads(p) for p, in db.execute('SELECT payload FROM semantic_edges WHERE snapshot=? ORDER BY ordinal LIMIT ?',(sid,MAX_EDGES+1))]
+        actual=graph_seal(store,meta,nodes,edges) if seal.startswith('hmac:') else digest([meta,nodes,edges])
+        require(len(nodes)<=MAX_NODES and len(edges)<=MAX_EDGES and hmac.compare_digest(actual,seal),'semantic-index-integrity-mismatch')
+        graphs.append((meta,nodes,edges))
+    # Separate published modes. Prefer the evaluated graph for a solution
+    # even if partial; a pilot must not hide known gaps in an evaluated build.
+    selected={}
+    for meta,nodes,edges in graphs:
+        rank=(bool(meta.get('evaluated')),bool(meta['complete']),meta['created_at'])
+        if meta['solution'] not in selected or rank>selected[meta['solution']][0]:
+            selected[meta['solution']]=(rank,(meta,nodes,edges))
+    result=[]
+    for name,(_,g) in sorted(selected.items()):
+        meta,nodes,edges=g
+        meta={**meta,'graph_selection':'evaluated-preferred' if meta.get('evaluated') else 'pilot-no-evaluated-graph-for-scope'}
+        # Exact lookup index comes only from seal-verified symbol content.
+        # Hash-verified reuse avoids re-parsing the graph and does not trust
+        # unsealed SQLite expression index pages to decide absence.
+        index={}
+        for n in nodes:
+            for value in {n['id'],n['documentation_id'],n['name'],n['signature'],n['signature'].replace('global::','')}:
+                index.setdefault(value,set()).add(n['id'])
+        result.append((meta,nodes,edges,index))
+    return result
+
+
 def read_graph(store,snapshot,configuration,target,solution,kind="primary",lookup=None):
     try:
         path=index_path(store)
@@ -286,31 +342,17 @@ def read_graph(store,snapshot,configuration,target,solution,kind="primary",looku
             db.execute('PRAGMA query_only=ON');db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,MAX_OUTPUT);db.execute('BEGIN')
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='semantic_snapshots'").fetchone():
                 return [],'semantic-index-unavailable'
-            rows=db.execute('SELECT id,payload,seal FROM semantic_snapshots WHERE revision=? LIMIT 129',(snapshot['revision'],)).fetchall()
-            require(len(rows)<=128,'semantic-index-budget')
-            graphs=[]
-            for sid,payload,seal in rows:
-                meta=loads(payload)
-                require(isinstance(meta,dict),'invalid-semantic-index-metadata')
-                if (meta.get('project'),meta.get('snapshot'),meta.get('branch'),meta.get('revision'))!=(
-                        store.project.identity,snapshot['identity'],snapshot['primary_ref'],snapshot['revision']):continue
-                if meta.get('workspace_scope','primary')!=kind or meta.get('configuration')!=configuration or meta.get('target')!=target or solution and meta.get('solution')!=solution:continue
-                size=sum(db.execute('SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) FROM '+table+' WHERE snapshot=?',(sid,)).fetchone()[0] for table in ('semantic_symbols','semantic_edges'))
-                require(size+len(payload.encode())<=2*MAX_OUTPUT,'semantic-index-budget')
-                nodes=[loads(p) for p, in db.execute('SELECT payload FROM semantic_symbols WHERE snapshot=? ORDER BY id LIMIT ?',(sid,MAX_NODES+1))]
-                edges=[loads(p) for p, in db.execute('SELECT payload FROM semantic_edges WHERE snapshot=? ORDER BY ordinal LIMIT ?',(sid,MAX_EDGES+1))]
-                actual=graph_seal(store,meta,nodes,edges) if seal.startswith('hmac:') else digest([meta,nodes,edges])
-                require(len(nodes)<=MAX_NODES and len(edges)<=MAX_EDGES and hmac.compare_digest(actual,seal),'semantic-index-integrity-mismatch')
-                if lookup is not None:
-                    # Use SQL expression indexes for exact name/ID/signature
-                    # selection in the same transaction whose graph seal was checked.
-                    fields=('id',"json_extract(payload,'$.name')","json_extract(payload,'$.documentation_id')","json_extract(payload,'$.signature')","replace(json_extract(payload,'$.signature'),'global::','')")
-                    matched=set()
-                    for field in fields:matched.update(i for i, in db.execute('SELECT id FROM semantic_symbols WHERE snapshot=? AND '+field+'=?',(sid,lookup)))
-                    meta={**meta,'_matched_ids':matched}
-                graphs.append((meta,nodes,edges))
-            return graphs,'semantic-index-stale-or-scope-unavailable'
-    except (sqlite3.Error,KnowledgeError,ValueError,TypeError,KeyError):
+            cache,stamp=graph_identity(db,store,path)
+            key=(stamp,token(snapshot),configuration,target,solution,kind)
+            if cache is not None and key in cache.semantic:
+                graphs=cache.semantic[key]
+            else:
+                graphs=verified_graphs(db,store,snapshot,configuration,target,solution,kind)
+                if cache is not None and stamp is not None:
+                    cache.semantic.clear();cache.semantic[key]=graphs
+            return [({**meta,**({'_matched_ids':set(index.get(lookup,()))} if lookup is not None else {})},nodes,edges)
+                    for meta,nodes,edges,index in graphs],'semantic-index-stale-or-scope-unavailable'
+    except (sqlite3.Error,KnowledgeError,ValueError,TypeError,KeyError,MemoryError):
         return [],'semantic-index-invalid'
 
 
@@ -337,7 +379,7 @@ def query(store,query,*,configuration='Debug',target='net10.0',solution=None,pro
                 n['id'],n['documentation_id'],n['name'],n['signature'],n['signature'].replace('global::',''))
         matches=[n['id'] for n in nodes if n['id'] in meta['_matched_ids'] and match(n)]
         result={'ok':True,'result':'matches' if matches else 'semantic-no-match','partial':not meta['complete'],
-                'authority':meta['authority'],'workspace_scope':scope_kind,'revision':meta['revision'],'solution':meta['solution'],'configuration':configuration,
+                'authority':meta['authority'],'graph_selection':meta.get('graph_selection'),'evaluated':bool(meta.get('evaluated')),'workspace_scope':scope_kind,'revision':meta['revision'],'solution':meta['solution'],'configuration':configuration,
                 'target':target,'compiler':meta['compiler'],'project_reference_evidence':meta.get('project_reference_evidence','declaration-location'),'coverage':{'projects':meta['projects'][:12],
                 'gaps':meta['gaps'][:8],'gap_count':len(meta['gaps']),'scope_complete':meta['complete'],
                 'unindexed_calls':meta['unindexed_calls'],'project_coverage':meta.get('coverage'),'absence_not_proven':True},

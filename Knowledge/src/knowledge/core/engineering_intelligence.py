@@ -146,7 +146,7 @@ def architecture(store,query='',*,configuration='Debug',target='net10.0',solutio
         rows=[{'project':p,'declarations':dict(counts[p]),'project_symbol':ea.bind(meta,project_nodes[p]) if p in project_nodes else None} for p in chosen[:max_items]]
         try:ea.verify(store,snap,meta,[project_nodes[p] for p in selected if p in project_nodes],proofs,scope)
         except (KnowledgeError,OSError,ValueError,TypeError,KeyError):return ea.unavailable('semantic-index-invalid-or-stale','components')
-        info={'ok':True,'result':'architecture-map','authority':'static-compiler-graph','revision':meta['revision'],'scope':scope,'solution':meta['solution'],
+        info={'ok':True,'result':'architecture-map','authority':'static-compiler-graph','graph_authority':meta['authority'],'graph_selection':meta.get('graph_selection'),'evaluated':bool(meta.get('evaluated')),'revision':meta['revision'],'scope':scope,'solution':meta['solution'],
               'project_count':len(counts),'cross_project_relationship_groups':len(rel),'relationships':links,
               'partial':not meta['complete'] or len(chosen)>len(selected) or len(links)<len(rel),'gaps':meta['gaps'][:8],'absence_not_proven':True,'runtime_verified':False}
         while links and len(canonical_json(info).encode())>max_bytes//2:links.pop();info['partial']=True

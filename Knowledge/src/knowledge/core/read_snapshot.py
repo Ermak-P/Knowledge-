@@ -29,12 +29,14 @@ class ReadSnapshot:
         self.identity = None
         self.views = {}
         self.derived = {}
+        self.semantic = {}
 
     def clear(self):
         self.pending = False
         self.identity = None
         self.views = {}
         self.derived = {}
+        self.semantic = {}
 
     @contextmanager
     def activate(self):
@@ -60,6 +62,11 @@ def identity(store, db):
             size=with_cursor.execute('PRAGMA page_count').fetchone()[0]*with_cursor.execute('PRAGMA page_size').fetchone()[0]
         finally:
             with_cursor.close()
+        from .physical_snapshot import digest_file
+        streamed=digest_file(store.path,db,size,getattr(db,'_physical_open',None))
+        if streamed is not None:
+            db._physical_streamed=True
+            return (*base,streamed,schemas,'physical')
         if size<=MAX_DATABASE_BYTES:
             try:
                 image=db.serialize()

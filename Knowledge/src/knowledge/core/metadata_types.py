@@ -105,7 +105,7 @@ PREFIX={
     'update-by-cr:':project(obj),'operational-transfer:':project(transfer),
     'candidate-refresh-v1:':project(obj),'capture-observation-v1:':project(capture),
     'semantic-provider-v1:':project(semantic),'candidate-template-v1:':project(template),
-    'engineering-v1:':project(obj),'publication-attempt-v1:':project(attempt,'archive-reset'),
+    'engineering-v1:':project(obj),'engineering-archive-v1:':project(obj),'publication-attempt-v1:':project(attempt,'archive-reset'),
     'lesson-review-v1:':project(fingerprint_value),'confluence-refresh-v1:':project(obj),
     'plan-approval-intent-v1:':project(literal('approved')),'plan-maintenance-v1:':project(obj),
     'plan-prepared-at-v1:':project(timestamp),'plan-preparation-series-v1:':project(fingerprint_value),

@@ -148,7 +148,7 @@ def impact(store,query=None,source_paths=None,base=None,head=None,*,configuratio
         except (KnowledgeError,ValueError,TypeError,KeyError,OSError):return unavailable('semantic-index-invalid-or-stale','affected')
         tests=[{'symbol_id':i,'name':by_id[i]['test']['full_name'],'distance':visited[i]['distance'],'reason':'static-dependency-path','execution_coverage':False} for i in ids if (by_id[i].get('test') or {}).get('is_test')]
         contracts=[i for i in ids if by_id[i].get('accessibility') in ('Public','Protected','ProtectedOrInternal') or by_id[i]['kind']=='interface']
-        result={'ok':True,'result':'impact' if seeds else 'impact-unmapped','authority':'conservative-static-roslyn-impact','revision':meta['revision'],'workspace_scope':scope_kind,'configuration':configuration,'target':target,'solution':meta['solution'],
+        result={'ok':True,'result':'impact' if seeds else 'impact-unmapped','authority':'conservative-static-roslyn-impact','graph_authority':meta['authority'],'graph_selection':meta.get('graph_selection'),'evaluated':bool(meta.get('evaluated')),'revision':meta['revision'],'workspace_scope':scope_kind,'configuration':configuration,'target':target,'solution':meta['solution'],
                 'partial':not meta['complete'] or truncated or bool(missing) or not seeds or bool(base and meta['revision'] not in (base,head)),'absence_not_proven':True,
                 'seed_count':len(seeds),'unmapped_paths':missing[:64],'unmapped_path_count':len(missing),'diff':{'base':base,'head':head,'indexed_side':'base' if meta['revision']==base else 'head' if meta['revision']==head else 'neither'} if base else None,
                 'affected_projects':[{'project':p,'distance':d,'classification':'changed-project' if d==0 else 'direct-project-consumer' if d==1 else 'indirect-project-consumer'} for p,d in sorted(project_depth.items(),key=lambda x:(x[1],x[0]))][:max_items],
@@ -271,6 +271,6 @@ def test_knowledge(store,query='',*,configuration='Debug',target='net10.0',solut
                          'history':history[-20:],'history_count':len(history),'potential_flaky':possible,'flaky_basis':'mixed pass/fail for the same case at this revision and compilation scope','execution_coverage_verified':False})
         try:verify(store,snap,meta,list(verify_nodes.values()),proofs+selected_edges,scope_kind)
         except (KnowledgeError,ValueError,TypeError,KeyError,OSError):return unavailable('semantic-index-invalid-or-stale','tests')
-        return er.bounded({'ok':True,'result':'test-knowledge','revision':meta['revision'],'workspace_scope':scope_kind,'solution':meta['solution'],
+        return er.bounded({'ok':True,'result':'test-knowledge','graph_authority':meta['authority'],'graph_selection':meta.get('graph_selection'),'evaluated':bool(meta.get('evaluated')),'revision':meta['revision'],'workspace_scope':scope_kind,'solution':meta['solution'],
                            'partial':not meta['complete'] or truncated or len(selected)>max_items,'static_test_inventory_count':len(all_tests),'test_attribute_metadata_available':all('test' in n for n in nodes),
                            'unmapped_or_ambiguous_test_results':unmapped,'unmapped_observations':observations,'result_authority':'operator-provided-nunit-xml','absence_not_proven':True,'execution_coverage_verified':False},'tests',rows,max_items,max_bytes)

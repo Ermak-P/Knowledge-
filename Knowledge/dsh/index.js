@@ -3,6 +3,7 @@ import { isPageRead, recordPage, collectPages } from './confluence.js';
 import { settings, workspace, invoke, invokeMaintenance } from './backend.js';
 import { registerReadTools } from './read-tools.js';
 import { subscribeUpdate } from './update-flight.js';
+import { createContextMailbox, MAX_DEFERRED_CONTEXTS } from './context-mailbox.js';
 import { directMessages, explicit, recordRead, readInput, review } from './learning.js';
 
 export const name = 'knowledge-dsh';
@@ -17,7 +18,7 @@ const noop = () => {};
 
 export function apply(ctx, config) {
   const options = settings(config), lifetime = new AbortController();
-  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), updates = new Map(), pendingReads=new WeakMap();
+  const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), updates = new Map(), pendingReads=createContextMailbox(), turnTimings=new WeakMap();
   const remoteChecks=new Map(), remoteFlights=new Map();
   // A detached/resumed delegated agent without a live tree owner is not a
   // root, and diagnostics must never throw while assembling its prompt.
@@ -178,9 +179,11 @@ export function apply(ctx, config) {
     const state=active.get(session)?.root===root ? active.get(session) : {root,agent,report:{}};
     if(active.get(session)!==state)status.set(session,{root,report:state.report});
     const operationSignal=signalFor(agent.session,signal);
+    const ownsTurn=active.get(session)===state,task=state.task;
+    const sameTurn=()=>!ownsTurn||(active.get(session)===state && state.task===task);
     const check=()=>{
       operationSignal.throwIfAborted();
-      if(!isCurrent())throw Error('Knowledge: project changed during automatic update; retry');
+      if(!isCurrent()||!sameTurn())throw Error('Knowledge: project or task changed during automatic update; retry');
     };
     const unresolved=(raw,reason)=>{
       const value=JSON.parse(raw);
@@ -227,42 +230,43 @@ export function apply(ctx, config) {
       .finally(()=>clearTimeout(timer));
     const retry=async(update,readSignal,limit)=>{
       readSignal.throwIfAborted();
-      if(!isCurrent())throw Error('Knowledge: project changed during automatic update; retry');
+      if(!isCurrent()||!sameTurn())throw Error('Knowledge: project or task changed during automatic update; retry');
       const raw=await read(readSignal,limit);
       readSignal.throwIfAborted();
-      if(!isCurrent())throw Error('Knowledge: project changed during automatic update; retry');
+      if(!isCurrent()||!sameTurn())throw Error('Knowledge: project or task changed during automatic update; retry');
       return directive(raw)?unresolved(raw,update?.reason ?? update?.state.toLowerCase() ?? 'maintenance-failed'):raw;
     };
     check();
     if(updated!==waiting)return retry(updated,operationSignal);
-    // Transfer interest to an owned session waiter before returning the
-    // bounded progress result. The request itself can now finish without
-    // terminating work needed by this or another agent.
+    // No detached progress promise without a live root turn and remaining
+    // per-agent delivery budget. Keep the caller waiting rather than dropping
+    // a completed query or exposing another agent's answer.
+    const inbox=state.agentContexts?.get(agent);
+    if(!ownsTurn || pendingReads.count(agent.session)>=MAX_DEFERRED_CONTEXTS ||
+       (inbox?.completed?.length??0)+pendingReads.forAgent(agent.session,agent).length>=MAX_DEFERRED_CONTEXTS)
+      return retry(await work,operationSignal);
     const controller=new AbortController();
     const heldSignal=signalFor(agent.session,controller.signal);
     const background=updates.get(key)?.id===operationId
       ? subscribeUpdate(updates,key,heldSignal,lifetime.signal,start):work;
     if(background!==work)waiter.abort();
-    const job={id:operationId,root,controller};
-    const previous=pendingReads.get(agent.session);
-    pendingReads.set(agent.session,job);
+    const job={id:operationId,requestId:randomUUID(),root,controller,agent};
+    if(!pendingReads.add(agent.session,job))return retry(await background,heldSignal);
     job.promise=background.then(value=>retry(value,heldSignal,Math.min(maxBytes,12000))).then(raw=>{
-      if(pendingReads.get(agent.session)===job && isCurrent() && !heldSignal.aborted)rememberContext(agent,root,raw);
+      if(pendingReads.has(agent.session,job) && isCurrent() && sameTurn() && !heldSignal.aborted)
+        rememberContext(agent,root,raw,false,job.requestId,operationId);
       return raw;
     }).catch(()=>{
-      if(pendingReads.get(agent.session)===job && isCurrent() && !heldSignal.aborted)
+      if(pendingReads.has(agent.session,job) && isCurrent() && sameTurn() && !heldSignal.aborted)
         rememberContext(agent,root,JSON.stringify({ok:true,result:'primary-publication-unresolved',claims:[],partial:true,
           maintenance:{action:'none',reason:'maintenance-failed',operation_id:operationId},
-          message:'Automatic Knowledge update or its verification failed. Do not poll or retry in this turn.'}));
-    }).finally(()=>{
-      if(pendingReads.get(agent.session)===job)pendingReads.delete(agent.session);
-    });
-    if(previous)previous.controller.abort();
+          message:'Automatic Knowledge update or its verification failed. Do not poll or retry in this turn.'}),false,job.requestId,operationId);
+    }).finally(()=>pendingReads.remove(agent.session,job));
     work.catch(noop);
     const report=state.report['Auto Update'];
     if(report)report.operation_id=operationId;
     const value=JSON.parse(result);
-    value.maintenance={action:'none',reason:'update-in-progress',operation_id:operationId};
+    value.maintenance={action:'none',reason:'update-in-progress',operation_id:operationId,request_id:job.requestId};
     value.partial=true;
     value.message='Knowledge update is running. Its result will be delivered before the next step; do not poll.';
     const annotated=JSON.stringify(value);
@@ -270,20 +274,26 @@ export function apply(ctx, config) {
       ok:true,result:'primary-publication-in-progress',claims:[],partial:true,maintenance:value.maintenance
     });
   }
-  function rememberContext(agent, root, result, delivered=false) {
+  function rememberContext(agent, root, result, delivered=false,requestId,operationId) {
     const state = active.get(rootOf(agent)?.session);
-    if (!state || state.root !== root || !state.context || localRoot(agent) !== root) return;
+    if (!state || state.root !== root || localRoot(agent) !== root) return;
     try {
-      // The real readonly result already obeys freshness, status and byte
-      // budgets. Do not issue a second context query for the same tool call.
-      const context = JSON.parse(result);
-      if (context.ok && context.maintenance?.reason!=='update-in-progress' && Buffer.byteLength(result,'utf8') <= 12000)
-        state.context = { ...state.context, context };
-      if (state.context?.context===context) {
-        state.contextOwner=agent;
-        state.contextDelivered=delivered;
-      }
+      const context=JSON.parse(result);
+      if(!context.ok || context.maintenance?.reason==='update-in-progress' || Buffer.byteLength(result,'utf8')>12000)return;
+      state.agentContexts??=new WeakMap();
+      let inbox=state.agentContexts.get(agent);
+      if(!inbox){inbox={completed:[]};state.agentContexts.set(agent,inbox);}
+      // A regular tool answer is already committed in its own message. Store
+      // a reference only for that agent; a deferred answer stays complete.
+      if(delivered)inbox.reference=context;
+      else if(inbox.completed.length<MAX_DEFERRED_CONTEXTS)
+        inbox.completed.push({request_id:requestId,operation_id:operationId,context});
     } catch {}
+  }
+  function observeRead(agent,tool){
+    const owner=rootOf(agent);
+    const timing=turnTimings.get(owner?.session??agent.session);
+    if(timing){timing.first_knowledge_ms??=Math.round(performance.now()-timing.startedAt);timing.knowledge_calls++;}
   }
   const confluenceState = () => ({pages:new Map(),confluenceReads:0,confluenceGaps:0,
     confluenceGapReasons:{},confluenceConflicts:new Set()});
@@ -297,7 +307,7 @@ export function apply(ctx, config) {
       const state=active.get(rootOf(agent)?.session);
       if (state?.root===root && args.action==='register_snapshot') state.confluenceRegistered=true;
       return result;
-    }), refreshContext, checkPrimary);
+    }), refreshContext, checkPrimary, observeRead);
 
   // Instruct the model to request Knowledge only when project facts/rules
   // matter. The advisory snapshot is delivered after an actual data read;
@@ -314,21 +324,26 @@ export function apply(ctx, config) {
         guidance += 'Knowledge detected Confluence collection gaps in this turn. Do not treat a partial read as complete or choose between conflicting bodies for the same version. Re-read consistently to resolve conflicts; register only complete, unambiguous snapshots with their actual source metadata and bytes. ';
       guidance += 'For change impact use mcp__knowledge__knowledge_impact; for NUnit static dependencies and imported execution observations use knowledge_tests. For versioned requirement links and explicit architecture decisions use knowledge_traceability and knowledge_decisions. Missing links or static dependencies never prove runtime coverage. ';
       guidance += 'For feature/staged/uncommitted changes use knowledge_overlay; primary claims are not feature facts. For project vocabulary use knowledge_dictionary and optionally use_dictionary=true on knowledge_context; ambiguous or stale aliases are not authoritative. Select role=planning/testing/coding/refactoring/verification/reviewing/discovery for role budgets; pass known fingerprints only when the exact prior records and evidence remain visible after compaction. Use knowledge_architecture for static maps, knowledge_runtime for window-scoped monitoring observations, and knowledge_gaps to identify reviewed coverage gaps; follow next_cursor for unchecked claims and details_cursor for omitted findings. Rules diagnostics identify omitted decisions or potential overlaps; inspect knowledge_decisions when needed and honor newer applicable user instructions. ';
-      if (!options.semanticLearning) guidance += 'Automatic semantic learning is disabled. Explicit Confluence study must use the collection tool. ';
-      if (!state || localRoot(agent) !== state.root || !state.context) return guidance;
-      // A regular tool result is already part of the owning agent's messages.
-      // Never duplicate it on every LLM step or expose one agent's results as
-      // another agent's context. Background updates have no committed tool
-      // result and still need full delivery to their original agent.
-      let delivered=state.context;
-      if(state.context.context && (state.contextDelivered || state.contextOwner!==agent)) {
-        const c=state.context.context;
-        delivered={rules:state.context.rules,...(state.context.rules_diagnostics?{rules_diagnostics:state.context.rules_diagnostics}:{}),context_reference:{
+      if (!options.semanticLearning) guidance += 'Automatic semantic learning is disabled. ';
+      if(options.evaluationProfile!=='manual')guidance = 'For project engineering, use mcp__knowledge__knowledge_context before relying on project facts. Greetings require no Knowledge. Search specific terms, refine once, preserve freshness limits, never infer facts from missing evidence. Use available read tools only. '+(options.evaluationProfile==='role-delta-graph'?'Use verified graph and dictionary only when relevant. ':'')+'Controlled evaluation profile: '+options.evaluationProfile+'. Use only available read tools; no collection, automatic maintenance or live navigation. '+(options.evaluationProfile==='full'?'Request complete context without role, known fingerprints or dictionary. ':'Use task-specific role and known fingerprints only for exact evidence still available. ');
+      if (!state || localRoot(agent) !== state.root) return guidance;
+      const inbox=state.agentContexts?.get(agent);
+      if(!state.context&&!inbox)return guidance;
+      let delivered={...(state.context??{rules:[]})};
+      const c=inbox?.reference;
+      if(c){
+        delivered.context_reference={
           fingerprint:createHash('sha256').update(JSON.stringify(c)).digest('hex'),
           result:c.result,revision:c.diagnostics?.verification_scope?.revision,
           claim_ids:(c.claims??[]).slice(0,20).map(x=>({id:x.id,revision:x.revision})),
-          partial:c.partial,reason:'Use exact previous tool evidence only if still visible; otherwise refresh in this agent. Do not infer facts from IDs.'}};
-        state.report['Context Delivery']={state:'COMPLETED',fullBytes:Buffer.byteLength(JSON.stringify(state.context)),deliveredBytes:Buffer.byteLength(JSON.stringify(delivered)),mode:'reference-only'};
+          partial:c.partial,reason:'Use exact previous tool evidence only if still visible; otherwise refresh in this agent. Do not infer facts from IDs.'};
+        state.report['Context Delivery']={state:'COMPLETED',fullBytes:Buffer.byteLength(JSON.stringify({...delivered,context:c})),
+          deliveredBytes:Buffer.byteLength(JSON.stringify(delivered)),mode:'reference-only'};
+      }
+      if(inbox?.completed.length){
+        delivered.completed_contexts=inbox.completed;
+        state.report['Context Delivery']={state:'COMPLETED',mode:'deferred-full',requests:inbox.completed.length,
+          deliveredBytes:Buffer.byteLength(JSON.stringify(delivered))};
       }
       return guidance + 'Knowledge project context (advisory snapshot). Follow applicable direct user rules unless the current user request supersedes them. ' +
         'A primary-snapshot result describes the reported committed revision, not feature-branch edits. For engineering work verify technical facts against current sources; do not read outside Knowledge if the user explicitly limits the task to Knowledge. ' +
@@ -338,15 +353,13 @@ export function apply(ctx, config) {
   });
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    const pending=pendingReads.get(payload.agent.session);
-    if(pending){
-      if(localRoot(payload.agent)!==pending.root || payload.signal.aborted)pending.controller.abort();
-      else {
-        const cancel=()=>pending.controller.abort();
-        payload.signal.addEventListener('abort',cancel,{once:true});
-        try{await pending.promise;}finally{payload.signal.removeEventListener('abort',cancel);}
-      }
-    }
+    const pending=pendingReads.forAgent(payload.agent.session,payload.agent);
+    await Promise.all(pending.map(async job=>{
+      if(localRoot(payload.agent)!==job.root || payload.signal.aborted){job.controller.abort();return;}
+      const cancel=()=>job.controller.abort();
+      payload.signal.addEventListener('abort',cancel,{once:true});
+      try{await job.promise;}finally{payload.signal.removeEventListener('abort',cancel);}
+    }));
     const decision = await next();
     const { agent, turn } = payload;
     if (decision.kind !== 'enter' || !isRoot(agent) || payload.signal.aborted || lifetime.signal.aborted) return decision;
@@ -362,6 +375,7 @@ export function apply(ctx, config) {
     if (!root || (!task && !state)) return decision;
     if (!state) {
       const report = {};
+      const timing=turnTimings.get(agent.session);if(timing)report['Turn Timing']=timing;
       status.set(agent.session, {root,report});
       state = { root, turn, report, agent, task, users: new Map(), handled: new Set(), reads: new Map(), ...confluenceState() };
       active.set(agent.session, state);
@@ -370,6 +384,7 @@ export function apply(ctx, config) {
       state.task = task;
       state.context = undefined;
       state.contextJob = undefined;
+      state.agentContexts=new WeakMap();
     }
     return decision;
   });
@@ -421,20 +436,42 @@ export function apply(ctx, config) {
     for (const row of users) state.handled.add(row.id);
   }
 
+  ctx.on('agent/assistant-stream', ({agent,frame})=>{
+    const timing=turnTimings.get(agent.session);if(!timing)return;
+    const ms=Math.round(performance.now()-timing.startedAt);
+    if(frame.type==='start')timing.first_model_ms??=ms;
+    if(frame.type==='chunk'&&frame.chunk?.type==='text-delta'&&frame.chunk.text)timing.first_text_ms??=ms;
+  });
+
   ctx.on('agent/turn-stopping', async ({agent,turn,signal}) => {
     if (!isRoot(agent)) return;
     const state = active.get(agent.session);
     if (state?.turn !== turn || localRoot(agent) !== state.root || signal.aborted) return;
+    const timing=turnTimings.get(agent.session);if(timing)timing.stopping_ms=Math.round(performance.now()-timing.startedAt);
     await learn(state, signalFor(agent.session,signal), true);
   });
 
   ctx.on('session/event', (session, event) => {
+    if(event.type==='turn/start')turnTimings.set(session,{state:'RUNNING',startedAt:performance.now(),knowledge_calls:0,model_messages:0,usage_messages:0,input_tokens:0,output_tokens:0});
+    const timing=turnTimings.get(session);
+    if(timing&&event.type==='assistant/message'){
+      timing.model_messages++;const u=event.data.usage;
+      if(u&&Number.isSafeInteger(u.inputTokens)&&Number.isSafeInteger(u.outputTokens)){
+        timing.usage_messages++;timing.input_tokens+=u.inputTokens+(u.cacheReadTokens??0)+(u.cacheWriteTokens??0);timing.output_tokens+=u.outputTokens;
+      }
+    }
+    if(timing&&event.type==='turn/end'){
+      timing.elapsedMs=Math.round(performance.now()-timing.startedAt);timing.state=event.data.reason.kind;
+      timing.usage_complete=timing.model_messages>0&&timing.usage_messages===timing.model_messages;
+      delete timing.startedAt;turnTimings.delete(session);
+      pendingReads.abort(session);
+    }
     if (event.type === 'workspace-root/change') {
-      pendingReads.get(session)?.controller.abort();pendingReads.delete(session);
+      pendingReads.abort(session);turnTimings.delete(session);
       status.delete(session);
       sessions.get(session)?.abort();sessions.delete(session);
     }
-    if(event.type==='turn/end' && ['aborted','cancelled','error','blocked'].includes(event.data.reason?.kind))pendingReads.get(session)?.controller.abort();
+    if(event.type==='turn/end' && ['aborted','cancelled','error','blocked'].includes(event.data.reason?.kind))pendingReads.abort(session);
     const state = active.get(session);
     if (!state) return;
     if (event.type === 'user/message') {
@@ -454,7 +491,7 @@ export function apply(ctx, config) {
     }
   });
   ctx.on('session/disposed', session => {
-    pendingReads.get(session)?.controller.abort();pendingReads.delete(session);
+    pendingReads.abort(session);turnTimings.delete(session);
     sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
   });
   for (const [name, command, description] of [
@@ -480,7 +517,7 @@ export function apply(ctx, config) {
           if (workspace(ctx,agent,false) !== root) return {kind:'error',text:'Knowledge: workspace changed; inspect the original project for the operation result.'};
           const state = active.get(rootOf(agent)?.session);
           if (state?.root === root) {
-            state.context = undefined;state.contextJob = undefined;state.discovery = undefined;
+            state.context = undefined;state.contextJob = undefined;state.agentContexts=new WeakMap();state.discovery = undefined;
           }
           remoteChecks.delete(root);
           const error = result.import?.state === 'BLOCKED' || result.discovery?.reason === 'primary-branch-unavailable' || result.storage?.ok === false;
@@ -544,6 +581,23 @@ export function apply(ctx, config) {
         }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge engineering operation failed'};}
       }});
   }
+  ctx.commands.register({name:'knowledge-engineering-archive',description:'Archive immutable engineering history without losing references',
+    input:{hint:'Optional JSON {observations_before:"YYYY-MM-DD"}; empty archives superseded revisions only'},
+    handler:async({agent,rawInput,signal=lifetime.signal})=>{
+      const root=localRoot(agent);
+      if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
+      try{
+        const raw=(rawInput??'').trim();if(raw.length>4096)throw Error('Knowledge input too large');
+        const request=raw?JSON.parse(raw):{};
+        const operationSignal=signalFor(agent.session,signal);
+        const result=await serialized(root,operationSignal,()=>{
+          if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
+          return invoke(ctx.subprocess,{...options,timeoutMs:options.maintenanceTimeoutMs},root,'engineering-archive',request,operationSignal);
+        });
+        if(localRoot(agent)!==root)throw Error('Knowledge: workspace changed');
+        return {kind:'success',text:JSON.stringify(result,null,2)};
+      }catch(error){return {kind:'error',text:error instanceof Error?error.message:'Knowledge engineering archive failed'};}
+    }});
   ctx.commands.register({
     name:'knowledge-runtime-import',description:'Import a normalized monitoring JSON artifact and hash exact bytes',
     input:{hint:'JSON {path}'},
@@ -568,13 +622,13 @@ export function apply(ctx, config) {
     ['knowledge-architecture','architecture','Inspect static architecture map'],
     ['knowledge-gaps','gaps','Inspect known evidence and coverage gaps'],
     ['knowledge-evaluate','evaluate','Evaluate reviewed retrieval and paired task corpus']]) {
-    ctx.commands.register({name,description,input:{hint:command==='evaluate'?'JSON {cases,repeats,paired_runs}':command==='gaps'?'Optional next_cursor or details_cursor from this command; use readonly tool for filters':'No arguments; use readonly tool for filtered queries'},
+    ctx.commands.register({name,description,input:{hint:command==='evaluate'?'JSON {cases,repeats,paired_runs,experiment_runs}':command==='gaps'?'Optional next_cursor or details_cursor from this command; use readonly tool for filters':'No arguments; use readonly tool for filtered queries'},
       handler:async({agent,rawInput,signal=lifetime.signal})=>{
         const root=localRoot(agent);
         if(!root)return {kind:'error',text:'Knowledge: initialize the current project first.'};
         try{
           const raw=(rawInput??'').trim();
-          if(raw.length>64000)throw Error('Knowledge input too large');
+          if(Buffer.byteLength(raw,'utf8')>(command==='evaluate'?1024*1024:64000))throw Error('Knowledge input too large');
           if(command!=='evaluate'&&command!=='gaps'&&raw)throw Error('This command takes no arguments; use the corresponding readonly tool for filters.');
           if(command==='gaps'&&raw&&!/^g1\.\d{1,10}\.\d{1,10}\.[a-f0-9]{64}$/.test(raw))throw Error('Invalid gaps cursor');
           const value=command==='evaluate'?JSON.parse(raw):undefined;
