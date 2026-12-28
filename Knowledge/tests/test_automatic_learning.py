@@ -263,6 +263,80 @@ class PrimaryTests(unittest.TestCase):
         self.assertEqual(learn(self.store,value)['candidate_count'],1)
         self.assertEqual(learn(self.store,value)['candidate_count'],0)
 
+    def test_k48_remote_check_is_shared_and_local_ref_drift_invalidates_it(self):
+        from knowledge.core import primary_remote
+        disc.automatic_scan(self.store)
+        with patch.object(discovery_source,'git_process',wraps=discovery_source.git_process) as process:
+            self.assertEqual(primary_remote.check(self.store,{'interval_ms':900000})['state'],'SKIPPED')
+            self.assertEqual(disc.automatic_scan(self.store,remote_interval_ms=900000)['remote'],'recent-verified')
+            self.assertFalse(any('fetch' in call.args for call in process.call_args_list))
+        self.advance()
+        with patch.object(discovery_source,'git_process',wraps=discovery_source.git_process) as process:
+            result=disc.automatic_scan(self.store,remote_interval_ms=900000)
+            self.assertEqual(result['remote'],'fetched')
+            self.assertTrue(any('fetch' in call.args for call in process.call_args_list))
+        self.assertEqual(disc.automatic_scan(self.store)['remote'],'fetched') # manual bypass
+
+    def test_k49_eight_observations_have_one_full_control_validation(self):
+        from knowledge.core.read_metrics import active
+        disc.automatic_scan(self.store)
+        values=[self.lesson(statement=f'Independent fixture behavior review number {i}.') for i in range(8)]
+        metrics={};token=active.set(metrics)
+        try:
+            result=learn(self.store,{'user':[],'observations':values},native=True)
+        finally:active.reset(token)
+        self.assertEqual(result['candidate_count'],8)
+        self.assertEqual(metrics['db_quick_check']['calls'],1)
+        self.assertEqual(metrics['db_control_validation']['calls'],1)
+        self.assertEqual(learn(self.store,{'user':[],'observations':values},native=True)['candidate_count'],0)
+        self.assertTrue(self.store.validate()['ok'])
+
+    def test_k49_atomic_fault_rolls_back_all_reviewed_candidates(self):
+        disc.automatic_scan(self.store)
+        before=self.store.export()['queue']
+        values=[self.lesson(statement=f'Independent reviewed behavior {i}.') for i in range(3)]
+        with patch('knowledge.core.store.checkpoint',side_effect=RuntimeError('fault')):
+            with self.assertRaises(RuntimeError):learn(self.store,{'user':[],'observations':values},native=True)
+        self.assertEqual(self.store.export()['queue'],before)
+
+    def test_k50_checkpoint_budget_never_publishes_partial_scan(self):
+        from knowledge.core.learning import primary_scan
+        first=disc.automatic_scan(self.store,2,total_files=1,remote_interval_ms=900000)
+        self.assertTrue(first['checkpoint_pending'])
+        self.assertEqual(first['processed_files'],1)
+        self.assertGreater(first['remaining_files'],0)
+        self.assertEqual(self.store.export()['queue'],[])
+        self.assertIsNone(primary_scan(self.store))
+        for _ in range(100):
+            result=disc.automatic_scan(self.store,2,total_files=1,remote_interval_ms=900000)
+            if not result.get('checkpoint_pending'):break
+            self.assertEqual(result['scan_id'],first['scan_id'])
+            self.assertLessEqual(result['processed_files'],1)
+        self.assertFalse(result.get('checkpoint_pending',False))
+        self.assertEqual(result['scan_id'],first['scan_id'])
+        self.assertIsNotNone(primary_scan(self.store))
+
+    def test_k51_exact_review_cache_requires_ack_and_revalidates_inputs(self):
+        disc.automatic_scan(self.store)
+        path='Tests/Independent.cs';line='public class Independent {}'
+        reads={'reads':[{'path':path,'lines':[{'number':1,'sha256':hashlib.sha256(line.encode()).hexdigest()}]}],
+               'review_route':['local','model-a']}
+        first=session_knowledge.review_sources(self.store,reads)
+        self.assertFalse(first['cache_hit'])
+        self.assertEqual(first['sources'][0]['lines'][0]['text'],line)
+        self.assertFalse(session_knowledge.review_sources(self.store,reads)['cache_hit'])
+        from knowledge.core.read_projection import logical_digest
+        with self.store.observation_connection() as db:before=logical_digest(db)
+        session_knowledge.acknowledge_review(self.store,{**reads,'review_key':first['review_key']})
+        with self.store.observation_connection() as db:self.assertEqual(logical_digest(db),before)
+        self.assertTrue(session_knowledge.review_sources(self.store,reads)['cache_hit'])
+        self.assertFalse(session_knowledge.review_sources(self.store,{**reads,'review_route':['local','model-b']})['cache_hit'])
+        (self.root/path).write_text('public class Different {}\n')
+        self.assertEqual(session_knowledge.review_sources(self.store,reads)['sources'],[])
+        with self.assertRaisesRegex(KnowledgeError,'review-cache-source-changed'):
+            session_knowledge.acknowledge_review(self.store,{**reads,'review_key':first['review_key']})
+        self.assertTrue(self.store.validate()['ok'])
+
 
 class UserLearningTests(unittest.TestCase):
     def setUp(self):

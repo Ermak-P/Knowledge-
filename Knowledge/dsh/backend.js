@@ -9,15 +9,18 @@ export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
     readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, updateWaitMs=30000, profileReads=false,
     semanticLearning = true, autoUpdateOnStale = true, confluenceInstance, semanticAnalyzer, semanticMcp=true, semanticMcpTimeoutMs=15000,
-    persistentReads=true,readWorkerIdleMs=60000,remoteCheckIntervalMs=900000, evaluationProfile='manual' } = config ?? {};
+    persistentReads=true,readWorkerIdleMs=60000,remoteCheckIntervalMs=900000, evaluationProfile='manual',
+    persistentLearning=true,backgroundLearning=true,learningMaxFiles=100,learningBudgetMs=15000,profileLearning=true } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
-  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, semanticMcpTimeoutMs, readWorkerIdleMs })) {
+  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, semanticMcpTimeoutMs, readWorkerIdleMs, learningBudgetMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
   if (semanticAnalyzer !== undefined && (typeof semanticAnalyzer!=='string' || !isAbsolute(semanticAnalyzer) || !semanticAnalyzer.toLowerCase().endsWith('.dll')))
     throw Error('Knowledge semanticAnalyzer must be an absolute trusted external DLL path');
   if(!['manual','full','role-delta','role-delta-graph'].includes(evaluationProfile))throw Error('Invalid Knowledge evaluationProfile');
   if(evaluationProfile!=='manual'&&(semanticLearning||autoUpdateOnStale||semanticMcp))throw Error('Knowledge evaluation requires semanticLearning=false, autoUpdateOnStale=false, semanticMcp=false and a pre-initialized snapshot');
+  if(!Number.isSafeInteger(learningMaxFiles)||learningMaxFiles<1||learningMaxFiles>10000)throw Error('Invalid Knowledge learningMaxFiles');
+  for(const [key,value] of Object.entries({persistentLearning,backgroundLearning,profileLearning}))if(typeof value!=='boolean')throw Error('Invalid Knowledge '+key);
   if(typeof persistentReads!=='boolean')throw Error('Invalid Knowledge persistentReads');
   if(!Number.isSafeInteger(remoteCheckIntervalMs)||remoteCheckIntervalMs<0||remoteCheckIntervalMs>86400000||
     remoteCheckIntervalMs>0&&remoteCheckIntervalMs<1000)throw Error('Invalid Knowledge remoteCheckIntervalMs');
@@ -27,7 +30,7 @@ export function settings(config = {}) {
   if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile,persistentLearning,backgroundLearning,learningMaxFiles,learningBudgetMs,profileLearning };
 }
 
 export function workspace(ctx, agent, requireStore = true) {
@@ -51,9 +54,9 @@ export function workspace(ctx, agent, requireStore = true) {
 // No temporary input files, shell quoting, or provider credentials.
 // Managed range covers Python and its Git children on Windows and Linux.
 export async function invoke(subprocess, config, root, command, payload, callerSignal, extraFlags=[]) {
-  const flags = command === 'scan' ? ['--automatic', '--max-files', '100'] :
+  const flags = command === 'scan' ? ['--automatic','--max-files','25','--total-files',String(config.learningMaxFiles??100),'--scan-budget-ms',String(config.learningBudgetMs??15000),'--remote-interval-ms',String(config.remoteCheckIntervalMs??0)] :
     command === 'memory-learn' ? ['--native-review'] : command === 'semantic-index' ? ['--semantic-request'] : [];
-  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags,...extraFlags], payload, callerSignal, command==='evaluate'?1000000:65536, true,
+  return execute(subprocess, config, root, ['knowledge.core.cli',command,'--root',root,...flags,...extraFlags,...(config.profileLearning&&['scan','session-review-sources','session-review-ack','memory-learn'].includes(command)?['--profile-learning']:[])], payload, callerSignal, command==='evaluate'?1000000:65536, true,
     command === 'confluence-collect' && payload?.action === 'register_snapshot' ? 20*1024*1024 : command==='evaluate'?1024*1024:65536,command);
 }
 
@@ -132,5 +135,6 @@ async function execute(subprocess, config, root, argv, payload, callerSignal, ma
     const code = typeof value?.error === 'string' && /^[a-z0-9-]{1,100}$/.test(value.error) ? value.error : 'backend-failed';
     throw Error('Knowledge: ' + code);
   }
+  if(value.learning_profile)value.learning_profile.transport_ms=Math.max(0,Math.round(performance.now()-start-value.learning_profile.elapsed_ms));
   return value;
 }

@@ -121,7 +121,7 @@ async function runtime(t, root, options={}) {
   await ctx.plugin(LocalSubprocessRuntime);
   await ctx.plugin(SubagentRuntime);
   await ctx.plugin(CommandRuntime);
-  const fiber = ctx.plugin(plugin,{python,...options});await fiber;
+  const fiber = ctx.plugin(plugin,{python,backgroundLearning:false,persistentLearning:false,...options});await fiber;
   const model = new Model();ctx.llm.registerAdapter(['fixture'],model);
   await ctx.plugin(fileTools,{read:true,readImage:false,write:false,edit:false,applyPatch:false});
   const harness=await mountAgentLoopTestHarness(ctx);
@@ -1239,4 +1239,99 @@ test('K44 controlled evaluation profiles expose only their intended knowledge ca
   assert.equal(b.context_delivery.role,'testing');
   assert.deepEqual(b.context_delivery.dictionary_aliases,[]);
   assert.throws(()=>settings({evaluationProfile:'full'}),/evaluation requires/);
+});
+
+test('K52/K53: background learning finishes turn, preempts on next foreground turn and resumes durable review', {timeout:60000},async t=>{
+  const f=fixture(t), r=await runtime(t,f.project,{backgroundLearning:true,persistentLearning:true});
+  // A deliberately stalled independent review must not keep the DSH turn open.
+  const original=r.model.stream.bind(r.model);
+  let entered, aborted;
+  const started=new Promise(resolve=>entered=resolve);
+  const cancelled=new Promise(resolve=>aborted=resolve);
+  let slow=true;
+  r.model.stream=async function*(request){
+    if(request.purpose==='knowledge-learning'&&slow){
+      entered();
+      await new Promise(resolve=>{
+        request.signal.addEventListener('abort',()=>{aborted();resolve();},{once:true});
+      });
+      request.signal.throwIfAborted();
+    }
+    yield* original(request);
+  };
+  r.model.read=true;
+  await r.send('Inspect Existing');
+  await started;
+  assert.equal(r.agent.session.snapshotEvents().findLast(e=>e.type==='turn/end').data.reason.kind,'completed');
+  slow=false;
+  await r.send('A new foreground task');
+  await cancelled;
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline){
+    const files=(await import('node:fs')).readdirSync(join(f.project,'.knowledge','learning-jobs'));
+    if(!files.some(x=>x.endsWith('.json')))break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.deepEqual((await import('node:fs')).readdirSync(join(f.project,'.knowledge','learning-jobs')),[]);
+  assert.equal(r.model.calls.filter(c=>c.purpose==='knowledge-learning').length,1);
+  // Same observed code and model: empty successful review is reused.
+  r.model.read=true;await r.send('Inspect Existing again');
+  const end=Date.now()+15000;
+  while(Date.now()<end&&(await import('node:fs')).readdirSync(join(f.project,'.knowledge','learning-jobs')).some(x=>x.endsWith('.json')))
+    await new Promise(resolve=>setTimeout(resolve,100));
+  assert.equal(r.model.calls.filter(c=>c.purpose==='knowledge-learning').length,1);
+  await r.fiber.dispose();
+});
+
+test('K53: source intent survives plugin disposal and resumes in a new host', {timeout:60000},async t=>{
+  const f=fixture(t), r=await runtime(t,f.project,{backgroundLearning:true,persistentLearning:true});
+  const original=r.model.stream.bind(r.model);
+  let entered;
+  const ready=new Promise(resolve=>entered=resolve);
+  r.model.stream=async function*(request){
+    if(request.purpose==='knowledge-learning'){
+      entered();await new Promise(resolve=>request.signal.addEventListener('abort',resolve,{once:true}));
+      request.signal.throwIfAborted();
+    }
+    yield* original(request);
+  };
+  r.model.read=true;await r.send('Inspect Existing');await ready;
+  await r.fiber.dispose();
+  const fs=await import('node:fs'),path=join(f.project,'.knowledge','learning-jobs');
+  assert.equal(fs.readdirSync(path).filter(x=>x.endsWith('.json')).length,1);
+  assert.ok(!fs.readFileSync(join(path,fs.readdirSync(path)[0]),'utf8').includes('public class Existing'));
+  const next=await runtime(t,f.project,{backgroundLearning:true,persistentLearning:true});
+  next.model.reviewResponse={user:[],observations:[{path:'Existing.cs',line:1,statement:'The existing class is declared public.'}]};
+  await next.send('Continue work');
+  const deadline=Date.now()+15000;
+  while(Date.now()<deadline&&fs.readdirSync(path).some(x=>x.endsWith('.json')))await new Promise(resolve=>setTimeout(resolve,100));
+  assert.deepEqual(fs.readdirSync(path),[]);
+  assert.equal(cli(f.project,['export']).queue.filter(x=>x.payload.reason.startsWith('Reviewed Knowledge')).length,1);
+  await next.fiber.dispose();
+});
+
+test('K52/K53: preempt a managed Python learning worker, then reuse a replacement and preserve explicit rules', {timeout:60000},async t=>{
+  const f=fixture(t),r=await runtime(t,f.project,{backgroundLearning:true,persistentLearning:true});
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let ready, child, intercepted=false, workers=0;
+  const started=new Promise(resolve=>ready=resolve);
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    if(spec.argv.includes('knowledge.core.learning_worker')){
+      workers++;
+      if(!intercepted){
+        intercepted=true;child=spawn({...spec,argv:[process.execPath,'-e','setTimeout(()=>{},60000)']});ready();return child;
+      }
+    }
+    return spawn(spec);
+  });
+  r.model.read=true;
+  await r.send('Inspect Existing');await started;
+  await r.send('Запомни: тесты должны использовать общий FixtureBase.');
+  assert.equal(await child.waitForExit(AbortSignal.timeout(10000)),true);
+  const fs=await import('node:fs'),path=join(f.project,'.knowledge','learning-jobs'),deadline=Date.now()+15000;
+  while(Date.now()<deadline&&fs.readdirSync(path).some(x=>x.endsWith('.json')))await new Promise(resolve=>setTimeout(resolve,100));
+  assert.deepEqual(fs.readdirSync(path),[]);
+  assert.equal(cli(f.project,['memory-inspect']).records.length,1);
+  assert.equal(workers,2,'one cancelled worker and one replacement handle all backend stages');
+  await r.fiber.dispose();
 });

@@ -241,7 +241,7 @@ class ScanSession:
                              + (['incremental-v1', sorted(chosen)] if incremental else [])
                              + (['automatic-v1', self.branch] if automatic else [])
                              + ([uuid4().hex] if restart else []))
-        with self.store.connection() as db:
+        with (self.store.observation_connection() if automatic else self.store.connection()) as db:
             require(life.enabled(db), 'upgrade-required')
             if not automatic:
                 from .repository_binding import guard
@@ -389,7 +389,9 @@ class ScanSession:
             self.generation = _retry_busy(append)
             self.initial = None
         else:
-            state, reconciliation = _retry_busy(lambda: self._complete(base, head, reconcile_result))
+            from .read_metrics import span
+            with span('discovery_finalize'):
+                state, reconciliation = _retry_busy(lambda: self._complete(base, head, reconcile_result))
             self.state = state
         result = {'ok': True, **state}
         if reconciliation is not None:
@@ -442,12 +444,19 @@ def scan(store, scan_id=None, max_files=50, base=None, head=None, restart=False,
     return ScanSession(store).scan(scan_id, max_files, base, head, restart, incremental, retry_blocked, details=True)
 
 
-def automatic_scan(store, max_files=100, *, expected_primary=None):
+def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=None, time_budget_ms=None, remote_interval_ms=0):
     """Discover the remote default's committed objects without reading the feature tree."""
     from .access import require_maintainer
     from .execution_lock import ProjectExecutionLock
     require_maintainer()
     require(type(max_files) is int and 1 <= max_files <= 10000, 'invalid-scan-bound')
+    from time import monotonic
+    from .read_metrics import span
+    from . import primary_remote
+    require(total_files is None or type(total_files) is int and 1<=total_files<=10000,'invalid-scan-budget')
+    require(time_budget_ms is None or type(time_budget_ms) is int and 1000<=time_budget_ms<=1800000,'invalid-scan-budget')
+    require(type(remote_interval_ms) is int and 0<=remote_interval_ms<=86400000,'invalid-primary-check-interval')
+    deadline=monotonic()+time_budget_ms/1000 if time_budget_ms is not None else None
     if not store.path.exists():
         return {'ok': True, 'state': 'SKIPPED', 'reason': 'knowledge-store-absent'}
     root=store.project.root
@@ -457,6 +466,7 @@ def automatic_scan(store, max_files=100, *, expected_primary=None):
         with store.observation_connection() as db:
             binding=repository_binding.baseline(db)
             if binding is None:repository_binding.require_enrolled(store,db)
+            cached=primary_remote.reusable(db,root,binding,remote_interval_ms) if expected_primary is None else None
         if binding is None and discovery_source.git(root,'rev-parse','--verify','HEAD^{commit}'):
             with store.connection(True) as db:
                 binding=repository_binding.baseline(db)
@@ -464,7 +474,12 @@ def automatic_scan(store, max_files=100, *, expected_primary=None):
         if expected_primary is not None:
             require(discovery_source.primary_head(root)[:2]==expected_primary,
                     'primary-publication-source-changed')
-        ref,revision,remote=discovery_source.primary_head(root,refresh=True,binding=binding)
+        with span('git_remote_reuse' if cached else 'git_fetch'):
+            if cached:
+                ref,revision,remote=cached['branch'],cached['revision'],'recent-'+cached['state'].lower()
+                require(discovery_source.primary_head(root)[:2]==(ref,revision),'repository-ref-changed-during-fetch')
+            else:
+                ref,revision,remote=discovery_source.primary_head(root,refresh=True,binding=binding,expected_remote=expected_remote)
         if expected_primary is not None:
             require((ref,revision)==expected_primary and discovery_source.primary_head(root)[:2]==expected_primary,
                     'primary-publication-source-changed')
@@ -473,6 +488,8 @@ def automatic_scan(store, max_files=100, *, expected_primary=None):
             return {'ok':True,'state':'SKIPPED','reason':'primary-branch-unavailable'}
         if remote=='fetched':
             _retry_busy(lambda:store.record_primary_fetch(ref,revision,expected_remote))
+        if remote_interval_ms and not cached and binding and binding.get('remote')==expected_remote and expected_remote:
+            primary_remote.record_attempt(store,ref,revision,expected_remote,'VERIFIED' if remote=='fetched' else 'UNAVAILABLE')
         result={'ok':True,'branch':ref,'revision':revision,'remote':remote,'semantic_coverage_complete':False}
         with store.observation_connection() as db:
             require(life.enabled(db),'upgrade-required')
@@ -484,7 +501,8 @@ def automatic_scan(store, max_files=100, *, expected_primary=None):
             if unchanged:
                 unchanged_result={**result,'state':'SKIPPED','reason':'unchanged-source','scan_id':previous['id'],
                         'coverage_complete':previous['complete'],'candidate_count':0,'processed_files':0,'remaining_files':0}
-            snap=discovery_source.primary_inventory(root,ref,revision,before) if not unchanged else before
+            with span('discovery_inventory'):
+                snap=discovery_source.primary_inventory(root,ref,revision,before) if not unchanged else before
             old_files=before['files'] if before else {}
             changed={p for p in old_files.keys()|snap['files'].keys() if old_files.get(p)!=snap['files'].get(p)}
             result.update(source_identity=snap['identity'],baseline=before['identity'] if before else None,
@@ -519,9 +537,19 @@ def automatic_scan(store, max_files=100, *, expected_primary=None):
         session=ScanSession(store)
         session.expected_remote=expected_remote
         session._open(None,None,None,False,incremental,automatic=True,snapshot=snap,selected=changed if incremental else None)
+        processed=0
         while True:
-            state=session.scan(session.state['id'],max_files,incremental=incremental)
+            # At least one bounded chunk is checkpointed. Inventory, Git and
+            # atomic publication are not interruptible wall-clock operations.
+            chunk=min(max_files,total_files-processed) if total_files is not None else max_files
+            with span('discovery_chunk'):
+                state=session.scan(session.state['id'],chunk,incremental=incremental)
+            processed+=len(state['work']['paths_this_call'])
             if state['processing_complete']:break
+            if (total_files is not None and processed>=total_files) or (deadline is not None and monotonic()>=deadline):
+                return {**result,'state':'COMPLETED_WITH_GAPS','reason':'automatic-discovery-budget-exhausted',
+                        'scan_id':state['id'],'coverage_complete':False,'candidate_count':0,
+                        'processed_files':processed,'processed_this_call':processed,'remaining_files':state['counters']['remaining_files'],'checkpoint_pending':True}
         counters=state['counters']
         from collections import Counter
         gap_reasons=Counter((e.get('reason_code') or e.get('reason') or 'unknown')
@@ -529,7 +557,7 @@ def automatic_scan(store, max_files=100, *, expected_primary=None):
         return {**result,'reused_code_files':state.get('reused_code_files',0),'gap_reasons':dict(gap_reasons.most_common(20)),'state':state['state'],'mode':'incremental' if incremental else 'full',
                 'scan_id':state['id'],'coverage_complete':state['complete'],
                 'identity_complete':state.get('identity_verification',{}).get('complete',state['complete']),
-                'candidate_count':len(state['candidates']),'processed_files':counters['processed_files'],
+                'candidate_count':len(state['candidates']),'processed_files':counters['processed_files'],'processed_this_call':processed,
                 'failed_files':counters['failed_files'],'partial_files':counters['partially_processed_files'],
                 'remaining_files':counters['remaining_files']}
     finally:

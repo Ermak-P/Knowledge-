@@ -4,6 +4,8 @@ import { registerReadTools } from './read-tools.js';
 import { createContextService } from './context-service.js';
 import { registerContextPrompt } from './context-prompt.js';
 import { registerProjectCommands } from './project-commands.js';
+import { createReadPool } from './read-pool.js';
+import { createLearningQueue } from './learning-queue.js';
 import { directMessages, explicit, recordRead, readInput, review } from './learning.js';
 
 export const name = 'knowledge-dsh';
@@ -18,6 +20,7 @@ const noop = () => {};
 
 export function apply(ctx, config) {
   const options = settings(config), lifetime = new AbortController();
+  const learningPool=createReadPool(ctx.subprocess,options,lifetime.signal,true);
   const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), turnTimings=new WeakMap();
   // A detached/resumed delegated agent without a live tree owner is not a
   // root, and diagnostics must never throw while assembling its prompt.
@@ -67,7 +70,7 @@ export function apply(ctx, config) {
       const result = await fn();
       row.state = result.state;
       for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
-        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at'])
+        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at','remaining_files','processed_this_call','checkpoint_pending','cache_hit','learning_profile'])
         if (result[key] !== undefined) row[key] = result[key];
       return result;
     } catch (error) {
@@ -84,6 +87,8 @@ export function apply(ctx, config) {
   const run = (state, command, payload, signal) =>
     serialized(state.root, signal, () => {
       if (localRoot(state.agent) !== state.root) throw Error('Knowledge: workspace changed before start');
+      if(options.persistentLearning&&['scan','session-review-sources','session-review-ack','memory-learn'].includes(command))
+        return learningPool.pooled(state.root,{command,payload,total_files:options.learningMaxFiles,budget_ms:options.learningBudgetMs,interval_ms:options.remoteCheckIntervalMs,profile:options.profileLearning},signal).then(response=>response===undefined?invoke(ctx.subprocess,options,state.root,command,payload,signal):JSON.parse(response));
       return invoke(ctx.subprocess, options, state.root, command, payload, signal);
     });
 
@@ -131,6 +136,7 @@ export function apply(ctx, config) {
       active.delete(agent.session); state = undefined;
     }
     if (!root || (!task && !state)) return decision;
+    background.attach(agent,root);
     if (!state) {
       const report = {};
       const timing=turnTimings.get(agent.session);if(timing)report['Turn Timing']=timing;
@@ -158,41 +164,67 @@ export function apply(ctx, config) {
   });
 
   async function learn(state, signal, semantic) {
-    if (semantic && options.semanticLearning && (state.confluenceReads || state.confluenceRegistered))
-      await collect(state,signal);
-    if (signal.aborted || localRoot(state.agent) !== state.root) return;
+    if (semantic && options.semanticLearning && (state.confluenceReads || state.confluenceRegistered)){
+      const collected=await collect(state,signal);
+      if(!collected)return false;
+    }
+    if (signal.aborted || localRoot(state.agent) !== state.root) return false;
     const users = [...state.users.values()].filter(row => !state.handled.has(row.id)).slice(0,8);
     const direct = explicit(users);
     const other = users.filter(row => !direct.includes(row));
-    const reads = readInput(state.reads);
-    state.reads.clear();
+    if(options.backgroundLearning&&semantic&&direct.length){
+      const saved=await stage(state,'Explicit learning',signal,()=>run(state,'memory-learn',{user:direct,observations:[]},signal));
+      if(!saved)return false;
+      for(const row of direct)state.handled.add(row.id);
+      direct.length=0;
+    }
+    const reads = state.savedReads??readInput(state.reads);
+    let reviewKey,reviewRoute,reviewCompleted=false;
     let suggestions = { user: [], observations: [] };
     if (semantic && options.semanticLearning && (reads.reads.length || other.some(row => correction.test(row.text)))) {
       // Actual native source reads justify updating the primary snapshot for
       // technical learning even if the agent did not request Knowledge itself.
-      if (reads.reads.length) await discover(state, signal);
+      if (reads.reads.length) {
+        const discovery=await discover(state,signal);
+        if(!discovery||discovery.checkpoint_pending)return false;
+      }
+      const route=state.agent.model.current();
+      const cacheable=route&&!other.some(row=>correction.test(row.text));
       const sources = reads.reads.length && !signal.aborted ? await stage(state,'Review inputs',signal,() =>
-        run(state, 'session-review-sources', reads, signal)) : undefined;
+        run(state, 'session-review-sources', {...reads,...(cacheable?{review_route:[route.provider,route.model]}:{})}, signal)) : undefined;
+      if(reads.reads.length&&!sources)return false;
       const verified = sources?.sources ?? [];
+      reviewKey=sources?.review_key;reviewRoute=cacheable?[route.provider,route.model]:undefined;
       if (!signal.aborted && (verified.length || other.some(row => correction.test(row.text)))) {
+        if(!route)return false;
         const reviewed = await stage(state,'Review',signal,async () => ({
-          state: 'COMPLETED', ...(await review(ctx.llm,state.agent,other,verified,options.reviewTimeoutMs,signal))
+          state: 'COMPLETED', ...(await review(ctx.llm,state.agent,cacheable?[]:other,verified,options.reviewTimeoutMs,signal))
         }));
-        if (reviewed) suggestions = reviewed;
+        if (!reviewed)return false;
+        suggestions = reviewed;reviewCompleted=reviewed.cacheable===true;
       }
     }
-    if (signal.aborted || localRoot(state.agent) !== state.root) return;
+    if (signal.aborted || localRoot(state.agent) !== state.root) return false;
     const user = [...direct, ...suggestions.user].slice(0,8);
     const observations = suggestions.observations;
     if (user.length || observations.length) {
       const result = await stage(state,'Learning',signal,() =>
         run(state, 'memory-learn', { user, observations }, signal));
-      if (!result) return; // an admitted explicit user rule can be retried at a later stop boundary
+      if (!result) return false;
+      if(result.rejected)reviewCompleted=false;
     } else {
       await stage(state,'Learning',signal,async () => ({state:'SKIPPED',reason:'no-durable-learning'}));
     }
+    if(reviewCompleted&&reviewKey){
+      const ack=await stage(state,'Review cache',signal,()=>run(state,'session-review-ack',{...reads,review_route:reviewRoute,review_key:reviewKey},signal));
+      if(!ack)return false;
+    }
     for (const row of users) state.handled.add(row.id);
+    state.reads.clear();
+    return true;
   }
+
+  const background=createLearningQueue({lifetime:lifetime.signal,localRoot,learn,enabled:options.backgroundLearning&&options.semanticLearning});
 
   ctx.on('agent/assistant-stream', ({agent,frame})=>{
     const timing=turnTimings.get(agent.session);if(!timing)return;
@@ -206,10 +238,12 @@ export function apply(ctx, config) {
     const state = active.get(agent.session);
     if (state?.turn !== turn || localRoot(agent) !== state.root || signal.aborted) return;
     const timing=turnTimings.get(agent.session);if(timing)timing.stopping_ms=Math.round(performance.now()-timing.startedAt);
-    await learn(state, signalFor(agent.session,signal), true);
+    if(!options.backgroundLearning||!options.semanticLearning)await learn(state, signalFor(agent.session,signal), true);
   });
 
   ctx.on('session/event', (session, event) => {
+    if(event.type==='turn/start')background.start(session);
+    if(event.type==='turn/end')background.end(session);
     if(event.type==='turn/start')turnTimings.set(session,{state:'RUNNING',startedAt:performance.now(),knowledge_calls:0,model_messages:0,usage_messages:0,input_tokens:0,output_tokens:0});
     const timing=turnTimings.get(session);
     if(timing&&event.type==='assistant/message'){
@@ -227,6 +261,7 @@ export function apply(ctx, config) {
     if (event.type === 'workspace-root/change') {
       contextService.abort(session);turnTimings.delete(session);
       status.delete(session);
+      background.detach(session,true);
       sessions.get(session)?.abort();sessions.delete(session);
     }
     if(event.type==='turn/end' && ['aborted','cancelled','error','blocked'].includes(event.data.reason?.kind))contextService.abort(session);
@@ -239,6 +274,7 @@ export function apply(ctx, config) {
         if (state.users.size < 32) state.users.set(row.id, row);
     } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
       active.delete(session);
+      if(options.backgroundLearning&&options.semanticLearning&&event.data.reason?.kind==='completed'&&localRoot(state.agent)===state.root)background.enqueue(state);
       // The serial stopping hook does not run for errors/blocked turns.
       // Preserve exact explicit rules if the model failed, never learn from
       // aborted turns or from failed technical work. Next Discovery serializes
@@ -250,9 +286,10 @@ export function apply(ctx, config) {
   });
   ctx.on('session/disposed', session => {
     contextService.abort(session);turnTimings.delete(session);
+    background.detach(session);
     sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
   });
   registerProjectCommands(ctx, { options, lifetime, active, status, rootOf, localRoot,
-    signalFor, serialized, invalidateRoot: contextService.invalidateRoot, collect, confluenceState });
+    signalFor, serialized, invalidateRoot: contextService.invalidateRoot, collect, confluenceState, learningStatus:background.status });
   ctx.effect(() => () => lifetime.abort());
 }

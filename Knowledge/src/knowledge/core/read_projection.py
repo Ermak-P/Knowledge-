@@ -23,7 +23,7 @@ from .util import KnowledgeError
 MAGIC = b'KnowledgeReadProjection-v1\0'
 MAX_PROJECTION_BYTES = 192 * 1024 * 1024
 MAX_LOGICAL_BYTES = 1024 * 1024 * 1024
-# These two values are read live in _scope; neither participates in graph,
+# These observations are read live by their owning paths; none participates in graph,
 # ownership, scan, publication or lexical-index validation.
 TELEMETRY = ('publication-fetch-v1', 'primary-remote-check-v1')
 # Only tables absent from the committed graph/ownership validator, or whose
@@ -132,7 +132,7 @@ def logical_digest(db, *, authority=False):
             quoted='"'+name.replace('"','""')+'"'
             query='SELECT * FROM '+quoted+' NOT INDEXED'
             if name=='metadata':
-                query+=' WHERE key IS NULL OR (key COLLATE BINARY NOT IN (?,?)'
+                query+=" WHERE key IS NULL OR (key COLLATE BINARY NOT IN (?,?) AND key NOT GLOB 'source-review-v1:*'"
                 if authority:
                     query+=" AND key NOT GLOB 'capture-observation-v1:*' AND key NOT GLOB 'candidate-refresh-v1:*' AND key NOT GLOB 'publication-attempt-v1:*'"
                 query+=')'

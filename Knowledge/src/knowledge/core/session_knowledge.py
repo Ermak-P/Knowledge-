@@ -3,7 +3,7 @@ import hashlib
 from pathlib import PurePosixPath
 from . import learning, operations, source_reader
 from .project import safe_path
-from .util import KnowledgeError, canonical_json, require
+from .util import KnowledgeError, canonical_json, require, digest
 
 
 def rules(store,payload):
@@ -27,13 +27,16 @@ def context(store,payload):
 
 
 def review_sources(store,payload):
-    require(isinstance(payload,dict) and set(payload)=={'reads'} and isinstance(payload['reads'],list)
+    require(isinstance(payload,dict) and set(payload) in ({'reads'},{'reads','review_route'}) and isinstance(payload['reads'],list)
             and len(payload['reads'])<=8,'invalid-review-reads')
+    route=payload.get('review_route')
+    require(route is None or isinstance(route,list) and len(route)==2 and all(isinstance(v,str) and 0<len(v)<=256 for v in route),'invalid-review-route')
     result={'ok':True,'state':'COMPLETED','sources':[]}
     if not store.path.exists():return {**result,'state':'SKIPPED','reason':'knowledge-store-absent'}
     scan=learning.primary_scan(store)
     if not scan:return {**result,'state':'SKIPPED','reason':'primary-snapshot-unavailable'}
     snap=scan['snapshot'];root=store.project.root
+    truncated=False
     for read in payload['reads']:
         try:
             require(isinstance(read,dict) and set(read)=={'path','lines'},'invalid-review-read')
@@ -53,15 +56,45 @@ def review_sources(store,payload):
             require(not meta['partial'],'lesson-evidence-unverified')
             source=text.splitlines();verified=[]
             for line in lines:
-                require(isinstance(line,dict) and set(line)=={'number','text'} and type(line['number']) is int
-                        and isinstance(line['text'],str),'invalid-review-line')
-                n=line['number'];value=line['text'].strip()
+                require(isinstance(line,dict) and set(line) in ({'number','text'},{'number','sha256'}) and type(line['number']) is int
+                        and isinstance(line.get('text',line.get('sha256')),str),'invalid-review-line')
+                n=line['number']
+                if 'sha256' in line:
+                    if not 0<n<=len(source):continue
+                    value=source[n-1].strip()
+                    if hashlib.sha256(value.encode()).hexdigest()!=line['sha256']:continue
+                else:value=line['text'].strip()
                 if not (0<n<=len(source) and 0<len(value)<=1000 and source[n-1].strip()==value):continue
                 operations.reject_secrets(value)
                 verified.append({'number':n,'text':value})
             if not verified:continue
             item={'path':path,'hash':entry['hash'],'lines':verified}
-            if len(canonical_json(result['sources']+[item]).encode('utf-8'))>20000:continue
+            if len(canonical_json(result['sources']+[item]).encode('utf-8'))>20000:
+                truncated=True;continue
             result['sources'].append(item)
         except (KnowledgeError,OSError,UnicodeError,ValueError,TypeError):continue
+    if route and result['sources'] and not truncated:
+        key=digest(['source-review-v1',store.project.identity,route,result['sources']])
+        with store.observation_connection() as db:
+            from .repository_binding import guard
+            guard(store,db)
+            hit=db.execute('SELECT 1 FROM metadata WHERE key=?',('source-review-v1:'+key,)).fetchone()
+        result.update(review_key=key,cache_hit=bool(hit))
+        if hit:result['sources']=[]
     return result
+
+def acknowledge_review(store,payload):
+    from .metadata_types import hex64
+    from .repository_binding import guard
+    from . import lifecycle as life
+    require(isinstance(payload,dict) and set(payload)=={'reads','review_route','review_key'} and hex64(payload['review_key']),'invalid-review-cache-key')
+    key=payload['review_key']
+    from .access import consumer_scope
+    with consumer_scope():
+        verified=review_sources(store,{k:payload[k] for k in ('reads','review_route')})
+    require(verified.get('review_key')==key,'review-cache-source-changed')
+    with store.connection_for_remote_check() as db:
+        guard(store,db)
+        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('source-review-v1:'+key,life.now()))
+        db.execute("DELETE FROM metadata WHERE key IN (SELECT key FROM metadata WHERE key LIKE 'source-review-v1:%' ORDER BY value DESC,key LIMIT -1 OFFSET 1024)")
+    return {'ok':True,'state':'COMPLETED'}

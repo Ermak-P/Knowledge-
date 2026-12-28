@@ -129,3 +129,64 @@ def submit_git_batch(store, values, *, checkpoint, candidate):
             _write_refreshes(db, refreshes)
             checkpoint('queue-written')
     return receipts
+
+
+def submit_reviewed_batch(store, values, snapshot, *, candidate, checkpoint):
+    """Admit source-reviewed proposals in one fully validated write snapshot."""
+    from .learning import REVIEW_PROVENANCES, reviewed_proof
+    from .discovery_reconciliation import CandidateIndex, equivalent_candidate, refresh_pending
+    from .discovery_source import primary_current, VERSION
+    from .discovery_history import scan_rows
+    from .util import normalized
+    from .read_metrics import span
+    from .confluence_sync import note_candidate
+    items=[candidate(value) for value in values]
+    require(0<len(items)<=8,'invalid-reviewed-batch-size')
+    with store.connection(True) as db:
+        require(life.enabled(db),'upgrade-required')
+        require(primary_current(store.project.root,snapshot),'primary-publication-source-changed')
+        require(any(scan.get('source_verified') and scan['snapshot'].get('primary_ref')==snapshot['primary_ref']
+                    for _,scan in scan_rows(db,sources={snapshot['identity']},revision=snapshot['revision'],extractor=VERSION,header_only=True)),
+                'primary-snapshot-unavailable')
+        with span('learning_dedup'):
+            claims=store._records(db)['claims']
+            ids={c['id'] for c in claims}
+            statements={normalized(c['statement']) for c in claims}
+            queue=store._queue_rows(db)
+            index=CandidateIndex(db,queue)
+            history={}
+            exact={}
+            for cid,status,raw,prior in queue:
+                exact.setdefault(cid,(cid,prior))
+                exact.setdefault(raw,(cid,prior))
+                if prior['version']==2 and prior['reason'] in REVIEW_PROVENANCES:
+                    for op in prior['operations']:
+                        if op['kind']=='claims':
+                            history.setdefault(op['id'],[]).append((cid,status,prior['source']))
+            pending=[]
+            for item in items:
+                require(item['source']=={'identity':snapshot['identity'],'revision':snapshot['revision'],'kind':'primary-commit'}
+                        and reviewed_proof(store.project.root,item,snapshot),'lesson-evidence-unverified')
+                claim=item['operations'][1]['payload']
+                identifier=claim['id']
+                if identifier in ids or normalized(claim['statement']) in statements or equivalent_candidate(db,item,index):continue
+                if any(status in ('rejected','deferred','imported') or
+                       (status=='pending' and cid not in index.links and source==item['source'])
+                       for cid,status,source in history.get(identifier,[])):continue
+                cid=digest(item);raw=canonical_json(item)
+                existing=exact.get(cid) or exact.get(raw)
+                if existing:
+                    require(existing[1]==item,'candidate-identity-conflict')
+                    continue
+                pending.append((cid,raw,item))
+                exact[cid]=exact[raw]=(cid,item)
+                index.add(cid,item,'pending')
+                history.setdefault(identifier,[]).append((cid,'pending',item['source']))
+        with span('learning_write'):
+            for cid,raw,item in pending:
+                db.execute('INSERT INTO queue VALUES (?,?,?,NULL)',(cid,pack(raw),'pending'))
+                note_candidate(db,cid,item)
+                refresh_pending(db,cid,item,index)
+            require(primary_current(store.project.root,snapshot),'primary-publication-source-changed')
+            if pending:checkpoint('queue-written')
+        return len(pending)

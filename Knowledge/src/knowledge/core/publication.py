@@ -196,8 +196,10 @@ def summary(db,scan):
         return {'state':'UNKNOWN','scan_id':scan['id'],'next_action':None,'reason':getattr(error,'code','publication-status-unavailable')}
 
 
-def fetch_info(db):
+def fetch_info(db,*,include_remote=False):
     row=db.execute('SELECT value FROM metadata WHERE key=?',(FETCH_KEY,)).fetchone()
     if not row:return None
     value=loads(row[0])
-    return {key:value[key] for key in ('at','branch','revision')} if isinstance(value,dict) and all(isinstance(value.get(k),str) for k in ('at','branch','revision')) else None
+    from .metadata_types import fetch_shape
+    if not fetch_shape(value):return None
+    return {key:value[key] for key in ('at','branch','revision','remote') if key in value and (key!='remote' or include_remote)}

@@ -300,7 +300,6 @@ export async function collectPages(state,llm,run,options,signal) {
     const key=pageKey(page);
     if (!latest.has(key) || latest.get(key).version<page.version) latest.set(key,page);
   }
-  state.pages.clear();
   for (const item of state.confluenceConflicts) {
     const [instance,page_id,version]=JSON.parse(item), key=pageKey({instance,page_id});
     conflicts.set(key,Math.max(version,conflicts.get(key) ?? 0));
@@ -318,6 +317,7 @@ export async function collectPages(state,llm,run,options,signal) {
     signal.throwIfAborted();
     try {
       const registered=await call('register_snapshot',page);
+      for(const [key,captured] of state.pages)if(pageKey(captured)===pageKey(page)&&captured.version<=page.version)state.pages.delete(key);
       report.pages_registered+=Number(registered.result==='registered');
       const {sync}=registered;
       if (sync.action==='SKIP_ANALYSIS') {

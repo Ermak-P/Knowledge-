@@ -174,4 +174,6 @@ See [K42–K44 qualification and operations](docs/ENGINEERING-K42-K44.md) for la
 
 See [K45–K47 trust and protocol fixes](docs/ENGINEERING-K45-K47.md) for consistent confidence, impact response budgets, and maintenance input validation.
 
+See [K48–K54 background learning and performance](docs/ENGINEERING-K48-K54.md) for bounded Discovery, transactional reviewed admission, cache and managed background jobs.
+
 See the [structural refactoring and verification report](docs/STRUCTURAL-REFACTORING.md) for responsibility boundaries, repeatable complexity diagnostics, and unchanged-contract checks.

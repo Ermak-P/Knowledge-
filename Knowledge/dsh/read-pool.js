@@ -16,7 +16,7 @@ export const POOLED_READ_TOOLS = new Set([
   'knowledge_dictionary','knowledge_architecture','knowledge_runtime','knowledge_gaps'
 ]);
 
-export function createReadPool(subprocess, options, lifetime) {
+export function createReadPool(subprocess, options, lifetime, learning=false) {
   const workers = new Map(), settling=new Set();
   const idleMs=options.readWorkerIdleMs;
   let sequence=0;
@@ -43,7 +43,7 @@ export function createReadPool(subprocess, options, lifetime) {
   }
   function start(root,key) {
     const handle=subprocess.spawn({
-      argv:[options.python,'-I','-B','-X','utf8','-m','knowledge.adapters.dsh.native_read','--root',root,'--worker',...(options.profileReads?['--profile']:[])],
+      argv:[options.python,'-I','-B','-X','utf8','-m',...(learning?['knowledge.core.learning_worker','--root',root]:['knowledge.adapters.dsh.native_read','--root',root,'--worker',...(options.profileReads?['--profile']:[])])],
       // Keep the installed plugin directory as cwd so an idle Windows child
       // cannot pin a project directory. --root is the sole project binding.
       cwd:fileURLToPath(new URL('.',import.meta.url)), signal:lifetime, graceMs:2000,
@@ -77,8 +77,9 @@ export function createReadPool(subprocess, options, lifetime) {
   }
   async function pooled(root,request,signal) {
     signal.throwIfAborted();lifetime.throwIfAborted();
-    const key=JSON.stringify([root,request.tool==='knowledge_context'?'context':'engineering']);
+    const key=JSON.stringify([root,learning?'learning':request.tool==='knowledge_context'?'context':'engineering']);
     let w=workers.get(key);
+    const started=performance.now(), reused=!!w;
     // A concurrent caller gets its own managed one-shot process. Its timeout
     // and cancellation cannot terminate another caller's active read.
     if(w?.busy)return undefined;
@@ -95,7 +96,7 @@ export function createReadPool(subprocess, options, lifetime) {
     const id=++sequence, input=JSON.stringify({id,request})+'\n';
     if(Buffer.byteLength(input,'utf8')>MAX_INPUT){arm(w);return undefined;}
     w.busy=true;w.id=id;
-    const deadline=AbortSignal.any([signal,lifetime,AbortSignal.timeout(options.readTimeoutMs)]);
+    const deadline=AbortSignal.any([signal,lifetime,AbortSignal.timeout(learning?options.timeoutMs:options.readTimeoutMs)]);
     try{
       const frame=await new Promise((resolve,reject)=>{
         w.finish=resolve;w.fail=reject;
@@ -116,8 +117,12 @@ export function createReadPool(subprocess, options, lifetime) {
           .map(k=>[k,{ms:frame.profile.timings[k].ms,calls:frame.profile.timings[k].calls}]));
         console.error('[knowledge-dsh] Read timings '+JSON.stringify({worker:true,elapsed_ms:frame.profile.elapsed_ms,timings}));
       }
-      if(!value.ok)throw Error(frame.response);
-      return frame.response;
+      if(learning&&value.learning_profile){
+        const elapsedMs=Math.round(performance.now()-started);
+        value.learning_profile={...value.learning_profile,worker_reused:reused,transport_ms:Math.max(0,elapsedMs-value.learning_profile.elapsed_ms)};
+      }
+      if(!value.ok)throw Error(learning?'Knowledge: '+(/^[a-z0-9-]{1,100}$/.test(value.error)?value.error:'backend-failed'):frame.response);
+      return learning?JSON.stringify(value):frame.response;
     } catch(error) {
       // No automatic reuse of an uncertain/cancelled process.
       await retire(w,error);
@@ -142,5 +147,5 @@ export function createReadPool(subprocess, options, lifetime) {
     }
     return invokeRead(subprocess,options,root,tool,args,signal,rulesTask);
   }
-  return {read,dispose};
+  return {read,dispose,pooled};
 }

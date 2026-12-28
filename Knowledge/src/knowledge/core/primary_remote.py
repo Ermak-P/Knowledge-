@@ -31,13 +31,39 @@ def public_info(db):
 
 
 def recent(value,ref,revision,remote,interval_ms):
-    if not value or value.get('branch')!=ref or value.get('revision')!=revision or value.get('remote',remote)!=remote:
+    if not value or value.get('branch')!=ref or value.get('revision')!=revision or value.get('remote')!=remote:
         return False
     try:
         age=(datetime.now(timezone.utc)-datetime.fromisoformat(value['at'])).total_seconds()*1000
         return 0<=age<interval_ms
     except (ValueError,TypeError,KeyError):
         return False
+
+
+def reusable(db,root,enrolled,interval):
+    """Reuse only an attempt bound to the current local ref and enrolled remote."""
+    if not interval or not enrolled:return None
+    ref,revision,_=git.primary_head(root)
+    remote=binding.remote_key(root)
+    if not remote or not ref or not revision or enrolled.get('remote')!=remote:return None
+    binding.verify(root,enrolled,revision)
+    fetched=publication.fetch_info(db,include_remote=True)
+    if recent(fetched,ref,revision,remote,interval):
+        return {'branch':ref,'revision':revision,'state':'VERIFIED','at':fetched['at'],'reason':'recent-verified-fetch'}
+    previous=info(db)
+    if recent(previous,ref,revision,remote,interval):
+        return {**previous,'reason':'recent-remote-check'}
+    return None
+
+
+def record_attempt(store,ref,revision,remote,state):
+    data={'at':datetime.now(timezone.utc).isoformat(),'branch':ref,'revision':revision,'remote':remote,'state':state}
+    with store.connection_for_remote_check() as db:
+        require(git.primary_head(store.project.root)[:2]==(ref,revision) and binding.remote_key(store.project.root)==remote,
+                'repository-ref-changed-during-fetch')
+        binding.guard(store,db)
+        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',(KEY,canonical_json(data)))
+    return data
 
 
 def check(store,request):
@@ -58,16 +84,10 @@ def check(store,request):
             remote=binding.remote_key(root)
             if not remote or not ref or not revision:
                 return {'ok':True,'state':'SKIPPED','reason':'primary-remote-unavailable'}
-            interval=request['interval_ms']
-            previous=info(db)
-            # A recent successful full/manual scan is also a remote check.
-            fetched=publication.fetch_info(db)
-            if recent(fetched,ref,revision,remote,interval) and enrolled.get('remote')==remote:
-                return {'ok':True,'state':'SKIPPED','reason':'recent-verified-fetch','branch':ref,'revision':revision,
-                        'remote_check':'VERIFIED','checked_at':fetched['at']}
-            if recent(previous,ref,revision,remote,interval):
-                return {'ok':True,'state':'SKIPPED','reason':'recent-remote-check','branch':ref,'revision':revision,
-                        'remote_check':previous['state'],'checked_at':previous['at']}
+            cached=reusable(db,root,enrolled,request['interval_ms'])
+            if cached:
+                return {'ok':True,'state':'SKIPPED','reason':cached['reason'],'branch':ref,'revision':revision,
+                        'remote_check':cached['state'],'checked_at':cached['at']}
         checked_ref,checked_revision,outcome=git.primary_head(root,refresh=True,binding=enrolled,expected_remote=remote)
         require(checked_ref==ref and binding.remote_key(root)==remote,'repository-remote-changed-during-fetch')
         state='VERIFIED' if outcome=='fetched' else 'UNAVAILABLE'
@@ -75,12 +95,7 @@ def check(store,request):
             store.record_primary_fetch(ref,checked_revision,remote)
         # Keep the latest attempt distinct from last successful verification.
         # The latter must not advance during a failed fetch.
-        data={'at':datetime.now(timezone.utc).isoformat(),'branch':ref,'revision':checked_revision,'remote':remote,'state':state}
-        with store.connection_for_remote_check() as db:
-            require(git.primary_head(root)[:2]==(ref,checked_revision) and binding.remote_key(root)==remote,
-                    'repository-ref-changed-during-fetch')
-            binding.guard(store,db)
-            db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',(KEY,canonical_json(data)))
+        data=record_attempt(store,ref,checked_revision,remote,state)
         return {'ok':True,'state':'COMPLETED' if state=='VERIFIED' else 'COMPLETED_WITH_GAPS',
                 'reason':'remote-advanced' if checked_revision!=revision else 'remote-current' if state=='VERIFIED' else 'remote-unavailable',
                 'branch':ref,'revision':checked_revision,'remote_check':state,'checked_at':data['at']}

@@ -36,13 +36,17 @@ def fingerprint_value(key,value):need(isinstance(value,str) and FINGERPRINT.full
 
 def timestamp(key,value):need(stamp(value))
 
+def review_cache(key,value):need(hex64(key.rsplit(':',1)[-1]) and stamp(value))
+
 def count(key,value):need(isinstance(value,str) and value.isascii() and value.isdecimal())
 
 def fetch_shape(value,remote=False):
     fields={'at','branch','revision'}|({'remote','state'} if remote else set())
-    return (isinstance(value,dict) and set(value)==fields and stamp(value['at']) and isinstance(value['branch'],str)
+    return (isinstance(value,dict) and (set(value)==fields or not remote and set(value)==fields|{'remote'})
+            and stamp(value['at']) and isinstance(value['branch'],str)
             and value['branch'].startswith('refs/remotes/origin/') and isinstance(value['revision'],str) and SHA.fullmatch(value['revision'])
-            and (not remote or hex64(value['remote']) and value['state'] in ('VERIFIED','UNAVAILABLE')))
+            and ('remote' not in value or hex64(value['remote']))
+            and (not remote or value['state'] in ('VERIFIED','UNAVAILABLE')))
 
 
 def fetch(key,value):need(fetch_shape(loads(value)))
@@ -102,7 +106,7 @@ EXACT={
     'migration':project(obj),'sqlite-identity-migration-v1':project(obj,'prior-archive-unsupported'),
 }
 PREFIX={
-    'update-by-cr:':project(obj),'operational-transfer:':project(transfer),
+    'source-review-v1:':observation(review_cache),'update-by-cr:':project(obj),'operational-transfer:':project(transfer),
     'candidate-refresh-v1:':project(obj),'capture-observation-v1:':project(capture),
     'semantic-provider-v1:':project(semantic),'candidate-template-v1:':project(template),
     'engineering-v1:':project(obj),'engineering-archive-v1:':project(obj),'publication-attempt-v1:':project(attempt,'archive-reset'),

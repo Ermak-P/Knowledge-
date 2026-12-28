@@ -83,13 +83,14 @@ export async function review(llm, agent, users, sources, timeoutMs, callerSignal
   const selected = new Set(output.user.filter(id => typeof id === 'string'));
   const user = users.filter(row => selected.has(row.id));
   const observations = [], seen = new Set();
+  let cacheable=output.observations.length<8&&output.user.every(id=>typeof id==='string'&&users.some(row=>row.id===id));
   for (const item of output.observations) {
     const source = sources.find(s => s.path === item?.path);
     const anchor = source?.lines.find(line => line.number === item?.line)?.text;
     const statement = typeof item?.statement === 'string' ? item.statement.trim() : '';
-    if (!anchor || statement.length < 5 || statement.length > 500 || seen.has(statement)) continue;
+    if (!anchor || statement.length < 5 || statement.length > 500 || seen.has(statement)) {cacheable=false;continue;}
     seen.add(statement);
     observations.push({ path: source.path, line: item.line, anchor, statement, hashes: [source.hash] });
   }
-  return { user, observations };
+  return { user, observations, cacheable };
 }

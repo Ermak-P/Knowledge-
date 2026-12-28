@@ -4,7 +4,7 @@ import { workspace, invoke, invokeMaintenance } from './backend.js';
 // Commands use the same project serialization and workspace lifetime as tools.
 // Keeping registration here makes the root plugin a lifecycle entry point.
 export function registerProjectCommands(ctx, { options, lifetime, active, status, rootOf, localRoot,
-  signalFor, serialized, invalidateRoot, collect, confluenceState }) {
+  signalFor, serialized, invalidateRoot, collect, confluenceState, learningStatus }) {
   for (const [name, command, description] of [
     ['knowledge-init','manual-init','Create the project Knowledge database, discover primary source and import validated candidates'],
     ['knowledge-update','manual-update','Refresh Knowledge, import validated candidates and compact if needed (--force-repack to always compact)']
@@ -193,7 +193,7 @@ export function registerProjectCommands(ctx, { options, lifetime, active, status
         // uses a read-only telemetry transaction and may report maintenance-busy.
         const result = await invoke(ctx.subprocess,options,root,'status-summary',undefined,operationSignal);
         if (!sameWorkspace()) return {kind:'error',text:'Knowledge: workspace changed; retry status.'};
-        return {kind:'success',text:JSON.stringify({...result,phases:phases()},null,2)};
+        return {kind:'success',text:JSON.stringify({...result,background_learning:learningStatus?.(root),phases:phases()},null,2)};
       } catch (error) {
         if (!sameWorkspace())
           return {kind:'error',text:'Knowledge: workspace changed; retry status.'};

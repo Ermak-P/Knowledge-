@@ -8,8 +8,9 @@ from .util import loads, emit_json, KnowledgeError, read_text, fit_read_response
 
 def parser():
     p=argparse.ArgumentParser(description='Knowledge: explicit project-local evidence store')
-    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','confluence-source-status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','engineering-archive','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
+    p.add_argument('command',choices=['version','init','validate','submit','prepare','apply','acknowledge','context','lookup','status','status-summary','confluence-collect','confluence-source-status','recover','export','migrate-preview','migrate-apply','restore-legacy','upgrade-preview','upgrade-apply','scan','scan-status','reconcile','review','history','memory-teach','memory-learn','session-context','session-rules','session-review-sources','session-review-ack','manual-init','manual-update','auto-update','prime-context','primary-check','repository-bind-preview','repository-bind-apply','lesson-review-preview','lesson-review-submit','lesson-review-inventory','memory-lookup','memory-inspect','memory-history','memory-retire','semantic-index','semantic-symbols','semantic-navigation','engineering-manage','engineering-archive','test-results','impact','test-knowledge','traceability','decisions','overlay','dictionary','architecture','runtime-knowledge','gaps','evaluate','runtime-import'])
     p.add_argument('--root',required=True)
+    p.add_argument('--profile-learning',action='store_true')
     p.add_argument('--input',type=Path)
     p.add_argument('--native-review',action='store_true',help='Attribute reviewed learning to the standalone DSH plugin')
     p.add_argument('--plan')
@@ -23,6 +24,9 @@ def parser():
     p.add_argument('--destination')
     p.add_argument('--scan-id')
     p.add_argument('--max-files',type=int,default=50)
+    p.add_argument('--total-files',type=int)
+    p.add_argument('--scan-budget-ms',type=int)
+    p.add_argument('--remote-interval-ms',type=int,default=0)
     p.add_argument('--base')
     p.add_argument('--head')
     p.add_argument('--retry-blocked',action='store_true')
@@ -56,7 +60,9 @@ def parser():
 
 
 def session_input(a,limit=65536):
-    raw=read_text(a.input) if a.input else sys.stdin.buffer.read(limit+1).decode('utf-8')
+    if hasattr(a,'worker_input'):
+        raw=a.worker_input
+    else:raw=read_text(a.input) if a.input else sys.stdin.buffer.read(limit+1).decode('utf-8')
     if len(raw.encode('utf-8'))>limit:raise KnowledgeError('memory-input-too-large')
     return loads(raw)
 
@@ -211,7 +217,7 @@ def lesson_command(a, store, life):
 def automatic_scan(a, store, discovery):
     if a.command!='scan' or a.scan_id or a.base or a.head or a.restart or a.incremental or a.retry_blocked:
         raise KnowledgeError('automatic-scan-controls-conflict')
-    result=discovery.automatic_scan(store,a.max_files)
+    result=discovery.automatic_scan(store,a.max_files,total_files=a.total_files,time_budget_ms=a.scan_budget_ms,remote_interval_ms=a.remote_interval_ms)
     if a.input:
         from .learning import project_rules
         raw=read_text(a.input)
@@ -238,6 +244,9 @@ def store_command(a):
         return repository_command(a, store)
     if a.command.startswith('lesson-review-'):
         return lesson_command(a, store, life)
+    if a.command=='session-review-ack':
+        from .session_knowledge import acknowledge_review
+        return acknowledge_review(store,session_input(a))
     if a.command=='primary-check':
         from .primary_remote import check
         return check(store,session_input(a))
@@ -318,6 +327,8 @@ COMMAND_ROUTES = {
 READ_ONLY_COMMANDS = frozenset(('version', 'validate', 'context', 'lookup', 'status', 'export', 'reconcile', 'history', 'scan-status', 'memory-lookup', 'memory-inspect', 'memory-history', 'semantic-symbols', 'impact', 'test-knowledge', 'traceability', 'decisions', 'overlay', 'dictionary', 'architecture', 'runtime-knowledge', 'gaps', 'evaluate'))
 
 def execute(a):
+    if (a.total_files is not None or a.scan_budget_ms is not None or a.remote_interval_ms) and not (a.command=='scan' and a.automatic):
+        raise KnowledgeError('automatic-scan-controls-conflict')
     if a.cursor is not None and a.command!='gaps':
         raise KnowledgeError('cursor-requires-gaps')
     if a.force_repack and a.command!='manual-update':
@@ -339,10 +350,8 @@ def execute(a):
 
 def main():
     args=parser().parse_args()
-    try:
-        result=execute(args)
-    except (KnowledgeError,OSError,TypeError,KeyError,ValueError) as e:
-        result={'ok':False,'error':getattr(e,'code','input-or-filesystem-error'),'details':getattr(e,'details',None)}
+    from .learning_worker import dispatch
+    result=dispatch(args,execute)
     if args.command == 'impact' and 256 <= args.max_bytes <= 1000000:
         result = fit_read_response(result, args.max_bytes)
     emit_json(result)

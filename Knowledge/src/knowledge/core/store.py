@@ -236,7 +236,7 @@ class Store:
                         primary_head(self.project.root)[:2]==(ref,revision),'repository-ref-changed-during-fetch')
                 verify(self.project.root,baseline(db),revision,allow_remote_change=True)
                 db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
-                           (FETCH_KEY,canonical_json({'at':life.now(),'branch':ref,'revision':revision})))
+                           (FETCH_KEY,canonical_json({'at':life.now(),'branch':ref,'revision':revision,**({'remote':remote} if remote else {})})))
 
     @contextmanager
     def connection_for_remote_check(self):
@@ -272,7 +272,9 @@ class Store:
                     # may safely ignore it on builds without mmap support.
                     db.execute('PRAGMA mmap_size=201326592')
                 db.execute('BEGIN IMMEDIATE' if write and not deferred else 'BEGIN')
-            if scope=='full':require(db.execute('PRAGMA quick_check').fetchone() == ('ok',), 'corrupt-database')
+            if scope=='full':
+                with span('db_quick_check'):
+                    require(db.execute('PRAGMA quick_check').fetchone() == ('ok',), 'corrupt-database')
             metadata = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('format','project','p1','migration')"))
             require(metadata.get('format') == 'knowledge-sqlite-v1', 'unsupported-store-format')
             require(metadata.get('project') == self.project.identity, 'project-identity-mismatch',
@@ -286,7 +288,8 @@ class Store:
             extension=metadata.get('p1')
             require(extension in (None,'1'),'unsupported-extension-version')
             with validation_schemas():
-                if scope=='full' or (scope=='canonical' and extension is None):self._check_control(db)
+                if scope=='full' or (scope=='canonical' and extension is None):
+                    with span('db_control_validation'):self._check_control(db)
                 elif scope=='canonical':
                     from .read_snapshot import validate
                     validate(self, db)

@@ -155,7 +155,12 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `updateWaitMs` | 30000 | Time a read waits for automatic update before returning an operation ID. |
 | `persistentReads` | true | Fixed-project managed readonly workers for context and canonical engineering reads; false restores one-shot reads. |
 | `readWorkerIdleMs` | 60000 | Retire an unused worker after this interval. At most four resident workers globally, independent context/engineering lanes per root; concurrent busy reads use one-shot transport. |
-| `remoteCheckIntervalMs` | 900000 | Check remote primary on an engineering context read at most once per 15 minutes by default; 0 disables polling on demand. |
+| `remoteCheckIntervalMs` | 900000 | Share the persisted remote check across Context and automatic Learning. 0 disables on-demand Context polling and forces Learning to fetch when it scans. Manual maintenance always refreshes. |
+| `backgroundLearning` | true | Queue completed turns and perform semantic Learning outside the foreground turn; a new turn preempts the managed backend/model work. False restores serial compatibility behavior. |
+| `persistentLearning` | true | Reuse a managed, fixed-root Python process for Discovery, review input, reviewed admission and review acknowledgement. Same idle timeout as read workers; no reused SQLite transaction. |
+| `learningMaxFiles` | 100 | Maximum extracted files per automatic Learning invocation (25 per internal chunk). |
+| `learningBudgetMs` | 15000 | Cooperative elapsed budget between Discovery checkpoints; inventory, Git and atomic completion may exceed it. |
+| `profileLearning` | true | Numeric per-phase backend, startup/transport, validation and admission timing in `/knowledge-status` and host logs. |
 | `profileReads` | false | Log bounded numeric timings for the read transport and verified backend phases (no query text, paths or claims). |
 | `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
@@ -212,7 +217,7 @@ per page; use smaller study batches or the explicit collection workflow for othe
 formats or larger pages (explicit snapshot registration accepts up to the core's 16 MiB content limit, subject to the host's tool input capacity). Set `confluenceInstance` if a site uses a different stable ID than the
 returned cloud ID/origin.
 
-At the turn-stopping boundary the host first registers all immutable snapshots, then
+After a successfully completed turn, the background job first registers all immutable snapshots, then
 reviews the durable analysis queue (including previously registered snapshots) using
 the current model. No extra live Confluence fetch is needed for these snapshots.
 The model selects numbered, contiguous source segments and a documentation role;
@@ -248,7 +253,7 @@ See [the Confluence contract](../docs/CONFLUENCE.md) for exact coverage descript
   queries never wait for candidate-only Discovery; a stale verified context can
   trigger automatic maintenance. Eligible technical Learning
   (actual source reads) refreshes committed remote-default source at the
-  turn-stopping boundary; maintenance refreshes and imports. Greetings, capability
+  background boundary; maintenance refreshes and imports. Greetings, capability
   requests and current-snapshot context queries never start Discovery.
   In-process project commands are serialized; identical revisions skip
   extraction in Python. Backend writer leasing applies across processes.
@@ -269,18 +274,17 @@ See [the Confluence contract](../docs/CONFLUENCE.md) for exact coverage descript
   primary scan retain the original working-tree checks. Direct claim/evidence
   reads and standalone CLI/MCP retain their existing freshness contract.
   No automatic context query occurs before the initial model request.
-- **Learning**: at the serial root turn-stopping boundary, persist explicit
-  durable user instructions with their original quotation. A single optional
+- **Learning**: after a successful root turn, spool bounded intents locally and process them when no foreground turn is active. Durable user instructions retain their original quotation. A single optional
   independent review uses the current model route, no tools, no entire
   transcript, and only bounded direct user quotations / verified native read
   lines. It runs only for eligible source reads or possible durable corrections.
   Failed/blocked turns may retain explicitly admitted user instructions;
-  canceled turns do not trigger further writes. Feature-only or changed files,
+  canceled turns do not create background intents. A new foreground turn cancels in-flight managed Python and signals model cancellation; committed work remains durable. Feature-only or changed files,
   invented paths/anchors and detected secrets are ineligible. The backend
   rechecks primary proofs during submission; pending candidates are applied only
   by validated maintenance, never by Learning. Lexical scans are not semantic/runtime proof.
 - **Recovery**: cancellation stops the managed Python/Git process range.
-  Failures do not fail the engineering turn. The next turn with eligible technical learning retries Discovery, reusing normal
+  Failures do not fail the engineering turn. Deferred background jobs resume when the root becomes active again and the host is idle, reusing normal
   durable checkpoints and exact candidate deduplication.
   Unchanged source is not re-extracted; incomplete scans reuse only exactly
   verified cached C# observations and still report gaps. Model review failure does not prevent
@@ -394,3 +398,28 @@ must also be permitted by the role policy; Knowledge does not bypass it.
 The supported tool names use the DSH server IDs `roslyn` and `serena`.
 
 See [K42–K44 qualification](../docs/ENGINEERING-K42-K44.md) for the exact permission categories, archive command, Turn Timing and `evaluationProfile` settings.
+
+
+### Background learning status (K48–K54)
+
+`/knowledge-status` reports `background_learning` and the latest session phases.
+An idle Python learning worker is not an active scan; it exits after the configured
+`readWorkerIdleMs`. Source review cache keys cover the verified path, content hash,
+exact selected source lines, model/provider, project and review contract. Cached
+empty results are valid only after successful full-output review and acknowledgment.
+Model output and unverified source lines are not written to the spool. Exact
+eligible user quotations and bounded native Confluence captures are queued for
+backend validation; no automatic candidate import is introduced.
+
+Jobs are project-local under `.knowledge/learning-jobs`, bounded to 64 jobs and
+32 MiB total. They are replayable, not exactly-once: a process crash after commit
+and before acknowledgment can re-run an idempotent admission. A new foreground
+turn preempts the current job; retries back off and the next active root after
+restart resumes queued work. Pending snapshots are not reported as source-verified.
+The cooperative budget does not interrupt atomic publication or an individual Git
+operation. Manual update still finishes a complete scan. This scheduler coordinates
+one DSH host; separate concurrently running hosts can replay the same intent,
+with the existing database/Git checks protecting authoritative state.
+
+See [K48–K54 learning qualification](../docs/ENGINEERING-K48-K54.md) for the
+paired benchmark and operational limits.

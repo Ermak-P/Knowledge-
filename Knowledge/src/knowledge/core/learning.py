@@ -1,7 +1,7 @@
 """Passive user teaching and reviewed primary-source candidate collection."""
 from datetime import datetime
 from . import operations, lifecycle as life, discovery_source, discovery_history, source_reader
-from .discovery_reconciliation import CandidateIndex, equivalent_candidate
+from .read_metrics import span
 from .retrieval import expand, tokenize, STOPWORDS
 from .util import canonical_json, digest, normalized, require, KnowledgeError
 
@@ -143,11 +143,13 @@ def learn(store,payload,*,native=False):
 
     if payload['observations']:
         root=store.project.root
-        scan=primary_scan(store)
+        with span('learning_snapshot'):
+            scan=primary_scan(store)
         if scan:
             snapshot=scan['snapshot'];revision=snapshot['revision']
         provenance=DSH_PROVENANCE if native else PROVENANCE
         reason=DSH_REASON if native else REASON
+        values=[]
         for row in payload['observations']:
             try:
                 require(scan is not None,'primary-snapshot-unavailable')
@@ -170,20 +172,12 @@ def learn(store,payload,*,native=False):
                 value=life.batch([life.op('add','evidence',eid,0,evidence),life.op('add','claims',identifier,0,claim)],reason,
                                  {'identity':snapshot['identity'],'revision':revision,'kind':'primary-commit'})
                 require(reviewed_proof(root,value,snapshot),'lesson-evidence-unverified')
-                with store.connection() as db:
-                    if any(c['id']==identifier or normalized(c['statement'])==normalized(statement) for c in store._records(db)['claims']):continue
-                    queue=store._queue_rows(db)
-                    index=CandidateIndex(db,queue)
-                    if equivalent_candidate(db,value,index):continue
-                    # The old Harness and independent DSH reviewer share the
-                    # lesson identity, not the provenance of their receipts.
-                    if any(prior['version']==2 and prior['reason'] in REVIEW_PROVENANCES
-                           and any(op['kind']=='claims' and op['id']==identifier for op in prior['operations'])
-                           and (status in ('rejected','deferred','imported') or
-                                (status=='pending' and cid not in index.links and prior['source']==value['source']))
-                           for cid,status,_,prior in queue):continue
-                saved=store.submit(value)
-                if saved['result']=='submitted':result['candidate_count']+=1
+                values.append(value)
             except KnowledgeError as error:reject(error.code)
+        if values:
+            from .candidate_admission import submit_reviewed_batch
+            from .store import candidate, checkpoint
+            with span('learning_admission'):
+                result['candidate_count']=submit_reviewed_batch(store,values,snapshot,candidate=candidate,checkpoint=checkpoint)
     if result['rejected']:result['state']='COMPLETED_WITH_GAPS'
     return result
