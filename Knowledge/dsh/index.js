@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isPageRead, recordPage, collectPages } from './confluence.js';
 import { settings, workspace, invoke } from './backend.js';
 import { registerReadTools } from './read-tools.js';
@@ -70,7 +71,7 @@ export function apply(ctx, config) {
       const result = await fn();
       row.state = result.state;
       for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
-        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at','remaining_files','processed_this_call','checkpoint_pending','cache_hit','learning_profile'])
+        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at','remaining_files','processed_this_call','checkpoint_pending','cache_hit','learning_profile','retry_pending','retry_after_ms','remaining_ready','token_usage'])
         if (result[key] !== undefined) row[key] = result[key];
       return result;
     } catch (error) {
@@ -87,7 +88,7 @@ export function apply(ctx, config) {
   const run = (state, command, payload, signal) =>
     serialized(state.root, signal, () => {
       if (localRoot(state.agent) !== state.root) throw Error('Knowledge: workspace changed before start');
-      if(options.persistentLearning&&['scan','session-review-sources','session-review-ack','memory-learn'].includes(command))
+      if(options.persistentLearning&&(['scan','session-review-sources','session-review-ack','memory-learn'].includes(command)||command==='confluence-collect'&&payload?.action!=='register_snapshot'))
         return learningPool.pooled(state.root,{command,payload,total_files:options.learningMaxFiles,budget_ms:options.learningBudgetMs,interval_ms:options.remoteCheckIntervalMs,profile:options.profileLearning},signal).then(response=>response===undefined?invoke(ctx.subprocess,options,state.root,command,payload,signal):JSON.parse(response));
       return invoke(ctx.subprocess, options, state.root, command, payload, signal);
     });
@@ -164,19 +165,30 @@ export function apply(ctx, config) {
   });
 
   async function learn(state, signal, semantic) {
-    if (semantic && options.semanticLearning && (state.confluenceReads || state.confluenceRegistered)){
-      const collected=await collect(state,signal);
-      if(!collected)return false;
-    }
     if (signal.aborted || localRoot(state.agent) !== state.root) return false;
     const users = [...state.users.values()].filter(row => !state.handled.has(row.id)).slice(0,8);
     const direct = explicit(users);
     const other = users.filter(row => !direct.includes(row));
     if(options.backgroundLearning&&semantic&&direct.length){
       const saved=await stage(state,'Explicit learning',signal,()=>run(state,'memory-learn',{user:direct,observations:[]},signal));
-      if(!saved)return false;
+      if(!saved||saved.state==='SKIPPED')return false;
       for(const row of direct)state.handled.add(row.id);
       direct.length=0;
+    }
+    state.checkpoint?.();
+    if (semantic && options.semanticLearning && !state.confluenceDone && (state.confluenceReads || state.confluenceRegistered)){
+      const collected=await collect(state,signal);
+      if(!collected)return false;
+      if(state.checkpoint&&collected.retry_pending)return false;
+      state.confluenceDone=true;state.checkpoint?.();
+    }
+    if(state.learningDone){
+      if(state.reviewAck){
+        const ack=await stage(state,'Review cache',signal,()=>run(state,'session-review-ack',state.reviewAck,signal));
+        if(!ack&&state.report['Review cache']?.reason!=='Knowledge: review-cache-source-changed')return false;
+        state.reviewAck=undefined;state.checkpoint?.();
+      }
+      return true;
     }
     const reads = state.savedReads??readInput(state.reads);
     let reviewKey,reviewRoute,reviewCompleted=false;
@@ -188,7 +200,7 @@ export function apply(ctx, config) {
         const discovery=await discover(state,signal);
         if(!discovery||discovery.checkpoint_pending)return false;
       }
-      const route=state.agent.model.current();
+      const route=options.learningRoute??state.agent.model.current();
       const cacheable=route&&!other.some(row=>correction.test(row.text));
       const sources = reads.reads.length && !signal.aborted ? await stage(state,'Review inputs',signal,() =>
         run(state, 'session-review-sources', {...reads,...(cacheable?{review_route:[route.provider,route.model]}:{})}, signal)) : undefined;
@@ -197,11 +209,31 @@ export function apply(ctx, config) {
       reviewKey=sources?.review_key;reviewRoute=cacheable?[route.provider,route.model]:undefined;
       if (!signal.aborted && (verified.length || other.some(row => correction.test(row.text)))) {
         if(!route)return false;
-        const reviewed = await stage(state,'Review',signal,async () => ({
-          state: 'COMPLETED', ...(await review(ctx.llm,state.agent,cacheable?[]:other,verified,options.reviewTimeoutMs,signal))
-        }));
-        if (!reviewed)return false;
-        suggestions = reviewed;reviewCompleted=reviewed.cacheable===true;
+        const inputKey=createHash('sha256').update(JSON.stringify([route.provider,route.model,cacheable?[]:other,verified])).digest('hex');
+        const prior=state.reviewResult;
+        if(prior?.inputKey===inputKey){
+          // Rehydrate anchors from freshly verified primary bytes, not from
+          // the spool. Model proposals remain untrusted until Python admission.
+          suggestions={user:other.filter(u=>prior.user.includes(u.id)),observations:prior.observations.flatMap(item=>{
+            const source=verified.find(s=>s.path===item.path&&s.hash===item.hash);
+            const anchor=source?.lines.find(l=>l.number===item.line)?.text;
+            return anchor?[{path:item.path,line:item.line,statement:item.statement,anchor,hashes:[item.hash]}]:[];
+          })};
+          reviewCompleted=prior.cacheable&&suggestions.observations.length===prior.observations.length;
+        }else{
+          const reviewed = await stage(state,'Review',signal,async () => ({
+            state: 'COMPLETED', ...(await review(ctx.llm,state.agent,cacheable?[]:other,verified,options.reviewTimeoutMs,signal,route))
+          }));
+          if (!reviewed)return false;
+          suggestions=reviewed;reviewCompleted=reviewed.cacheable===true;
+          // Save only bounded untrusted proposals, source hashes and selected
+          // exact user IDs; do not persist source anchors or model reasoning.
+          if(state.checkpoint){
+            state.reviewResult={inputKey,cacheable:reviewCompleted,user:reviewed.user.map(u=>u.id),
+              observations:reviewed.observations.map(o=>({path:o.path,line:o.line,statement:o.statement,hash:o.hashes[0]}))};
+            state.checkpoint();
+          }
+        }
       }
     }
     if (signal.aborted || localRoot(state.agent) !== state.root) return false;
@@ -210,21 +242,27 @@ export function apply(ctx, config) {
     if (user.length || observations.length) {
       const result = await stage(state,'Learning',signal,() =>
         run(state, 'memory-learn', { user, observations }, signal));
-      if (!result) return false;
+      if (!result||result.state==='SKIPPED') return false;
       if(result.rejected)reviewCompleted=false;
     } else {
       await stage(state,'Learning',signal,async () => ({state:'SKIPPED',reason:'no-durable-learning'}));
     }
-    if(reviewCompleted&&reviewKey){
-      const ack=await stage(state,'Review cache',signal,()=>run(state,'session-review-ack',{...reads,review_route:reviewRoute,review_key:reviewKey},signal));
-      if(!ack)return false;
-    }
     for (const row of users) state.handled.add(row.id);
+    // Persist the completed admission before acknowledging the review cache.
+    // The receipt contains only verified input hashes, never model output.
+    state.learningDone=true;state.reviewResult=undefined;
+    if(reviewCompleted&&reviewKey)state.reviewAck={...reads,review_route:reviewRoute,review_key:reviewKey};
+    state.checkpoint?.();
+    if(state.reviewAck){
+      const ack=await stage(state,'Review cache',signal,()=>run(state,'session-review-ack',state.reviewAck,signal));
+      if(!ack&&state.report['Review cache']?.reason!=='Knowledge: review-cache-source-changed')return false;
+      state.reviewAck=undefined;state.checkpoint?.();
+    }
     state.reads.clear();
     return true;
   }
 
-  const background=createLearningQueue({lifetime:lifetime.signal,localRoot,learn,enabled:options.backgroundLearning&&options.semanticLearning});
+  const background=createLearningQueue({lifetime:lifetime.signal,localRoot,learn,enabled:options.backgroundLearning&&options.semanticLearning,preemptAll:options.learningPreemptAll});
 
   ctx.on('agent/assistant-stream', ({agent,frame})=>{
     const timing=turnTimings.get(agent.session);if(!timing)return;
@@ -271,7 +309,7 @@ export function apply(ctx, config) {
       // Only a committed native user message is lasting evidence. Exclude
       // runtime context, subagent input and model-produced text automatically.
       for (const row of directMessages([event.data], String(session.id)))
-        if (state.users.size < 32) state.users.set(row.id, row);
+        state.users.set(row.id, row);
     } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
       active.delete(session);
       if(options.backgroundLearning&&options.semanticLearning&&event.data.reason?.kind==='completed'&&localRoot(state.agent)===state.root)background.enqueue(state);
@@ -280,8 +318,11 @@ export function apply(ctx, config) {
       // aborted turns or from failed technical work. Next Discovery serializes
       // behind this background write for the same project.
       if (['error','blocked'].includes(event.data.reason?.kind) && !lifetime.signal.aborted &&
-          explicit([...state.users.values()]).some(row => !state.handled.has(row.id)))
-        void learn(state, signalFor(session,lifetime.signal), false).catch(noop);
+          explicit([...state.users.values()]).some(row => !state.handled.has(row.id))){
+        if(options.backgroundLearning&&options.semanticLearning)background.enqueue({...state,...confluenceState(),captureIssues:new Map(),
+          users:new Map(explicit([...state.users.values()]).map(u=>[u.id,u])),reads:new Map()});
+        else void learn(state, signalFor(session,lifetime.signal), false).catch(noop);
+      }
     }
   });
   ctx.on('session/disposed', session => {
@@ -290,6 +331,6 @@ export function apply(ctx, config) {
     sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
   });
   registerProjectCommands(ctx, { options, lifetime, active, status, rootOf, localRoot,
-    signalFor, serialized, invalidateRoot: contextService.invalidateRoot, collect, confluenceState, learningStatus:background.status });
+    signalFor, serialized, invalidateRoot: contextService.invalidateRoot, collect, confluenceState, learningStatus:background.status,learningRetry:background.retryFailed });
   ctx.effect(() => () => lifetime.abort());
 }

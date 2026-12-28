@@ -37,7 +37,7 @@ def review_sources(store,payload):
     if not scan:return {**result,'state':'SKIPPED','reason':'primary-snapshot-unavailable'}
     snap=scan['snapshot'];root=store.project.root
     truncated=False
-    for read in payload['reads']:
+    for read in sorted(payload['reads'],key=lambda x: str(x.get('path','')) if isinstance(x,dict) else ''):
         try:
             require(isinstance(read,dict) and set(read)=={'path','lines'},'invalid-review-read')
             path=read['path'];lines=read['lines']
@@ -68,19 +68,24 @@ def review_sources(store,payload):
                 operations.reject_secrets(value)
                 verified.append({'number':n,'text':value})
             if not verified:continue
-            item={'path':path,'hash':entry['hash'],'lines':verified}
+            item={'path':path,'hash':entry['hash'],'lines':sorted(verified,key=lambda x:(x['number'],x['text']))}
             if len(canonical_json(result['sources']+[item]).encode('utf-8'))>20000:
                 truncated=True;continue
             result['sources'].append(item)
         except (KnowledgeError,OSError,UnicodeError,ValueError,TypeError):continue
-    if route and result['sources'] and not truncated:
+    if route and result['sources']:
+        keys=[digest(['source-review-v1',store.project.identity,route,[item]]) for item in result['sources']]
         key=digest(['source-review-v1',store.project.identity,route,result['sources']])
         with store.observation_connection() as db:
             from .repository_binding import guard
             guard(store,db)
             hit=db.execute('SELECT 1 FROM metadata WHERE key=?',('source-review-v1:'+key,)).fetchone()
-        result.update(review_key=key,cache_hit=bool(hit))
-        if hit:result['sources']=[]
+            checked={k for k in keys if db.execute('SELECT 1 FROM metadata WHERE key=?',('source-review-v1:'+k,)).fetchone()}
+        result.update(review_key=key,cache_hit=bool(hit) or len(checked)==len(keys))
+        result['sources']=[] if hit else [item for k,item in zip(keys,result['sources']) if k not in checked]
+        # Keys for included verified groups only. Omitted sources never receive a receipt.
+        result['review_groups']=keys
+        result['truncated']=truncated
     return result
 
 def acknowledge_review(store,payload):
@@ -95,6 +100,6 @@ def acknowledge_review(store,payload):
     require(verified.get('review_key')==key,'review-cache-source-changed')
     with store.connection_for_remote_check() as db:
         guard(store,db)
-        db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',('source-review-v1:'+key,life.now()))
+        db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)',(('source-review-v1:'+k,life.now()) for k in set([key,*verified.get('review_groups',[])])))
         db.execute("DELETE FROM metadata WHERE key IN (SELECT key FROM metadata WHERE key LIKE 'source-review-v1:%' ORDER BY value DESC,key LIMIT -1 OFFSET 1024)")
     return {'ok':True,'state':'COMPLETED'}

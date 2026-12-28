@@ -217,7 +217,7 @@ def lesson_command(a, store, life):
 def automatic_scan(a, store, discovery):
     if a.command!='scan' or a.scan_id or a.base or a.head or a.restart or a.incremental or a.retry_blocked:
         raise KnowledgeError('automatic-scan-controls-conflict')
-    result=discovery.automatic_scan(store,a.max_files,total_files=a.total_files,time_budget_ms=a.scan_budget_ms,remote_interval_ms=a.remote_interval_ms)
+    result=discovery.automatic_scan(store,a.max_files,total_files=a.total_files,time_budget_ms=a.scan_budget_ms,remote_interval_ms=a.remote_interval_ms,inventory_cache=getattr(a,'inventory_cache',None))
     if a.input:
         from .learning import project_rules
         raw=read_text(a.input)

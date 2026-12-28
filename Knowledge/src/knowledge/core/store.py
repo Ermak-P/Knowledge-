@@ -50,6 +50,8 @@ def create_tables(db, identity, *, historical=False):
         CREATE TABLE records(id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);
         CREATE TABLE queue(id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL, binding TEXT);
         CREATE TABLE plans(id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL);
+        CREATE INDEX queue_status_id ON queue(status,id);
+        CREATE INDEX queue_binding ON queue(binding) WHERE binding IS NOT NULL;
         CREATE TABLE history(sequence INTEGER PRIMARY KEY, payload TEXT NOT NULL);
     """)
     db.executemany('INSERT INTO metadata VALUES (?,?)', [('format','knowledge-sqlite-v1'),('project',identity)])

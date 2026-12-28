@@ -131,6 +131,16 @@ class ProjectionTests(unittest.TestCase):
             self.assertTrue(self.fresh()['claims'])
             self.assertTrue(self.fresh()['claims'])
 
+    def test_k61_authority_path_reuses_only_canonical_graph(self):
+        reference=self.store.context('Independent',primary=True)
+        with patch('knowledge.core.read_snapshot.AUTHORITY_DATABASE_BYTES',0),patch.object(Store,'_check_control',side_effect=AssertionError('unexpected historical replay')):
+            self.assertEqual(self.fresh(),reference)
+            self.assertEqual(self.fresh(),reference)
+        with closing(sqlite3.connect(self.store.path)) as db,db:
+            db.execute("UPDATE queue SET binding=? WHERE status='imported'",('0'*64,))
+        with patch('knowledge.core.read_snapshot.AUTHORITY_DATABASE_BYTES',0),self.assertRaises(KnowledgeError):
+            self.fresh()
+
     def test_real_fresh_interpreter_reuses_authenticated_projection(self):
         import json,subprocess,sys
         request={'tool':'knowledge_context','arguments':{'task':'Independent'}}

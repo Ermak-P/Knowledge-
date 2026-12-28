@@ -200,13 +200,15 @@ def primary_blobs(root,entries):
         require(cursor==len(result.stdout),'invalid-primary-blob-response')
 
 
-def primary_inventory(root,ref,revision,previous=None):
+def primary_inventory(root,ref,revision,previous=None,*,listing=None):
     root=Path(root);config=inventory_policy(root);files={};excluded={}
     old=previous['files'] if previous and previous['policy']==config else {}
-    result=git_process(root,'ls-tree','-r','-z','-l',revision)
-    require(result.returncode==0,'primary-tree-unavailable')
+    if listing is None:
+        result=git_process(root,'ls-tree','-r','-z','-l',revision)
+        require(result.returncode==0,'primary-tree-unavailable')
+        listing=result.stdout
     needed={}
-    for row in result.stdout.decode('utf-8').split('\0'):
+    for row in listing.decode('utf-8').split('\0'):
         if not row:continue
         meta,relative=row.split('\t',1);mode,kind,oid,length=meta.split()
         path=PurePosixPath(relative)

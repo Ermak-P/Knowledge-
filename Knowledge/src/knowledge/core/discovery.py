@@ -164,15 +164,17 @@ def _load_checkpoint(db, scan_id, by_file=None):
     if by_file is None:
         by_file = {}
 
-    def replay(state, delta):
+    def initialize(state):
         nonlocal index
-        if index is None:
-            index = {o['id']: o for o in state['observations']}
-            if 'coverage' in state:
-                by_file.update(file_cache.historical_observations(state))
+        index = {o['id']: o for o in state['observations']}
+        saved=state.pop('_checkpoint_by_file',None)
+        if saved is not None:by_file.update(saved)
+        elif 'coverage' in state:by_file.update(file_cache.historical_observations(state))
+
+    def replay(state, delta):
         _replay(state, delta, index, by_file)
 
-    return scan_checkpoint.load(db, scan_id, replay)
+    return scan_checkpoint.load(db, scan_id, replay, initialize)
 
 
 def _stored_scan(db, scan_id):
@@ -384,6 +386,10 @@ class ScanSession:
                 with self.store.discovery_checkpoint_connection() as db:
                     if self.generation is None:
                         require(_stored_scan(db, state['id']) == self.stored_scan, 'concurrent-scan-checkpoint-changed')
+                    if state.get('automatic') and self.generation is not None and self.generation[0]>=scan_checkpoint.COMPACT_EVERY-1:
+                        # Preserve every per-file observation, including ambiguous
+                        # declarations not recoverable from the aggregate alone.
+                        return scan_checkpoint.compact(db,state['id'],self.generation,{**state,'_checkpoint_by_file':self.by_file})
                     return scan_checkpoint.append(db, state['id'], self.generation, encoded)
 
             self.generation = _retry_busy(append)
@@ -444,7 +450,22 @@ def scan(store, scan_id=None, max_files=50, base=None, head=None, restart=False,
     return ScanSession(store).scan(scan_id, max_files, base, head, restart, incremental, retry_blocked, details=True)
 
 
-def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=None, time_budget_ms=None, remote_interval_ms=0):
+def _automatic_inventory(root,ref,revision,before,cache):
+    # Revalidate the actual Git tree listing and policy on every bounded
+    # continuation. Git object IDs bind the previously checked blob bytes.
+    if cache is None:return discovery_source.primary_inventory(root,ref,revision,before)
+    import hashlib
+    tree=discovery_source.git_process(root,'ls-tree','-r','-z','-l',revision)
+    require(tree.returncode==0,'primary-tree-unavailable')
+    key=(str(root),ref,revision,hashlib.sha256(tree.stdout).digest(),
+         digest(discovery_source.inventory_policy(root)),before['identity'] if before else None)
+    if cache.get('key')==key:return cache['snapshot']
+    snapshot=discovery_source.primary_inventory(root,ref,revision,before,listing=tree.stdout)
+    cache.clear();cache.update(key=key,snapshot=snapshot)
+    return snapshot
+
+
+def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=None, time_budget_ms=None, remote_interval_ms=0, inventory_cache=None):
     """Discover the remote default's committed objects without reading the feature tree."""
     from .access import require_maintainer
     from .execution_lock import ProjectExecutionLock
@@ -463,6 +484,7 @@ def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=N
     lease=ProjectExecutionLock(root).acquire()
     try:
         from . import repository_binding
+        expected_remote=repository_binding.remote_key(root)
         with store.observation_connection() as db:
             binding=repository_binding.baseline(db)
             if binding is None:repository_binding.require_enrolled(store,db)
@@ -470,7 +492,7 @@ def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=N
         if binding is None and discovery_source.git(root,'rev-parse','--verify','HEAD^{commit}'):
             with store.connection(True) as db:
                 binding=repository_binding.baseline(db)
-        expected_remote=repository_binding.remote_key(root)
+        require(repository_binding.remote_key(root)==expected_remote,'repository-remote-changed-during-fetch')
         if expected_primary is not None:
             require(discovery_source.primary_head(root)[:2]==expected_primary,
                     'primary-publication-source-changed')
@@ -502,9 +524,9 @@ def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=N
                 unchanged_result={**result,'state':'SKIPPED','reason':'unchanged-source','scan_id':previous['id'],
                         'coverage_complete':previous['complete'],'candidate_count':0,'processed_files':0,'remaining_files':0}
             with span('discovery_inventory'):
-                snap=discovery_source.primary_inventory(root,ref,revision,before) if not unchanged else before
+                snap=_automatic_inventory(root,ref,revision,before,inventory_cache) if not unchanged else before
             old_files=before['files'] if before else {}
-            changed={p for p in old_files.keys()|snap['files'].keys() if old_files.get(p)!=snap['files'].get(p)}
+            changed=set() if unchanged else {p for p in old_files.keys()|snap['files'].keys() if old_files.get(p)!=snap['files'].get(p)}
             result.update(source_identity=snap['identity'],baseline=before['identity'] if before else None,
                           changed_count=len(changed),changed_paths=sorted(p for p in changed if file_cache.code_file(p) and p in snap['files'])[:32])
             incremental=bool(previous and previous['complete'] and file_cache.configuration(before)==file_cache.configuration(snap))
@@ -516,13 +538,18 @@ def automatic_scan(store, max_files=100, *, expected_primary=None, total_files=N
                     repository_binding.publish(db,revision,expected_remote)
             return unchanged_result
         if incremental:
-            with store.connection() as db:
+            with store.observation_connection() as db:
                 # A pending candidate needs a new exact source binding even if
                 # its evidence blob was unchanged by this commit.
                 links=discovery_reconciliation.candidate_refreshes(db)
                 evidence={e['id']:e for e in store._records(db)['evidence']}
-                for cid,status,_,item in store._queue_rows(db):
-                    if status!='pending' or cid in links or (item.get('source') or {}).get('kind')!='primary-commit':continue
+                # This provisional path only chooses files. Final publication
+                # validates the entire store and recomputes source evidence.
+                # Decode pending items only, never replay imported history here.
+                for cid,payload in db.execute("SELECT id,payload FROM queue WHERE status='pending'"):
+                    if cid in links:continue
+                    item=loads(payload)
+                    if (item.get('source') or {}).get('kind')!='primary-commit':continue
                     for op in item['operations']:
                         payload=op['payload'] or {}
                         if op['kind']=='evidence' and isinstance(payload.get('source'),str):changed.add(payload['source'])

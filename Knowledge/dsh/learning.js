@@ -28,7 +28,7 @@ export function recordRead(reads, root, result) {
   if (!reads.has(path) && reads.size >= 8) return;
   const lines = reads.get(path) ?? new Map();
   for (const row of value.lines) {
-    if (lines.size >= 80) break;
+    if (lines.size >= 80 && !lines.has(row?.number)) continue;
     if (!Number.isSafeInteger(row?.number) || row.number < 1 ||
         typeof row.text !== 'string' || row.text.length > 1000) continue;
     // A conflicting reread stays ineligible; do not replace observed bytes.
@@ -39,15 +39,18 @@ export function recordRead(reads, root, result) {
 }
 export function readInput(reads) {
   const output = [];
+  let bytes=Buffer.byteLength(JSON.stringify({reads:[]}));
   for (const [path, lines] of reads) {
     const row = { path, lines: [] };
+    let rowBytes=Buffer.byteLength(JSON.stringify(row))+(output.length?1:0);
     for (const [number, text] of lines) {
       if (text === null) continue;
       const line = { number, text };
-      if (Buffer.byteLength(JSON.stringify({ reads: [...output, { ...row, lines: [...row.lines, line] }] })) > 60000) break;
-      row.lines.push(line);
+      const next=Buffer.byteLength(JSON.stringify(line))+(row.lines.length?1:0);
+      if(bytes+rowBytes+next>60000)break;
+      rowBytes+=next;row.lines.push(line);
     }
-    if (row.lines.length) output.push(row);
+    if (row.lines.length){output.push(row);bytes+=rowBytes;}
   }
   return { reads: output };
 }
@@ -55,8 +58,7 @@ export function readInput(reads) {
 // One bounded independent review on the current provider, without tools or
 // conversation history. Model output can select supplied IDs/lines, not invent
 // source hashes, user text, paths or evidence. Backend revalidates everything.
-export async function review(llm, agent, users, sources, timeoutMs, callerSignal) {
-  const route = agent.model.current();
+export async function review(llm, agent, users, sources, timeoutMs, callerSignal, route = agent.model.current()) {
   if (!route || (!users.length && !sources.length)) return { user: [], observations: [] };
   const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]);
   signal.throwIfAborted();

@@ -188,7 +188,10 @@ def read(store,db,stamp):
         physical=stamp[2].hex() if stamp[4]=='physical' else None
         changed=physical is None or header.get('physical')!=physical
         graph_only=False
-        if changed:
+        if stamp[4]=='authority':
+            if header.get('authority')!=stamp[2].hex():return None
+            graph_only=True
+        elif changed:
             logical=stamp[2].hex() if stamp[4]=='logical' else logical_digest(db)
             if logical is None or header.get('logical')!=logical:
                 authority=logical_digest(db,authority=True)
@@ -263,10 +266,10 @@ def prune(base,current):
 def write(store,db,stamp,projection):
     if stamp is None:return False
     try:
-        logical=stamp[2].hex() if stamp[4]=='logical' else logical_digest(db)
-        if logical is None:return False
+        logical=stamp[2].hex() if stamp[4]=='logical' else None if stamp[4]=='authority' else logical_digest(db)
+        if logical is None and stamp[4]!='authority':return False
         header={'project':store.project.identity,'path':str(store.path),
-            'release':release(),'physical':stamp[2].hex() if stamp[4]=='physical' else None,'logical':logical,'authority':logical_digest(db,authority=True)}
+            'release':release(),'physical':stamp[2].hex() if stamp[4]=='physical' else None,'logical':logical,'authority':stamp[2].hex() if stamp[4]=='authority' else logical_digest(db,authority=True)}
         body=json.dumps(projection,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
         base,path=location(store,create=True)
         key=signing_key(base,create=True)

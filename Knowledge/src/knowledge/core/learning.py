@@ -82,7 +82,7 @@ def project_rules(root,task,*,standalone=False):
     return result
 
 
-def reviewed_proof(root,item,snapshot):
+def reviewed_proof(root,item,snapshot,*,source_cache=None):
     provenance=REVIEW_PROVENANCES.get(item['reason'])
     if provenance is None or len(item['operations'])!=2:return False
     evidence,claim=item['operations']
@@ -99,8 +99,11 @@ def reviewed_proof(root,item,snapshot):
     prefix=path+'#L';location=e['location']
     if not isinstance(location,str) or not location.startswith(prefix) or not location[len(prefix):].isdigit():return False
     try:
-        text,metadata=source_reader.read(root,path,entry,snapshot['policy'])
-        line=int(location[len(prefix):]);lines=text.splitlines()
+        if source_cache is not None and path in source_cache:lines,metadata=source_cache[path]
+        else:
+            text,metadata=source_reader.read(root,path,entry,snapshot['policy']);lines=text.splitlines()
+            if source_cache is not None:source_cache[path]=(lines,metadata)
+        line=int(location[len(prefix):])
         return not metadata['partial'] and 0<line<=len(lines) and bool(e['description']) and lines[line-1].strip()==e['description']
     except (KnowledgeError,OSError,UnicodeError,ValueError):
         return False
@@ -134,12 +137,10 @@ def learn(store,payload,*,native=False):
         result['rejected']+=1
         if code not in result['reasons']:result['reasons'].append(code)
 
-    for row in payload['user']:
-        try:
-            require(isinstance(row,dict) and set(row)=={'id','text'} and isinstance(row['text'],str) and 0<len(row['text'])<=1000,'invalid-user-lesson')
-            saved=operations.teach(store.project.root,row['text'],{'type':'user-message','id':row['id']})
-            result['duplicate_rules' if saved['duplicate'] else 'saved_rules']+=1
-        except KnowledgeError as error:reject(error.code)
+    if payload['user']:
+        for saved in operations.teach_batch(store.project.root,payload['user']):
+            if 'error' in saved:reject(saved['error'])
+            else:result['duplicate_rules' if saved['duplicate'] else 'saved_rules']+=1
 
     if payload['observations']:
         root=store.project.root
@@ -149,7 +150,7 @@ def learn(store,payload,*,native=False):
             snapshot=scan['snapshot'];revision=snapshot['revision']
         provenance=DSH_PROVENANCE if native else PROVENANCE
         reason=DSH_REASON if native else REASON
-        values=[]
+        values=[];proof_cache={}
         for row in payload['observations']:
             try:
                 require(scan is not None,'primary-snapshot-unavailable')
@@ -171,7 +172,7 @@ def learn(store,payload,*,native=False):
                            provenance=provenance,last_verified=None,depends_on=[],conflicts_with=[])
                 value=life.batch([life.op('add','evidence',eid,0,evidence),life.op('add','claims',identifier,0,claim)],reason,
                                  {'identity':snapshot['identity'],'revision':revision,'kind':'primary-commit'})
-                require(reviewed_proof(root,value,snapshot),'lesson-evidence-unverified')
+                require(reviewed_proof(root,value,snapshot,source_cache=proof_cache),'lesson-evidence-unverified')
                 values.append(value)
             except KnowledgeError as error:reject(error.code)
         if values:

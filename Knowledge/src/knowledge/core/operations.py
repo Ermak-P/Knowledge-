@@ -219,9 +219,11 @@ def append(db, value):
     db.execute('INSERT INTO operational_current VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload',(value['id'],value['revision'],payload))
 
 
-def _teach(root, text, source, *, scope='project', shared=None, binding=None,
-           applicability=None, identifier=None, expected_revision=None):
-    """Persist explicit user-authored passive knowledge."""
+TRANSIENT_TEACH_ERRORS=frozenset(('store-busy-retry','maintenance-busy','store-publication-conflict'))
+
+
+def _teach_row(db,root,records,text,source,*,scope='project',binding=None,applicability=None,identifier=None,expected_revision=None):
+    """Apply one exact instruction to an already validated write transaction."""
     normalized_text=clean_text(text)
     require(isinstance(source,dict) and set(source)=={'type','id'} and source.get('type')=='user-message' and isinstance(source.get('id'),str) and 0<len(source['id'])<=300,'user-source-required')
     reject_secrets(canonical_json(source))
@@ -231,53 +233,81 @@ def _teach(root, text, source, *, scope='project', shared=None, binding=None,
                 and binding['behavior']=={'adapter':'preserve-format'}, 'execution-binding-no-longer-supported')
         validate_binding(binding['trigger'],binding['behavior'])
         reject_secrets(canonical_json(binding))
-    store=OperationalStore(root,scope,shared);store.ensure()
     event_key={'source':source['id'],'scope':scope}
     event_id=digest(event_key)
     request=digest({'text':text,'binding':binding,'applicability':applicability,'identifier':identifier,'recovery_authorized':False})
+    event=db.execute('SELECT payload FROM operational_events WHERE id=?',(event_id,)).fetchone()
+    if event:
+        receipt=loads(event[0]);require(receipt['request']==request,'teaching-source-reused')
+        saved=next(r for r in records if r['id']==receipt['result']['id'])
+        result=ack(saved,duplicate=True)
+    else:
+        key=digest({'scope':scope,'text':normalized(normalized_text),'applicability':applicability})
+        old=next((r for r in records if r['id']==(identifier or key)),None)
+        if identifier:
+            require(old is not None,'unknown-instruction')
+            require(old['kind']=='instruction','experience-requires-new-explicit-instruction')
+            require(type(expected_revision) is int,'instruction-expected-revision-required')
+        if old and expected_revision is not None:require(old['revision']==expected_revision,'instruction-revision-conflict')
+        if old and not identifier:
+            require(old['status']!='retired','retired-instruction-requires-explicit-update')
+            require(old['behavior']==(binding or {}).get('behavior') and old['trigger']==(binding or {}).get('trigger'),'instruction-binding-conflict')
+            result=ack(old,duplicate=True)
+        else:
+            now=time.time()
+            value=dict(version=1,id=identifier or key,revision=old['revision']+1 if old else 1,
+                kind='instruction',status='active' if binding else 'unbound',scope=scope,
+                project=Project(root).identity if scope=='project' else None,
+                original=old['original'] if old else text,
+                source_text=text if old else None,normalized=normalized_text,missing=[],
+                provenance=deepcopy(source),authority='user',applicability=applicability,
+                trigger=deepcopy(binding['trigger']) if binding else None,
+                behavior=deepcopy(binding['behavior']) if binding else None,
+                recovery_authorized=False,
+                technical={'state':'configured' if binding else 'unverified','evidence':[]},
+                created=old['created'] if old else now,updated=now,last_verified=None,
+                supersedes={'id':old['id'],'revision':old['revision']} if old else None,
+                stale=None,evidence=[])
+            append(db,value)
+            if old is None:records.append(value)
+            else:records[records.index(old)]=value
+            result=ack(value)
+        db.execute('INSERT INTO operational_events VALUES (?,?)',(event_id,canonical_json({'request':request,'result':result,
+            'source_hash':digest(text)})))
+    return result
+
+
+def _teach(root, text, source, *, scope='project', shared=None, binding=None,
+           applicability=None, identifier=None, expected_revision=None):
+    store=OperationalStore(root,scope,shared);store.ensure()
     with store.connection(True) as db:
         from .repository_binding import guard
         guard(store,db)
-        records=current(db)
-        event=db.execute('SELECT payload FROM operational_events WHERE id=?',(event_id,)).fetchone()
-        if event:
-            receipt=loads(event[0]);require(receipt['request']==request,'teaching-source-reused')
-            saved=next(r for r in records if r['id']==receipt['result']['id'])
-            result=ack(saved,duplicate=True)
-        else:
-            key=digest({'scope':scope,'text':normalized(normalized_text),'applicability':applicability})
-            old=next((r for r in records if r['id']==(identifier or key)),None)
-            if identifier:
-                require(old is not None,'unknown-instruction')
-                require(old['kind']=='instruction','experience-requires-new-explicit-instruction')
-                require(type(expected_revision) is int,'instruction-expected-revision-required')
-            if old and expected_revision is not None:require(old['revision']==expected_revision,'instruction-revision-conflict')
-            if old and not identifier:
-                require(old['status']!='retired','retired-instruction-requires-explicit-update')
-                require(old['behavior']==(binding or {}).get('behavior') and old['trigger']==(binding or {}).get('trigger'),'instruction-binding-conflict')
-                result=ack(old,duplicate=True)
-            else:
-                now=time.time()
-                value=dict(version=1,id=identifier or key,revision=old['revision']+1 if old else 1,
-                    kind='instruction',status='active' if binding else 'unbound',scope=scope,
-                    project=Project(root).identity if scope=='project' else None,
-                    original=old['original'] if old else text,
-                    source_text=text if old else None,normalized=normalized_text,missing=[],
-                    provenance=deepcopy(source),authority='user',applicability=applicability,
-                    trigger=deepcopy(binding['trigger']) if binding else None,
-                    behavior=deepcopy(binding['behavior']) if binding else None,
-                    recovery_authorized=False,
-                    technical={'state':'configured' if binding else 'unverified','evidence':[]},
-                    created=old['created'] if old else now,updated=now,last_verified=None,
-                    supersedes={'id':old['id'],'revision':old['revision']} if old else None,
-                    stale=None,evidence=[])
-                append(db,value);result=ack(value)
-            db.execute('INSERT INTO operational_events VALUES (?,?)',(event_id,canonical_json({'request':request,'result':result,
-                'source_hash':digest(text)})))
-    # Acknowledgement is returned ONLY after the context commits and a fresh
-    # transaction validates durable bytes. No in-memory cache is authoritative.
-    with store.connection() as db: current(db)
+        result=_teach_row(db,root,current(db),text,source,scope=scope,binding=binding,
+                          applicability=applicability,identifier=identifier,expected_revision=expected_revision)
+    with store.connection() as db:current(db)
     return result
+
+
+def teach_batch(root,rows):
+    """One validated write and one durable acknowledgement for a bounded batch."""
+    store=OperationalStore(root)
+    with store.observation_connection() as db:
+        initialized=enabled(db)
+    if not initialized:store.ensure()
+    with store.connection(True) as db:
+        from .repository_binding import guard
+        guard(store,db)
+        records=current(db);results=[]
+        for row in rows:
+            try:
+                require(isinstance(row,dict) and set(row)=={'id','text'} and isinstance(row['text'],str) and 0<len(row['text'])<=1000,'invalid-user-lesson')
+                results.append(_teach_row(db,root,records,row['text'],{'type':'user-message','id':row['id']}))
+            except KnowledgeError as error:
+                if error.code in TRANSIENT_TEACH_ERRORS:raise
+                results.append({'error':error.code})
+    with store.connection() as db:current(db)
+    return results
 
 
 def teach(root,text,source,*,scope='project',shared=None,binding=None,applicability=None,identifier=None,expected_revision=None):

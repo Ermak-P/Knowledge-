@@ -16,6 +16,7 @@ import sqlite3
 from .read_metrics import measured
 
 MAX_DATABASE_BYTES = 192 * 1024 * 1024
+AUTHORITY_DATABASE_BYTES = 256 * 1024 * 1024
 _CACHE = ContextVar('knowledge_read_snapshot', default=None)
 # Only database-owned structural views, never source/freshness results.
 KEYS = ('validated-records', 'latest-revisions')
@@ -62,6 +63,17 @@ def identity(store, db):
             size=with_cursor.execute('PRAGMA page_count').fetchone()[0]*with_cursor.execute('PRAGMA page_size').fetchone()[0]
         finally:
             with_cursor.close()
+        cache=_CACHE.get()
+        if size>=AUTHORITY_DATABASE_BYTES and cache is not None and cache.durable and not cache.force:
+            # Large stores dominated by unapproved observations need not hash
+            # every provisional payload. Validate physical integrity and live
+            # controls separately; only the canonical graph may be reused.
+            from .read_projection import logical_digest,verify_integrity
+            authority=logical_digest(db,authority=True)
+            if authority is not None:
+                verify_integrity(db)
+                if getattr(db,'_physical_open',None) is not None:db._physical_streamed=True
+                return (*base,bytes.fromhex(authority),schemas,'authority')
         from .physical_snapshot import digest_file
         streamed=digest_file(store.path,db,size,getattr(db,'_physical_open',None))
         if streamed is not None:
@@ -96,6 +108,10 @@ def validate(store, db):
         return
     stamp = identity(store, db)
     if stamp is not None and stamp == cache.identity:
+        if stamp[4]=='authority':
+            store._check_aux_control(db)
+            cache.derived={k:v for k,v in cache.derived.items() if k=='rank'}
+            cache.semantic.clear()
         db._snapshot.update(cache.views)
         return
     cache.clear()
@@ -105,7 +121,7 @@ def validate(store, db):
         if projection is not None:
             value,graph_only=projection
             if restore(cache,db,stamp,value):
-                cache.pending=graph_only
+                cache.pending=graph_only and stamp[4]!='authority'
                 return
     store._check_control(db, canonical_only=True)
     if stamp is not None and all(key in db._snapshot for key in KEYS):

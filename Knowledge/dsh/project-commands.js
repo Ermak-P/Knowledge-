@@ -4,7 +4,15 @@ import { workspace, invoke, invokeMaintenance } from './backend.js';
 // Commands use the same project serialization and workspace lifetime as tools.
 // Keeping registration here makes the root plugin a lifecycle entry point.
 export function registerProjectCommands(ctx, { options, lifetime, active, status, rootOf, localRoot,
-  signalFor, serialized, invalidateRoot, collect, confluenceState, learningStatus }) {
+  signalFor, serialized, invalidateRoot, collect, confluenceState, learningStatus, learningRetry }) {
+  ctx.commands.register({name:'knowledge-learning-retry',description:'Requeue retained failed background learning tasks',
+    handler:async({agent,rawInput})=>{
+      if(rawInput?.trim())return {kind:'error',text:'Knowledge: this command takes no arguments.'};
+      const root=localRoot(agent);if(!root)return {kind:'error',text:'Knowledge: local workspace required.'};
+      try{return {kind:'success',text:JSON.stringify({requeued:learningRetry?.(root)??0})};}
+      catch{return {kind:'error',text:'Knowledge: learning queue unavailable.'};}
+    }
+  });
   for (const [name, command, description] of [
     ['knowledge-init','manual-init','Create the project Knowledge database, discover primary source and import validated candidates'],
     ['knowledge-update','manual-update','Refresh Knowledge, import validated candidates and compact if needed (--force-repack to always compact)']

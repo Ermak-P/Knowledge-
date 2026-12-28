@@ -407,12 +407,14 @@ An idle Python learning worker is not an active scan; it exits after the configu
 `readWorkerIdleMs`. Source review cache keys cover the verified path, content hash,
 exact selected source lines, model/provider, project and review contract. Cached
 empty results are valid only after successful full-output review and acknowledgment.
-Model output and unverified source lines are not written to the spool. Exact
-eligible user quotations and bounded native Confluence captures are queued for
-backend validation; no automatic candidate import is introduced.
+Unverified source lines and model reasoning are not written to the spool. Bounded
+review proposals can be checkpointed without raw source anchors; Python verifies
+source evidence again before admission. Exact eligible user quotations and bounded
+native Confluence captures are queued for backend validation; no automatic candidate
+import is introduced.
 
-Jobs are project-local under `.knowledge/learning-jobs`, bounded to 64 jobs and
-32 MiB total. They are replayable, not exactly-once: a process crash after commit
+Jobs are project-local under `.knowledge/learning-jobs`, with bounded individual
+intents and a disk-backed backlog. They are replayable, not exactly-once: a process crash after commit
 and before acknowledgment can re-run an idempotent admission. A new foreground
 turn preempts the current job; retries back off and the next active root after
 restart resumes queued work. Pending snapshots are not reported as source-verified.
@@ -423,3 +425,14 @@ with the existing database/Git checks protecting authoritative state.
 
 See [K48–K54 learning qualification](../docs/ENGINEERING-K48-K54.md) for the
 paired benchmark and operational limits.
+
+### Background learning reliability (K55–K65)
+
+The durable local queue splits explicit rules into batches, keeps phase receipts and
+uses a bounded retry policy. /knowledge-status shows pending/failed/unsaved work,
+age, retries and recent timings. Use /knowledge-learning-retry after correcting a
+persistent problem. Set both learningProvider and learningModel to a registered
+provider/model to offload semantic and Confluence review; otherwise the agent's
+current model is used. learningPreemptAll defaults to true to protect a shared local
+model. Set false only if concurrent workspaces can safely share runtime resources.
+See [K55–K65 details](../docs/ENGINEERING-K55-K65.md).

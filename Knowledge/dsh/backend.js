@@ -10,7 +10,7 @@ export function settings(config = {}) {
     readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, updateWaitMs=30000, profileReads=false,
     semanticLearning = true, autoUpdateOnStale = true, confluenceInstance, semanticAnalyzer, semanticMcp=true, semanticMcpTimeoutMs=15000,
     persistentReads=true,readWorkerIdleMs=60000,remoteCheckIntervalMs=900000, evaluationProfile='manual',
-    persistentLearning=true,backgroundLearning=true,learningMaxFiles=100,learningBudgetMs=15000,profileLearning=true } = config ?? {};
+    persistentLearning=true,backgroundLearning=true,learningMaxFiles=100,learningBudgetMs=15000,profileLearning=true,learningProvider,learningModel,learningPreemptAll=true } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
   for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, semanticMcpTimeoutMs, readWorkerIdleMs, learningBudgetMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
@@ -20,7 +20,9 @@ export function settings(config = {}) {
   if(!['manual','full','role-delta','role-delta-graph'].includes(evaluationProfile))throw Error('Invalid Knowledge evaluationProfile');
   if(evaluationProfile!=='manual'&&(semanticLearning||autoUpdateOnStale||semanticMcp))throw Error('Knowledge evaluation requires semanticLearning=false, autoUpdateOnStale=false, semanticMcp=false and a pre-initialized snapshot');
   if(!Number.isSafeInteger(learningMaxFiles)||learningMaxFiles<1||learningMaxFiles>10000)throw Error('Invalid Knowledge learningMaxFiles');
-  for(const [key,value] of Object.entries({persistentLearning,backgroundLearning,profileLearning}))if(typeof value!=='boolean')throw Error('Invalid Knowledge '+key);
+  for(const [key,value] of Object.entries({persistentLearning,backgroundLearning,profileLearning,learningPreemptAll}))if(typeof value!=='boolean')throw Error('Invalid Knowledge '+key);
+  if((learningProvider!==undefined||learningModel!==undefined)&&![learningProvider,learningModel].every(v=>typeof v==='string'&&v.trim()&&v.length<=256))
+    throw Error('Knowledge learningProvider and learningModel must be configured together');
   if(typeof persistentReads!=='boolean')throw Error('Invalid Knowledge persistentReads');
   if(!Number.isSafeInteger(remoteCheckIntervalMs)||remoteCheckIntervalMs<0||remoteCheckIntervalMs>86400000||
     remoteCheckIntervalMs>0&&remoteCheckIntervalMs<1000)throw Error('Invalid Knowledge remoteCheckIntervalMs');
@@ -30,7 +32,7 @@ export function settings(config = {}) {
   if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile,persistentLearning,backgroundLearning,learningMaxFiles,learningBudgetMs,profileLearning };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile,persistentLearning,backgroundLearning,learningMaxFiles,learningBudgetMs,profileLearning,learningPreemptAll,learningRoute:learningProvider?{provider:learningProvider,model:learningModel}:undefined };
 }
 
 export function workspace(ctx, agent, requireStore = true) {

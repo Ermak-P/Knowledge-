@@ -38,17 +38,21 @@ def batch(db):
     cursor=db.execute('SELECT value FROM metadata WHERE key=?',(CURSOR,)).fetchone()
     cursor=cursor[0] if cursor else ''
     now=clock().isoformat()
-    rows=[]
+    rows=[];next_attempt=None
     # Traverse the ring once. The cursor records the last attempted page, not
     # successful pages: persistent failures cannot starve later identities.
     for predicate in ('identity>?','identity<=?'):
         for payload, in db.execute('SELECT payload FROM confluence_pages WHERE '+predicate+' ORDER BY identity',(cursor,)):
             row=loads(payload)
-            if not ready(row,now):continue
+            if not ready(row,now):
+                if eligible(row):
+                    at=retry(row).get('next_attempt_at')
+                    if at:next_attempt=min(next_attempt,at) if next_attempt else at
+                continue
             projection={k:row.get(k) for k in ('identity','instance','page_id','latest_version','latest_snapshot','analysis_source_snapshot','analysis_checkpoint','processing_status')}
             rows.append({**projection,'title':row.get('title','')[:240]})
             if len(rows)==9:return {'ok':True,'rows':rows[:8],'remaining_ready':True}
-    return {'ok':True,'rows':rows,'remaining_ready':False}
+    return {'ok':True,'rows':rows,'remaining_ready':False,**({'next_attempt_at':next_attempt} if next_attempt else {})}
 
 
 def outcome(store,request):

@@ -300,19 +300,30 @@ class CandidateIndex:
     Human dispositions, committed plans and source refresh links keep the same
     precedence as the non-batch APIs. No schema or persistent index migration.
     """
-    def __init__(self,db,queue=None):
+    @staticmethod
+    def operation_key(item):
+        return tuple((o['kind'],o['id']) for o in item['operations'])
+
+    def __init__(self,db,queue=None,*,operation_keys=None):
+        self.operation_keys=operation_keys
         from .providers import semantic_bindings
         self.groups={};self.ids=set();self.links=candidate_refreshes(db);self.semantic=semantic_bindings(db)
         self.owned={cid for payload, in db.execute("SELECT payload FROM plans WHERE status='COMMITTED'") for cid in loads(payload)['included']}
         if queue is None:
             queue = ((cid,status,raw,loads(raw)) for cid,raw,status in db.execute('SELECT id,payload,status FROM queue ORDER BY id'))
         for cid,status,_,item in queue:
-            self.add(cid,item,status)
-    def add(self,cid,item,status):
+            self.add(cid,item,status,ordered=False)
+        for group in self.groups.values():group.sort(key=lambda row:row[0])
+    def add(self,cid,item,status,*,ordered=True):
         if cid in self.ids:return
         self.ids.add(cid)
-        if item['version']==2 and not (status=='pending' and cid in self.links):
-            group=self.groups.setdefault(proposal_identity(item),[]);group.append((cid,item,status));group.sort(key=lambda row:row[0])
+        if item['version']==2 and not (status=='pending' and cid in self.links) and (self.operation_keys is None or self.operation_key(item) in self.operation_keys):
+            group=self.groups.setdefault(proposal_identity(item),[])
+            row=(cid,item,status)
+            if ordered:
+                from bisect import insort
+                insort(group,row,key=lambda value:value[0])
+            else:group.append(row)
 
 
 def equivalent_candidate(db,value,index=None):
@@ -362,12 +373,9 @@ def _write_refreshes(db, receipts):
 
 
 def proposal_identity(value):
-    from copy import deepcopy
-    operations=deepcopy(value['operations'])
-    for change in operations:
-        if change['payload']:
-            change['payload'].pop('captured_at',None)
-            change['payload'].pop('last_verified',None)
+    # Hash only the immutable projection; never deepcopy nested evidence.
+    operations=[{**change,'payload':{k:v for k,v in change['payload'].items() if k not in ('captured_at','last_verified')}}
+                if change['payload'] else change for change in value['operations']]
     return digest(operations)
 
 

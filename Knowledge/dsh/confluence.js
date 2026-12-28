@@ -156,8 +156,7 @@ class ReviewError extends Error {
   constructor(code,retryable=true) { super('Knowledge: '+code); this.code=code; this.retryable=retryable; }
 }
 
-async function findings(llm,agent,page,text,timeoutMs,callerSignal,retryReason) {
-  const route=agent.model.current();
+async function findings(llm,agent,page,text,timeoutMs,callerSignal,retryReason,route=agent.model.current()) {
   if (!route) throw Error('Knowledge: no model for Confluence review');
   const signal=AbortSignal.any([callerSignal,AbortSignal.timeout(timeoutMs)]);
   const segments=evidenceSegments(text);
@@ -219,7 +218,7 @@ async function reviewStored(page,call,llm,agent,options,signal,onRetry) {
   const review=async(parts,retryReason)=>{
     try {
       return parts.length ? await findings(llm,agent,page,parts.map(p=>p.text).join(''),
-        options.reviewTimeoutMs,signal,retryReason) : [];
+        options.reviewTimeoutMs,signal,retryReason,options.learningRoute??agent.model.current()) : [];
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof ReviewError) error.offset=parts[0]?.analysis_chunk.start;
@@ -308,9 +307,9 @@ export async function collectPages(state,llm,run,options,signal) {
   const call=async(action,request)=>(await run('confluence-collect',{action,request})).result;
   for(const item of state.captureIssues?.values() ?? []) {
     if((latest.get(pageKey(item.metadata))?.version ?? 0) >= item.metadata.version)continue;
-    try{await call('capture_failure',item);}catch(error){fail(error,item.metadata);}
+    try{await call('capture_failure',item);state.captureIssues.delete([...state.captureIssues].find(([,v])=>v===item)?.[0]);state.checkpoint?.();}catch(error){fail(error,item.metadata);}
   }
-  state.captureIssues?.clear();
+  // Failed captures remain in the durable job for retry.
   // Persist all captured snapshots before the first model call. A timeout or
   // cancellation cannot strand the remaining pages in an in-memory queue.
   for (const page of latest.values()) {
@@ -319,6 +318,7 @@ export async function collectPages(state,llm,run,options,signal) {
       const registered=await call('register_snapshot',page);
       for(const [key,captured] of state.pages)if(pageKey(captured)===pageKey(page)&&captured.version<=page.version)state.pages.delete(key);
       report.pages_registered+=Number(registered.result==='registered');
+      state.checkpoint?.();
       const {sync}=registered;
       if (sync.action==='SKIP_ANALYSIS') {
         report.pages_unchanged++; report.candidate_count+=sync.refreshed_candidates?.length ?? 0;
@@ -350,11 +350,18 @@ export async function collectPages(state,llm,run,options,signal) {
     try{await call('analysis_outcome',{source,outcome,reason});}
     catch(error){fail(error,page);}
   }
+  const retry=report.pages_failed>0||queue.remaining_ready||report.gap_reasons['analysis-content-budget']>0||!!queue.next_attempt_at;
+  if(retry){
+    report.retry_pending=true;
+    if(!queue.rows.length&&queue.next_attempt_at)report.retry_after_ms=Math.max(1000,Date.parse(queue.next_attempt_at)-Date.now());
+    // Previously registered page bodies are not registered again on resume.
+    state.confluenceRegistered=true;state.checkpoint?.();
+  }
   state.confluenceReads=0;
   state.confluenceGaps=0;
   state.confluenceGapReasons={};
   state.confluenceConflicts.clear();
-  state.confluenceRegistered=false;
+  if(!retry)state.confluenceRegistered=false;
   if (report.pages_failed || report.coverage_gaps) {
     report.state='COMPLETED_WITH_GAPS'; report.reason='confluence-incomplete-or-unsupported; inspect with /knowledge-status and /knowledge-confluence';
   }

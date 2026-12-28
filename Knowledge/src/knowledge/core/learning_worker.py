@@ -4,7 +4,7 @@ from time import perf_counter
 from .util import KnowledgeError, canonical_json, loads, require
 from .read_metrics import active
 
-COMMANDS={'scan','session-review-sources','session-review-ack','memory-learn'}
+COMMANDS={'scan','session-review-sources','session-review-ack','memory-learn','confluence-collect'}
 LIMIT=65536
 
 
@@ -29,6 +29,7 @@ def main():
     import argparse
     from .cli import parser, execute
     p=argparse.ArgumentParser();p.add_argument('--root',required=True);a=p.parse_args()
+    inventory_cache={}
     for raw in iter(lambda:sys.stdin.buffer.readline(LIMIT+1),b''):
         if len(raw)>LIMIT or not raw.endswith(b'\n'):return 1
         try:
@@ -40,6 +41,7 @@ def main():
                        '--scan-budget-ms',str(request['budget_ms']),'--remote-interval-ms',str(request['interval_ms'])]
             elif command=='memory-learn':flags=['--native-review']
             args=parser().parse_args([command,'--root',a.root,*(['--profile-learning'] if request.get('profile') else []),*flags])
+            args.inventory_cache=inventory_cache
             result=dispatch(args,execute,canonical_json(request.get('payload')))
             print(canonical_json({'id':frame['id'],'response':canonical_json(result)}),flush=True)
         except (KnowledgeError,ValueError,TypeError,KeyError,OSError):return 1

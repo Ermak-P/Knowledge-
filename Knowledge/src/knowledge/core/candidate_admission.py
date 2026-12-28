@@ -1,6 +1,6 @@
 """Single and atomic batch candidate admission under the Store write boundary."""
 from . import lifecycle as life
-from .util import canonical_json, digest, require, KnowledgeError
+from .util import canonical_json, digest, require, KnowledgeError, loads
 from .storage_codec import pack, pack_candidate
 
 GIT_BATCH_LIMIT = 100
@@ -144,6 +144,8 @@ def submit_reviewed_batch(store, values, snapshot, *, candidate, checkpoint):
     require(0<len(items)<=8,'invalid-reviewed-batch-size')
     with store.connection(True) as db:
         require(life.enabled(db),'upgrade-required')
+        db.execute('CREATE INDEX IF NOT EXISTS queue_status_id ON queue(status,id)')
+        db.execute('CREATE INDEX IF NOT EXISTS queue_binding ON queue(binding) WHERE binding IS NOT NULL')
         require(primary_current(store.project.root,snapshot),'primary-publication-source-changed')
         require(any(scan.get('source_verified') and scan['snapshot'].get('primary_ref')==snapshot['primary_ref']
                     for _,scan in scan_rows(db,sources={snapshot['identity']},revision=snapshot['revision'],extractor=VERSION,header_only=True)),
@@ -153,20 +155,27 @@ def submit_reviewed_batch(store, values, snapshot, *, candidate, checkpoint):
             ids={c['id'] for c in claims}
             statements={normalized(c['statement']) for c in claims}
             queue=store._queue_rows(db)
-            index=CandidateIndex(db,queue)
+            target_keys={CandidateIndex.operation_key(item) for item in items}
+            target_ids={digest(item) for item in items}
+            target_claims={op['id'] for item in items for op in item['operations'] if op['kind']=='claims'}
+            index=CandidateIndex(db,queue,operation_keys=target_keys)
             history={}
             exact={}
+            # Canonical queue IDs already bind the complete payload by digest.
+            # Only explicitly migrated IDs need an additional raw-byte alias.
+            migration=db.execute("SELECT value FROM metadata WHERE key='migration'").fetchone()
+            legacy={entry['id'] for entry in loads(migration[0]).get('legacy_queue',[]) if isinstance(entry,dict) and 'id' in entry} if migration else set()
             for cid,status,raw,prior in queue:
-                exact.setdefault(cid,(cid,prior))
-                exact.setdefault(raw,(cid,prior))
+                if cid in target_ids:exact.setdefault(cid,(cid,prior))
+                if cid in legacy and CandidateIndex.operation_key(prior) in target_keys:exact.setdefault(raw,(cid,prior))
                 if prior['version']==2 and prior['reason'] in REVIEW_PROVENANCES:
                     for op in prior['operations']:
-                        if op['kind']=='claims':
+                        if op['kind']=='claims' and op['id'] in target_claims:
                             history.setdefault(op['id'],[]).append((cid,status,prior['source']))
-            pending=[]
+            pending=[];proof_cache={}
             for item in items:
                 require(item['source']=={'identity':snapshot['identity'],'revision':snapshot['revision'],'kind':'primary-commit'}
-                        and reviewed_proof(store.project.root,item,snapshot),'lesson-evidence-unverified')
+                        and reviewed_proof(store.project.root,item,snapshot,source_cache=proof_cache),'lesson-evidence-unverified')
                 claim=item['operations'][1]['payload']
                 identifier=claim['id']
                 if identifier in ids or normalized(claim['statement']) in statements or equivalent_candidate(db,item,index):continue

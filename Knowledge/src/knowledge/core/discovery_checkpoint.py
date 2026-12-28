@@ -64,7 +64,7 @@ def generation(db, scan_id):
     return None
 
 
-def load(db, scan_id, replay):
+def load(db, scan_id, replay, initialize=None):
     row = initial_row(db, scan_id)
     if row is None:
         return None
@@ -72,6 +72,7 @@ def load(db, scan_id, replay):
     require(isinstance(initial, bytes) and _hash(initial) == checksum, 'corrupt-scan-checkpoint')
     state = _unpack(initial)
     require(state['id'] == scan_id, 'corrupt-scan-checkpoint')
+    if initialize is not None:initialize(state)
     expected = 1
     for version, payload, checked in db.execute(
             'SELECT sequence,payload,checksum FROM discovery_chunks WHERE scan=? ORDER BY sequence', (scan_id,)):
@@ -100,6 +101,20 @@ def append(db, scan_id, previous, encoded):
     db.execute('INSERT INTO discovery_chunks VALUES (?,?,?,?)', (scan_id, version, payload, checked))
     db.execute('UPDATE discovery_runs SET sequence=?,tail=? WHERE id=?', (version, checked, scan_id))
     return version, checked
+
+
+# A provisional checkpoint is not an audit artifact. Bound the number of
+# deltas replayed after an interruption; final artifacts retain the old format.
+COMPACT_EVERY=16
+
+
+def compact(db,scan_id,previous,state):
+    require(generation(db,scan_id)==previous,'concurrent-scan-checkpoint-changed')
+    packed=_pack(state);checksum=_hash(packed)
+    db.execute('DELETE FROM discovery_chunks WHERE scan=?',(scan_id,))
+    db.execute('UPDATE discovery_runs SET initial=?,initial_hash=?,sequence=0,tail=? WHERE id=?',
+               (packed,checksum,checksum,scan_id))
+    return (0,checksum)
 
 
 def publish(db, scan_id, previous, payload):
