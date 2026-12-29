@@ -62,23 +62,33 @@ that scan without fetching if it is already current. It never automatically
 applies unrelated queued candidates, human review decisions, or Confluence
 candidates, and does not compact the database on a read. An overlapping
 pending review or an unresolved validation conflict blocks automatic import.
-The original query is retried once. Concurrent readers of the same project
-and revision share one maintenance job; cancelling one reader does not cancel
-other readers. A change in the requested revision or scan needs a fresh query.
-If the wait budget expires, the tool returns an operation ID and the native
-plugin delivers the verified context before the next dependent model step;
-there is no polling and cancellation releases that session’s interest.
-An unresolved update is reported explicitly; an
-unchanged blocked plan is not retried automatically. Follow the user's scope
-when falling back to source code.
-Before the first actual context read after the remote check interval, DSH
-checks the configured origin primary through an isolated fetch ref. A recent
-successful manual fetch satisfies the interval. If origin advanced, the
-existing scoped automatic refresh/import runs and retries the query; failure
-to reach origin leaves the last verified local remote-tracking snapshot and
-reports the remote freshness gap. Greetings, capability checks and status
-never initiate this operation. No checkout/reset or general candidate import is
-performed. Disable it independently with `remoteCheckIntervalMs: 0`.
+Automatic refresh/import is a project-scoped background job. Context reads
+return immediately after their bounded local query with a progress receipt
+instead of waiting for the write. Concurrent readers of the same project
+and revision share one maintenance job; turn completion, cancellation or
+mailbox overflow never blocks a foreground request or cancels that job.
+An active matching task may receive the verified result on a later model
+step. Completed turns and switched workspaces never receive deferred results;
+a future explicit read can see the updated snapshot. No polling.
+An unresolved update is reported explicitly; an unchanged blocked plan is
+not retried automatically. Follow the user's scope when falling back to code.
+
+On the first actual context read after the remote check interval, DSH schedules
+a check of the configured origin primary through an isolated fetch ref.
+The local read can proceed during that check with an explicit freshness gap.
+If origin advanced, the same scoped background refresh/import is scheduled.
+Failure to reach origin leaves the last verified local snapshot usable with
+a freshness warning. Greetings, capability checks and status never initiate
+this check; disable it independently with `remoteCheckIntervalMs: 0`.
+
+Context retrieval has no agent lifecycle role: the request's task, explicit
+byte/item budgets, source hints and verified evidence determine the result.
+Delta delivery is still opt-in using exact client-held fingerprints in `known`.
+A single `contextTimeoutMs` budget (5 seconds by default, capped by
+`readTimeoutMs`) covers preparation and local retrieval. On expiry the
+managed transport is aborted and the agent receives a bounded
+`context-timeout` partial result, not an assertion that facts do not exist.
+The deprecated `updateWaitMs` configuration no longer has any effect.
 
 The managed context and engineering workers reuse a signed, disposable read projection
 across Python/DSH restarts. `/knowledge-init`, `/knowledge-update` and scoped
@@ -152,7 +162,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `maintenanceTimeoutMs` | 1800000 | Manual maintenance timeout (30 minutes by default); also the inherited default for automatic updates. |
 | `readTimeoutMs` | `timeoutMs` | Read-only tool deadline, independent of maintenance. |
 | `updateTimeoutMs` | `maintenanceTimeoutMs` | Deadline for automatic refresh/import. |
-| `updateWaitMs` | 30000 | Time a read waits for automatic update before returning an operation ID. |
+| `contextTimeoutMs` | 5000 | End-to-end foreground context deadline, capped by `readTimeoutMs`; returns a partial receipt without waiting for subprocess cleanup. |
 | `persistentReads` | true | Fixed-project managed readonly workers for context and canonical engineering reads; false restores one-shot reads. |
 | `readWorkerIdleMs` | 60000 | Retire an unused worker after this interval. At most four resident workers globally, independent context/engineering lanes per root; concurrent busy reads use one-shot transport. |
 | `remoteCheckIntervalMs` | 900000 | Share the persisted remote check across Context and automatic Learning. 0 disables on-demand Context polling and forces Learning to fetch when it scans. Manual maintenance always refreshes. |
@@ -162,7 +172,7 @@ Configuration keys of the native plugin (in the DSH plugin configuration):
 | `learningBudgetMs` | 15000 | Cooperative elapsed budget between Discovery checkpoints; inventory, Git and atomic completion may exceed it. |
 | `profileLearning` | true | Numeric per-phase backend, startup/transport, validation and admission timing in `/knowledge-status` and host logs. |
 | `profileReads` | false | Log bounded numeric timings for the read transport and verified backend phases (no query text, paths or claims). |
-| `autoUpdateOnStale` | true | Refresh stale primary snapshots or publish their eligible scan candidates, then retry context once; false restores manual-only maintenance. |
+| `autoUpdateOnStale` | true | Schedule scoped background refresh/import of stale primary snapshots or eligible scan candidates; false restores manual-only maintenance. |
 | `reviewTimeoutMs` | 300000 | Deadline for a single independent model review (5 minutes); increase for slower local models. |
 | `semanticMcp` | true | Consult visible existing Serena/Roslyn tools for advisory worktree navigation when primary coverage is insufficient. |
 | `semanticMcpTimeoutMs` | 15000 | Shared live provider lookup deadline. |

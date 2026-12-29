@@ -60,9 +60,9 @@ class RemainingFixture(unittest.TestCase):
         self.assertEqual(primary_only['head_vs_primary'],'D')
         self.assertEqual(diverged['merge_base'],base)
 
-    def test_k23_role_and_verified_delta(self):
+    def test_k23_verified_delta(self):
         # Actual primary source-backed claim from the fixture's manual init.
-        def deliver(known):return cp.deliver(self.store,'Core Source',32000,10,False,(),True,'planning',known,False)
+        def deliver(known):return cp.deliver(self.store,'Core Source',32000,10,False,(),True,known,False)
         first=deliver({});self.assertTrue(first['claims'],first)
         known=first['context_delivery']['fingerprints']
         again=deliver(known)
@@ -74,8 +74,7 @@ class RemainingFixture(unittest.TestCase):
         third=deliver(known)
         self.assertFalse(third.get('context_delivery',{}).get('unchanged'))
         self.assertTrue(third.get('context_delivery',{}).get('not_returned') or third.get('claims'))
-        with self.assertRaisesRegex(KnowledgeError,'invalid-context-role'):
-            cp.deliver(self.store,'Core',10000,10,False,(),True,'invalid',None,False)
+        self.assertNotIn('role',first['context_delivery'])
 
     def test_k24_dictionary_ambiguity_freshness_and_revision(self):
         self.term();r=ei.dictionary(self.store,'Тип лицензии')

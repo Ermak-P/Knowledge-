@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { invoke, invokeMaintenance } from './backend.js';
-import { subscribeUpdate } from './update-flight.js';
+import { startProjectFlight, retryBusy } from './update-flight.js';
 import { createContextMailbox, MAX_DEFERRED_CONTEXTS } from './context-mailbox.js';
 
 const noop = () => {};
@@ -19,7 +19,7 @@ export function createContextService(ctx, { options, lifetime, active, status, r
     if (state?.root !== root) {
       // Standalone/tool-only calls and children in another workspace must
       // never borrow the root turn's project or context.
-      const report = {};
+      const report = status.get(session)?.root===root?status.get(session).report:{};
       status.set(session, {root,report});
       state = { root, report, agent };
     }
@@ -50,33 +50,53 @@ export function createContextService(ctx, { options, lifetime, active, status, r
     });
     await state.contextJob;
   }
-  async function checkPrimary(agent,root,signal,isCurrent) {
+  function projectFlight(map,key,state,phase,run){
+    const existing=map.get(key);
+    if(existing){
+      if(existing.report)state.report[phase]=existing.report;
+      return existing;
+    }
+    const flight=startProjectFlight(map,key,lifetime.signal,signal=>{
+      const running=stage(state,phase,signal,()=>run(signal));
+      flight.report=state.report[phase];
+      if(flight.report)flight.report.operation_id=flight.id;
+      return running;
+    });
+    flight.root=state.root;flight.phase=phase;
+    return flight;
+  }
+
+  function checkPrimary(agent,root) {
     if(!options.autoUpdateOnStale||!options.remoteCheckIntervalMs)return;
     const cached=remoteChecks.get(root);
     if(cached && performance.now()<cached.until)return cached.result;
     const owner=rootOf(agent);
     const session=active.get(owner?.session)?.root===root?owner.session:agent.session;
-    const state=active.get(session)?.root===root?active.get(session):{root,agent,report:{}};
+    const state=active.get(session)?.root===root?active.get(session):{root,agent,report:status.get(session)?.root===root?status.get(session).report:{}};
     if(active.get(session)!==state)status.set(session,{root,report:state.report});
-    const operationSignal=signalFor(agent.session,signal);
-    const result=await subscribeUpdate(remoteFlights,root,operationSignal,lifetime.signal,workerSignal=>
-      serialized(root,workerSignal,async()=>{
-        const value=await stage(state,'Remote Check',workerSignal,()=>invoke(ctx.subprocess,
+    // Project-scoped maintenance must outlive the initiating query/turn.
+    const flight=projectFlight(remoteFlights,root,state,'Remote Check',workerSignal=>
+      retryBusy(workerSignal,()=>serialized(root,workerSignal,async()=>{
+        const value=await invoke(ctx.subprocess,
           {...options,timeoutMs:Math.min(options.updateTimeoutMs,30000)},root,'primary-check',
-          {interval_ms:options.remoteCheckIntervalMs},workerSignal));
-        const report=value??{state:'COMPLETED_WITH_GAPS',reason:state.report['Remote Check']?.reason??'remote-check-failed',remote_check:'UNAVAILABLE'};
-        // Backend also persists the successful/failed clock. Host throttle avoids
-        // launching Python for each query inside the interval.
-        const age=value?.checked_at ? Date.now()-Date.parse(value.checked_at) : NaN;
-        const duration=value?.remote_check && Number.isFinite(age) && age>=0 ? Math.max(0,options.remoteCheckIntervalMs-age) : Math.min(options.remoteCheckIntervalMs,60000);
-        remoteChecks.delete(root);
-        remoteChecks.set(root,{until:performance.now()+duration,result:report});
-        while(remoteChecks.size>64)remoteChecks.delete(remoteChecks.keys().next().value);
+          {interval_ms:options.remoteCheckIntervalMs},workerSignal);
+        const report=value??{state:'COMPLETED_WITH_GAPS',reason:'remote-check-failed',remote_check:'UNAVAILABLE'};
+        cacheRemote(root,report);
         return report;
-      }));
-    operationSignal.throwIfAborted();
-    if(!isCurrent())throw Error('Knowledge: project changed during remote check');
-    return result;
+      })));
+    // A failure before the backend returned is also throttled.
+    void flight.promise.then(result=>{
+      if(!result&&!lifetime.signal.aborted)cacheRemote(root,{remote_check:'UNAVAILABLE',reason:'remote-check-failed'});
+    }).catch(noop);
+    return {remote_check:'PENDING',operation_id:flight.id,promise:flight.promise};
+  }
+
+  function cacheRemote(root,report){
+    const age=report.checked_at ? Date.now()-Date.parse(report.checked_at) : NaN;
+    const duration=report.remote_check && Number.isFinite(age) && age>=0 ? Math.max(0,options.remoteCheckIntervalMs-age) : Math.min(options.remoteCheckIntervalMs,60000);
+    remoteChecks.delete(root);
+    remoteChecks.set(root,{until:performance.now()+duration,result:report});
+    while(remoteChecks.size>64)remoteChecks.delete(remoteChecks.keys().next().value);
   }
 
   function directive(raw) {
@@ -89,108 +109,104 @@ export function createContextService(ctx, { options, lifetime, active, status, r
           ? {action:value.action,revision:value.revision,scan:value.scan} : undefined;
   }
 
-  async function refreshContext(agent, root, result, read, signal, isCurrent, maxBytes) {
+  // The foreground returns a bounded receipt; only the project-scoped flight
+  // owns maintenance. Neither a full mailbox nor a completed turn can make a
+  // caller wait for it. Deferred reads are optional and stay query/agent-local.
+  function refreshContext(agent, root, result, read, signal, isCurrent, maxBytes, remote) {
     const requested=directive(result);
-    if (!requested) return result;
+    if(!requested&&!remote?.promise)return result;
+    signal.throwIfAborted();
+    if(!isCurrent())throw Error('Knowledge: project changed before maintenance');
     const owner=rootOf(agent);
     const session=active.get(owner?.session)?.root===root ? owner.session : agent.session;
-    const state=active.get(session)?.root===root ? active.get(session) : {root,agent,report:{}};
+    const state=active.get(session)?.root===root ? active.get(session) : {root,agent,report:status.get(session)?.root===root?status.get(session).report:{}};
     if(active.get(session)!==state)status.set(session,{root,report:state.report});
-    const operationSignal=signalFor(agent.session,signal);
     const ownsTurn=active.get(session)===state,task=state.task;
-    const sameTurn=()=>!ownsTurn||(active.get(session)===state && state.task===task);
-    const check=()=>{
-      operationSignal.throwIfAborted();
-      if(!isCurrent()||!sameTurn())throw Error('Knowledge: project or task changed during automatic update; retry');
-    };
-    const unresolved=(raw,reason)=>{
+    const sameTurn=()=>ownsTurn&&active.get(session)===state&&state.task===task&&isCurrent();
+    const readBounded=(workerSignal,limit)=>read(AbortSignal.any([workerSignal,AbortSignal.timeout(Math.min(options.contextTimeoutMs,options.readTimeoutMs))]),limit);
+
+    function ensureUpdate(target){
+      const key=JSON.stringify([root,target.revision,target.ref??target.scan]);
+      const existing=updates.get(key);
+      if(existing){state.autoUpdateAttempted=true;if(existing.report)state.report['Auto Update']=existing.report;return existing;}
+      // Do not follow a moving primary or repeatedly attempt a failed write
+      // inside one turn; a new query/turn can observe the actual new scope.
+      if(state.autoUpdateAttempted)return;
+      state.autoUpdateAttempted=true;
+      return projectFlight(updates,key,state,'Auto Update',workerSignal=>
+        retryBusy(workerSignal,()=>serialized(root,workerSignal,async()=>{
+          const current=directive(await readBounded(workerSignal));
+          if(!current)return {state:'SKIPPED',reason:'already-current'};
+          const exact=current.action===target.action&&current.revision===target.revision&&
+            current.ref===target.ref&&current.scan===target.scan;
+          // A transient publication lock can fail after our refresh captured
+          // the scan. Resume using the original revision/ref proof, never
+          // promote a different scan/revision or authorize a new branch.
+          const resumableRefresh=target.action==='refresh'&&current.action==='import'&&current.revision===target.revision;
+          if(!exact&&!resumableRefresh)return {state:'SKIPPED',reason:'source-changed'};
+          return invokeMaintenance(ctx.subprocess,options,root,'auto-update',workerSignal,target);
+        })));
+    }
+    function annotate(raw,reason,operationId,requestId){
       const value=JSON.parse(raw);
-      value.maintenance={action:'none',reason,revision:value.maintenance?.revision};
+      value.maintenance={action:'none',reason,...(operationId?{operation_id:operationId}:{}),...(requestId?{request_id:requestId}:{})};
+      value.partial=true;
       value.diagnostics??={};
-      value.diagnostics.auto_update={state:'UNRESOLVED',reason};
-      value.diagnostics.next_action='Continue using available verified context or code if permitted; respect Knowledge-only requests. Do not repeat maintenance in this turn.';
-      value.message='Automatic Knowledge publication did not finish. Do not repeat maintenance in this turn.';
+      value.diagnostics.next_action='Continue with available verified facts or source code if permitted; honor Knowledge-only scope. Do not poll or retry maintenance in this turn.';
+      value.message=reason==='update-in-progress'?'Knowledge is updating in the background. Continue now; completed context may arrive at a later step.':
+        'Automatic Knowledge publication did not finish in this query. Continue without polling.';
       const annotated=JSON.stringify(value);
       if(Buffer.byteLength(annotated,'utf8')<=maxBytes)return annotated;
-      // Preserve the earlier bounded facts if a verbose annotation won't fit.
-      const compact=JSON.parse(raw);compact.maintenance=value.maintenance;
-      const bounded=JSON.stringify(compact);
-      if(Buffer.byteLength(bounded,'utf8')<=maxBytes)return bounded;
-      if(compact.claims?.length)return raw;
-      const minimal=JSON.stringify({ok:true,result:value.result,claims:[],partial:true,maintenance:value.maintenance});
-      return Buffer.byteLength(minimal,'utf8')<=maxBytes ? minimal : raw;
-    };
-    check();
-    const key=JSON.stringify([root,requested.revision,requested.ref ?? requested.scan]);
-    if(state.autoUpdateAttempted && !updates.has(key)){
-      const current=await read(operationSignal);check();
-      return directive(current)?unresolved(current,'already-attempted'):current;
+      delete value.message;delete value.diagnostics.next_action;
+      const compact=JSON.stringify(value);
+      if(Buffer.byteLength(compact,'utf8')<=maxBytes)return compact;
+      // Preserve the receipt within even the minimum accepted byte budget.
+      return JSON.stringify({ok:true,result:'primary-publication-pending',claims:[],partial:true,maintenance:value.maintenance});
     }
-    state.autoUpdateAttempted=true;
-    const start=workerSignal=>
-      serialized(root,workerSignal,async()=>{
-        workerSignal.throwIfAborted();
-        // Recheck under the writer lock. If another writer advanced the
-        // revision, this call does not approve a second unexpected snapshot.
-        const current=directive(await read(workerSignal));
-        if(!current || current.action!==requested.action || current.revision!==requested.revision ||
-            current.ref!==requested.ref || current.scan!==requested.scan)
-          return {state:'SKIPPED',reason:current?'source-changed':'already-current'};
-        return stage(state,'Auto Update',workerSignal,()=>
-          invokeMaintenance(ctx.subprocess,options,root,'auto-update',workerSignal,current));
+    let flight,work;
+    if(requested){
+      flight=ensureUpdate(requested);
+      if(!flight)return annotate(result,'already-attempted');
+      work=flight.promise;
+    }else{
+      // A remote-only advance can happen after the foreground read. Recheck
+      // and schedule its exact new directive without waiting on the agent.
+      const oldRevision=JSON.parse(result).diagnostics?.verification_scope?.revision;
+      flight={id:remote.operation_id};
+      work=remote.promise.then(async checked=>{
+        if(checked?.remote_check!=='VERIFIED'||checked.revision===oldRevision)return {skipDelivery:true};
+        const raw=await retryBusy(lifetime.signal,()=>readBounded(lifetime.signal,Math.min(maxBytes,12000)));
+        const target=directive(raw);
+        if(!target)return {raw};
+        const next=ensureUpdate(target);
+        return next?next.promise:{state:'SKIPPED',reason:'already-attempted'};
       });
-    const waiter=new AbortController();
-    const work=subscribeUpdate(updates,key,AbortSignal.any([operationSignal,waiter.signal]),lifetime.signal,start);
-    const operationId=updates.get(key).id;
-    let timer;
-    const waiting=Symbol('waiting');
-    const updated=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(waiting),options.updateWaitMs);})])
-      .finally(()=>clearTimeout(timer));
-    const retry=async(update,readSignal,limit)=>{
-      readSignal.throwIfAborted();
-      if(!isCurrent()||!sameTurn())throw Error('Knowledge: project or task changed during automatic update; retry');
-      const raw=await read(readSignal,limit);
-      readSignal.throwIfAborted();
-      if(!isCurrent()||!sameTurn())throw Error('Knowledge: project or task changed during automatic update; retry');
-      return directive(raw)?unresolved(raw,update?.reason ?? update?.state.toLowerCase() ?? 'maintenance-failed'):raw;
-    };
-    check();
-    if(updated!==waiting)return retry(updated,operationSignal);
-    // No detached progress promise without a live root turn and remaining
-    // per-agent delivery budget. Keep the caller waiting rather than dropping
-    // a completed query or exposing another agent's answer.
-    const inbox=state.agentContexts?.get(agent);
-    if(!ownsTurn || pendingReads.count(agent.session)>=MAX_DEFERRED_CONTEXTS ||
-       (inbox?.completed?.length??0)+pendingReads.forAgent(agent.session,agent).length>=MAX_DEFERRED_CONTEXTS)
-      return retry(await work,operationSignal);
-    const controller=new AbortController();
-    const heldSignal=signalFor(agent.session,controller.signal);
-    const background=updates.get(key)?.id===operationId
-      ? subscribeUpdate(updates,key,heldSignal,lifetime.signal,start):work;
-    if(background!==work)waiter.abort();
-    const job={id:operationId,requestId:randomUUID(),root,controller,agent};
-    if(!pendingReads.add(agent.session,job))return retry(await background,heldSignal);
-    job.promise=background.then(value=>retry(value,heldSignal,Math.min(maxBytes,12000))).then(raw=>{
-      if(pendingReads.has(agent.session,job) && isCurrent() && sameTurn() && !heldSignal.aborted)
-        rememberContext(agent,root,raw,false,job.requestId,operationId);
-      return raw;
-    }).catch(()=>{
-      if(pendingReads.has(agent.session,job) && isCurrent() && sameTurn() && !heldSignal.aborted)
-        rememberContext(agent,root,JSON.stringify({ok:true,result:'primary-publication-unresolved',claims:[],partial:true,
-          maintenance:{action:'none',reason:'maintenance-failed',operation_id:operationId},
-          message:'Automatic Knowledge update or its verification failed. Do not poll or retry in this turn.'}),false,job.requestId,operationId);
-    }).finally(()=>pendingReads.remove(agent.session,job));
+    }
     work.catch(noop);
-    const report=state.report['Auto Update'];
-    if(report)report.operation_id=operationId;
-    const value=JSON.parse(result);
-    value.maintenance={action:'none',reason:'update-in-progress',operation_id:operationId,request_id:job.requestId};
-    value.partial=true;
-    value.message='Knowledge update is running. Its result will be delivered before the next step; do not poll.';
-    const annotated=JSON.stringify(value);
-    return Buffer.byteLength(annotated,'utf8')<=maxBytes?annotated:JSON.stringify({
-      ok:true,result:'primary-publication-in-progress',claims:[],partial:true,maintenance:value.maintenance
-    });
+    const inbox=state.agentContexts?.get(agent);
+    const requestId=randomUUID();
+    const job={id:flight.id,requestId,root,controller:new AbortController(),agent};
+    const admitted=sameTurn() && (inbox?.completed?.length??0)+pendingReads.forAgent(agent.session,agent).length<MAX_DEFERRED_CONTEXTS &&
+      pendingReads.add(agent.session,job);
+    if(admitted){
+      const heldSignal=signalFor(agent.session,job.controller.signal);
+      const deliver=raw=>{
+        if(pendingReads.has(agent.session,job)&&sameTurn()&&!heldSignal.aborted)
+          rememberContext(agent,root,raw,false,requestId,flight.id);
+      };
+      job.promise=work.then(async update=>{
+        if(!sameTurn()||heldSignal.aborted||update?.skipDelivery)return;
+        const raw=update?.raw??await readBounded(heldSignal,Math.min(maxBytes,12000));
+        if(!sameTurn()||heldSignal.aborted)return;
+        deliver(directive(raw)?annotate(raw,update?.reason??'maintenance-failed',flight.id,requestId):raw);
+      }).catch(()=>{
+        deliver(JSON.stringify({ok:true,result:'primary-publication-unresolved',claims:[],partial:true,
+          maintenance:{action:'none',reason:'maintenance-failed',operation_id:flight.id},
+          message:'Background Knowledge update or verification failed. Continue without polling.'}));
+      }).finally(()=>pendingReads.remove(agent.session,job));
+    }
+    if(requested)return annotate(result,'update-in-progress',flight.id,admitted?requestId:undefined);
+    return result;
   }
   function rememberContext(agent, root, result, delivered=false,requestId,operationId) {
     const state = active.get(rootOf(agent)?.session);
@@ -208,19 +224,13 @@ export function createContextService(ctx, { options, lifetime, active, status, r
         inbox.completed.push({request_id:requestId,operation_id:operationId,context});
     } catch {}
   }
-  async function awaitPending(payload) {
-    const pending=pendingReads.forAgent(payload.agent.session,payload.agent);
-    await Promise.all(pending.map(async job=>{
-      if(localRoot(payload.agent)!==job.root || payload.signal.aborted){job.controller.abort();return;}
-      const cancel=()=>job.controller.abort();
-      payload.signal.addEventListener('abort',cancel,{once:true});
-      try{await job.promise;}finally{payload.signal.removeEventListener('abort',cancel);}
-    }));
-  }
-
   return {
-    prepareRead, checkPrimary, refreshContext, rememberContext, awaitPending,
+    prepareRead, checkPrimary, refreshContext, rememberContext,
     abort(session) { pendingReads.abort(session); },
+    maintenanceStatus(root) { return [...remoteFlights.values(),...updates.values()].filter(f=>f.root===root).map(f=>({
+      operation_id:f.id,phase:f.phase,state:f.report?.state??'QUEUED',
+      ...(f.report?.startedAt!==undefined?{elapsedMs:Math.round(performance.now()-f.report.startedAt)}:{})
+    })); },
     invalidateRoot(root) { remoteChecks.delete(root); }
   };
 }

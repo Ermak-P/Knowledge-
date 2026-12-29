@@ -158,10 +158,10 @@ class K42K44(unittest.TestCase):
         self.assertEqual(len(report['groups']),2)
         q=next(x for x in report['groups'] if x['model']=='Qwen')
         self.assertFalse(q['profiles']['full']['quality_preserved'])
-        self.assertTrue(q['profiles']['role-delta']['quality_preserved'])
+        self.assertTrue(q['profiles']['delta']['quality_preserved'])
         self.assertFalse(ke.experiment(records[:-1],{'absent'},revision)['all_groups_complete'])
         records[0]['red']='verified'
-        self.assertFalse(ke.experiment(records,{'absent'},revision)['groups'][1]['profiles']['role-delta']['quality_preserved'])
+        self.assertFalse(ke.experiment(records,{'absent'},revision)['groups'][1]['profiles']['delta']['quality_preserved'])
         records[0]['knowledge_calls']=1
         with self.assertRaisesRegex(KnowledgeError,'disabled-experiment-used-knowledge'):
             ke.experiment(records,{'absent'},revision)

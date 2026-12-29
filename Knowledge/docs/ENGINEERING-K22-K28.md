@@ -37,14 +37,11 @@ still describe primary. Use the existing committed working Roslyn index or
 Serena/Roslyn MCP for semantic navigation instead of treating lexical hints
 as compiler observations.
 
-## K23 · Role-specific context and delta
+## K23 · Context delta
 
 The existing `knowledge_context` accepts optional:
 
-- `role`: planning, coding, verification, reviewing, discovery. Each role
-  selects a bounded item/byte budget and a small ranking preference for
-  relevant claim types. Exact ID/hints, evidence, dependency closure and
-  confidence policy remain stronger than the role preference.
+- `max_items` and `max_bytes`: explicit context budgets; retrieval no longer accepts lifecycle roles.
 - `use_dictionary`: expand exact reviewed unambiguous aliases to canonical
   project names (false by default, to preserve existing retrieval behavior).
 - `known`: object mapping a previously returned claim ID to its exact
@@ -56,7 +53,7 @@ The existing `knowledge_context` accepts optional:
 
 Example tool args:
 ```json
-{"task":"Проанализировать тип лицензии","role":"planning","use_dictionary":true,"known":{}}
+{"task":"Проанализировать тип лицензии","use_dictionary":true,"known":{}}
 ```
 
 Every subsequent call revalidates the current source, scope, status and
@@ -64,7 +61,7 @@ closure. Confirmed and identical current claim/evidence pairs may be
 represented by ID/revision/fingerprint under `context_delivery.unchanged`;
 changed records remain full. Conflicts and unconfirmed records are never
 elided. `not_returned` does not mean retired. If the manifest cannot fit,
-the original full non-delta response is returned instead, preserving the role
+the original full non-delta response is returned instead, preserving task-based
 ranking and dictionary expansion. No server-side session
 fingerprint cache is trusted across a workspace switch.
 
@@ -134,7 +131,7 @@ primary revision under evaluation; mismatches are rejected. The output
 identifies the revision and models in the operator-reported comparison.
 Retrieval metrics use the default 16,000-byte, ten-item primary context
 profile (shown in `retrieval_profile`); they do not measure model token use,
-role-specific context, or end-to-end session latency.
+context delta, or end-to-end session latency.
 Use separate sessions with matching instructions and the same project state.
 
 The report includes the corpus fingerprint, first/run latency and repeated
@@ -236,7 +233,7 @@ qualifies actual SDK Roslyn on Windows/Linux. Run the new functional
 tests on real repositories and collect actual DSH eval pairs before
 claiming the target token/latency/quality improvements.
 
-## K37–K39 · Complete diagnostics, bounded worktree reads, role delivery
+## K37–K39 · Complete diagnostics, bounded worktree reads, role-independent delta delivery
 
 ### Gap continuation
 
@@ -279,15 +276,14 @@ and `budget_skipped_count` expose actual accounting. Committed blob IDs are
 retrieved in bounded literal-path Git batches; no worktree bytes are promoted
 to primary authority.
 
-### Role delivery
+### Role-independent delta delivery
 
-Supported roles: planning, testing, coding, refactoring, verification,
-reviewing and discovery. Testing favors business rules and technical facts
-(12 items / 18,000 bytes); Refactoring favors architecture and technical facts
-(10 items / 16,000 bytes). Use the same role across a delta request; only pass
-known fingerprints when the exact earlier claim and evidence are still
-available. After compaction or a new session, re-request full context or
-retrieve claim/evidence by ID. Static evidence never proves RED or GREEN.
+The context API no longer accepts an agent lifecycle role. The explicit
+`max_items` and `max_bytes` budgets govern retrieval and no task role changes
+the ranking. Delta delivery remains available: pass `known` only when the
+exact earlier claim and evidence are still available. After compaction or a
+new session, re-request full context or retrieve claim/evidence by ID.
+Static evidence never proves RED or GREEN.
 
 Explicit direct instructions and user-attested scoped architecture decisions
 compete for a bounded six-item/3,000-byte rules list. Newer overlapping direct

@@ -156,9 +156,11 @@ DSH configurations. For every enabled profile set
 | Profile | Configuration |
 |---|---|
 | disabled | Disable Knowledge plugin and standalone MCP; remove Knowledge activation guidance from Harness for this baseline. |
-| full | `full`: context without role, known fingerprints or dictionary; graph tools absent. |
-| role-delta | `role-delta`: role and known evidence allowed; no dictionary/graph tools. |
-| role-delta-graph | `role-delta-graph`: role/delta plus verified graph and dictionary if needed. |
+| full | `full`: context without known fingerprints or dictionary; graph tools absent. |
+| delta | `delta`: known evidence allowed; no dictionary/graph tools. |
+| delta-graph | `delta-graph`: delta plus verified graph and dictionary if needed. |
+
+The previous role-dependent profiles are retired: historical role-delta and role-delta-graph experiments must be rerun with the new role-independent contract, not mixed with new results.
 
 Keep code/navigation/test tools and Harness TDD configuration identical,
 same model version, quantization, reasoning, context, sampler, prompt,

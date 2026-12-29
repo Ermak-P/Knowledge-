@@ -1,16 +1,10 @@
-"""K23 role budgets and explicit client-held fingerprint delta protocol."""
+"""Explicit client-held fingerprint delta protocol."""
 from .util import canonical_json, digest, require
 from . import engineering_records as er
 
-PROFILES={'planning':(12,20000),'testing':(12,18000),'coding':(10,16000),'refactoring':(10,16000),'verification':(8,14000),'reviewing':(12,20000),'discovery':(8,14000)}
-
-
-def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,primary,role,known,use_dictionary):
-    require(role is None or role in PROFILES,'invalid-context-role')
+def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,primary,known,use_dictionary):
     require(known is None or isinstance(known,dict) and len(known)<=100 and all(er.ident(k) and er.hash64(v) for k,v in known.items()),'invalid-context-known-fingerprints')
     require(type(use_dictionary) is bool,'invalid-context-dictionary-mode')
-    budget=min(max_bytes,PROFILES[role][1]) if role else max_bytes
-    items=min(max_items,PROFILES[role][0]) if role else max_items
     aliases=[]
     if use_dictionary and store.path.is_file():
         from .engineering_intelligence import expand_terms
@@ -19,13 +13,10 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
     # Profile/delta assembly happens after canonical context delivery. Keep a
     # boundary check here as well; do not extend the core's retry budget.
     from .discovery_source import primary_head
-    profiled=role is not None or known is not None or use_dictionary
+    profiled=known is not None or use_dictionary
     initial=primary_head(store.project.root)[:2] if primary and profiled and store.path.is_file() else None
-    from .retrieval import ROLE_PROFILE
-    token=ROLE_PROFILE.set(role)
-    try:result=store.context(task,budget,items,include_unconfirmed,source_paths=source_paths,primary=primary)
-    finally:ROLE_PROFILE.reset(token)
-    if role is None and known is None and not use_dictionary:return result
+    result=store.context(task,max_bytes,max_items,include_unconfirmed,source_paths=source_paths,primary=primary)
+    if not profiled:return result
     # The canonical selection and its freshness checks are always rerun. A
     # fingerprint includes the returned claim, exact evidence, and scope.
     # No prior records are trusted or retained on the server.
@@ -51,11 +42,11 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
         needed={i for c in keep for i in c.get('evidence_ids',[])}
         removed={i for c in unchanged for i in c['evidence_ids']}
         result['evidence']=[e for e in result.get('evidence',[]) if e['id'] in needed or e['id'] not in removed]
-    result['context_delivery']={'role':role,'fingerprints':manifest,'unchanged':unchanged,
+    result['context_delivery']={'fingerprints':manifest,'unchanged':unchanged,
         'not_returned':sorted(set(known or {})-set(manifest)),
         'dictionary_aliases':aliases,'full_response_bytes':full_bytes,'full_claim_count':len(claims),'changed_count':len(keep),
         'note':'Unchanged references require the exact client-held claim and evidence. Not returned is not proof of retirement. Resolve IDs after compaction or if prior data is unavailable.'}
-    if len(canonical_json(result).encode())>budget:
+    if len(canonical_json(result).encode())>max_bytes:
         # Metadata cannot consume the mandatory source/maintenance budget.
         # Fail closed to full, non-delta delivery, not a truncated manifest.
         result=full_result
@@ -64,5 +55,5 @@ def deliver(store,task,max_bytes,max_items,include_unconfirmed,source_paths,prim
         latest=primary_head(store.project.root)[:2]
         if expected!=latest:
             from .context_delivery import changed_primary
-            return changed_primary(latest,budget)
+            return changed_primary(latest,max_bytes)
     return result

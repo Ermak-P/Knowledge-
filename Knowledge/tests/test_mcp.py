@@ -43,6 +43,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
         async with self.readonly_session() as (s, root, session):
             generated = json.loads((Path(__file__).resolve().parents[1] / 'dsh/read-tools.json').read_text(encoding='utf8'))
             self.assertEqual(generated, await catalog(root))
+            self.assertNotIn('role', next(t for t in generated if t['name']=='knowledge_context')['inputSchema']['properties'])
             requests = [
                 ('knowledge_capabilities', {}),
                 ('knowledge_symbols', {'query':'Synthetic'}),
@@ -55,7 +56,7 @@ class McpTests(unittest.IsolatedAsyncioTestCase):
                 ('knowledge_architecture', {}),
                 ('knowledge_runtime', {}),
                 ('knowledge_gaps', {}),
-                ('knowledge_context', {'task':'synthetic.root0','role':'planning','known':{}}),
+                ('knowledge_context', {'task':'synthetic.root0','known':{}}),
                 ('knowledge_context', {'task': 'synthetic.root0'}),
                 ('knowledge_get_claim', {'identifier': 'synthetic.root0'}),
                 ('knowledge_get_evidence', {'identifier': 'evidence.synthetic.root0'}),

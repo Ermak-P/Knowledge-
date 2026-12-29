@@ -112,7 +112,11 @@ def recognized_schema(db, old):
     require(metadata.get('confluence-sync-schema') in (None,cs.SCHEMA),'identity-unsupported-confluence-sync-version')
     require(metadata.get(cc.META) in (None,cc.SCHEMA),'identity-unsupported-confluence-command-version')
     require(not any(t in ('trigger','view') for t,_,_,_ in schema),'identity-unknown-schema-object')
-    indexes=set()
+    # Queue performance indexes were added to the canonical schema without a
+    # format bump. Older stores may legitimately lack them; if present they
+    # still must match the exact trusted DDL below.
+    optional_queue_indexes={'queue_status_id','queue_binding'}
+    indexes=set(optional_queue_indexes)
     if metadata.get('confluence-schema') in cf.SUPPORTED_SCHEMAS:indexes.update(cf.INDEX_SQL)
     if metadata.get('confluence-sync-schema')==cs.SCHEMA:indexes.update(cs.INDEX_SQL)
     if metadata.get(cc.META)==cc.SCHEMA:indexes.update(cc.INDEX_SQL)
@@ -136,7 +140,9 @@ def recognized_schema(db, old):
         if metadata.get(cc.META):
             for sql in (*cc.TABLE_SQL.values(),*cc.INDEX_SQL.values()):known.execute(sql)
         normalize=lambda sql:re.sub(r'\s+','',sql or '').casefold()
-        recognized=[(t,n,parent,normalize(sql)) for t,n,parent,sql in known.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name')]
+        present_indexes={n for t,n,_,_ in schema if t=='index'}
+        recognized=[(t,n,parent,normalize(sql)) for t,n,parent,sql in known.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name')
+                    if t!='index' or n not in optional_queue_indexes or n in present_indexes]
         require([(t,n,parent,normalize(sql)) for t,n,parent,sql in schema]==recognized,'identity-unrecognized-schema-definition')
     return schema,expected
 

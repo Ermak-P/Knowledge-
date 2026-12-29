@@ -1,29 +1,39 @@
 import {randomUUID} from 'node:crypto';
-// The worker owns the immutable root, not the initiating subscriber.
-// Cancelling one waiting agent must not kill a refresh needed by another.
-export function subscribeUpdate(updates,key,signal,lifetime,start) {
-  signal.throwIfAborted();
-  let shared=updates.get(key);
-  if (!shared || shared.controller.signal.aborted) {
-    const controller=new AbortController();
-    shared={controller,subscribers:0,id:randomUUID()};
-    updates.set(key,shared);
-    const job=shared;
-    job.promise=Promise.resolve().then(()=>start(AbortSignal.any([lifetime,controller.signal])))
-      .finally(()=>{if(updates.get(key)===job) updates.delete(key);});
-    // The last subscriber may have left before the process range settles.
-    job.promise.catch(()=>{});
+import {setTimeout as delay} from 'node:timers/promises';
+
+// One immutable maintenance scope, owned by the plugin rather than a turn.
+export function startProjectFlight(flights,key,lifetime,start) {
+  lifetime.throwIfAborted();
+  const existing=flights.get(key);
+  if(existing)return existing;
+  const flight={id:randomUUID()};
+  flights.set(key,flight);
+  flight.promise=Promise.resolve().then(()=>{
+    lifetime.throwIfAborted();
+    return start(lifetime);
+  }).finally(()=>{if(flights.get(key)===flight)flights.delete(key);});
+  flight.promise.catch(()=>{});
+  return flight;
+}
+
+// Only transient lock contention is retryable; conflicts, stale source and
+// other validation failures must not be retried. Each attempt reacquires
+// host serialization and rechecks its requested revision before a write.
+export function busyError(error){
+  const message=error instanceof Error?error.message:String(error);
+  let code=message.replace(/^Knowledge: /,'');
+  try{code=JSON.parse(code).error;}catch{}
+  return ['maintenance-busy','project-writer-busy','store-busy-retry'].includes(code);
+}
+
+export async function retryBusy(signal,attempt){
+  const backoff=[100,250,500,1000,2000];
+  for(let i=0;;i++){
+    signal.throwIfAborted();
+    try{return await attempt();}
+    catch(error){
+      if(!busyError(error)||i===backoff.length)throw error;
+      await delay(backoff[i],undefined,{signal});
+    }
   }
-  shared.subscribers++;
-  let abort;
-  const cancelled=new Promise((_,reject)=>{
-    abort=()=>reject(signal.reason);
-    signal.addEventListener('abort',abort,{once:true});
-    if(signal.aborted)abort();
-  });
-  return Promise.race([shared.promise,cancelled]).finally(()=>{
-    signal.removeEventListener('abort',abort);
-    if (--shared.subscribers===0 && updates.get(key)===shared)
-      shared.controller.abort();
-  });
 }

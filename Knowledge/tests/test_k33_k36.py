@@ -56,7 +56,7 @@ class K33Reads(unittest.TestCase):
             if not calls:git(f.root,'symbolic-ref','refs/remotes/origin/HEAD','refs/remotes/origin/develop')
             calls.append(1);return hashed
         with patch.object(context_profile,'digest',side_effect=move):
-            value=context_profile.deliver(f.store,'Independent',16000,10,False,(),True,'planning',{},False)
+            value=context_profile.deliver(f.store,'Independent',16000,10,False,(),True,{},False)
         self.assertTrue(calls);self.assertEqual(value['result'],'primary-changed-during-read');self.assertFalse(value['claims']);self.assertNotIn('context_delivery',value)
 
 
@@ -187,6 +187,17 @@ class Migration(unittest.TestCase):
             with closing(sqlite3.connect(f.store.path)) as db,db:db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',(key,value))
             with self.assertRaisesRegex(KnowledgeError,reason):im.inventory(f.root,old)
             with closing(sqlite3.connect(f.store.path)) as db,db:db.execute('DELETE FROM metadata WHERE key=?',(key,))
+
+    def test_optional_queue_indexes_recognized_without_trusting_supplied_ddl(self):
+        f=self.fixture();old=f.store.project.identity
+        self.assertTrue(im.inventory(f.root,old)['ok'])
+        with closing(sqlite3.connect(f.store.path)) as db,db:
+            db.execute('DROP INDEX queue_status_id');db.execute('DROP INDEX queue_binding')
+        self.assertTrue(im.inventory(f.root,old)['ok'])
+        with closing(sqlite3.connect(f.store.path)) as db,db:
+            db.execute('CREATE INDEX queue_status_id ON queue(payload)')
+        with self.assertRaisesRegex(KnowledgeError,'identity-unrecognized-schema-definition'):
+            im.inventory(f.root,old)
 
     def test_streaming_interruption_and_legacy_journal_compatibility(self):
         f=self.fixture();old=f.store.project.identity;moved=f.base/'moved';shutil.copytree(f.root,moved)

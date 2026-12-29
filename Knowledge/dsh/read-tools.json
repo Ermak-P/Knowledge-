@@ -1,7 +1,7 @@
 [
   {
     "name": "knowledge_context",
-    "description": "Read bounded project context. Optional role (planning/testing/coding/refactoring/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation.",
+    "description": "Read bounded project context. Optional known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation.",
     "inputSchema": {
       "properties": {
         "task": {
@@ -37,18 +37,6 @@
           ],
           "default": null,
           "title": "Source Paths"
-        },
-        "role": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Role"
         },
         "known": {
           "anyOf": [

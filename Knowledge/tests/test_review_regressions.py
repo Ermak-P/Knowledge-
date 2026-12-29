@@ -159,7 +159,7 @@ class ReviewRegressions(unittest.TestCase):
         er.manage(self.store,{'action':'term','id':'core','expected_revision':0,'data':{
             'canonical':'Core','aliases':['ЯдроФункционала'],'definition':'Core project',
             'source':{'kind':'user','reference':'Reviewed vocabulary'},'targets':[],'status':'active'}})
-        args=(4000,10,False,(),True,'coding')
+        args=(4000,10,False,(),True)
         expected=cp.deliver(self.store,'ЯдроФункционала Core',*args,None,False)
         actual=cp.deliver(self.store,'ЯдроФункционала',*args,{},True)
         self.assertTrue(expected['claims'])
@@ -218,7 +218,7 @@ class ReviewRegressions(unittest.TestCase):
         self.assertTrue(any(x['id']=='cf.claim' and x['kind']=='tests' and 'Failed' in x['reason'] for x in debug['gaps']))
 
     def test_project_switch_does_not_share_dictionary_or_claims(self):
-        other=prior.RemainingFixture('test_k23_role_and_verified_delta')
+        other=prior.RemainingFixture('test_k23_verified_delta')
         try:
             other.setUp()
             (other.root/'ExtraUnique.cs').write_text('namespace Demo; public class ExtraUnique {}')

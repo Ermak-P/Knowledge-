@@ -7,17 +7,17 @@ const defaultPython = fileURLToPath(new URL(process.platform === 'win32'
 
 export function settings(config = {}) {
   const { python = defaultPython, timeoutMs = 180000, reviewTimeoutMs = 300000, maintenanceTimeoutMs = 1800000,
-    readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, updateWaitMs=30000, profileReads=false,
+    readTimeoutMs=timeoutMs, updateTimeoutMs=maintenanceTimeoutMs, contextTimeoutMs=5000, profileReads=false,
     semanticLearning = true, autoUpdateOnStale = true, confluenceInstance, semanticAnalyzer, semanticMcp=true, semanticMcpTimeoutMs=15000,
     persistentReads=true,readWorkerIdleMs=60000,remoteCheckIntervalMs=900000, evaluationProfile='manual',
     persistentLearning=true,backgroundLearning=true,learningMaxFiles=100,learningBudgetMs=15000,profileLearning=true,learningProvider,learningModel,learningPreemptAll=true } = config ?? {};
   if (typeof python !== 'string' || !isAbsolute(python)) throw Error('Knowledge python must be an absolute executable path');
-  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, semanticMcpTimeoutMs, readWorkerIdleMs, learningBudgetMs })) {
+  for (const [name, value] of Object.entries({ timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, contextTimeoutMs, semanticMcpTimeoutMs, readWorkerIdleMs, learningBudgetMs })) {
     if (!Number.isSafeInteger(value) || value < 1000 || value > 1800000) throw Error('Invalid Knowledge ' + name);
   }
   if (semanticAnalyzer !== undefined && (typeof semanticAnalyzer!=='string' || !isAbsolute(semanticAnalyzer) || !semanticAnalyzer.toLowerCase().endsWith('.dll')))
     throw Error('Knowledge semanticAnalyzer must be an absolute trusted external DLL path');
-  if(!['manual','full','role-delta','role-delta-graph'].includes(evaluationProfile))throw Error('Invalid Knowledge evaluationProfile');
+  if(!['manual','full','delta','delta-graph'].includes(evaluationProfile))throw Error('Invalid Knowledge evaluationProfile');
   if(evaluationProfile!=='manual'&&(semanticLearning||autoUpdateOnStale||semanticMcp))throw Error('Knowledge evaluation requires semanticLearning=false, autoUpdateOnStale=false, semanticMcp=false and a pre-initialized snapshot');
   if(!Number.isSafeInteger(learningMaxFiles)||learningMaxFiles<1||learningMaxFiles>10000)throw Error('Invalid Knowledge learningMaxFiles');
   for(const [key,value] of Object.entries({persistentLearning,backgroundLearning,profileLearning,learningPreemptAll}))if(typeof value!=='boolean')throw Error('Invalid Knowledge '+key);
@@ -32,7 +32,7 @@ export function settings(config = {}) {
   if (typeof autoUpdateOnStale !== 'boolean') throw Error('Invalid Knowledge autoUpdateOnStale');
   if (confluenceInstance !== undefined && (typeof confluenceInstance !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(confluenceInstance))) throw Error('Invalid Knowledge confluenceInstance');
-  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, updateWaitMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile,persistentLearning,backgroundLearning,learningMaxFiles,learningBudgetMs,profileLearning,learningPreemptAll,learningRoute:learningProvider?{provider:learningProvider,model:learningModel}:undefined };
+  return { python, timeoutMs, reviewTimeoutMs, maintenanceTimeoutMs, readTimeoutMs, updateTimeoutMs, contextTimeoutMs, profileReads, semanticLearning, autoUpdateOnStale, confluenceInstance, semanticAnalyzer, semanticMcp, semanticMcpTimeoutMs, persistentReads, readWorkerIdleMs, remoteCheckIntervalMs, evaluationProfile,persistentLearning,backgroundLearning,learningMaxFiles,learningBudgetMs,profileLearning,learningPreemptAll,learningRoute:learningProvider?{provider:learningProvider,model:learningModel}:undefined };
 }
 
 export function workspace(ctx, agent, requireStore = true) {

@@ -145,21 +145,19 @@ class K37K39(unittest.TestCase):
         self.assertEqual(value['rules_diagnostics'],standalone['rules_diagnostics'])
         self.assertLessEqual(len(canonical_json(r['agent']).encode()),3000)
 
-    def test_new_relevant_decision_can_rank_ahead_and_new_roles(self):
+    def test_new_relevant_decision_can_rank_ahead_and_delta(self):
         for i in range(6):
             operations.teach(self.root,f'NUnit fixture {i}',{'type':'user-message','id':f'session:{i}'})
         self.decision_record()
         r=learning.project_rules(self.root,'NUnit test VSTest',standalone=True)
         self.assertTrue(any(x['id'].startswith('decision:') for x in r['agent']),r)
-        for role in ('testing','refactoring'):
-            args={'task':'Core Source','role':role}
-            def read(known=None):
-                return json.loads(dispatch(self.root,{'tool':'knowledge_context','arguments':{**args,'known':known}}))
-            first=read();self.assertTrue(first['claims'],first)
-            fp=first['context_delivery']['fingerprints']
-            self.assertTrue(read(fp)['context_delivery']['unchanged'])
-            self.assertEqual(read()['claims'],first['claims'])
-            self.assertEqual(first['context_delivery']['role'],role)
+        def read(known=None):
+            return json.loads(dispatch(self.root,{'tool':'knowledge_context','arguments':{'task':'Core Source','known':known}}))
+        first=read({});self.assertTrue(first['claims'],first)
+        fp=first['context_delivery']['fingerprints']
+        self.assertTrue(read(fp)['context_delivery']['unchanged'])
+        self.assertEqual(read({})['claims'],first['claims'])
+        self.assertNotIn('role',first['context_delivery'])
 
 
 if __name__=='__main__':unittest.main()

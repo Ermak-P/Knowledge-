@@ -4,7 +4,7 @@ import { workspace, invoke, invokeMaintenance } from './backend.js';
 // Commands use the same project serialization and workspace lifetime as tools.
 // Keeping registration here makes the root plugin a lifecycle entry point.
 export function registerProjectCommands(ctx, { options, lifetime, active, status, rootOf, localRoot,
-  signalFor, serialized, invalidateRoot, collect, confluenceState, learningStatus, learningRetry }) {
+  signalFor, serialized, invalidateRoot, maintenanceStatus, collect, confluenceState, learningStatus, learningRetry }) {
   ctx.commands.register({name:'knowledge-learning-retry',description:'Requeue retained failed background learning tasks',
     handler:async({agent,rawInput})=>{
       if(rawInput?.trim())return {kind:'error',text:'Knowledge: this command takes no arguments.'};
@@ -201,13 +201,13 @@ export function registerProjectCommands(ctx, { options, lifetime, active, status
         // uses a read-only telemetry transaction and may report maintenance-busy.
         const result = await invoke(ctx.subprocess,options,root,'status-summary',undefined,operationSignal);
         if (!sameWorkspace()) return {kind:'error',text:'Knowledge: workspace changed; retry status.'};
-        return {kind:'success',text:JSON.stringify({...result,background_learning:learningStatus?.(root),phases:phases()},null,2)};
+        return {kind:'success',text:JSON.stringify({...result,background_learning:learningStatus?.(root),background_maintenance:maintenanceStatus?.(root),phases:phases()},null,2)};
       } catch (error) {
         if (!sameWorkspace())
           return {kind:'error',text:'Knowledge: workspace changed; retry status.'};
         return {kind:'error',text:JSON.stringify({ok:false,project:root,
           error:operationSignal.aborted?'Knowledge: cancelled.':error instanceof Error?error.message:'Knowledge status failed.',
-          phases:phases()},null,2)};
+          background_maintenance:maintenanceStatus?.(root),phases:phases()},null,2)};
       }
     }
   });

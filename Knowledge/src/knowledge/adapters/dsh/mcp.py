@@ -97,9 +97,9 @@ def create_server(root, *, mode='readonly', state_dir=None, shared_root=None, pr
         return result(await asyncio.to_thread(read_contract.run,fn,workspace,max_bytes,consumer),max_bytes)
 
     @server.tool()
-    async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None, role: str | None = None, known: dict[str,str] | None = None, use_dictionary: bool = False) -> CallToolResult:
-        """Read bounded project context. Optional role (planning/testing/coding/refactoring/verification/reviewing/discovery), known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
-        return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context,role,known,use_dictionary), max_bytes)
+    async def knowledge_context(task: str, ctx: Context, max_bytes: int = 16000, max_items: int = 10, include_unconfirmed: bool = False, source_paths: list[str] | None = None, known: dict[str,str] | None = None, use_dictionary: bool = False) -> CallToolResult:
+        """Read bounded project context. Optional known exact client-held claim fingerprints for delta delivery, and use_dictionary for reviewed alias expansion. Optional source_paths: up to 32 exact repo-relative C# paths (optional #L<one-based line>) from navigation; hints, not proof. Lexical declarations do not resolve conditional compilation; use knowledge_symbols for bound symbols. Diagnostics identify withheld matches; documented excerpts prove only registered document text, not implementation. No mutation."""
+        return await invoke(lambda r: read_contract.context(r,task,max_bytes,max_items,include_unconfirmed,source_paths,primary_context,known,use_dictionary), max_bytes)
 
     @server.tool()
     async def knowledge_symbols(query: str, ctx: Context, configuration: str = 'Debug', target: str = 'net10.0',

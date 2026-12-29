@@ -94,7 +94,7 @@ class Model extends LlmAdapter {
     }
     if (this.knowledge || this.contextReads || this.semanticQuery) {
       const name=this.semanticQuery?'mcp__knowledge__knowledge_symbols':this.contextReads ? 'mcp__knowledge__knowledge_context' : 'mcp__knowledge__knowledge_capabilities';
-      const args=this.semanticQuery?JSON.stringify(this.semanticQuery):this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing',...(this.contextRole?{role:this.contextRole}:{})}) : '{}';
+      const args=this.semanticQuery?JSON.stringify(this.semanticQuery):this.contextReads ? JSON.stringify({task:this.contextTask ?? 'Inspect Existing'}) : '{}';
       if(this.semanticQuery)this.semanticQuery=undefined;
       else if (this.contextReads) this.contextReads--;
       else this.knowledge=false;
@@ -121,7 +121,7 @@ async function runtime(t, root, options={}) {
   await ctx.plugin(LocalSubprocessRuntime);
   await ctx.plugin(SubagentRuntime);
   await ctx.plugin(CommandRuntime);
-  const fiber = ctx.plugin(plugin,{python,backgroundLearning:false,persistentLearning:false,...options});await fiber;
+  const fiber = ctx.plugin(plugin,{python,backgroundLearning:false,persistentLearning:false,remoteCheckIntervalMs:0,...options});await fiber;
   const model = new Model();ctx.llm.registerAdapter(['fixture'],model);
   await ctx.plugin(fileTools,{read:true,readImage:false,write:false,edit:false,applyPatch:false});
   const harness=await mountAgentLoopTestHarness(ctx);
@@ -442,13 +442,26 @@ test('in-flight readonly call never publishes results from a workspace that chan
   assert.equal(payload(await callKnowledge(r.ctx,r.agent,capsTool)).root,a.project);
 });
 
+async function phaseSettled(runtime,name,expected){
+  const until=Date.now()+20000;
+  while(Date.now()<until){
+    const row=(await runtime.report())[name];
+    if(row&&['COMPLETED','COMPLETED_WITH_GAPS','SKIPPED','FAILED','CANCELLED','BLOCKED'].includes(row.state)){
+      if(expected)assert.equal(row.state,expected,JSON.stringify(row));
+      return row;
+    }
+    await new Promise(resolve=>setTimeout(resolve,40));
+  }
+  assert.fail('Background phase did not settle: '+name);
+}
+
 function advancePrimary(f) {
   writeFileSync(join(f.seed,'New.cs'),'public class NewClass {}\n');
   git(f.seed,'add','New.cs');git(f.seed,'commit','-m','New claim');
   git(f.seed,'push',f.origin,'main');git(f.project,'fetch','origin');
 }
 
-test('stale primary context automatically updates and returns fresh imported knowledge in the same turn', {timeout:60000}, async t=>{
+test('stale primary context schedules scoped update and a subsequent read sees imported knowledge', {timeout:60000}, async t=>{
   const f=fixture(t), r=await runtime(t,f.project);
   cli(f.project,['manual-init']);advancePrimary(f);
   const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
@@ -459,11 +472,10 @@ test('stale primary context automatically updates and returns fresh imported kno
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,0);
   r.model.contextReads=2;
   await r.send('Inspect Existing');
+  await phaseSettled(r,'Auto Update','COMPLETED');
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
-  assert.equal((await r.report())['Auto Update'].state,'COMPLETED');
   const items=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result');
-  assert.ok(items.some(e=>JSON.stringify(e.data).includes('verified')));
-  assert.ok(!items.some(e=>JSON.stringify(e.data).includes('primary-snapshot-refresh-required')));
+  assert.ok(items.some(e=>JSON.stringify(e.data).includes('update-in-progress')));
   const fresh=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
   assert.equal(fresh.diagnostics.verification_scope.state,'verified');
   assert.ok(fresh.claims.some(c=>JSON.stringify(c).includes('NewClass')));
@@ -483,6 +495,7 @@ test('K31 refresh with a drifting remote does not publish the later commit in th
   const result=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'LaterClass'}));
   assert.equal(result.partial,true);
   assert.equal(result.claims.length,0);
+  await phaseSettled(r,'Auto Update');
   const writes=calls.filter(spec=>spec.argv.includes('auto-update'));
   assert.equal(writes.length,1);
   const request=JSON.parse(writes[0].stdio.stdin.data);
@@ -507,40 +520,71 @@ test('remote-only advance is fetched on first engineering context read and throt
   await r.send('Привет');
   assert.equal(calls.filter(a=>a.includes('primary-check')).length,0);
   const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'RemoteOnlyWidget'}));
-  assert.ok(value.claims.some(c=>c.statement.includes('RemoteOnlyWidget')),JSON.stringify(value));
+  assert.equal(value.partial,true);
+  assert.equal(value.diagnostics.remote_check.state,'PENDING');
+  await phaseSettled(r,'Remote Check','COMPLETED');
+  await phaseSettled(r,'Auto Update','COMPLETED');
+  const refreshed=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'RemoteOnlyWidget'}));
+  assert.ok(refreshed.claims.some(c=>c.statement.includes('RemoteOnlyWidget')),JSON.stringify(refreshed));
   assert.equal(calls.filter(a=>a.includes('primary-check')).length,1);
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
   assert.equal(git(f.project,'rev-parse','HEAD'),before);
   await callKnowledge(r.ctx,r.agent,contextTool,{task:'RemoteOnlyWidget'});
   assert.equal(calls.filter(a=>a.includes('primary-check')).length,1);
-  assert.equal(calls.filter(a=>a.includes('--worker')).length,1);
+  assert.ok(calls.filter(a=>a.includes('--worker')).length>=1);
 });
 
-test('slow scoped maintenance reports an operation and injects completed context before the next model step', {timeout:60000}, async t=>{
-  const f=fixture(t),r=await runtime(t,f.project,{updateWaitMs:1000});
+test('S01 slow maintenance does not delay the next model step or turn end',{timeout:60000},async t=>{
+  const f=fixture(t),r=await runtime(t,f.project);
   cli(f.project,['manual-init']);advancePrimary(f);
-  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess),calls=[];
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  t.after(release);
   t.mock.method(r.ctx.subprocess,'spawn',spec=>{
-    calls.push(spec.argv);
     const handle=spawn(spec);
     if(!spec.argv.includes('auto-update'))return handle;
-    // Real subprocess performs the scoped operation, then its result is
-    // delayed to reproduce a maintenance job beyond the Harness 8s deadline.
-    return {done:Promise.all([handle.done,new Promise(resolve=>setTimeout(resolve,8500))]).then(([outcome])=>outcome),
+    return {done:Promise.all([handle.done,gate]).then(([outcome])=>outcome),
       waitForExit:handle.waitForExit.bind(handle),terminate:handle.terminate.bind(handle),collected:handle.collected};
   });
   r.model.contextReads=1;r.model.contextTask='NewClass';
-  await r.send('Inspect newly published class');
-  const result=r.agent.session.snapshotEvents().find(e=>e.type==='tool/result'&&JSON.stringify(e.data).includes('update-in-progress'));
-  assert.ok(result,JSON.stringify(r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result')));
-  assert.match(JSON.parse(result.data.message.content[0].text).maintenance.operation_id,/^[a-f0-9-]{36}$/);
-  assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
-  assert.equal((await r.report())['Auto Update'].state,'COMPLETED');
-  assert.ok(JSON.stringify(r.model.calls.at(-1)).includes('Knowledge project context (advisory snapshot)'));
-  const claim=cli(f.project,['export']).records.claims.find(c=>c.statement.includes('NewClass'));
-  assert.ok(claim);
-  assert.ok(JSON.stringify(r.model.calls.at(-1)).includes(claim.statement),'next model prompt must include the newly published fact');
-  assert.equal(cli(f.project,['status-summary']).primary_snapshot.publication.state,'APPLIED');
+  try{
+    await Promise.race([r.send('Inspect new class'),new Promise((_,reject)=>{
+      const timer=setTimeout(()=>reject(Error('foreground waited for maintenance')),8000);timer.unref();
+    })]);
+    const result=r.agent.session.snapshotEvents().find(e=>e.type==='tool/result'&&JSON.stringify(e.data).includes('update-in-progress'));
+    assert.ok(result);
+    assert.match(JSON.parse(result.data.message.content[0].text).maintenance.operation_id,/^[a-f0-9-]{36}$/);
+    assert.ok(!JSON.stringify(r.model.calls.at(-1)).includes('completed_contexts'));
+  }finally{release();}
+  await phaseSettled(r,'Auto Update','COMPLETED');
+  const fresh=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
+  assert.ok(fresh.claims.some(c=>c.statement.includes('NewClass')));
+});
+
+test('S03 native context deadline includes a stalled managed read',{timeout:60000},async t=>{
+  const f=fixture(t),r=await runtime(t,f.project,{contextTimeoutMs:1000,persistentReads:false,autoUpdateOnStale:false});
+  cli(f.project,['manual-init']);
+  const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess);
+  let release,seen=false;
+  const gate=new Promise(resolve=>{release=resolve;});
+  t.after(release);
+  t.mock.method(r.ctx.subprocess,'spawn',spec=>{
+    const handle=spawn(spec);
+    if(!spec.argv.includes('knowledge.adapters.dsh.native_read'))return handle;
+    seen=true;
+    return {done:Promise.all([handle.done,gate]).then(([outcome])=>outcome),
+      waitForExit:handle.waitForExit.bind(handle),terminate:handle.terminate.bind(handle),collected:handle.collected};
+  });
+  const start=performance.now();
+  try{
+    const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}));
+    assert.equal(seen,true);
+    assert.equal(value.result,'context-timeout');
+    assert.equal(value.partial,true);
+    assert.deepEqual(value.claims,[]);
+    assert.ok(performance.now()-start<3000);
+  }finally{release();}
 });
 
 test('automatic maintenance failure leaves stale context diagnostic and does not retry in the same turn', {timeout:60000}, async t=>{
@@ -555,12 +599,12 @@ test('automatic maintenance failure leaves stale context diagnostic and does not
   r.model.contextReads=2;
   await r.send('Inspect Existing');
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
-  assert.equal((await r.report())['Auto Update'].state,'FAILED');
+  await phaseSettled(r,'Auto Update','FAILED');
   const results=r.agent.session.snapshotEvents().filter(e=>e.type==='tool/result');
-  assert.ok(results.some(e=>JSON.stringify(e.data).includes('maintenance-failed')));
-  assert.ok(results.some(e=>JSON.stringify(e.data).includes('already-attempted')));
+  assert.ok(results.some(e=>JSON.stringify(e.data).includes('update-in-progress')));
   r.model.contextReads=1;
   await r.send('Inspect again');
+  await phaseSettled(r,'Auto Update','FAILED');
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,2);
 });
 
@@ -583,7 +627,10 @@ test('concurrent stale context calls share the same maintenance lock and do not 
   const spawn=r.ctx.subprocess.spawn.bind(r.ctx.subprocess), calls=[];
   t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
   const results=await Promise.all([callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}),callKnowledge(r.ctx,other,contextTool,{task:'NewClass'})]);
-  for(const result of results) assert.equal(payload(result).diagnostics.verification_scope.state,'verified');
+  const receipts=results.map(payload);
+  assert.ok(receipts.every(x=>x.maintenance?.reason==='update-in-progress'));
+  assert.equal(receipts[0].maintenance.operation_id,receipts[1].maintenance.operation_id);
+  await phaseSettled(r,'Auto Update','COMPLETED');
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
 });
 
@@ -596,6 +643,7 @@ test('already scanned primary is published automatically even when the query bud
   const small=await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass',max_bytes:256});
   assert.ok(Buffer.byteLength(small.content[0].text,'utf8')<=256);
   assert.equal(payload(small).maintenance.action,'none');
+  await phaseSettled(r,'Auto Update');
   const writes=calls.filter(spec=>spec.argv.includes('auto-update'));
   assert.equal(writes.length,1);
   assert.equal(JSON.parse(writes[0].stdio.stdin.data).action,'import');
@@ -617,7 +665,10 @@ test('an unchanged overlapping review conflict never retries automatic writes in
   t.mock.method(r.ctx.subprocess,'spawn',spec=>{calls.push(spec.argv);return spawn(spec);});
   const blocked=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
   assert.equal(blocked.maintenance.action,'none');
-  assert.equal(blocked.diagnostics.verification_scope.publication.state,'BLOCKED');
+  assert.equal(blocked.maintenance.reason,'update-in-progress');
+  await phaseSettled(r,'Auto Update');
+  const verifiedBlock=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
+  assert.equal(verifiedBlock.diagnostics.verification_scope.publication.state,'BLOCKED');
   assert.ok(!blocked.claims.some(c=>c.statement.includes('NewClass')||c.statement.includes('Synthetic conflicting meaning')));
   const before=readFileSync(join(f.project,'.knowledge','store.sqlite3'));
   const independent=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'Existing'}));
@@ -644,11 +695,12 @@ test('switching workspace during automatic publication never delivers old-projec
       waitForExit:handle.waitForExit.bind(handle),terminate:handle.terminate.bind(handle),collected:handle.collected};
   });
   const pending=callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'});
+  const receipt=payload(await pending);
+  assert.equal(receipt.maintenance.reason,'update-in-progress');
   await ready;
   try {
     await r.ctx.workingDirectory.set(r.agent,b.project);
   } finally {release();}
-  assert.equal((await pending).isError,true);
   const other=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'OtherProject'}));
   assert.ok(other.claims.some(c=>c.statement.includes('OtherProject')));
   assert.ok(!other.claims.some(c=>c.statement.includes('NewClass')));
@@ -670,7 +722,8 @@ test('second primary shift before scoped import refuses the obsolete request', {
   });
   const value=payload(await callKnowledge(r.ctx,r.agent,contextTool,{task:'NewClass'}));
   assert.equal(value.maintenance.action,'none');
-  assert.equal(value.maintenance.reason,'maintenance-failed');
+  assert.equal(value.maintenance.reason,'update-in-progress');
+  await phaseSettled(r,'Auto Update');
   assert.equal(calls.filter(a=>a.includes('auto-update')).length,1);
   assert.ok(!cli(f.project,['export']).records.claims.some(c=>c.statement.includes('NewClass')));
 });
@@ -1141,22 +1194,22 @@ test('K40 four native DSH sessions use isolated root/lane results',{timeout:6000
   assert.equal(payload(await callKnowledge(r.ctx,agents[2],'mcp__knowledge__knowledge_dictionary',{query:'AlphaTerm'})).terms.length,0);
 });
 
-test('K39 native Testing and Refactoring roles, omitted decisions and session reset',{timeout:60000},async t=>{
+test('K39 native role-independent context delta, omitted decisions and session reset',{timeout:60000},async t=>{
   const f=fixture(t,'Existing'),r=await runtime(t,f.project,{remoteCheckIntervalMs:0});
   cli(f.project,['manual-init']);
   const decision=await r.ctx.commands.find(r.agent,'knowledge-decision').handler({agent:r.agent,signal:new AbortController().signal,
     rawInput:JSON.stringify({id:'nunit-policy',expected_revision:0,data:{decision:'Use NUnit',reason:'Project standard',scope:['project-wide'],constraints:['Do not use VSTest'],alternatives:['VSTest rejected'],source:{kind:'user',reference:'Fixture operator'},status:'active',review_when:'When operator changes the framework',review_due:null,superseded_by:null}})});
   assert.equal(decision.kind,'success',decision.text);
   for(let i=0;i<6;i++)cli(f.project,['memory-teach'],JSON.stringify({text:'Existing NUnit task fixture '+i,source:{type:'user-message',id:'session:'+i}}));
-  r.model.contextReads=1;r.model.contextTask='Existing NUnit';r.model.contextRole='testing';
+  r.model.contextReads=1;r.model.contextTask='Existing NUnit';
   await r.send('Inspect Existing NUnit task');
   assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('rules_diagnostics'));
   assert.ok(JSON.stringify(r.model.calls.at(-1).messages).includes('nunit-policy'));
   const fresh=await r.harness.create('k39-fresh-session',{provider:'fixture',model:'fixture'},{cwd:f.project});
-  for(const role of ['testing','refactoring']){
-    const args={task:'Existing',role};
+  {
+    const args={task:'Existing',known:{}};
     const full=payload(await callKnowledge(r.ctx,r.agent,contextTool,args));
-    assert.equal(full.context_delivery.role,role);
+    assert.equal('role' in full.context_delivery,false);
     assert.ok(full.claims.length,JSON.stringify(full));
     assert.ok(full.evidence.length);
     const delta=payload(await callKnowledge(r.ctx,r.agent,contextTool,{...args,known:full.context_delivery.fingerprints}));
@@ -1176,8 +1229,8 @@ test('K39 native Testing and Refactoring roles, omitted decisions and session re
   assert.equal(JSON.parse(cliDetail.text).gap_offset,1);
 });
 
-test('K44 overlapping context queries in a native turn receive both deferred replies',{timeout:60000},async t=>{
-  const f=fixture(t),r=await runtime(t,f.project,{updateWaitMs:1000,remoteCheckIntervalMs:0});
+test('S01 overlapping context queries share a background update, with no next-step barrier',{timeout:60000},async t=>{
+  const f=fixture(t),r=await runtime(t,f.project,{remoteCheckIntervalMs:0});
   cli(f.project,['manual-init']);
   writeFileSync(join(f.seed,'AlphaUnique.cs'),'public class AlphaUnique {}\n');
   writeFileSync(join(f.seed,'BetaUnique.cs'),'public class BetaUnique {}\n');
@@ -1201,13 +1254,13 @@ test('K44 overlapping context queries in a native turn receive both deferred rep
   assert.equal(progress.length,2,JSON.stringify(progress));
   assert.equal(progress[0].maintenance.operation_id,progress[1].maintenance.operation_id);
   assert.notEqual(progress[0].maintenance.request_id,progress[1].maintenance.request_id);
-  assert.equal(updates.length,1);
   const finalPrompt=JSON.stringify(r.model.calls.at(-1));
-  assert.ok(finalPrompt.includes('completed_contexts'));
-  for(const p of progress)assert.ok(finalPrompt.includes(p.maintenance.request_id));
+  assert.ok(!finalPrompt.includes('completed_contexts'));
+  await phaseSettled(r,'Auto Update','COMPLETED');
+  assert.equal(updates.length,1);
   for(const name of ['AlphaUnique','BetaUnique']){
     const claim=cli(f.project,['export']).records.claims.find(c=>c.statement.includes(name));
-    assert.ok(claim);assert.ok(finalPrompt.includes(claim.statement));
+    assert.ok(claim);
   }
   const timing=(await r.report())['Turn Timing'];
   assert.equal(timing.knowledge_calls,2);
@@ -1225,18 +1278,18 @@ test('K44 controlled evaluation profiles expose only their intended knowledge ca
   const f=fixture(t);cli(f.project,['manual-init']);
   const options={semanticLearning:false,autoUpdateOnStale:false,semanticMcp:false,remoteCheckIntervalMs:0};
   const full=await runtime(t,f.project,{...options,evaluationProfile:'full'});
-  const role=await runtime(t,f.project,{...options,evaluationProfile:'role-delta'});
-  const graph=await runtime(t,f.project,{...options,evaluationProfile:'role-delta-graph'});
-  for(const runtime of [full,role,graph]){
+  const delta=await runtime(t,f.project,{...options,evaluationProfile:'delta'});
+  const graph=await runtime(t,f.project,{...options,evaluationProfile:'delta-graph'});
+  for(const runtime of [full,delta,graph]){
     const tools=runtime.ctx.tools.getAll(runtime.agent).map(x=>x.name);
     assert.equal(tools.includes('mcp__knowledge__knowledge_confluence'),false);
     assert.equal(tools.includes('mcp__knowledge__knowledge_symbols'),runtime===graph);
   }
-  const args={task:'Existing',role:'testing',use_dictionary:true};
+  const args={task:'Existing',known:{},use_dictionary:true};
   const a=payload(await callKnowledge(full.ctx,full.agent,contextTool,args));
-  const b=payload(await callKnowledge(role.ctx,role.agent,contextTool,args));
+  const b=payload(await callKnowledge(delta.ctx,delta.agent,contextTool,args));
   assert.equal(a.context_delivery,undefined);
-  assert.equal(b.context_delivery.role,'testing');
+  assert.equal('role' in b.context_delivery,false);
   assert.deepEqual(b.context_delivery.dictionary_aliases,[]);
   assert.throws(()=>settings({evaluationProfile:'full'}),/evaluation requires/);
 });

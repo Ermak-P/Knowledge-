@@ -123,7 +123,6 @@ export function apply(ctx, config) {
   registerContextPrompt(ctx, { options, active, rootOf, localRoot });
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    await contextService.awaitPending(payload);
     const decision = await next();
     const { agent, turn } = payload;
     if (decision.kind !== 'enter' || !isRoot(agent) || payload.signal.aborted || lifetime.signal.aborted) return decision;
@@ -331,6 +330,6 @@ export function apply(ctx, config) {
     sessions.get(session)?.abort();active.delete(session);sessions.delete(session);
   });
   registerProjectCommands(ctx, { options, lifetime, active, status, rootOf, localRoot,
-    signalFor, serialized, invalidateRoot: contextService.invalidateRoot, collect, confluenceState, learningStatus:background.status,learningRetry:background.retryFailed });
+    signalFor, serialized, invalidateRoot: contextService.invalidateRoot, maintenanceStatus:contextService.maintenanceStatus, collect, confluenceState, learningStatus:background.status,learningRetry:background.retryFailed });
   ctx.effect(() => () => lifetime.abort());
 }

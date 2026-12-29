@@ -119,7 +119,7 @@ def compare(pairs,case_ids,primary_revision):
             'all_cases_paired':seen==case_ids}
 
 
-EXPERIMENT_PROFILES=('disabled','full','role-delta','role-delta-graph')
+EXPERIMENT_PROFILES=('disabled','full','delta','delta-graph')
 METRICS=('input_tokens','output_tokens','elapsed_ms','incorrect_inferences','knowledge_calls','retries')
 TIMINGS=('first_model_ms','first_knowledge_ms','first_text_ms','git_ms','stopping_ms')
 

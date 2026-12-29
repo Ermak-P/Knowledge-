@@ -1,6 +1,6 @@
 // Session-local in-flight requests. A shared maintenance operation may have
 // multiple different query owners; the operation ID is not a response ID.
-// Bounded admission: callers wait synchronously when the mailbox is full.
+// Bounded admission: overflow skips deferred delivery, never delays a caller.
 export const MAX_DEFERRED_CONTEXTS=4;
 export function createContextMailbox(){
   const pending=new WeakMap();
