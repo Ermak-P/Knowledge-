@@ -4,7 +4,7 @@ The target is one shared SQL Server database, accessed only by the Knowledge
 server and authorized maintenance operators. DSH talks to the server over HTTP.
 The legacy SQLite mode remains unchanged and must not be used as a second
 synchronized authority. Do not switch a production team until the gates below
-pass. SQL Server/ODBC are not present in the implementation test environment.
+pass. The local development environment has no SQL Server/ODBC; CI runs a disposable SQL Server 2022 instance with ODBC 18.
 
 ## Scope and acceptance
 
@@ -12,19 +12,19 @@ pass. SQL Server/ODBC are not present in the implementation test environment.
 |---|---|---|
 | K66 | Storage protocol, backend-neutral graph validation and separate server adapter | Existing SQLite Core workflows still need complete provider extraction |
 | K67 | SQL tables for projects, memberships, current records, links, revisions, proposals, rules, queue, source snapshots and audit | Normalize and activate all archived Confluence, semantic and maintenance data |
-| K68 | pyodbc provider and transactional installer | Real SQL Server installation, compatibility and query-plan verification |
-| K69 | Single project fence, atomic publication, historical revisions, compare-generation review and idempotent admission | Native lifecycle retire/supersede and verified-source publication parity |
-| K70 | Per-project isolation, concurrent reads, fenced source-worker lease | SQL Server concurrent/fault test and tuning |
+| K68 | pyodbc provider and transactional installer; schema v2 tested on SQL Server 2022 | Qualify the actual corporate SQL Server version, runtime account and query plans |
+| K69 | Single project fence, atomic publication, historical revisions, compare-generation review, idempotent admission and scoped human source verification | Native lifecycle retire/supersede, re-verification of previously confirmed claims, and full verified-source publication parity |
+| K70 | Per-project isolation, concurrent reads, fenced source-worker lease; concurrent SQL tests passed | Fault injection, prolonged mixed workloads and production tuning |
 | K71 | Personal rules, project rules, organization rules with independent org admin role | Canonical cross-project knowledge scopes and explicit organizational ownership model |
 | K72 | Expiring/revocable random token, project roles, no self-review, separate org role, HTTPS ingress, bound parameters | SSO/AD integration if required, infrastructure ACL and real server security test |
 | K73 | Central durable queue for personal rules and trusted Git refresh; fenced lease, retries; DSH delivery outbox | Semantic learning/Confluence/other native jobs must be ported |
 | K74 | Consistent SQLite backup, project identity check, row archive and read-back digest, canonical records and history, idempotent import | Validate on actual IPM/UMUH snapshots and transfer operational state into active providers |
 | K75 | Versioned RPC HTTP API with bounded transport and typed actions | Native API parity and production TLS/load deployment |
 | K76 | Explicit DSH server mode, no local Python startup, mapped workspaces, remote tools/commands | Delta, full tool catalog, authoritative upstream freshness verification |
-| K77 | Reuse Git inventory and observations for unchanged blobs/policy; update source rows incrementally | Incremental canonical graph validation; global graph validation stays mandatory |
-| K78 | Lookup / link / job indexes, bounded generation-keyed cache; bounded HTTP concurrency | SQL execution plans, full-text/semantic search, real measured scalability |
+| K77 | Zero source-file reads for unchanged revision/policy, incremental source updates and affected-component graph validation with global uniqueness checks | Checkpoint large scans and measure dense connected graph workloads |
+| K78 | Indexed bounded lexical retrieval, selected record/evidence materialization; bounded HTTP concurrency | SQL execution plans on real project data, full-text/semantic search and sustained load |
 | K79 | Durable mutation audit; authenticated Prometheus HTTP/queue metrics | Provision Grafana datasource/dashboard and alerts in actual infrastructure |
-| K80 | Opt-in real SQL integration scenarios and read-only multi-user HTTP benchmark | Run against real disposable MSSQL and record latency/error baselines |
+| K80 | Real SQL integration scenarios in CI and read-only multi-user HTTP benchmark | Re-run with actual project data and network topology; measure mixed read/write load |
 
 No historical record is silently declared current. Context and lookup mark
 historical assertions as needing verification. Source context provides bounded
@@ -42,7 +42,7 @@ server is intentionally missing full legacy workflow parity.
 2. Install in the server environment: `python -m pip install ".[server]"`.
 3. Set `KNOWLEDGE_MSSQL` to the connection string. Example shape (replace with
    your environment): `Driver={ODBC Driver 18 for SQL Server};Server=SERVER;Database=Knowledge;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=no`.
-   Run `knowledge-server install` with the installer account. Do not run against
+   Run `knowledge-server install` with the installer account. For schema v1 upgrades, stop existing Knowledge server/worker processes first and back up the target database; install rebuilds derived indexes in one transaction. Do not run against
    an existing unrelated database.
 4. Create distinct user tokens using a trusted console. For example:
 
@@ -168,14 +168,14 @@ when serverUrl is absent.
 
 ## Review and load gates
 
-- `python -m unittest discover -s tests -p test_server.py -v`: pure domain,
+- `python -m unittest discover -s tests -p "test_server*.py" -v`: pure domain,
   real local SQLite snapshot preview, Git incremental observations, HTTP
   concurrency and authentication.
 - `node --test dsh/test/server.test.js`: transport, HTTPS admission,
   workspace isolation and per-token durable outbox.
 - Create an **isolated disposable test SQL Server database**, set
   `KNOWLEDGE_TEST_MSSQL` (not the production connection) and run the Python
-  test again. The real integration test creates random projects/principals,
+  test suite again. CI also runs it automatically. The real integration tests create random projects/principals,
   installs schema, races publications, validates scope isolation, queue
   idempotency, token revocation and migration read-back. It leaves synthetic
   rows in the disposable DB; drop the isolated DB afterwards.
@@ -238,3 +238,26 @@ Remaining product parity limits are unchanged: complete native Roslyn,
 Confluence, engineering graph and semantic learning, legacy workflow replay,
 and delta delivery are not yet fully ported. No production cutover until the
 actual database and deployment-specific acceptance tests pass.
+
+### R01–R14 SQL Server qualification baseline
+
+[Knowledge CI run 52796983102](https://github.com/Ermak-P/Knowledge-/actions/runs/52796983102)
+(2026-12-30, disposable SQL Server 2022, ODBC 18, loopback): 24 server tests
+passed, including all three real SQL integration scenarios.
+
+15,000 canonical records (7,500 claims and 7,500 supporting evidence records),
+40 context requests per concurrency level, distinct tokens; p95 measured at
+the Python storage `execute` boundary (includes connection/authentication, not
+HTTP/TLS or production network latency):
+
+| Concurrent readers | p95 (ms) |
+|---:|---:|
+| 1 | 3.29 |
+| 5 | 18.16 |
+| 10 | 33.69 |
+| 20 | 67.41 |
+
+This synthetic selective lexical-query baseline is not an SLA or evidence of
+production-scale import/Discovery throughput. Production qualification requires
+actual IPM/UMUH snapshots, corporate database permissions, fault testing and
+load covering both readers and writers.
