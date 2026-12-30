@@ -10,7 +10,7 @@ ROLES={'requirement','architecture','rationale','integration-contract','configur
 
 
 def next_chunk(c,pid):
-    row=c.execute("SELECT TOP (1) d.id,d.snapshot,d.version,COALESCE(p.next_offset,0) FROM kn.documents d LEFT JOIN kn.document_review_progress p ON p.project_id=d.project_id AND p.snapshot=d.snapshot WHERE d.project_id=? AND d.state='available' AND d.snapshot IS NOT NULL AND COALESCE(p.complete,0)=0 ORDER BY CASE WHEN p.next_offset IS NULL THEN 0 ELSE 1 END,d.id",pid).fetchone()
+    row=c.execute("SELECT TOP (1) d.id,d.snapshot,d.version,COALESCE(p.next_offset,0) FROM kn.documents d LEFT JOIN kn.document_review_progress p ON p.project_id=d.project_id AND p.snapshot=d.snapshot COLLATE Latin1_General_100_BIN2 WHERE d.project_id=? AND d.state='available' AND d.snapshot IS NOT NULL AND COALESCE(p.complete,0)=0 ORDER BY CASE WHEN p.next_offset IS NULL THEN 0 ELSE 1 END,d.id",pid).fetchone()
     if not row:return {'ok':True,'work':None,'coverage':'client-reported-review-only'}
     sid,snapshot,version,start=row;source={'kind':'confluence','identity':sid,'snapshot':snapshot,'revision':version}
     meta,text,current=documents.read_version(c,pid,source);require(current,'confluence-snapshot-conflict')

@@ -181,6 +181,10 @@ class SqlIntegrationTests(unittest.TestCase):
         self.assertEqual(decisions.count('approved'),1)
         self.assertEqual(decisions.count('generation-conflict'),11)
         self.assertEqual(db.execute(author,project,'status',{})['generation'],1)
+        with self.assertRaisesRegex(KnowledgeError,'memory-secret-denied'):
+            db.execute(author,project,'add_rule',{'scope':'personal','statement':'password=synthetic-test'})
+        with self.assertRaisesRegex(KnowledgeError,'memory-secret-denied'):
+            db.execute(author,project,'enqueue',{'kind':'personal-rule','key':'secret-test','statement':'password=synthetic-test'})
         db.execute(admin,project,'add_rule',{'scope':'organization','statement':'Organization test rule'})
         self.assertEqual(len(db.execute(outsider,other,'rules',{})['rules']),1)
         def enqueue(i):

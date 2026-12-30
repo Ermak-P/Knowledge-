@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from importlib.resources import files
 from knowledge.core.util import canonical_json, digest, loads, require, KnowledgeError, fit_read_response
 from knowledge.core.record_schema import empty, validate_records
+from knowledge.core.operations import reject_secrets
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
 from .indexes import (insert_rows, update_claim_indexes, insert_source_index, clear_source_index,
                       affected_records, context_subset, source_matches, chunks, placeholders, record_subset, update_evidence_paths)
@@ -387,6 +388,7 @@ class SqlServer:
                     require(c.execute('SELECT principal_id FROM kn.organization_admins WITH (HOLDLOCK) WHERE organization_id=? AND principal_id=?',org,actor).fetchone(),'organization-admin-required')
                     c.execute('SELECT id FROM kn.organizations WITH (UPDLOCK,HOLDLOCK) WHERE id=?',org).fetchone()
                 statement=bounded_text(request.get('statement'),4000,multiline=True)
+                reject_secrets(statement)
                 owner=actor if scope=='personal' else None
                 rule_project=None if scope=='organization' else pid
                 hashed=digest(statement)
@@ -467,6 +469,7 @@ class SqlServer:
         key=bounded_text(request.get('key'),128)
         if kind=='personal-rule':
             payload={'statement':bounded_text(request.get('statement'),4000,multiline=True)}
+            reject_secrets(payload['statement'])
         elif kind=='source-lesson':
             from .lessons import normalize
             payload=normalize(request.get('observation'))
@@ -505,6 +508,7 @@ class SqlServer:
                     payload=loads(raw)
                     require(isinstance(payload,dict) and set(payload)=={'statement'},'invalid-job-payload')
                     statement=bounded_text(payload['statement'],4000,multiline=True)
+                    reject_secrets(statement)
                 except KnowledgeError:
                     c.execute("UPDATE kn.jobs SET state='dead',last_error='invalid-job-payload' WHERE project_id=? AND id=?",pid,identifier)
                     self.audit(c,pid,actor,'job-dead',identifier)
