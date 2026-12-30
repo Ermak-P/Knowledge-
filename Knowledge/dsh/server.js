@@ -10,6 +10,7 @@ import { isPageRead, snapshotFromResult, findings } from './confluence.js';
 
 const supported = new Set(['knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_capabilities','knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_decisions','knowledge_dictionary','knowledge_runtime','knowledge_architecture','knowledge_traceability','knowledge_gaps','knowledge_instructions']);
 const errorText = error => error instanceof Error ? error.message : 'Knowledge server unavailable';
+const permanentDeliveryError = /^(?:invalid-(?:source-lesson(?:-path|-hash)?|confluence-(?:snapshot-fields|timestamp|url|instance|page-id|content)|text|integer)|confluence-(?:version-content-conflict|content-hash-mismatch|content-limit-or-binary)|memory-secret-denied|idempotency-conflict)$/;
 
 export function serverSettings(config) {
   const url = new URL(config.serverUrl);
@@ -217,7 +218,13 @@ export function applyServer(ctx,config) {
         catch(error){
           const message=errorText(error);console.error('[knowledge-dsh] queued learning delivery failed: '+message);
           if(/unavailable|timed out|unauthorized|forbidden|server-error/.test(message))break;
-          // Keep an invalid receipt for operator inspection but don't block unrelated deliveries.
+          // Quarantine only known payload errors. Authorization/scope/service
+          // errors are retryable, and must not silently discard a receipt.
+          const code=message.replace(/^Knowledge: /,'');
+          if(process.env[options.tokenEnv]===token){
+            if(permanentDeliveryError.test(code))outbox.quarantine(job.id,code);
+            else outbox.defer(job.id);
+          }
         }
       }
     }catch(error){console.error('[knowledge-dsh] outbox unavailable: '+errorText(error));}
@@ -235,7 +242,7 @@ export function applyServer(ctx,config) {
           return {kind:'success',text:'Confluence collection queued; document findings require independent review.'};
         }
         if(action==='document_list')void flush(expected.project).then(()=>reviewDocuments(expected,agent));
-        if(action==='retry'){await flush(expected.project);return {kind:'success',text:JSON.stringify({pending:outbox.records().filter(v=>v.project===expected.project).length})};}
+        if(action==='retry'){await flush(expected.project);return {kind:'success',text:JSON.stringify({pending:outbox.records().filter(v=>v.project===expected.project).length,failed:outbox.failures().filter(v=>v.project===expected.project)})};}
         const result=await rpc(expected.project,action==='semantic'?'enqueue':action,action==='enqueue'||action==='semantic'?{kind:action==='semantic'?'refresh-semantic':'refresh-source',key:randomUUID()}:{},signal);
         if(binding(agent)?.root!==expected.root||version(agent.session)!==rev)return {kind:'error',text:'Knowledge: workspace changed; inspect the original project'};
         return {kind:'success',text:JSON.stringify(result,null,2)};

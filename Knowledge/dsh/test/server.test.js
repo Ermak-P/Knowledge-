@@ -36,6 +36,28 @@ test('durable outbox isolates identities and survives new instance',()=>{
   }finally{delete process.env[tokenEnv];rmSync(root,{recursive:true,force:true});}
 });
 
+test('quarantined receipts remain inspectable but never consume retry slots',()=>{
+  const root=mkdtempSync(join(tmpdir(),'knowledge-outbox-failed-'));
+  const tokenEnv='KNOWLEDGE_FAILED_TEST_TOKEN';
+  try{
+    process.env[tokenEnv]='one';
+    const options=serverSettings({serverUrl:'http://localhost:8765',serverProjects:{[root]:'p'},serverSpoolDir:root,serverTokenEnv:tokenEnv});
+    const outbox=createOutbox(options),rows=Array.from({length:9},(_,i)=>({id:String(i).repeat(64),project:'p',text:'Synthetic rule '+i}));
+    for(const row of rows)outbox.save(row);
+    outbox.defer(rows[0].id);
+    assert.equal(outbox.records().at(-1).id,rows[0].id);
+    for(const row of rows.slice(0,8))outbox.quarantine(row.id,'invalid-text');
+    const restarted=createOutbox(options);
+    assert.deepEqual(restarted.records(),[rows[8]]);
+    assert.equal(restarted.failures().length,8);
+    assert.ok(restarted.failures().every(v=>v.error==='invalid-text'));
+    restarted.save(rows[0]);
+    assert.deepEqual(restarted.records(),[rows[8]]);
+    process.env[tokenEnv]='two';
+    assert.deepEqual(restarted.failures(),[]);
+  }finally{delete process.env[tokenEnv];rmSync(root,{recursive:true,force:true});}
+});
+
 test('RPC carries bearer, fails closed and does not redirect',async()=>{
   const root=mkdtempSync(join(tmpdir(),'knowledge-rpc-test-'));
   const tokenEnv='KNOWLEDGE_RPC_TEST_TOKEN';

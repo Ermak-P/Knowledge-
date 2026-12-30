@@ -160,7 +160,11 @@ Set semanticLearning=false to disable automatic personal rule delivery.
 
 `/knowledge-status` checks server state; `/knowledge-init` checks a provisioned
 project; `/knowledge-update` queues trusted source refresh; `/knowledge-learning-retry`
-retries outbox delivery. Context reads may coalesce a background refresh when the captured snapshot is missing or older than 15 minutes; no foreground blocking. Source verification is limited to a captured local ref.
+retries outbox delivery and reports quarantined receipt IDs and machine-readable
+errors. Permanently malformed payloads remain on disk as `*.failed.json` for
+operator inspection; they do not consume retry slots. Inspect and archive these
+receipts to release disk quota. Authorization and service failures remain retryable.
+Context reads may coalesce a background refresh when the captured snapshot is missing or older than 15 minutes; no foreground blocking. Source verification is limited to a captured local ref.
 Approved advisory claims are included by default and remain clearly marked as needing confirmation. An independent reviewer can use the review RPC with confirm_source=true, source_revision and source_identity from source_status to attest a claim against an exact matching source file hash in the captured local Git revision. A different snapshot invalidates that verification for reads. This is human review of claim meaning, not compiler or upstream proof.
 No automatic legacy fallback on network failure; missing functions are
 reported by knowledge_capabilities. The original local mode is unchanged
