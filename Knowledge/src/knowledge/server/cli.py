@@ -12,6 +12,7 @@ from .migrate import migrate
 
 def run_worker(db,configs,*,once=False,sleep=time.sleep):
     failures=0
+    next_compaction=0
     while True:
         try:
             worked=db.work_once()
@@ -20,6 +21,9 @@ def run_worker(db,configs,*,once=False,sleep=time.sleep):
                 from .background import run_once
                 source_worked=run_once(db,configs) or source_worked
             failures=0
+            if not once and time.monotonic()>=next_compaction:
+                next_compaction=time.monotonic()+60
+                db.compact_jobs()
             if once:
                 emit_json({'processed':worked or source_worked})
                 return
@@ -62,7 +66,9 @@ def main():
     p.add_argument('--identity',required=True,help='Exact metadata.project value from the source database')
     p.add_argument('--project',required=True)
     p.add_argument('--apply',action='store_true')
+    p.add_argument('--archive-dir',help='Protected external directory for verified SQLite migration backups')
     p.add_argument('--expected-digest',help='SHA-256 digest returned by migration preview')
+    commands.add_parser('compact-jobs')
     p=commands.add_parser('rpc')
     p.add_argument('--project',required=True)
     p.add_argument('--action',required=True)
@@ -101,7 +107,9 @@ def main():
             require(isinstance(configs,dict) and len(configs)<=1000 and all(isinstance(conf,dict) and {'root','ref'}<=set(conf)<={'root','ref','semantic'} for conf in configs.values()),'invalid-source-configuration')
             run_worker(db,configs,once=args.once)
         elif args.command=='migrate':
-            emit_json(migrate(db,args.sqlite,args.identity,args.project,token,True,args.expected_digest))
+            emit_json(migrate(db,args.sqlite,args.identity,args.project,token,True,args.expected_digest,args.archive_dir))
+        elif args.command=='compact-jobs':
+            emit_json({'compacted':db.compact_jobs()})
         elif args.command=='rpc':
             emit_json(db.execute(token,args.project,args.action,loads(sys.stdin.read(2*1024*1024+1))))
         return 0

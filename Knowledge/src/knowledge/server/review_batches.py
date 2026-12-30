@@ -88,7 +88,7 @@ def apply(c,pid,actor,generation,identifier,batch,changes):
             new.append((pid,i,kind,record['type'],record.get('status'),state,successor,revision,payload,hashed))
         else:
             c.execute('UPDATE kn.records SET type=?,status=?,lifecycle=?,successor=?,revision=?,payload=?,digest=? WHERE project_id=? AND id=?',record['type'],record.get('status'),state,successor,revision,payload,hashed,pid,i)
-        envelope=dict(id=i,kind=kind,revision=revision,record=record,lifecycle=state,successor=successor,plan=identifier,reason=batch['reason'],source=batch['source'],captured_at=life.now(),verified_at=None)
+        envelope=dict(id=i,kind=kind,revision=revision,lifecycle=state,successor=successor,plan=identifier,reason=batch['reason'],source=batch['source'],captured_at=life.now(),verified_at=None)
         history.append((pid,i,revision,payload,hashed,actor,canonical_json(envelope)))
         c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id=?',pid,i)
         edges.extend((pid,i,target,relation) for target,relation in links(kind,record))

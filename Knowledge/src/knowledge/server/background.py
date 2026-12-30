@@ -24,7 +24,7 @@ def run_once(db,configs):
         if c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND kind=? AND state='running' AND lease_until>SYSUTCDATETIME()",pid,kind).fetchone():return True
         member=c.execute('SELECT role FROM kn.memberships WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
         if attempts>=3 or not member or ROLES[member[0]]<ROLES['contributor']:
-            c.execute("UPDATE kn.jobs SET state='dead',lease_id=NULL,lease_until=NULL,last_error='attempt-limit-or-insufficient-role' WHERE project_id=? AND id=?",pid,identifier)
+            c.execute("UPDATE kn.jobs SET state='dead',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error='attempt-limit-or-insufficient-role' WHERE project_id=? AND id=?",pid,identifier)
             db.audit(c,pid,actor,'job-dead',identifier);return True
         lease=str(uuid.uuid4());c.execute("UPDATE kn.jobs SET state='running',attempts=attempts+1,lease_id=?,lease_until=DATEADD(minute,20,SYSUTCDATETIME()) WHERE project_id=? AND id=?",lease,pid,identifier)
     error=None;snapshot=None;value=None
@@ -53,7 +53,7 @@ def run_once(db,configs):
             if current.get('identity')!=snapshot['identity']:error='source-snapshot-conflict'
         if error:
             state='dead' if attempts>=2 or error in ('insufficient-role','lesson-evidence-unverified','lesson-not-in-primary-source','semantic-not-configured','invalid-source-lesson','memory-secret-denied') else 'pending'
-            c.execute("UPDATE kn.jobs SET state=?,lease_id=NULL,lease_until=NULL,last_error=?,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,error,pid,identifier)
+            c.execute("UPDATE kn.jobs SET state=?,finished_at=CASE WHEN ?='dead' THEN SYSUTCDATETIME() ELSE NULL END,lease_id=NULL,lease_until=NULL,last_error=?,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,state,error,pid,identifier)
             db.audit(c,pid,actor,'job-'+state,identifier);return True
         if kind=='source-lesson':
             lesson_id=value['operations'][-1]['id'];key=digest([snapshot['identity'],payload])
@@ -66,12 +66,12 @@ def run_once(db,configs):
                 except KnowledgeError as exc:
                     # No SQL changes precede batch validation. A permanent
                     # graph conflict is observable and never poisons the queue.
-                    c.execute("UPDATE kn.jobs SET state='dead',lease_id=NULL,lease_until=NULL,last_error=? WHERE project_id=? AND id=?",exc.code,pid,identifier)
+                    c.execute("UPDATE kn.jobs SET state='dead',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error=? WHERE project_id=? AND id=?",exc.code,pid,identifier)
                     db.audit(c,pid,actor,'job-dead',identifier);return True
                 c.execute('INSERT INTO kn.lesson_admissions VALUES(?,?,?)',pid,key,proposal)
                 result={'proposal':proposal,'state':'pending-human-review'}
         else:
             semantic.publish(c,pid,value);result={'symbols':len(value[1]),'relationships':len(value[2]),'gaps':value[0]['gap_count'],'revision':value[0]['revision']}
-        c.execute("UPDATE kn.jobs SET state='done',lease_id=NULL,lease_until=NULL,last_error=NULL,result=? WHERE project_id=? AND id=?",canonical_json(result),pid,identifier)
+        c.execute("UPDATE kn.jobs SET state='done',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error=NULL,result=? WHERE project_id=? AND id=?",canonical_json(result),pid,identifier)
         db.audit(c,pid,actor,'job-done',identifier)
     return True

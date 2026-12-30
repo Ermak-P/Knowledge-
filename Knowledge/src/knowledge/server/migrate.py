@@ -1,11 +1,13 @@
 """Offline, nondestructive migration of one exact SQLite snapshot.
 
-All legacy rows are preserved, including queues and control-plane receipts.
+All legacy rows are preserved in a verified external SQLite backup.
 Only canonical records are activated in the new server; old jobs are archive
 data, never silently replayed under the new authority model.
 """
 import base64
 import hashlib
+import os
+import shutil
 import sqlite3
 import tempfile
 from itertools import zip_longest
@@ -120,7 +122,43 @@ def manifest(rows):
     return count,hashed.hexdigest()
 
 
-def migrate(storage,path,identity,project,token,apply=False,expected_digest=None):
+def external_archive(db, directory, count, hashed):
+    """Publish a complete immutable-by-convention backup, never overwrite.
+
+    Copy the already validated consistent snapshot, not the live SQLite file.
+    Verify its logical manifest and physical hash before releasing SQL archive
+    rows. The directory must be protected by the operator's filesystem ACL.
+    """
+    folder=Path(directory).resolve()
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    name=hashed+'.sqlite3'
+    target=folder/name
+    if not target.exists():
+        source=Path(db.execute('PRAGMA database_list').fetchone()[2])
+        with tempfile.TemporaryDirectory(prefix='.knowledge-archive-',dir=folder) as temp:
+            candidate=Path(temp)/name
+            with source.open('rb') as src, candidate.open('xb') as dst:
+                if os.name!='nt':os.chmod(candidate,0o600)
+                shutil.copyfileobj(src,dst,1024*1024)
+                dst.flush();os.fsync(dst.fileno())
+            # Publish atomically without replacing another migration's file.
+            try:os.link(candidate,target)
+            except FileExistsError:pass
+        if os.name!='nt':
+            fd=os.open(folder,os.O_RDONLY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+    require(target.is_file() and not target.is_symlink(),'invalid-migration-archive')
+    require(not any(p.exists() and p.stat().st_size for p in (Path(str(target)+'-wal'),Path(str(target)+'-journal'))),'archive-integrity-failure')
+    with closing(sqlite3.connect(target.as_uri()+'?mode=ro&immutable=1',uri=True)) as verify:
+        require(verify.execute('PRAGMA integrity_check').fetchall()==[('ok',)],'archive-integrity-failure')
+        require(manifest(archive_rows(verify))==(count,hashed),'migration-integrity-failure')
+    with target.open('rb') as f:
+        physical=hashlib.file_digest(f,'sha256').hexdigest()
+    return name,physical,str(target)
+
+
+def migrate(storage,path,identity,project,token,apply=False,expected_digest=None,archive_dir=None):
     with snapshot(path) as db:
         records,states=read_records(db,identity)
         count,hashed=manifest(archive_rows(db))
@@ -137,31 +175,44 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                 for table,ordinal,payload,row_digest in c.execute('SELECT table_name,ordinal,payload,digest FROM kn.legacy_rows WHERE project_id=? ORDER BY table_name,ordinal',pid):
                     require(hashlib.sha256(payload.encode()).hexdigest()==row_digest,'archive-integrity-failure')
                     yield table,ordinal,payload
-            previous=c.execute('SELECT digest,row_count FROM kn.migrations WHERE project_id=?',pid).fetchone()
+            previous=c.execute('SELECT digest,row_count,archive_name,archive_sha256 FROM kn.migrations WHERE project_id=?',pid).fetchone()
             if previous:
-                require(tuple(previous)==(hashed,count),'migration-already-exists')
-                require(manifest(readback())==(count,hashed),'migration-integrity-failure')
+                require(tuple(previous[:2])==(hashed,count),'migration-already-exists')
+                if previous[2] is None:
+                    require(manifest(readback())==(count,hashed),'migration-integrity-failure')
+            else:
+                require(generation==0 and not any(storage.records(c,pid).values()),'migration-target-not-empty')
+                for table in ('proposals','review_batches','jobs','rules','source_snapshots','source_files','legacy_rows','documents','document_scopes','engineering_current','legacy_inbox'):
+                    require(not c.execute('SELECT TOP (1) project_id FROM kn.'+table+' WHERE project_id=?',pid).fetchone(),'migration-target-not-empty')
+            # Same source snapshot and its complete archive must exist before
+            # any SQL data is released. Existing v4 archives remain untouched
+            # until this explicit migration is re-run.
+            source=Path(path).resolve()
+            folder=archive_dir or (source.parent if source.name==hashed+'.sqlite3' else source.parent/'migration-archives')
+            archive_name,archive_hash,archive_path=external_archive(db,folder,count,hashed)
+            result.update(archive_path=archive_path,archive_sha256=archive_hash,archive_mode='external-sqlite')
+            if previous:
+                if previous[2] is not None:
+                    require((previous[2],previous[3])==(archive_name,archive_hash),'migration-archive-changed')
                 from .legacy_inbox import activate
                 activate(c,pid,db,hashed)
                 from .engineering import activate as activate_engineering
                 activate_engineering(c,pid,db,hashed)
+                if previous[2] is None:
+                    c.execute('UPDATE kn.migrations SET archive_name=?,archive_sha256=? WHERE project_id=?',archive_name,archive_hash,pid)
+                    c.execute('DELETE FROM kn.legacy_rows WHERE project_id=?',pid)
+                    storage.audit(c,pid,actor,'migration-externalized',hashed)
                 return dict(result,applied=True,duplicate=True)
-            require(generation==0 and not any(storage.records(c,pid).values()),'migration-target-not-empty')
-            for table in ('proposals','review_batches','jobs','rules','source_snapshots','source_files','legacy_rows','documents','document_scopes','engineering_current','legacy_inbox'):
-                require(not c.execute('SELECT TOP (1) project_id FROM kn.'+table+' WHERE project_id=?',pid).fetchone(),'migration-target-not-empty')
-            insert_rows(c,'legacy_rows',('project_id','table_name','ordinal','payload','digest'),
-                        ((pid,table,ordinal,payload,hashlib.sha256(payload.encode()).hexdigest())
-                         for table,ordinal,payload in archive_rows(db)))
-            require(manifest(readback())==(count,hashed),'migration-integrity-failure')
             generation=storage.publish(c,pid,actor,generation,empty(),records,states)
             require(digest(storage.records(c,pid))==digest({g:sorted(v,key=lambda r:r['id']) for g,v in records.items()}),'migration-record-mismatch')
             if db.execute("SELECT value FROM metadata WHERE key='p1'").fetchone()==('1',):
+                from .storage_v5 import compact_envelope,restore_envelope
                 def history():
                     with decoded(db):
                         for identifier,revision,payload in db.execute('SELECT id,revision,payload FROM revisions ORDER BY id,revision'):
                             state=loads(payload);record=state['record']
                             require(state['id']==identifier and state['revision']==revision and record['id']==identifier,'legacy-revision-mismatch')
-                            yield pid,identifier,revision,canonical_json(record),digest(record),actor,payload
+                            yield pid,identifier,revision,canonical_json(record),digest(record),actor,compact_envelope(payload,record)
                 insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor','legacy_payload'),history())
                 # Stream the actual history back and compare the normalized
                 # record and the original decoded historical envelope.
@@ -173,7 +224,7 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                         identifier,revision,payload=left
                         legacy=loads(payload);record=legacy['record']
                         require(right[0]==identifier and right[1]==revision and loads(right[2])==record
-                                and right[3]==digest(record) and loads(right[4])==legacy,'migration-revision-mismatch')
+                                and right[3]==digest(record) and restore_envelope(right[4],record)==legacy,'migration-revision-mismatch')
                 current={i:v for i,v in c.execute('SELECT id,revision FROM kn.records WHERE project_id=?',pid)}
                 require(current=={i:state['revision'] for i,state in states.items()},'migration-revision-mismatch')
             require(storage.states(c,pid)=={i:{'lifecycle':v['lifecycle'],'successor':v.get('successor')} for i,v in states.items()},'migration-lifecycle-mismatch')
@@ -181,6 +232,6 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
             activate(c,pid,db,hashed)
             from .engineering import activate as activate_engineering
             activate_engineering(c,pid,db,hashed)
-            c.execute('INSERT INTO kn.migrations VALUES(?,?,?)',pid,hashed,count)
+            c.execute('INSERT INTO kn.migrations(project_id,digest,row_count,archive_name,archive_sha256) VALUES(?,?,?,?,?)',pid,hashed,count,archive_name,archive_hash)
             storage.audit(c,pid,actor,'migration',hashed)
         return dict(result,applied=True,generation=generation)

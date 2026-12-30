@@ -124,9 +124,8 @@ Record the returned digest/counts. With an admin token in
     knowledge-server migrate --sqlite C:/Git/IPM/.knowledge/store.sqlite3 --identity SOURCE_ID --project IPM --expected-digest PREVIEW_DIGEST --apply
 
 The migration backs up the SQLite snapshot into a temporary local database,
-checks SQLite structure, compressed control records, plans, queue ownership, revisions, Confluence integrity and record graph, archives original table rows and
-schema definitions (including binary values), compares read-back SHA-256
-manifest, copies current records and revisions in one SQL transaction.
+checks SQLite structure, compressed control records, plans, queue ownership, revisions, Confluence integrity and record graph, preserves a full verified SQLite backup outside MSSQL (schema v5), compares read-back SHA-256
+manifest, and copies current records and revisions in one SQL transaction. See the v5 section below.
 The one-time explicit binding prevents importing the same source identity into a different project. Apply requires the exact preview digest. A matching retry returns a duplicate receipt; a different snapshot refuses
 overwrite. It does not automatically consume old candidates or make legacy
 operational/Confluence/semantic state active. Original files are untouched.
@@ -413,3 +412,65 @@ only. The shared server remains the sole canonical authority. Real corporate
 cutover, complete autonomous Confluence search/children traversal, historical
 plan execution, and production service qualification still require environment
 and scope constraints; no hidden SQLite fallback is used.
+
+## Schema v5: storage deduplication (DB01–DB04)
+
+Before upgrade stop **all** old server and worker processes, back up SQL Server,
+install the updated package and run `knowledge-server install` using the
+maintenance identity. The installer upgrades versions 1 through 4 in one
+transaction and verifies all indexed observations against the old arrays
+before dropping `source_files.observations`. A mismatch aborts the upgrade.
+Revision envelopes now store only metadata; the history RPC reconstructs
+the original shape including the record. Current records and approved/rejected
+proposal bodies remain available. No history is deleted.
+
+### SQLite archives
+
+New migrations do not insert into `kn.legacy_rows`. They preserve a complete,
+checked SQLite backup named by the logical manifest SHA-256. Use
+`--archive-dir D:/KnowledgeArchives` on apply to place it in a protected,
+backed-up directory (default: migration-archives beside the input database).
+The filesystem must support atomic hard-link creation in that directory.
+Restrict Windows ACLs before running the migration. Keep the backup under
+normal backup/restore controls, do not edit it. The SQL receipt stores its
+filename, exact file SHA-256, logical digest and row count. The returned
+archive_path tells the operator where to retain it. Re-run with the same
+source snapshot and archive directory (or use the archive itself as input).
+A changed archive is rejected. Preview still performs no writes.
+
+Existing v4 SQL archives are **not** erased by the installer. To reclaim them,
+re-run the original reviewed migration with its exact snapshot, digest and
+archive directory. Only after comparing both manifests and successfully
+publishing/verifying the external archive does the transaction delete the
+old SQL archive rows. If the original snapshot is unavailable, retain the
+SQL archive. A database backup alone cannot restore the complete legacy
+workflow after externalization; include the external archive in backups.
+Deletion releases SQL pages for reuse; it does not shrink the data file.
+
+### Job maintenance
+
+The worker transfers successful jobs older than 30 days into
+`kn.job_receipts`, at most 100 per minute per worker, one project per batch.
+A receipt retains ID, owner, kind, binary request digest, attempts, result
+and completion timestamp. Replays return the original completion state;
+changed inputs with the same key are rejected. Job listing and metrics
+include receipts. Pending, running and dead jobs are retained, and any
+job with a source checkpoint is skipped. Existing v4 terminal jobs start
+their retention window at upgrade time because exact completion was not
+recorded. The DBA can run `knowledge-server compact-jobs` for one batch.
+No automatic deletion of failed jobs or audit/proposal history is included;
+their review/archive policies are separate (DB10/DB13). Receipt count grows
+with distinct accepted jobs, but inputs and scheduling metadata are removed
+from the hot queue and the ready index is filtered to pending/running rows.
+
+Additional runtime grants (the runtime already has SELECT on kn schema):
+
+```sql
+GRANT INSERT ON kn.job_receipts TO knowledge_runtime;
+GRANT DELETE ON kn.jobs TO knowledge_runtime;
+```
+
+Only the maintenance/migration identity needs UPDATE on kn.migrations and
+DELETE on kn.legacy_rows. Do not grant the runtime identity archive access
+beyond its existing read permissions. Use a protected archive directory
+separate from Git and published artifacts.

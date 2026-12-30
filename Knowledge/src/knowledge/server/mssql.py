@@ -28,7 +28,7 @@ class SqlServer:
         try:
             db.timeout = 30
             cursor = db.cursor()
-            cursor.execute('SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 5000;')
+            cursor.execute('SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 5000; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;')
             yield cursor
             db.commit()
         except BaseException:
@@ -46,7 +46,7 @@ class SqlServer:
             c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
             versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
-            require(versions in ([1],[2],[3],[4]),'unsupported-server-schema')
+            require(versions in ([1],[2],[3],[4],[5]),'unsupported-server-schema')
             if versions==[1]:
                 c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
                 # Backfill existing preview data transactionally before declaring
@@ -69,10 +69,15 @@ class SqlServer:
             if versions in ([1],[2],[3]):
                 c.execute(files('knowledge.server').joinpath('schema_v4.sql').read_text(encoding='utf-8'))
                 c.execute('UPDATE kn.schema_version SET version=4')
+            if versions in ([1],[2],[3],[4]):
+                c.execute(files('knowledge.server').joinpath('schema_v5.sql').read_text(encoding='utf-8'))
+                from .storage_v5 import upgrade
+                upgrade(c)
+                c.execute('UPDATE kn.schema_version SET version=5')
 
     def check_schema(self):
         with self.transaction() as c:
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[4],'run-server-install')
+            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[5],'run-server-install')
 
     def rebuild_indexes(self,c,pid):
         after=''
@@ -310,7 +315,7 @@ class SqlServer:
                 from .semantic import query
                 return query(c,pid,self.source_status(c,pid),action,request)
             if action=='capabilities':
-                return {'ok':True,'backend':'mssql-server','schema':4,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
+                return {'ok':True,'backend':'mssql-server','schema':5,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
                 return {'ok':True,'generation':generation,'records':c.execute('SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=?',pid).fetchone()[0],
                         'source_verification':'historical-records-unverified','source':self.source_status(c,pid)}
@@ -361,11 +366,12 @@ class SqlServer:
                 limit=integer(request.get('limit',20),1,100)
                 before=integer(request.get('before',2**63-1),1,2**63-1)
                 rows=c.execute('SELECT TOP (?) r.revision,r.payload,r.digest,r.legacy_payload,v.source_identity,v.source_revision FROM kn.revisions r LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC',limit,pid,identifier,before).fetchall()
+                from .storage_v5 import restore_envelope
                 result=[]
                 for revision,payload,hashed,legacy,identity,source_revision in rows:
                     record=loads(payload)
                     require(digest(record)==hashed,'revision-integrity-failure')
-                    result.append({'revision':revision,'record':record,'legacy':loads(legacy) if legacy else None,'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
+                    result.append({'revision':revision,'record':record,'legacy':restore_envelope(legacy,record),'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
                 return {'ok':True,'partial':True,'freshness':'historical-only','items':result,'next_before':result[-1]['revision'] if len(result)==limit else None}
             if action == 'proposal':
                 identifier=bounded_text(request.get('id'),64)
@@ -456,9 +462,9 @@ class SqlServer:
                 limit=integer(request.get('limit',50),1,100)
                 # Explicit bounded feeds; no raw private job payloads for peers.
                 query={'proposals':'SELECT TOP (?) id,state,expected_generation FROM kn.proposals WHERE project_id=? ORDER BY id',
-                       'jobs':'SELECT TOP (?) id,state,kind,attempts,last_error,result FROM kn.jobs WHERE project_id=? AND author=? ORDER BY available_at DESC,id',
+                       'jobs':"SELECT TOP (?) id,state,kind,attempts,last_error,result FROM (SELECT id,state,kind,attempts,last_error,result,COALESCE(finished_at,available_at) AS ordering FROM kn.jobs WHERE project_id=? AND author=? UNION ALL SELECT id,'done',kind,attempts,NULL,result,finished_at FROM kn.job_receipts WHERE project_id=? AND author=?) j ORDER BY ordering DESC,id",
                        'audit':'SELECT TOP (?) sequence,action,reference,created_at FROM kn.audit WHERE project_id=? ORDER BY sequence DESC'}[action]
-                args=(limit,pid,actor) if action=='jobs' else (limit,pid)
+                args=(limit,pid,actor,pid,actor) if action=='jobs' else (limit,pid)
                 rows=c.execute(query,*args).fetchall()
                 return {'ok':True,'items':[[str(v) if not isinstance(v,(str,int,type(None))) else v for v in row] for row in rows]}
             raise AssertionError(action)
@@ -479,6 +485,10 @@ class SqlServer:
         if row:
             require(loads(row[1])==payload,'idempotency-conflict')
             return {'ok':True,'id':identifier,'state':row[0]}
+        receipt=c.execute('SELECT request_digest FROM kn.job_receipts WHERE project_id=? AND id=?',pid,identifier).fetchone()
+        if receipt:
+            require(bytes(receipt[0])==bytes.fromhex(digest(payload)),'idempotency-conflict')
+            return {'ok':True,'id':identifier,'state':'done'}
         if kind in ('refresh-source','refresh-semantic'):
             active=c.execute("SELECT TOP (1) id,state FROM kn.jobs WHERE project_id=? AND kind=? AND state IN ('pending','running') ORDER BY available_at,id",pid,kind).fetchone()
             if active:
@@ -510,14 +520,14 @@ class SqlServer:
                     statement=bounded_text(payload['statement'],4000,multiline=True)
                     reject_secrets(statement)
                 except KnowledgeError:
-                    c.execute("UPDATE kn.jobs SET state='dead',last_error='invalid-job-payload' WHERE project_id=? AND id=?",pid,identifier)
+                    c.execute("UPDATE kn.jobs SET state='dead',finished_at=SYSUTCDATETIME(),last_error='invalid-job-payload' WHERE project_id=? AND id=?",pid,identifier)
                     self.audit(c,pid,actor,'job-dead',identifier)
                     return True
                 hashed=digest(statement)
                 if not c.execute("SELECT id FROM kn.rules WHERE organization_id=? AND project_id=? AND principal_id=? AND scope='personal' AND digest=?",p[0],pid,actor,hashed).fetchone():
                     c.execute("INSERT INTO kn.rules(organization_id,project_id,principal_id,scope,digest,statement,actor) VALUES(?,?,?,'personal',?,?,?)",p[0],pid,actor,hashed,statement,actor)
                 state='done'
-            c.execute('UPDATE kn.jobs SET state=?,last_error=? WHERE project_id=? AND id=?',state,None if state=='done' else 'insufficient-role',pid,identifier)
+            c.execute('UPDATE kn.jobs SET state=?,finished_at=SYSUTCDATETIME(),last_error=? WHERE project_id=? AND id=?',state,None if state=='done' else 'insufficient-role',pid,identifier)
             self.audit(c,pid,actor,'job-'+state,identifier)
             return True
 
@@ -551,7 +561,7 @@ class SqlServer:
             actor,attempts=job
             member=c.execute('SELECT role FROM kn.memberships WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
             if attempts>=3 or name not in configs or not member or ROLES[member[0]]<ROLES['contributor']:
-                c.execute("UPDATE kn.jobs SET state='dead',lease_id=NULL,lease_until=NULL,last_error='attempt-limit-or-insufficient-role' WHERE project_id=? AND id=?",pid,identifier)
+                c.execute("UPDATE kn.jobs SET state='dead',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error='attempt-limit-or-insufficient-role' WHERE project_id=? AND id=?",pid,identifier)
                 c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
                 self.audit(c,pid,actor,'job-dead',identifier)
                 return True
@@ -585,7 +595,7 @@ class SqlServer:
             member=c.execute('SELECT role FROM kn.memberships WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
             if error or not member or ROLES[member[0]]<ROLES['contributor']:
                 state='dead' if attempts>=2 or not member or ROLES[member[0]]<ROLES['contributor'] else 'pending'
-                c.execute("UPDATE kn.jobs SET state=?,lease_id=NULL,lease_until=NULL,last_error=?,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,error or 'insufficient-role',pid,identifier)
+                c.execute("UPDATE kn.jobs SET state=?,finished_at=CASE WHEN ?='dead' THEN SYSUTCDATETIME() ELSE NULL END,lease_id=NULL,lease_until=NULL,last_error=?,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,state,error or 'insufficient-role',pid,identifier)
                 if state=='dead':c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
                 self.audit(c,pid,actor,'job-'+state,identifier)
                 return True
@@ -600,25 +610,29 @@ class SqlServer:
                 if obs is None:
                     c.execute('UPDATE kn.source_files SET payload=? WHERE project_id=? AND path_digest=?',canonical_json(entry),pid,digest(path))
                     continue
-                args=(canonical_json(entry),canonical_json(obs),pid,digest(path))
+                args=(canonical_json(entry),pid,digest(path))
                 if path in old_rows:
                     clear_source_index(c,pid,digest(path))
-                    c.execute('UPDATE kn.source_files SET payload=?,observations=? WHERE project_id=? AND path_digest=?',*args)
+                    c.execute('UPDATE kn.source_files SET payload=? WHERE project_id=? AND path_digest=?',*args)
                 else:
-                    c.execute('INSERT INTO kn.source_files(project_id,path_digest,path,payload,observations) VALUES(?,?,?,?,?)',pid,digest(path),path,*args[:2])
+                    c.execute('INSERT INTO kn.source_files(project_id,path_digest,path,payload) VALUES(?,?,?,?)',pid,digest(path),path,canonical_json(entry))
                 insert_source_index(c,pid,digest(path),obs)
             if old:
                 c.execute('UPDATE kn.source_snapshots SET revision=?,[identity]=?,metadata=?,captured_at=SYSUTCDATETIME() WHERE project_id=?',metadata['revision'],metadata['identity'],canonical_json(metadata),pid)
             else:
                 c.execute('INSERT INTO kn.source_snapshots(project_id,revision,[identity],metadata) VALUES(?,?,?,?)',pid,metadata['revision'],metadata['identity'],canonical_json(metadata))
-            c.execute("UPDATE kn.jobs SET state='done',lease_id=NULL,lease_until=NULL,last_error=NULL WHERE project_id=? AND id=?",pid,identifier)
+            c.execute("UPDATE kn.jobs SET state='done',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error=NULL WHERE project_id=? AND id=?",pid,identifier)
             c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
             self.audit(c,pid,actor,'source-refreshed',identifier)
         return True
 
+    def compact_jobs(self):
+        from .storage_v5 import compact_jobs
+        return compact_jobs(self)
+
     def metrics(self):
         with self.transaction() as c:
-            rows=c.execute('SELECT kind,state,COUNT_BIG(*) FROM kn.jobs GROUP BY kind,state').fetchall()
+            rows=c.execute("SELECT kind,state,SUM(n) FROM (SELECT kind,state,COUNT_BIG(*) n FROM kn.jobs GROUP BY kind,state UNION ALL SELECT kind,'done',COUNT_BIG(*) FROM kn.job_receipts GROUP BY kind) j GROUP BY kind,state").fetchall()
             values=['# TYPE knowledge_jobs gauge']
             for kind,state,count in rows:
                 if kind in ('personal-rule','refresh-source','refresh-semantic','source-lesson') and state in ('pending','running','done','dead'):
