@@ -156,7 +156,7 @@ class ReviewError extends Error {
   constructor(code,retryable=true) { super('Knowledge: '+code); this.code=code; this.retryable=retryable; }
 }
 
-async function findings(llm,agent,page,text,timeoutMs,callerSignal,retryReason,route=agent.model.current()) {
+export async function findings(llm,agent,page,text,timeoutMs,callerSignal,retryReason,route=agent.model.current()) {
   if (!route) throw Error('Knowledge: no model for Confluence review');
   const signal=AbortSignal.any([callerSignal,AbortSignal.timeout(timeoutMs)]);
   const segments=evidenceSegments(text);

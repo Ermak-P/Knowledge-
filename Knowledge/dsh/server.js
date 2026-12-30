@@ -6,9 +6,9 @@ import { createOutbox } from './server-outbox.js';
 import catalog from './read-tools.json' with { type: 'json' };
 import { workspace } from './backend.js';
 import { directMessages, explicit, recordRead, readInput, review } from './learning.js';
-import { isPageRead, snapshotFromResult } from './confluence.js';
+import { isPageRead, snapshotFromResult, findings } from './confluence.js';
 
-const supported = new Set(['knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_capabilities','knowledge_symbols','knowledge_impact','knowledge_tests']);
+const supported = new Set(['knowledge_context','knowledge_get_claim','knowledge_get_evidence','knowledge_capabilities','knowledge_symbols','knowledge_impact','knowledge_tests','knowledge_decisions','knowledge_dictionary','knowledge_runtime','knowledge_architecture','knowledge_traceability','knowledge_gaps','knowledge_instructions']);
 const errorText = error => error instanceof Error ? error.message : 'Knowledge server unavailable';
 
 export function serverSettings(config) {
@@ -69,7 +69,7 @@ export async function serverRpc(options,project,action,request,signal,transport=
 export function applyServer(ctx,config) {
   const options=serverSettings(config),lifetime=new AbortController();
   const versions=new WeakMap(), currentTurns=new WeakMap(), preTurn=new WeakMap(), flushing=new Set();
-  const outbox=createOutbox(options), refreshTimes=new Map(), reviewing=new Set();
+  const outbox=createOutbox(options), refreshTimes=new Map(), reviewing=new Set(), documentReviews=new Set();
   // Native reads are only hypotheses until the server rechecks the exact Git
   // blob and line, then a different reviewer approves a SQL batch.
   function readSources(state){
@@ -86,6 +86,21 @@ export function applyServer(ctx,config) {
       }catch{}
     }
     return result;
+  }
+  async function reviewDocuments(expected,agent){
+    if(!options.collectDocuments||!ctx.llm||!agent.model||documentReviews.has(expected.project))return;
+    documentReviews.add(expected.project);const token=process.env[options.tokenEnv],rev=version(agent.session);
+    try{
+      for(let i=0;i<8;i++){
+        if(binding(agent)?.root!==expected.root||version(agent.session)!==rev||process.env[options.tokenEnv]!==token)return;
+        const {work}=await rpc(expected.project,'document_review_next',{});if(!work)return;
+        const rows=work.text?await findings(ctx.llm,agent,{title:work.title},work.text,options.reviewTimeout,lifetime.signal):[];
+        if(binding(agent)?.root!==expected.root||version(agent.session)!==rev||process.env[options.tokenEnv]!==token)return;
+        const {text,title,...chunk}=work;
+        await rpc(expected.project,'document_review_submit',{...chunk,findings:rows});
+      }
+    }catch(error){console.error('[knowledge-dsh] document review incomplete: '+errorText(error));}
+    finally{documentReviews.delete(expected.project);}
   }
   async function learnSources(state,session){
     if(!ctx.llm||reviewing.has(state.project)||!state.agent?.model||!state.reads.size)return;
@@ -135,6 +150,7 @@ export function applyServer(ctx,config) {
       inputSchema:{type:'object',properties:{}}},
     {name:'knowledge_documents',description:'Search registered Confluence snapshots; not implementation proof.',inputSchema:{type:'object',properties:{task:{type:'string'},max_items:{type:'integer'},max_bytes:{type:'integer'}},required:['task']}},
     {name:'knowledge_document',description:'Read the exact registered document text by identity and offset.',inputSchema:{type:'object',properties:{id:{type:'string'},offset:{type:'integer'},limit:{type:'integer'}},required:['id']}},
+    {name:'knowledge_test_runs',description:'Read operator-provided NUnit execution reports; not independently witnessed execution.',inputSchema:{type:'object',properties:{query:{type:'string'},max_items:{type:'integer'},max_bytes:{type:'integer'}}}},
     {name:'knowledge_review_batches',description:'List native review batches for an independent reviewer.',inputSchema:{type:'object',properties:{after:{type:'string'},limit:{type:'integer'}}}},
     {name:'knowledge_review_batch',description:'Inspect exact operations of a native review batch (read only).',inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id']}}];
   function definitions(agent){
@@ -152,7 +168,7 @@ export function applyServer(ctx,config) {
         switch(name){
           case 'knowledge_capabilities':
             result={ok:true,backend:'mssql-server',partial:true,tools:descriptors.map(t=>t.name),
-              unavailable:['full autonomous Confluence discovery','working-tree semantic scope','legacy engineering registry tools','dictionary expansion'],scope:'captured server Git revision'};
+              unavailable:['full autonomous Confluence discovery','working-tree semantic scope','working-tree overlay','machine-specific procedure execution'],scope:'captured server Git revision'};
             break;
           case 'knowledge_context': result=await rpc(expected.project,'context',args,exec.signal);
             if(binding(exec.agent)?.root===expected.root&&version(session)===revision)scheduleRefresh(expected.project,result.diagnostics?.source);break;
@@ -160,8 +176,16 @@ export function applyServer(ctx,config) {
           case 'knowledge_get_evidence':
             if(args.history)result=await rpc(expected.project,'history',{id:args.identifier},exec.signal);
             else result=await rpc(expected.project,'lookup',{id:args.identifier,kind:name.endsWith('claim')?'claims':'evidence'},exec.signal);break;
+          case 'knowledge_decisions':result=await rpc(expected.project,'decisions',args,exec.signal);break;
+          case 'knowledge_dictionary':result=await rpc(expected.project,'dictionary',args,exec.signal);break;
+          case 'knowledge_runtime':result=await rpc(expected.project,'runtime',args,exec.signal);break;
+          case 'knowledge_architecture':result=await rpc(expected.project,'architecture',args,exec.signal);break;
+          case 'knowledge_traceability':result=await rpc(expected.project,'traceability',args,exec.signal);break;
+          case 'knowledge_gaps':result=await rpc(expected.project,'gaps',args,exec.signal);break;
+          case 'knowledge_instructions':result=await rpc(expected.project,'rules',{},exec.signal);break;
           case 'knowledge_symbols':result=await rpc(expected.project,'symbols',args,exec.signal);break;
           case 'knowledge_impact':result=await rpc(expected.project,'impact',args,exec.signal);break;
+          case 'knowledge_test_runs':result=await rpc(expected.project,'test_runs',args,exec.signal);break;
           case 'knowledge_tests':result=await rpc(expected.project,'tests',args,exec.signal);break;
           case 'knowledge_documents':result=await rpc(expected.project,'document_search',args,exec.signal);break;
           case 'knowledge_document':result=await rpc(expected.project,'document_get',args,exec.signal);break;
@@ -201,10 +225,16 @@ export function applyServer(ctx,config) {
   }
   for(const [name,action] of [['knowledge-status','status'],['knowledge-update','enqueue'],['knowledge-init','status'],['knowledge-learning-retry','retry'],['knowledge-semantic-refresh','semantic'],['knowledge-confluence','document_list']]){
     ctx.commands.register({name,description:'Knowledge server: '+name,handler:async({agent,rawInput,signal})=>{
-      if(rawInput?.trim())return {kind:'error',text:'Knowledge: no arguments expected'};
+      if(rawInput?.trim()&&action!=='document_list')return {kind:'error',text:'Knowledge: no arguments expected'};
       const expected=binding(agent),rev=version(agent.session);
       if(!expected)return {kind:'error',text:'Knowledge: configure this workspace in serverProjects'};
       try{
+        if(action==='document_list'&&rawInput?.trim()){
+          if(!options.collectDocuments||rawInput.length>8000)return {kind:'error',text:'Enable serverCollectConfluence and configure the approved server document scope first.'};
+          agent.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[{type:'text',text:'Read these requested Confluence pages using the native Confluence MCP, within the approved project scope; do not infer missing content: '+rawInput.trim()}]});
+          return {kind:'success',text:'Confluence collection queued; document findings require independent review.'};
+        }
+        if(action==='document_list')void flush(expected.project).then(()=>reviewDocuments(expected,agent));
         if(action==='retry'){await flush(expected.project);return {kind:'success',text:JSON.stringify({pending:outbox.records().filter(v=>v.project===expected.project).length})};}
         const result=await rpc(expected.project,action==='semantic'?'enqueue':action,action==='enqueue'||action==='semantic'?{kind:action==='semantic'?'refresh-semantic':'refresh-source',key:randomUUID()}:{},signal);
         if(binding(agent)?.root!==expected.root||version(agent.session)!==rev)return {kind:'error',text:'Knowledge: workspace changed; inspect the original project'};
@@ -260,7 +290,7 @@ export function applyServer(ctx,config) {
         try{outbox.save({id,project:state.project,text:row.text.trim()});}
         catch(error){console.error('[knowledge-dsh] remote learning not persisted: '+errorText(error));}
       }
-      void flush(state.project);
+      void flush(state.project).then(()=>reviewDocuments(state,state.agent));
       if(event.data.reason?.kind==='completed'&&options.learning)void learnSources(state,session);
     }
   });

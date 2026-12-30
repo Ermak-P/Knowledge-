@@ -359,3 +359,53 @@ Corporate DB qualification and actual IPM/UMUH data cutover remain separate
 from disposable CI. The legacy engineering registry, autonomous Confluence
 coverage workflows, and external infrastructure configuration still require
 explicit migration/qualification; no silent SQLite fallback is introduced.
+
+## Schema v4: typed registry and document review
+
+The installer upgrades v3 to v4 transactionally. The engineering registry
+preserves original typed decision, trace, dictionary, NUnit and runtime
+histories, including archived revisions, in SQL tables. Re-run the exact
+validated legacy migration to activate this separate registry for an older
+migration receipt. Imported decisions and aliases are historical until an
+administrator re-reviews the exact `engineering_save` update with
+`expected_revision`. Runtime measurements and imported NUnit results remain
+operator-reported observations, not live verification. `legacy_instructions`
+(admin only) exposes historical operational records; `legacy_instruction_decide`
+requires explicit personal or project authorization for applicable exact user
+instructions. Machine-bound procedures and triggers are never replayed.
+
+Read tools now include decisions, reviewed dictionary expansion, typed
+traceability, NUnit reports, architecture project summaries, runtime
+observations and a project-wide coverage summary. Source line endpoints with
+only matching hashes are marked hash-matched-only; they are not silently
+promoted to fully verified trace endpoints. This server does not distribute
+private working-tree overlays or execute machine-bound instructions.
+
+The Confluence command supports explicit page requests through the configured
+native MCP and bounded, resumable review of registered page chunks. Each
+submission binds an exact snapshot, Unicode offset and content SHA-256; only
+exact quotes can support pending advisory claim batches. Client-reported
+chunk coverage is not proof of correct extraction, complete space discovery
+or implementation. Existing statements require separate manual revalidation.
+The next run resumes at the committed offset, not at the beginning. Disjoint
+native batches can be independently approved after unrelated generation
+changes: each approval revalidates exact record revisions, source bindings,
+graph constraints and global duplicate statements under the project fence.
+
+Additional runtime grants:
+
+```sql
+GRANT INSERT, UPDATE ON kn.engineering_current TO knowledge_runtime;
+GRANT INSERT ON kn.engineering_history TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.engineering_terms TO knowledge_runtime;
+GRANT UPDATE ON kn.legacy_operational TO knowledge_runtime;
+GRANT INSERT, UPDATE ON kn.document_review_progress TO knowledge_runtime;
+GRANT INSERT ON kn.document_review_receipts TO knowledge_runtime;
+GRANT INSERT ON kn.document_findings TO knowledge_runtime;
+```
+
+Engineering activation and original legacy operational history are maintenance
+only. The shared server remains the sole canonical authority. Real corporate
+cutover, complete autonomous Confluence search/children traversal, historical
+plan execution, and production service qualification still require environment
+and scope constraints; no hidden SQLite fallback is used.

@@ -37,7 +37,7 @@ test('Confluence Server MCP metadata envelope preserves native revision and Mark
     const snapshot=snapshotFromResult(input);
     assert.deepEqual({...snapshot,retrieved_at:undefined},{
       instance:'https://docs.example.invalid',page_id:'101',version:52,title:'Checkout',
-      url:metadata.url,content:'Exact\ncheckout rule.',representation:'markdown',retrieved_at:undefined
+      url:metadata.url,content:'Exact\ncheckout rule.',representation:'markdown',space_key:'TEST',retrieved_at:undefined
     });
   }
   // Preserve the existing refusal of incomplete/error responses and metadata-only reads.

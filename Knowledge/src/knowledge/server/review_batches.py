@@ -110,7 +110,9 @@ def review(db,c,pid,actor,generation,request):
     if row[2]==decision:return {'ok':True,'state':decision,'generation':generation}
     require(row[2]=='pending','already-reviewed')
     if decision=='approved':
-        require(row[1]==generation,'generation-conflict')
+        # Exact per-record revisions and current graph/source validation are
+        # stronger than rejecting unrelated project changes. Disjoint reviewed
+        # batches can be applied without regenerating thousands of candidates.
         combined,states,changes=simulate(c,pid,batch)
         source=None
         confirm=request.get('confirm_source',False);require(type(confirm) is bool,'invalid-confirmation')

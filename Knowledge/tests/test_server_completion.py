@@ -88,6 +88,21 @@ class NativeSqlTests(unittest.TestCase):
         self.assertEqual(self.call('context',{'task':'shipping'})['claims'][0]['status'],'NEEDS_HUMAN_CONFIRMATION')
         self.call('document_register',{'page':{**page,'version':2,'content':'New shipping document.'}},self.reviewer)
         self.assertEqual(self.call('document_get',{'id':source['identity']})['content'],'New shipping document.')
+    def test_resumable_document_review_and_disjoint_approvals(self):
+        self.call('document_scope',{'roots':['https://docs.example.invalid/wiki']},self.admin)
+        page=document(content='Synthetic requirement is reviewed.\n'+'X'*3000)
+        self.call('document_register',{'page':page},self.reviewer)
+        first=self.call('document_review_next',token=self.reviewer)['work'];self.assertEqual(first['start'],0)
+        request={k:v for k,v in first.items() if k not in ('title','text')};request['findings']=[{'statement':'Synthetic reviewed requirement','role':'requirement','quote':'Synthetic requirement is reviewed.'}]
+        result=self.call('document_review_submit',request,self.reviewer);self.assertFalse(result['client_reported_complete'])
+        self.assertEqual(self.call('document_review_submit',request,self.reviewer),result)
+        second=self.call('document_review_next',token=self.reviewer)['work'];self.assertEqual(second['start'],2000)
+        request={k:v for k,v in second.items() if k not in ('title','text')};request['findings']=[]
+        self.assertTrue(self.call('document_review_submit',request,self.reviewer)['client_reported_complete'])
+        self.assertIsNone(self.call('document_review_next',token=self.reviewer)['work'])
+        other=self.submit(addition('disjoint','Unrelated reviewed rule','INFERRED'),0);self.approve(other)
+        self.call('batch_review',{'id':result['proposal'],'decision':'approved'},self.admin)
+        self.assertEqual(self.call('status')['generation'],2)
     def test_migration_activates_pending_candidates_and_documents(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root);store=initialized(root);store.submit(addition('pending','Pending synthetic candidate','INFERRED'));cf.register(store,document())
@@ -103,6 +118,25 @@ class NativeSqlTests(unittest.TestCase):
             self.assertEqual(self.call('status')['records'],2)
             self.assertTrue(migrate(self.db,path,identity,self.project,self.admin,True,preview['digest'])['duplicate'])
             self.assertFalse(self.call('legacy_candidates',token=self.reviewer)['items'])
+    def test_native_decision_dictionary_and_legacy_registry(self):
+        from knowledge.core import engineering_records as er
+        decision={'decision':'Use synthetic architecture','reason':'Reviewed test decision','scope':['project-wide'],'constraints':[],'alternatives':[],'source':{'kind':'user','reference':'explicit test approval'},'status':'active','review_when':'Architecture changes','review_due':None,'superseded_by':None}
+        term={'canonical':'Shipping','aliases':['Shipment'],'definition':'Synthetic vocabulary','source':{'kind':'user','reference':'explicit test approval'},'targets':[],'status':'active'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);store=initialized(root)
+            with store.connection(True) as db:er.save(db,'decision','legacy',0,decision)
+            path=root/'.knowledge/store.sqlite3'
+            with snapshot(path) as source:identity=source.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
+            preview=migrate(None,path,identity,self.project,'',False);self.db.bind_migration(self.project,identity,self.admin)
+            migrate(self.db,path,identity,self.project,self.admin,True,preview['digest'])
+            migrated=self.call('decisions',{'query':'synthetic'})['decisions'][0];self.assertEqual(migrated['origin'],'legacy');self.assertFalse(migrated['current'])
+            self.call('engineering_save',{'kind':'decision','id':'legacy','expected_revision':1,'data':decision},self.admin)
+            self.assertTrue(self.call('decisions',{'query':'synthetic'})['decisions'][0]['current'])
+            self.call('engineering_save',{'kind':'term','id':'shipping','expected_revision':0,'data':term},self.admin)
+            self.assertTrue(self.call('dictionary',{'query':'Shipment'})['terms'][0]['current'])
+            self.approve(self.submit(addition('shipping','Shipping rules','INFERRED'),0))
+            result=self.call('context',{'task':'Shipment','use_dictionary':True});self.assertTrue(result['claims']);self.assertEqual(result['dictionary_aliases'][0]['canonical'],'Shipping')
+            self.assertEqual(len(self.call('decisions',{'history':True})['decisions'][0]['history']),2)
     def test_background_lesson_reverified_on_source_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root);ref='refs/remotes/origin/main';git(root,'update-ref',ref,'HEAD');configs={self.project:{'root':str(root),'ref':ref}}
@@ -132,5 +166,6 @@ class NativeSqlTests(unittest.TestCase):
             self.call('enqueue',{'kind':'refresh-semantic','key':'semantic'});self.assertTrue(background.run_once(self.db,configs))
             result=self.call('symbols',{'query':'Run'});self.assertEqual(result['result'],'matches',self.call('jobs'))
             self.assertTrue(any(r['name']=='Run' for r in result['symbols']));self.assertTrue(result['relationships'])
+            self.assertTrue(self.call('architecture')['components'])
             (root/'Core/ExternalManagement.cs').write_text('public class NewClass {}\n',encoding='utf8');git(root,'add','.');git(root,'commit','-m','new');git(root,'update-ref',ref,'HEAD')
             self.call('enqueue',{'kind':'refresh-source','key':'refresh2'});self.assertTrue(self.db.source_work_once(configs));self.assertEqual(self.call('symbols',{'query':'Run'})['result'],'semantic-index-stale-or-scope-unavailable')

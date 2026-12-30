@@ -45,7 +45,7 @@ class SqlServer:
             c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
             versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
-            require(versions in ([1],[2],[3]),'unsupported-server-schema')
+            require(versions in ([1],[2],[3],[4]),'unsupported-server-schema')
             if versions==[1]:
                 c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
                 # Backfill existing preview data transactionally before declaring
@@ -65,10 +65,13 @@ class SqlServer:
                             record=loads(raw);require(record['id']==identifier and digest(record)==hashed,'record-integrity-failure');records.append(record)
                         update_evidence_paths(c,pid,records);after=rows[-1][0]
                 c.execute('UPDATE kn.schema_version SET version=3')
+            if versions in ([1],[2],[3]):
+                c.execute(files('knowledge.server').joinpath('schema_v4.sql').read_text(encoding='utf-8'))
+                c.execute('UPDATE kn.schema_version SET version=4')
 
     def check_schema(self):
         with self.transaction() as c:
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[3],'run-server-install')
+            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[4],'run-server-install')
 
     def rebuild_indexes(self,c,pid):
         after=''
@@ -255,11 +258,13 @@ class SqlServer:
                  'submit':'contributor','review':'reviewer','enqueue':'contributor','add_rule':'contributor','jobs':'reader','audit':'admin','source_status':'reader','source_context':'reader'}
         roles.update({'batch_submit':'contributor','batch_review':'reviewer','batch_get':'reviewer','batches':'reviewer',
                       'legacy_candidates':'reviewer','legacy_candidate':'reviewer','legacy_decide':'reviewer',
-                      'document_scope':'admin','document_register':'reviewer','document_invalidate':'reviewer','document_get':'reader','document_search':'reader','document_list':'reader',
-                      'symbols':'reader','impact':'reader','tests':'reader','capabilities':'reader'})
+                      'document_scope':'admin','document_register':'reviewer','document_invalidate':'reviewer','document_get':'reader','document_search':'reader','document_list':'reader','document_review_next':'reviewer','document_review_submit':'reviewer',
+                      'symbols':'reader','impact':'reader','tests':'reader','capabilities':'reader',
+                      'decisions':'reader','traceability':'reader','dictionary':'reader','runtime':'reader','test_runs':'reader','engineering_save':'admin',
+                      'legacy_instructions':'admin','legacy_instruction_decide':'admin','architecture':'reader','gaps':'reader'})
         require(action in roles, 'unsupported-action')
         require(isinstance(request, dict), 'invalid-request')
-        write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','legacy_decide','document_scope','document_register','document_invalidate'}
+        write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','legacy_decide','document_scope','document_register','document_invalidate','document_review_submit','engineering_save','legacy_instruction_decide'}
         with self.transaction() as c:
             pid, org, generation, actor = self.authorize(c, token, project, roles[action], write)
             if action in ('batch_submit','batch_review','batch_get','batches'):
@@ -273,17 +278,38 @@ class SqlServer:
                 limit=integer(request.get('limit',50),1,100)
                 rows=c.execute('SELECT TOP (?) id,state,expected_generation FROM kn.review_batches WHERE project_id=? AND id>? ORDER BY id',limit,pid,after).fetchall()
                 return {'ok':True,'items':[{'id':i,'state':s,'expected_generation':g} for i,s,g in rows],'next_after':rows[-1][0] if len(rows)==limit else None}
+            if action in ('legacy_instructions','legacy_instruction_decide'):
+                from .engineering import legacy_rules
+                return legacy_rules(self,c,pid,org,actor,action,request)
+            if action in ('decisions','traceability','dictionary','runtime','test_runs','engineering_save'):
+                from . import engineering
+                return engineering.save(self,c,pid,actor,request) if action=='engineering_save' else engineering.read(self,c,pid,action,request)
             if action.startswith('legacy_'):
                 from .legacy_inbox import execute
                 return execute(self,c,pid,actor,generation,action,request)
+            if action in ('document_review_next','document_review_submit'):
+                from . import document_review
+                return document_review.next_chunk(c,pid) if action=='document_review_next' else document_review.submit(self,c,pid,actor,generation,request)
             if action.startswith('document_'):
                 from .documents import execute
                 return execute(self,c,pid,actor,action,request)
+            if action=='architecture':
+                from .semantic import architecture
+                return architecture(c,pid,self.source_status(c,pid),request)
+            if action=='gaps':
+                source=self.source_status(c,pid)
+                stats={
+                    'pending_batches':c.execute("SELECT COUNT_BIG(*) FROM kn.review_batches WHERE project_id=? AND state='pending'",pid).fetchone()[0],
+                    'unreviewed_legacy_candidates':c.execute('SELECT COUNT_BIG(*) FROM kn.legacy_inbox WHERE project_id=? AND decision IS NULL',pid).fetchone()[0],
+                    'documents_requiring_registration':c.execute("SELECT COUNT_BIG(*) FROM kn.documents WHERE project_id=? AND state<>'available'",pid).fetchone()[0],
+                    'advisory_claims':c.execute("SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=? AND kind='claims' AND lifecycle='active' AND status<>'CONFIRMED'",pid).fetchone()[0],
+                    'dead_jobs':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead'",pid).fetchone()[0]}
+                return {'ok':True,'result':'server-coverage-summary','source':source,'counts':stats,'partial':True,'absence_not_proven':True,'scope':'project-wide counts, not query-specific proof'}
             if action in ('symbols','impact','tests'):
                 from .semantic import query
                 return query(c,pid,self.source_status(c,pid),action,request)
             if action=='capabilities':
-                return {'ok':True,'backend':'mssql-server','schema':3,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
+                return {'ok':True,'backend':'mssql-server','schema':4,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
                 return {'ok':True,'generation':generation,'records':c.execute('SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=?',pid).fetchone()[0],
                         'source_verification':'historical-records-unverified','source':self.source_status(c,pid)}
@@ -300,9 +326,19 @@ class SqlServer:
                 task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
                 source=self.source_status(c,pid)
                 from .domain import source_hints
+                aliases=[]
+                if request.get('use_dictionary') is True:
+                    from .engineering import expand
+                    aliases=expand(self,c,pid,task,source)
+                    task=(task+' '+' '.join(a['canonical'] for a in aliases))[:10000].strip()
+                    request={**request,'task':task,'use_dictionary':False}
                 records,truncated=context_subset(c,pid,task,request.get('include_unconfirmed',True) is True,source,source_hints(request))
                 result=context(records,request,generation,source,self.verified_ids(c,pid,records,source),truncated)
-                return fit_read_response(result,integer(request.get('max_bytes',16000),1024,65536))
+                budget=integer(request.get('max_bytes',16000),1024,65536)
+                if aliases:
+                    candidate={**result,'dictionary_aliases':aliases}
+                    if len(canonical_json(candidate).encode())<=budget:result=candidate
+                return fit_read_response(result,budget)
             if action == 'lookup':
                 identifier = bounded_text(request.get('id'),300)
                 kind = request.get('kind')

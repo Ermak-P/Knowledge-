@@ -3,7 +3,7 @@
 The analyzer receives only immutable Git inputs from a trusted checkout. Its
 validated result is a derived graph, never a set of confirmed business facts.
 """
-from collections import deque
+from collections import deque,Counter,defaultdict
 from knowledge.core import semantic_inputs, semantic_contract, semantic_index
 from knowledge.core.util import canonical_json,digest,loads,require,fit_read_response
 from .discovery import source_ref,unchanged
@@ -34,6 +34,19 @@ def build(config,snapshot):
     nodes=[{**r,'evidence':[bind(p) for p in r['evidence']]} for r in result['symbols']]
     edges=[{**r,'evidence':bind(r['evidence'])} for r in result['edges']]
     di=list({digest(r):r for r in ({**r,'evidence':bind(r['evidence'])} for r in result['di'])}.values())
+    by_id={n['id']:n for n in nodes};counts=defaultdict(Counter);components={};connections={}
+    for node in nodes:
+        counts[node['project']][node['kind']]+=1
+        if node['kind']=='project':components[node['project']]=node
+    for edge in edges:
+        a,b=by_id[edge['from']]['project'],by_id[edge['to']]['project']
+        if a==b or edge['kind']=='declares':continue
+        key=(a,b,edge['kind'])
+        if key not in connections:connections[key]={'from':a,'to':b,'kind':edge['kind'],'count':0,'evidence':edge['evidence']}
+        connections[key]['count']+=1
+    meta['components']=[{'project':p,'symbol_counts':dict(counts[p]),'evidence':components[p]['evidence'][:1]} for p in sorted(components)]
+    meta['connections']=[connections[k] for k in sorted(connections)[:500]]
+    meta['connection_count']=len(connections)
     return meta,nodes,edges,di
 
 
@@ -124,3 +137,33 @@ def query(c,pid,source,action,request):
         for raw,hashed in rows[:100]:append('di',checked(raw,hashed))
     if not output['symbols']:output['result']='semantic-no-match'
     return fit_read_response(output,max_bytes)
+
+
+def architecture(c,pid,source,request):
+    require(request.get('scope','primary')=='primary','unsupported-semantic-scope')
+    query=request.get('query','');require(isinstance(query,str) and len(query)<=1024,'invalid-architecture-query')
+    limit=integer(request.get('max_items',30),1,100);budget=integer(request.get('max_bytes',24000),1024,65536)
+    target=request.get('target','net10.0');config=request.get('configuration','Debug');solution=request.get('solution')
+    result={'ok':True,'result':'semantic-index-stale-or-scope-unavailable','partial':True,'components':[],'relationships':[],'absence_not_proven':True}
+    if source.get('state')!='captured':return result
+    graphs=[]
+    for raw,hashed in c.execute('SELECT metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND source_identity=?',pid,source['identity']):
+        m=checked(raw,hashed)
+        if m['target']==target and m['configuration']==config and (not solution or m['solution']==solution):graphs.append(m)
+    if not graphs:return result
+    if len({m['solution'] for m in graphs})>1:return {**result,'result':'semantic-solution-ambiguous','solutions':sorted({m['solution'] for m in graphs})}
+    meta=max(graphs,key=lambda m:(m['evaluated'],m['complete']))
+    if 'components' not in meta:return {**result,'result':'semantic-refresh-required'}
+    result.update(result='architecture',authority=meta['authority'],revision=meta['revision'],solution=meta['solution'],gap_count=meta['gap_count'])
+    def append(key,row):
+        result[key].append(row)
+        if len(canonical_json(result).encode())>budget:result[key].pop();return False
+        return True
+    selected=set()
+    for item in meta['components']:
+        if query and query.casefold() not in item['project'].casefold():continue
+        if len(selected)>=limit:break
+        if append('components',item):selected.add(item['project'])
+    for edge in meta.get('connections',[]):
+        if edge['from'] in selected and edge['to'] in selected and len(result['relationships'])<limit:append('relationships',edge)
+    return fit_read_response(result,budget)

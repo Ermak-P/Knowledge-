@@ -143,9 +143,11 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                 require(manifest(readback())==(count,hashed),'migration-integrity-failure')
                 from .legacy_inbox import activate
                 activate(c,pid,db,hashed)
+                from .engineering import activate as activate_engineering
+                activate_engineering(c,pid,db,hashed)
                 return dict(result,applied=True,duplicate=True)
             require(generation==0 and not any(storage.records(c,pid).values()),'migration-target-not-empty')
-            for table in ('proposals','jobs','rules','source_snapshots','source_files','legacy_rows'):
+            for table in ('proposals','review_batches','jobs','rules','source_snapshots','source_files','legacy_rows','documents','document_scopes','engineering_current','legacy_inbox'):
                 require(not c.execute('SELECT TOP (1) project_id FROM kn.'+table+' WHERE project_id=?',pid).fetchone(),'migration-target-not-empty')
             insert_rows(c,'legacy_rows',('project_id','table_name','ordinal','payload','digest'),
                         ((pid,table,ordinal,payload,hashlib.sha256(payload.encode()).hexdigest())
@@ -177,6 +179,8 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
             require(storage.states(c,pid)=={i:{'lifecycle':v['lifecycle'],'successor':v.get('successor')} for i,v in states.items()},'migration-lifecycle-mismatch')
             from .legacy_inbox import activate
             activate(c,pid,db,hashed)
+            from .engineering import activate as activate_engineering
+            activate_engineering(c,pid,db,hashed)
             c.execute('INSERT INTO kn.migrations VALUES(?,?,?)',pid,hashed,count)
             storage.audit(c,pid,actor,'migration',hashed)
         return dict(result,applied=True,generation=generation)
