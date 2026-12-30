@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { applyServer } from './server.js';
 import { isPageRead, recordPage, collectPages } from './confluence.js';
 import { settings, workspace, invoke } from './backend.js';
 import { registerReadTools } from './read-tools.js';
@@ -20,6 +21,7 @@ const correction = /(?:у нас принято|у нас .*долж|мы (?:в�
 const noop = () => {};
 
 export function apply(ctx, config) {
+  if (config?.serverUrl !== undefined) return applyServer(ctx,config);
   const options = settings(config), lifetime = new AbortController();
   const learningPool=createReadPool(ctx.subprocess,options,lifetime.signal,true);
   const active = new WeakMap(), status = new WeakMap(), sessions = new WeakMap(), jobs = new Map(), collections = new Map(), turnTimings=new WeakMap();

@@ -177,3 +177,8 @@ See [K45–K47 trust and protocol fixes](docs/ENGINEERING-K45-K47.md) for consis
 See [K48–K54 background learning and performance](docs/ENGINEERING-K48-K54.md) for bounded Discovery, transactional reviewed admission, cache and managed background jobs.
 
 See the [structural refactoring and verification report](docs/STRUCTURAL-REFACTORING.md) for responsibility boundaries, repeatable complexity diagnostics, and unchanged-contract checks.
+
+### Shared SQL Server mode (preview)
+
+For a team-owned central database, see [K66–K80 shared SQL Server mode](docs/ENGINEERING-K66-K80.md).
+The remote DSH/server adapter is opt-in; the existing SQLite path is retained for migration and compatibility until production cutover gates pass.

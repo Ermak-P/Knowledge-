@@ -11,9 +11,11 @@ dependencies = []
 
 [project.optional-dependencies]
 mcp = ["mcp==1.30.0"]
+server = ["pyodbc>=5.2,<6"]
 
 [project.scripts]
 knowledge = "knowledge.core.cli:main"
+knowledge-server = "knowledge.server.cli:main"
 knowledge-mcp = "knowledge.adapters.dsh.mcp:main"
 knowledge-maintain = "knowledge.core.maintain_cli:main"
 knowledge-update-cr = "knowledge.core.cr_cli:main"
@@ -27,3 +29,5 @@ namespaces = false
 
 [tool.setuptools.package-data]
 knowledge = ["schemas/*.json", "docs/*.md"]
+
+"knowledge.server" = ["schema.sql"]

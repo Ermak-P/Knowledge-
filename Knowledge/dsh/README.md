@@ -446,3 +446,10 @@ provider/model to offload semantic and Confluence review; otherwise the agent's
 current model is used. learningPreemptAll defaults to true to protect a shared local
 model. Set false only if concurrent workspaces can safely share runtime resources.
 See [K55–K65 details](../docs/ENGINEERING-K55-K65.md).
+
+## Shared SQL Server mode (preview)
+
+Set serverUrl and serverProjects to use the HTTP Knowledge server instead of
+starting local Python. See [server deployment, migration and limits](../docs/ENGINEERING-K66-K80.md).
+The server mode has a reduced tool catalog; it never silently falls back to
+local SQLite.

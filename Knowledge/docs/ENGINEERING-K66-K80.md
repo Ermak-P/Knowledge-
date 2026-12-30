@@ -1,0 +1,199 @@
+# K66–K80: shared SQL Server mode (preview, not production cutover)
+
+The target is one shared SQL Server database, accessed only by the Knowledge
+server and authorized maintenance operators. DSH talks to the server over HTTP.
+The legacy SQLite mode remains unchanged and must not be used as a second
+synchronized authority. Do not switch a production team until the gates below
+pass. SQL Server/ODBC are not present in the implementation test environment.
+
+## Scope and acceptance
+
+| ID | Implemented | Outstanding before production |
+|---|---|---|
+| K66 | Storage protocol, backend-neutral graph validation and separate server adapter | Existing SQLite Core workflows still need complete provider extraction |
+| K67 | SQL tables for projects, memberships, current records, links, revisions, proposals, rules, queue, source snapshots and audit | Normalize and activate all archived Confluence, semantic and maintenance data |
+| K68 | pyodbc provider and transactional installer | Real SQL Server installation, compatibility and query-plan verification |
+| K69 | Single project fence, atomic publication, historical revisions, compare-generation review and idempotent admission | Native lifecycle retire/supersede and verified-source publication parity |
+| K70 | Per-project isolation, concurrent reads, fenced source-worker lease | SQL Server concurrent/fault test and tuning |
+| K71 | Personal rules, project rules, organization rules with independent org admin role | Canonical cross-project knowledge scopes and explicit organizational ownership model |
+| K72 | Expiring/revocable random token, project roles, no self-review, separate org role, HTTPS ingress, bound parameters | SSO/AD integration if required, infrastructure ACL and real server security test |
+| K73 | Central durable queue for personal rules and trusted Git refresh; fenced lease, retries; DSH delivery outbox | Semantic learning/Confluence/other native jobs must be ported |
+| K74 | Consistent SQLite backup, project identity check, row archive and read-back digest, canonical records and history, idempotent import | Validate on actual IPM/UMUH snapshots and transfer operational state into active providers |
+| K75 | Versioned RPC HTTP API with bounded transport and typed actions | Native API parity and production TLS/load deployment |
+| K76 | Explicit DSH server mode, no local Python startup, mapped workspaces, remote tools/commands | Delta, full tool catalog, authoritative upstream freshness verification |
+| K77 | Reuse Git inventory and observations for unchanged blobs/policy; update source rows incrementally | Incremental canonical graph validation; global graph validation stays mandatory |
+| K78 | Lookup / link / job indexes, bounded generation-keyed cache; bounded HTTP concurrency | SQL execution plans, full-text/semantic search, real measured scalability |
+| K79 | Durable mutation audit; authenticated Prometheus HTTP/queue metrics | Provision Grafana datasource/dashboard and alerts in actual infrastructure |
+| K80 | Opt-in real SQL integration scenarios and read-only multi-user HTTP benchmark | Run against real disposable MSSQL and record latency/error baselines |
+
+No historical record is silently declared current. Context and lookup mark
+historical assertions as needing verification. Source context provides bounded
+lexical navigation only, not Roslyn symbol binding or runtime evidence. Remote
+proposals cannot mark claims confirmed or overwrite existing evidence. The
+server is intentionally missing full legacy workflow parity.
+
+## Deploy a test instance
+
+1. Create a dedicated empty database with a DBA. SQL Server must support JSON
+   validation (ISJSON). Use Microsoft ODBC Driver 18 for SQL Server with
+   certificate validation. Keep the connection string in a secret manager or
+   environment variable, not repository settings. The DSH client does not get
+   SQL credentials.
+2. Install in the server environment: `python -m pip install ".[server]"`.
+3. Set `KNOWLEDGE_MSSQL` to the connection string. Example shape (replace with
+   your environment): `Driver={ODBC Driver 18 for SQL Server};Server=SERVER;Database=Knowledge;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=no`.
+   Run `knowledge-server install` with the installer account. Do not run against
+   an existing unrelated database.
+4. Create distinct user tokens using a trusted console. For example:
+
+       knowledge-server provision --organization Team --project IPM --principal Pavel --role admin
+       knowledge-server provision --organization Team --project IPM --principal Reviewer --role reviewer
+       knowledge-server provision --organization Team --project UMUH --principal Colleague --role contributor
+
+   The `--organization-admin` flag is an explicit DBA operation; project admin
+   alone cannot create organization rules. Tokens expire after 30 days by
+   default. Do not log the returned token. Store it securely. To revoke an
+   account's tokens without possessing a token, run
+   `knowledge-server revoke-principal --principal Pavel` with DBA credentials.
+5. Use dedicated SQL credentials for the deployed service, not sysadmin or
+   db_owner. See the explicit runtime grants below. Start
+   `knowledge-server serve --port 8765` on loopback behind a production HTTPS
+   reverse proxy. Configure request-body and connection timeouts at the proxy,
+   and restrict DB firewall access to the server. `/healthz` is liveness only.
+6. Start separately supervised workers via `knowledge-server worker --sources sources.json`.
+   A trusted operator creates sources.json on the server, e.g.:
+
+       {
+         "IPM": {"root": "C:/Git/IPM", "ref": "refs/remotes/origin/main"},
+         "UMUH": {"root": "C:/Git/UMUH", "ref": "refs/remotes/origin/develop"}
+       }
+
+   Refs must be set to the real authoritative branches for your environment;
+   these are illustrative, not automatic settings. A trusted scheduled Git
+   fetch must refresh the remote-tracking ref; the worker reads the local
+   immutable Git commit, never an arbitrary client-supplied path or command.
+   Source jobs run outside the request thread and lease for 20 minutes; a
+   stale lease owner cannot publish. A replacement worker retries expired
+   jobs. Large scans exceeding the lease need chunked checkpoints before
+   production. Network/API errors are not mistaken for success.
+
+### SQL runtime permissions
+
+Create your database user and role according to corporate policy, then grant
+only the following schema-scoped permissions to the role (not to clients).
+The service does not need DDL, token issuance, migration/archive writes or
+organization-admin provisioning rights. Use a separate DBA account for those
+operations. Run these grants once, after install:
+
+    CREATE ROLE knowledge_runtime;
+    GRANT SELECT ON SCHEMA::kn TO knowledge_runtime;
+    GRANT INSERT, UPDATE ON kn.records TO knowledge_runtime;
+    GRANT INSERT ON kn.revisions TO knowledge_runtime;
+    GRANT INSERT, DELETE ON kn.record_links TO knowledge_runtime;
+    GRANT UPDATE ON kn.projects TO knowledge_runtime;
+    GRANT INSERT, UPDATE ON kn.proposals TO knowledge_runtime;
+    GRANT INSERT, UPDATE ON kn.jobs TO knowledge_runtime;
+    GRANT INSERT ON kn.rules TO knowledge_runtime;
+    GRANT INSERT ON kn.audit TO knowledge_runtime;
+    GRANT INSERT, UPDATE ON kn.source_snapshots TO knowledge_runtime;
+    GRANT INSERT, UPDATE, DELETE ON kn.source_files TO knowledge_runtime;
+    -- ALTER ROLE knowledge_runtime ADD MEMBER [your_server_database_user];
+
+The broad schema SELECT supports the server's authorization and history reads;
+restrict direct SQL access to this trusted application account. The runtime
+cannot modify audit rows or token/membership administration.
+
+## Migration without data loss
+
+Stop all legacy publishers for the cutover window. Keep the original SQLite
+database and separate backup; do not remove it. Determine the exact source
+`metadata.project` identity from the existing SQLite database. For each
+workspace use an independent target project. Preview does not require ODBC:
+
+    knowledge-server migrate --sqlite C:/Git/IPM/.knowledge/store.sqlite3 --identity SOURCE_ID --project IPM
+
+Record the returned digest/counts. With an admin token in
+`KNOWLEDGE_TOKEN`, a dedicated maintenance SQL account, and an empty target:
+
+    knowledge-server migrate --sqlite C:/Git/IPM/.knowledge/store.sqlite3 --identity SOURCE_ID --project IPM --apply
+
+The migration backs up the SQLite snapshot into a temporary local database,
+checks SQLite structure and record graph, archives original table rows and
+schema definitions (including binary values), compares read-back SHA-256
+manifest, copies current records and revisions in one SQL transaction.
+A matching retry returns a duplicate receipt; a different snapshot refuses
+overwrite. It does not automatically consume old candidates or make legacy
+operational/Confluence/semantic state active. Original files are untouched.
+Allow sufficient temp space and SQL transaction-log capacity for the entire
+migration, and verify the exact real snapshots before production. Restoring
+the complete legacy workflow still requires the original SQLite backup.
+Do not run old and new publishers simultaneously after a cutover.
+
+## DSH server-mode configuration
+
+Supply `KNOWLEDGE_TOKEN` securely to DSH. Example plugin configuration:
+
+    serverUrl: https://knowledge.example.internal
+    serverProjects:
+      C:/Git/IPM: IPM
+      C:/Git/UMUH: UMUH
+    serverTokenEnv: KNOWLEDGE_TOKEN
+    contextTimeoutMs: 5000
+    semanticLearning: true
+
+The mappings must point to real local workspace roots. No SQLite directory
+or Python subprocess is needed by DSH in server mode. A personal rule from
+an exact native user event is stored in a durable private delivery outbox
+(default ~/.knowledge/server-outbox; configurable serverSpoolDir) until the
+server acknowledges the request. The outbox is namespaced by endpoint and
+token fingerprint; do not copy outboxes to other accounts. Restrict directory
+access using OS permissions, particularly Windows ACLs. Rotating a token does
+not automatically transfer another token's unacknowledged entries; inspect
+and reconcile them before rotation. This is not a second canonical database.
+Set semanticLearning=false to disable automatic personal rule delivery.
+
+`/knowledge-status` checks server state; `/knowledge-init` checks a provisioned
+project; `/knowledge-update` queues trusted source refresh; `/knowledge-learning-retry`
+retries outbox delivery. Context reads may coalesce a background refresh when the captured snapshot is missing or older than 15 minutes; no foreground blocking. Source verification is limited to a captured local ref.
+No automatic legacy fallback on network failure; missing functions are
+reported by knowledge_capabilities. The original local mode is unchanged
+when serverUrl is absent.
+
+## Review and load gates
+
+- `python -m unittest discover -s tests -p test_server.py -v`: pure domain,
+  real local SQLite snapshot preview, Git incremental observations, HTTP
+  concurrency and authentication.
+- `node --test dsh/test/server.test.js`: transport, HTTPS admission,
+  workspace isolation and per-token durable outbox.
+- Create an **isolated disposable test SQL Server database**, set
+  `KNOWLEDGE_TEST_MSSQL` (not the production connection) and run the Python
+  test again. The real integration test creates random projects/principals,
+  installs schema, races publications, validates scope isolation, queue
+  idempotency, token revocation and migration read-back. It leaves synthetic
+  rows in the disposable DB; drop the isolated DB afterwards.
+- Run `python tools/benchmark_mssql_server.py --url https://HOST --project TEST --task "Synthetic basket" --workers 8 --requests 200` with
+  `KNOWLEDGE_LOAD_TOKENS` containing at least two distinct authorized token
+  strings (JSON array). Increase workers to the real team load. Compare
+  cold/warm p50, p95, p99, throughput and errors; no performance gain assumed.
+- Expose metrics through HTTPS only with separately configured
+  `KNOWLEDGE_METRICS_TOKEN`. Grafana/Prometheus queries:
+  `sum(rate(knowledge_http_requests_total[5m]))`,
+  `sum(rate(knowledge_http_requests_total{status=~"5.."}[5m]))`,
+  `knowledge_jobs{state="pending"}`, `knowledge_oldest_ready_job_seconds`.
+  No bearer token or source text is logged; metrics have no project/user label.
+- Test a real SQL backup/restore, worker termination before commit and lease
+  takeover, DB unavailability, concurrent migration/review, revoked user,
+  actual IPM/UMUH parity and measured latency. Production activation is blocked
+  until these checks and the outstanding K66–K80 items are complete.
+
+## Independent review corrective changes
+
+The review specifically addressed a potentially unsafe SQL index-specific
+locking fence, lease expiry fencing, source refresh job isolation, SQL reserved
+identifiers, nonclustered wide link key, generation conflict handling,
+authenticated organization-scope rules, rejection of client-confirmed evidence,
+lossless archive hash verification, idempotent replay, byte/UTF-16 bounds,
+HTTP request/response limits, redirect rejection and network retry outbox
+isolation. It also identified unresolved full-provider parity, incremental
+canonical validation, source freshness and SQL integration/load testing.
