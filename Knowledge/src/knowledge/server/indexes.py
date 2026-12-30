@@ -1,0 +1,148 @@
+"""Transactional inverted indexes and graph neighborhood reads for SQL Server.
+
+All identifiers are bound parameters. Search indexes are derived from canonical
+records, installed/backfilled atomically, and maintained with publication.
+"""
+import re
+from knowledge.core.util import canonical_json, digest, loads, require
+from knowledge.core.record_schema import empty
+from .domain import links, merged_records, bounded_text, integer
+
+BATCH=100
+MAX_TERMS=128
+CANDIDATE_LIMIT=250
+
+
+def chunks(values,size=BATCH):
+    values=list(values)
+    for start in range(0,len(values),size):
+        yield values[start:start+size]
+
+
+def placeholders(n):
+    return ','.join('?' for _ in range(n))
+
+
+def insert_rows(c, table, columns, rows, *, max_bytes=4*1024*1024):
+    # Explicit table/column names come exclusively from internal callers.
+    # Stay below SQL Server's 2100-parameter and 1000-row VALUES limits.
+    batch=[];size=0
+    def flush():
+        if batch:
+            expression=','.join('('+placeholders(len(columns))+')' for _ in batch)
+            c.execute('INSERT INTO kn.'+table+'('+','.join(columns)+') VALUES '+expression,
+                      *(value for item in batch for value in item))
+            batch.clear()
+    cap=min(1000,2000//len(columns),BATCH)
+    for row in rows:
+        weight=sum(len(v.encode('utf-8')) if isinstance(v,str) else 32 for v in row)
+        if len(batch)>=cap or size+weight>max_bytes:
+            flush();size=0
+        batch.append(row);size+=weight
+    flush()
+
+
+def terms(text):
+    return sorted({digest(word) for word in re.findall(r'\w+',text.casefold())})
+
+
+def query_terms(task):
+    return terms(task)[:MAX_TERMS]
+
+
+def update_claim_indexes(c,pid,records):
+    records=list(records)
+    for ids in chunks([r['id'] for r in records]):
+        for table in ('claim_terms','claim_statements'):
+            c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND id IN ('+placeholders(len(ids))+')',pid,*ids)
+    insert_rows(c,'claim_statements',('project_id','id','statement_digest'),
+                ((pid,r['id'],digest(r['statement'])) for r in records))
+    insert_rows(c,'claim_terms',('project_id','term','id'),
+                ((pid,t,r['id']) for r in records for t in terms(r['statement'])))
+
+
+def clear_source_index(c,pid,path_id):
+    c.execute('DELETE FROM kn.source_terms WHERE project_id=? AND path_digest=?',pid,path_id)
+    c.execute('DELETE FROM kn.source_observations WHERE project_id=? AND path_digest=?',pid,path_id)
+
+
+def insert_source_index(c,pid,path_id,observations):
+    insert_rows(c,'source_observations',('project_id','path_digest','ordinal','payload','digest'),
+                ((pid,path_id,i,canonical_json(item),digest(item)) for i,item in enumerate(observations)))
+    insert_rows(c,'source_terms',('project_id','term','path_digest','ordinal'),
+                ((pid,t,path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
+
+
+def claim_candidates(c,pid,task,include_unconfirmed,source=None):
+    ts=query_terms(task)
+    if not ts:return []
+    condition='';verification=()
+    if not include_unconfirmed:
+        if not source or source.get('state')!='captured':return []
+        condition=" AND r.status='CONFIRMED' AND EXISTS (SELECT 1 FROM kn.claim_verifications v WHERE v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision AND v.source_identity=?)"
+        verification=(source['identity'],)
+    # Rank just IDs using the inverted index, then materialize a bounded result.
+    rows=c.execute('SELECT TOP (?) t.id,COUNT_BIG(*) AS score FROM kn.claim_terms t '
+        'JOIN kn.records r ON r.project_id=t.project_id AND r.id=t.id '
+        'WHERE t.project_id=? AND r.lifecycle=\'active\' AND t.term IN ('+placeholders(len(ts))+')'+condition+
+        ' GROUP BY t.id ORDER BY score DESC,t.id',CANDIDATE_LIMIT,pid,*ts,*verification).fetchall()
+    return [row[0] for row in rows]
+
+
+def record_subset(c,pid,ids,*,active=False):
+    records=empty();states={};revs={}
+    for part in chunks(sorted(set(ids))):
+        for identifier,kind,raw,hashed,state,successor,revision in c.execute(
+            'SELECT id,kind,payload,digest,lifecycle,successor,revision FROM kn.records WHERE project_id=? AND id IN ('+placeholders(len(part))+')'+(" AND lifecycle='active'" if active else ''),pid,*part):
+            record=loads(raw)
+            require(record.get('id')==identifier and digest(record)==hashed,'record-integrity-failure')
+            records[kind].append(record)
+            states[identifier]={'lifecycle':state,'successor':successor};revs[identifier]=revision
+    return records,states,revs
+
+
+def context_subset(c,pid,task,include_unconfirmed,source=None):
+    ids=claim_candidates(c,pid,task,include_unconfirmed,source)
+    records,_,_=record_subset(c,pid,ids,active=True)
+    evidence_ids={e for claim in records['claims'] for e in claim['evidence']}
+    evidence,_,_=record_subset(c,pid,evidence_ids,active=True)
+    records['evidence']=evidence['evidence']
+    return records,len(ids)==CANDIDATE_LIMIT
+
+
+def source_matches(c,pid,task,limit):
+    ts=query_terms(task)
+    if not ts:return []
+    rows=c.execute('SELECT TOP (?) o.payload,o.digest FROM '
+        '(SELECT t.path_digest,t.ordinal,COUNT_BIG(*) score FROM kn.source_terms t '
+        'WHERE t.project_id=? AND t.term IN ('+placeholders(len(ts))+') GROUP BY t.path_digest,t.ordinal) s '
+        'JOIN kn.source_observations o ON o.project_id=? AND o.path_digest=s.path_digest AND o.ordinal=s.ordinal '
+        'ORDER BY s.score DESC,s.path_digest,s.ordinal',limit,pid,*ts,pid).fetchall()
+    matches=[]
+    for raw,hashed in rows:
+        item=loads(raw);require(digest(item)==hashed,'source-index-integrity-failure')
+        matches.append({k:item[k] for k in ('path','line','statement','content_hash','category')})
+    return matches
+
+
+def affected_records(c,pid,patch):
+    # Every graph constraint is local to a weakly connected component,
+    # except globally unique active claim statements (checked separately).
+    # Include both old and newly introduced edges, including successors.
+    changed={r['id'] for group in patch for r in patch[group]}
+    seeds=changed|{target for group in patch for r in patch[group] for target,_ in links(group,r)}
+    seen=set();frontier=set(seeds)
+    while frontier:
+        part=sorted(frontier)[:BATCH]
+        frontier.difference_update(part);seen.update(part)
+        marks=placeholders(len(part))
+        rows=c.execute('SELECT source_id,target_id FROM kn.record_links WHERE project_id=? AND source_id IN ('+marks+') '
+            'UNION SELECT source_id,target_id FROM kn.record_links WHERE project_id=? AND target_id IN ('+marks+')',pid,*part,pid,*part)
+        frontier.update(i for row in rows for i in row if i not in seen)
+    existing,states,revisions=record_subset(c,pid,seen)
+    merged_records(existing,patch,states)
+    for claim in patch['claims']:
+        for identifier, in c.execute('SELECT s.id FROM kn.claim_statements s JOIN kn.records r ON r.project_id=s.project_id AND r.id=s.id '
+            "WHERE s.project_id=? AND s.statement_digest=? AND r.lifecycle='active'",pid,digest(claim['statement'])):
+            require(identifier in changed,'duplicate-statement')
+    return existing,revisions

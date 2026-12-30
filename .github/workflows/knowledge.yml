@@ -104,3 +104,62 @@ jobs:
           "KNOWLEDGE_ROSLYN_ANALYZER=$analyzer" >> $env:GITHUB_ENV
       - name: Qualify actual Roslyn symbols on synthetic primary Git solution
         run: python -m unittest discover -s tests -p test_semantic_index.py -v
+
+  mssql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Knowledge
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.lock
+      - run: python -m pip install --no-build-isolation ".[server]"
+      - name: Install Microsoft ODBC 18 if needed
+        shell: bash
+        run: |
+          if ! command -v odbcinst >/dev/null || ! odbcinst -q -d | grep -Fq 'ODBC Driver 18 for SQL Server'; then
+            . /etc/os-release
+            curl -fsSL "https://packages.microsoft.com/config/ubuntu/$VERSION_ID/packages-microsoft-prod.deb" -o "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo apt-get update
+            sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+          fi
+      - name: Start disposable SQL Server on loopback
+        shell: bash
+        run: |
+          password="Aa9!$(python -c 'import secrets; print(secrets.token_hex(24))')"
+          echo "::add-mask::$password"
+          docker run --detach --rm --name knowledge-test-sql \
+            -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e "MSSQL_SA_PASSWORD=$password" \
+            -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          echo "KNOWLEDGE_TEST_MSSQL=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
+      - name: Create isolated test database
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, time, pyodbc
+          dsn=os.environ['KNOWLEDGE_TEST_MSSQL'].replace('Database=KnowledgeTest','Database=master')
+          for attempt in range(60):
+              try:
+                  connection=pyodbc.connect(dsn,autocommit=True,timeout=3)
+                  break
+              except pyodbc.Error:
+                  time.sleep(2)
+          else:
+              raise SystemExit('SQL Server did not become ready')
+          try:
+              connection.execute('CREATE DATABASE KnowledgeTest')
+          finally:
+              connection.close()
+          PY
+      - name: Real SQL Server integration and multi-user load
+        run: python -m unittest discover -s tests -p "test_server*.py" -v
+      - name: Remove disposable database container
+        if: always()
+        run: docker stop knowledge-test-sql || true

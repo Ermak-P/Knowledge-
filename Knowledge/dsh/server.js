@@ -104,7 +104,7 @@ export function applyServer(ctx,config) {
     if(agent&&!expected)return [];
     return descriptors.map(({name,description,inputSchema})=>({
       name:'mcp__knowledge__'+name,description:'[knowledge-server-v1] '+description+' Server historical records are not verified current source.',
-      parameters:{...inputSchema,additionalProperties:false},
+      parameters:{...inputSchema,additionalProperties:false, ...(name==='knowledge_context'?{properties:{...inputSchema.properties,include_unconfirmed:{type:'boolean',default:true,description:'Include approved advisory knowledge (not verified current source).'}}}:{})},
       output:{schema:{type:'object',properties:{content:{type:'array',items:{}}},required:['content'],additionalProperties:false},render:(_args,value)=>value.content},
       async execute(args,exec){
         const now=binding(exec.agent);

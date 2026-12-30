@@ -10,6 +10,28 @@ from .http import Server
 from .migrate import migrate
 
 
+def run_worker(db,configs,*,once=False,sleep=time.sleep):
+    failures=0
+    while True:
+        try:
+            worked=db.work_once()
+            source_worked=db.source_work_once(configs) if configs else False
+            failures=0
+            if once:
+                emit_json({'processed':worked or source_worked})
+                return
+            if not (worked or source_worked):
+                sleep(1)
+        except Exception as exc:
+            if once:
+                raise
+            # Failed DB transaction is rolled back; the worker remains alive
+            # across transient errors. Log only the exception type.
+            failures+=1
+            logging.warning('Knowledge worker operation failed (%s)',type(exc).__name__)
+            sleep(min(30,2**min(failures,5)))
+
+
 def main():
     parser=argparse.ArgumentParser(prog='knowledge-server')
     commands=parser.add_subparsers(dest='command',required=True)
@@ -29,11 +51,15 @@ def main():
     p=commands.add_parser('worker')
     p.add_argument('--once',action='store_true')
     p.add_argument('--sources',help='Trusted server-side JSON project-to-checkout mapping')
+    p=commands.add_parser('bind-migration')
+    p.add_argument('--identity',required=True)
+    p.add_argument('--project',required=True)
     p=commands.add_parser('migrate')
     p.add_argument('--sqlite',required=True)
     p.add_argument('--identity',required=True,help='Exact metadata.project value from the source database')
     p.add_argument('--project',required=True)
     p.add_argument('--apply',action='store_true')
+    p.add_argument('--expected-digest',help='SHA-256 digest returned by migration preview')
     p=commands.add_parser('rpc')
     p.add_argument('--project',required=True)
     p.add_argument('--action',required=True)
@@ -46,6 +72,8 @@ def main():
             return 0
         db=SqlServer(os.environ.get('KNOWLEDGE_MSSQL'))
         token=os.environ.get('KNOWLEDGE_TOKEN','')
+        if args.command!='install':
+            db.check_schema()
         if args.command=='install':
             db.install()
         elif args.command=='provision':
@@ -57,6 +85,9 @@ def main():
             db.revoke(token)
         elif args.command=='revoke-principal':
             db.revoke_principal(args.principal)
+        elif args.command=='bind-migration':
+            db.bind_migration(args.project,args.identity,token)
+            emit_json({'ok':True,'project':args.project,'source_identity':args.identity})
         elif args.command=='serve':
             require(1<=args.port<=65535 and 1<=args.max_connections<=128,'invalid-server-options')
             with Server(('127.0.0.1',args.port),db,args.max_connections,os.environ.get('KNOWLEDGE_METRICS_TOKEN')) as server:
@@ -64,17 +95,10 @@ def main():
         elif args.command=='worker':
             from pathlib import Path
             configs=loads(Path(args.sources).read_text(encoding='utf-8')) if args.sources else {}
-            while True:
-                worked=db.work_once()
-                source_worked=db.source_work_once(configs) if configs else False
-                worked=worked or source_worked
-                if args.once:
-                    emit_json({'processed':worked})
-                    break
-                if not worked:
-                    time.sleep(1)
+            require(isinstance(configs,dict) and len(configs)<=1000,'invalid-source-configuration')
+            run_worker(db,configs,once=args.once)
         elif args.command=='migrate':
-            emit_json(migrate(db,args.sqlite,args.identity,args.project,token,True))
+            emit_json(migrate(db,args.sqlite,args.identity,args.project,token,True,args.expected_digest))
         elif args.command=='rpc':
             emit_json(db.execute(token,args.project,args.action,loads(sys.stdin.read(2*1024*1024+1))))
         return 0

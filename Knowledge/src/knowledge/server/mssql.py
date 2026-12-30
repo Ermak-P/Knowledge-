@@ -1,14 +1,15 @@
 """SQL Server storage. A project row is the publication serialization fence."""
 import hashlib
 import secrets
-import threading
 import uuid
-from collections import OrderedDict
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from importlib.resources import files
-from knowledge.core.util import canonical_json, digest, loads, require
+from knowledge.core.util import canonical_json, digest, loads, require, KnowledgeError, fit_read_response
 from knowledge.core.record_schema import empty, validate_records
-from .domain import ROLES, bounded_text, integer, proposal_records, merged_records, links, context
+from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
+from .indexes import (insert_rows, update_claim_indexes, insert_source_index, clear_source_index,
+                      affected_records, context_subset, source_matches, chunks, placeholders, record_subset)
 
 
 class SqlServer:
@@ -19,8 +20,6 @@ class SqlServer:
             connect = pyodbc.connect
         self.connect = connect
         self.connection_string = connection_string
-        self.cache = OrderedDict()
-        self.cache_lock = threading.Lock()
 
     @contextmanager
     def transaction(self):
@@ -40,10 +39,70 @@ class SqlServer:
     def install(self):
         with self.transaction() as c:
             # Serialize installer instances, including when schema is absent.
+            c.execute("SELECT TOP (1) object_id FROM sys.objects").fetchall()
+            c.execute("IF @@TRANCOUNT=0 BEGIN TRANSACTION;")
             c.execute("DECLARE @r int; EXEC @r=sp_getapplock @Resource='knowledge-schema-v1', @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000; IF @r<0 THROW 50000, 'schema lock unavailable', 1;")
             c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')] == [1], 'unsupported-server-schema')
+            versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
+            require(versions in ([1],[2]),'unsupported-server-schema')
+            if versions==[1]:
+                c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
+                # Backfill existing preview data transactionally before declaring
+                # the index version available. Iterate projects and bounded rows.
+                for pid, in c.execute('SELECT id FROM kn.projects').fetchall():
+                    self.rebuild_indexes(c,pid)
+                c.execute('UPDATE kn.schema_version SET version=2')
+
+    def check_schema(self):
+        with self.transaction() as c:
+            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[2],'run-server-install')
+
+    def rebuild_indexes(self,c,pid):
+        after=''
+        while True:
+            rows=c.execute("SELECT TOP (100) id,payload,digest FROM kn.records WHERE project_id=? AND kind='claims' AND id>? ORDER BY id",pid,after).fetchall()
+            if not rows:break
+            records=[]
+            for identifier,raw,hashed in rows:
+                record=loads(raw)
+                require(record['id']==identifier and digest(record)==hashed,'record-integrity-failure')
+                records.append(record)
+            update_claim_indexes(c,pid,records)
+            after=rows[-1][0]
+        insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),
+                    [(pid,i,j,'successor') for i,j in c.execute("SELECT id,successor FROM kn.records WHERE project_id=? AND successor IS NOT NULL",pid).fetchall()])
+        after=''
+        while True:
+            rows=c.execute('SELECT TOP (100) path_digest,observations FROM kn.source_files WHERE project_id=? AND path_digest>? ORDER BY path_digest',pid,after).fetchall()
+            if not rows:break
+            for key,raw in rows:
+                insert_source_index(c,pid,key,loads(raw))
+            after=rows[-1][0]
+
+    def bind_migration(self,project,identity,token):
+        bounded_text(identity,64)
+        require(len(identity)==64 and all(ch in '0123456789abcdef' for ch in identity),'invalid-source-identity')
+        with self.transaction() as c:
+            pid,_,generation,actor=self.authorize(c,token,project,'admin',True)
+            old=c.execute('SELECT source_identity FROM kn.migration_bindings WHERE project_id=?',pid).fetchone()
+            if old:
+                require(old[0]==identity,'migration-project-not-bound')
+                return
+            # Existing v1 imports require an explicit operator binding and
+            # cannot be reapplied without a matching archived receipt.
+            receipt=c.execute('SELECT digest FROM kn.migrations WHERE project_id=?',pid).fetchone()
+            if receipt:
+                # The original archive contains the exact source identity.
+                rows=c.execute("SELECT payload FROM kn.legacy_rows WHERE project_id=? AND table_name='metadata'",pid)
+                require(any(loads(raw)==['project',identity] for raw, in rows),'migration-project-not-bound')
+            else:
+                require(generation==0,'migration-target-not-empty')
+            other=c.execute('SELECT project_id FROM kn.migration_bindings WITH (UPDLOCK,HOLDLOCK) WHERE source_identity=?',identity).fetchone()
+            require(not other,'migration-source-already-bound')
+            c.execute('INSERT INTO kn.migration_bindings VALUES(?,?)',pid,identity)
+            self.audit(c,pid,actor,'migration-bind',identity)
+
 
     def provision(self, organization, project, principal, role, days=30, organization_admin=False):
         for value in (organization, project, principal):
@@ -53,7 +112,9 @@ class SqlServer:
         token = secrets.token_urlsafe(32)
         with self.transaction() as c:
             def entity(table, name):
-                row = c.execute(f'SELECT id FROM kn.{table} WITH (UPDLOCK,HOLDLOCK) WHERE name=?', name).fetchone()
+                row = c.execute(f'SELECT id FROM kn.{table} WHERE name=?',name).fetchone()
+                if not row:
+                    row=c.execute(f'SELECT id FROM kn.{table} WITH (UPDLOCK,HOLDLOCK) WHERE name=?',name).fetchone()
                 if row:
                     return row[0]
                 return c.execute(f'INSERT INTO kn.{table}(name) OUTPUT inserted.id VALUES(?)', name).fetchone()[0]
@@ -64,7 +125,7 @@ class SqlServer:
                 pid = row[0]
             else:
                 pid = c.execute('INSERT INTO kn.projects(organization_id,name) OUTPUT inserted.id VALUES(?,?)', org, project).fetchone()[0]
-            c.execute('SELECT id FROM kn.projects WITH (UPDLOCK,HOLDLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
+            c.execute('SELECT id FROM kn.projects WITH (XLOCK,HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
             uid = entity('principals', principal)
             row = c.execute('SELECT role FROM kn.memberships WITH (UPDLOCK,HOLDLOCK) WHERE project_id=? AND principal_id=?', pid, uid).fetchone()
             if row:
@@ -98,7 +159,7 @@ class SqlServer:
         # Membership and token locks keep permission checks valid until commit.
         user = c.execute('SELECT principal_id FROM kn.tokens WITH (HOLDLOCK) WHERE digest=? AND revoked=0 AND expires_at>SYSUTCDATETIME()', self.token_digest(token)).fetchone()
         require(user, 'unauthorized')
-        hints = 'UPDLOCK,HOLDLOCK' if write else 'HOLDLOCK'
+        hints = 'XLOCK,HOLDLOCK,ROWLOCK' if write else 'HOLDLOCK,ROWLOCK'
         identity=c.execute('SELECT id FROM kn.projects WHERE name=?',project).fetchone()
         require(identity,'forbidden')
         # Force one physical fence for API readers/writers, migration and
@@ -127,50 +188,54 @@ class SqlServer:
         return {i:{'lifecycle':state,'successor':successor} for i,state,successor in c.execute(
             'SELECT id,lifecycle,successor FROM kn.records WHERE project_id=?',pid)}
 
-    def cached_active(self,c,pid,generation):
-        key=(pid,generation)
-        with self.cache_lock:
-            cached=self.cache.get(key)
-            if cached is not None:
-                self.cache.move_to_end(key)
-                return cached
-        records=self.records(c,pid,active_only=True)
-        if len(canonical_json(records).encode())<=4*1024*1024:
-            with self.cache_lock:
-                self.cache[key]=records
-                self.cache.move_to_end(key)
-                while len(self.cache)>8:
-                    self.cache.popitem(last=False)
-        return records
-
-    def publish(self, c, pid, actor, generation, existing, patch, migration_states=None):
+    def publish(self,c,pid,actor,generation,existing,patch,migration_states=None):
         if migration_states is None:
-            merged_records(existing, patch,self.states(c,pid))
-        changes = {r['id']: (group, r) for group in patch for r in patch[group]}
-        old = {r['id']: r for group in existing for r in existing[group]}
-        changes = {i: (group, r) for i, (group, r) in changes.items() if old.get(i) != r}
-        for identifier, (group, record) in changes.items():
-            bounded_text(identifier, 300)
-            bounded_text(record['type'], 128)
-            payload, hashed = canonical_json(record), digest(record)
+            existing,revisions=affected_records(c,pid,patch)
+        else:
+            revisions={}
+        changes={r['id']:(group,r) for group in patch for r in patch[group]}
+        old={r['id']:r for group in existing for r in existing[group]}
+        changes={i:(group,r) for i,(group,r) in changes.items() if old.get(i)!=r}
+        new=[];history=[]
+        for identifier,(group,record) in changes.items():
+            bounded_text(identifier,300);bounded_text(record['type'],128)
+            payload,hashed=canonical_json(record),digest(record)
+            state=(migration_states or {}).get(identifier,{'lifecycle':'active','successor':None})
+            revision=state.get('revision',1)
             if identifier in old:
-                revision = c.execute('UPDATE kn.records SET type=?,status=?,revision=revision+1,payload=?,digest=? OUTPUT inserted.revision WHERE project_id=? AND id=?',
-                                     record['type'], record.get('status'), payload, hashed, pid, identifier).fetchone()[0]
+                revision=revisions[identifier]+1
+                c.execute('UPDATE kn.records SET type=?,status=?,revision=?,payload=?,digest=? WHERE project_id=? AND id=?',
+                          record['type'],record.get('status'),revision,payload,hashed,pid,identifier)
             else:
-                revision = 1
-                c.execute('INSERT INTO kn.records(project_id,id,kind,type,status,revision,payload,digest) VALUES(?,?,?,?,?,?,?,?)',
-                          pid, identifier, group, record['type'], record.get('status'), revision, payload, hashed)
-            c.execute('INSERT INTO kn.revisions(project_id,id,revision,payload,digest,actor) VALUES(?,?,?,?,?,?)', pid, identifier, revision, payload, hashed, actor)
-        if migration_states is not None:
-            for identifier,state in migration_states.items():
-                c.execute('UPDATE kn.records SET lifecycle=?,successor=? WHERE project_id=? AND id=?',state['lifecycle'],state.get('successor'),pid,identifier)
-        for identifier, (group, record) in changes.items():
-            c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id=?', pid, identifier)
-            for target, relation in links(group, record):
-                c.execute('INSERT INTO kn.record_links VALUES(?,?,?,?)', pid, identifier, target, relation)
+                new.append((pid,identifier,group,record['type'],record.get('status'),state['lifecycle'],state.get('successor'),revision,payload,hashed))
+            # Legacy revision-aware snapshots insert the complete history separately.
+            if migration_states is None or 'revision' not in state:
+                history.append((pid,identifier,revision,payload,hashed,actor))
+        insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision','payload','digest'),new)
+        insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor'),history)
+        for part in chunks(changes):
+            c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id IN ('+placeholders(len(part))+')',pid,*part)
+        edges=[]
+        for identifier,(group,record) in changes.items():
+            edges.extend((pid,identifier,target,relation) for target,relation in links(group,record))
+            successor=(migration_states or {}).get(identifier,{}).get('successor')
+            if successor:edges.append((pid,identifier,successor,'successor'))
+        insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),edges)
+        update_claim_indexes(c,pid,[r for group,r in changes.values() if group=='claims'])
         if changes:
-            c.execute('UPDATE kn.projects SET generation=generation+1 WHERE id=? AND generation=?', pid, generation)
-        return generation + bool(changes)
+            c.execute('UPDATE kn.projects SET generation=generation+1 WHERE id=? AND generation=?',pid,generation)
+        return generation+bool(changes)
+
+    @staticmethod
+    def verified_ids(c,pid,records,source):
+        if source.get('state')!='captured':return set()
+        ids=[r['id'] for r in records['claims'] if r['status']=='CONFIRMED']
+        verified=set()
+        for part in chunks(ids):
+            rows=c.execute('SELECT v.id FROM kn.claim_verifications v JOIN kn.records r ON r.project_id=v.project_id AND r.id=v.id AND r.revision=v.record_revision '
+                           "WHERE v.project_id=? AND v.source_identity=? AND r.lifecycle='active' AND v.id IN ("+placeholders(len(part))+')',pid,source['identity'],*part)
+            verified.update(i for i, in rows)
+        return verified
 
     def execute(self, token, project, action, request):
         roles = {'status':'reader','context':'reader','lookup':'reader','rules':'reader','proposals':'reviewer','proposal':'reviewer','history':'reader',
@@ -188,43 +253,42 @@ class SqlServer:
             if action == 'source_context':
                 value=request.get('task')
                 task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
-                words=set(task.casefold().split())
                 limit=integer(request.get('max_items',10),1,50)
-                # Read lexical observations only; no claim of compiler binding
-                # or current upstream state. Never expose raw source contents.
-                matches=[]
-                for raw, in c.execute("SELECT observations FROM kn.source_files WHERE project_id=? AND observations<>N'[]' ORDER BY path_digest",pid):
-                    for item in loads(raw):
-                        if words & set(item['statement'].casefold().split()):
-                            matches.append({k:item[k] for k in ('path','line','statement','content_hash','category')})
-                            if len(matches)>=limit:
-                                break
-                    if len(matches)>=limit:
-                        break
+                matches=source_matches(c,pid,task,limit)
                 return {'ok':True,'partial':True,'mode':'lexical-only','observations':matches,'source':self.source_status(c,pid)}
             if action == 'context':
-                return context(self.cached_active(c,pid,generation),request,generation,self.source_status(c,pid))
+                value=request.get('task')
+                task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
+                source=self.source_status(c,pid)
+                records,truncated=context_subset(c,pid,task,request.get('include_unconfirmed',True) is True,source)
+                result=context(records,request,generation,source,self.verified_ids(c,pid,records,source),truncated)
+                return fit_read_response(result,integer(request.get('max_bytes',16000),1024,65536))
             if action == 'lookup':
                 identifier = bounded_text(request.get('id'),300)
                 kind = request.get('kind')
                 require(kind in empty(), 'unsupported-record-kind')
                 row = c.execute('SELECT payload,digest,revision,lifecycle FROM kn.records WHERE project_id=? AND id=? AND kind=?',pid,identifier,kind).fetchone()
                 record = loads(row[0]) if row else None
+                verified_source=None
                 if row:
-                    require(digest(record)==row[1], 'record-integrity-failure')
+                    require(record.get('id')==identifier and digest(record)==row[1], 'record-integrity-failure')
                     if kind == 'claims':
-                        record=dict(record,status='NEEDS_HUMAN_CONFIRMATION',last_verified=None)
-                return {'ok':True,'result':'found' if row else 'no-match','record':record,'revision':row[2] if row else None,'partial':True,'freshness':'server-source-not-verified','lifecycle':row[3] if row else None}
+                        source=self.source_status(c,pid)
+                        if identifier not in self.verified_ids(c,pid,{'claims':[record]},source):
+                            record=dict(record,status='NEEDS_HUMAN_CONFIRMATION',last_verified=None)
+                        else:
+                            verified_source=source
+                return {'ok':True,'result':'found' if row else 'no-match','record':record,'revision':row[2] if row else None,'partial':True,'freshness':'reviewed-captured-git-revision' if kind=='claims' and record and record['status']=='CONFIRMED' else 'server-source-not-verified','lifecycle':row[3] if row else None,'verification_source':verified_source}
             if action == 'history':
                 identifier=bounded_text(request.get('id'),300)
                 limit=integer(request.get('limit',20),1,100)
                 before=integer(request.get('before',2**63-1),1,2**63-1)
-                rows=c.execute('SELECT TOP (?) revision,payload,digest,legacy_payload FROM kn.revisions WHERE project_id=? AND id=? AND revision<? ORDER BY revision DESC',limit,pid,identifier,before).fetchall()
+                rows=c.execute('SELECT TOP (?) r.revision,r.payload,r.digest,r.legacy_payload,v.source_identity,v.source_revision FROM kn.revisions r LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC',limit,pid,identifier,before).fetchall()
                 result=[]
-                for revision,payload,hashed,legacy in rows:
+                for revision,payload,hashed,legacy,identity,source_revision in rows:
                     record=loads(payload)
                     require(digest(record)==hashed,'revision-integrity-failure')
-                    result.append({'revision':revision,'record':record,'legacy':loads(legacy) if legacy else None})
+                    result.append({'revision':revision,'record':record,'legacy':loads(legacy) if legacy else None,'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
                 return {'ok':True,'partial':True,'freshness':'historical-only','items':result,'next_before':result[-1]['revision'] if len(result)==limit else None}
             if action == 'proposal':
                 identifier=bounded_text(request.get('id'),64)
@@ -263,7 +327,7 @@ class SqlServer:
                 if row:
                     return {'ok':True,'id':identifier,'state':row[0]}
                 require(expected==generation,'generation-conflict')
-                merged_records(self.records(c,pid),patch,self.states(c,pid))
+                affected_records(c,pid,patch)
                 c.execute("INSERT INTO kn.proposals(project_id,id,author,expected_generation,state,payload) VALUES(?,?,?,?,'pending',?)",pid,identifier,actor,expected,canonical_json(patch))
                 self.audit(c,pid,actor,'submit',identifier)
                 return {'ok':True,'id':identifier,'state':'pending'}
@@ -281,7 +345,28 @@ class SqlServer:
                     require(row[1]==generation,'generation-conflict')
                     patch=proposal_records(loads(row[3]))
                     require(digest([row[0],row[1],patch])==identifier,'proposal-integrity-failure')
-                    generation=self.publish(c,pid,actor,generation,self.records(c,pid),patch)
+                    confirm=request.get('confirm_source',False)
+                    require(type(confirm) is bool,'invalid-confirmation')
+                    source=None
+                    if confirm:
+                        source=self.source_status(c,pid)
+                        require(source.get('state')=='captured' and request.get('source_revision')==source['revision']
+                                and request.get('source_identity')==source['identity'],'source-snapshot-conflict')
+                        existing,_=affected_records(c,pid,patch)
+                        active,_,_=record_subset(c,pid,[r['id'] for r in existing['evidence']],active=True)
+                        existing['evidence']=active['evidence']
+                        def entry(path):
+                            found=c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(path)).fetchone()
+                            return loads(found[1]) if found and found[0]==path else None
+                        patch=verified_patch(patch,existing,entry,actor,datetime.now(timezone.utc).date().isoformat())
+                    generation=self.publish(c,pid,actor,generation,empty(),patch)
+                    if source:
+                        for claim in patch['claims']:
+                            identifier=claim['id']
+                            revision=c.execute('SELECT revision FROM kn.records WHERE project_id=? AND id=?',pid,identifier).fetchone()[0]
+                            c.execute('INSERT INTO kn.claim_verifications(project_id,id,record_revision,source_identity,source_revision,actor) VALUES(?,?,?,?,?,?)',pid,identifier,revision,source['identity'],source['revision'],actor)
+                            self.audit(c,pid,actor,'source-confirmed',claim['id'])
+
                 c.execute('UPDATE kn.proposals SET state=?,reviewer=? WHERE project_id=? AND id=?',decision,actor,pid,identifier)
                 self.audit(c,pid,actor,decision,identifier)
                 return {'ok':True,'state':decision,'generation':generation}
@@ -291,7 +376,7 @@ class SqlServer:
                 limit=integer(request.get('limit',50),1,100)
                 # Explicit bounded feeds; no raw private job payloads for peers.
                 query={'proposals':'SELECT TOP (?) id,state,expected_generation FROM kn.proposals WHERE project_id=? ORDER BY id',
-                       'jobs':'SELECT TOP (?) id,state,kind,attempts FROM kn.jobs WHERE project_id=? AND author=? ORDER BY available_at DESC,id',
+                       'jobs':'SELECT TOP (?) id,state,kind,attempts,last_error FROM kn.jobs WHERE project_id=? AND author=? ORDER BY available_at DESC,id',
                        'audit':'SELECT TOP (?) sequence,action,reference,created_at FROM kn.audit WHERE project_id=? ORDER BY sequence DESC'}[action]
                 args=(limit,pid,actor) if action=='jobs' else (limit,pid)
                 rows=c.execute(query,*args).fetchall()
@@ -324,7 +409,7 @@ class SqlServer:
             if not row:
                 return False
             pid,identifier=row
-            p=c.execute('SELECT organization_id FROM kn.projects WITH (UPDLOCK,HOLDLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
+            p=c.execute('SELECT organization_id FROM kn.projects WITH (XLOCK,HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
             job=c.execute("SELECT author,kind,payload FROM kn.jobs WITH (UPDLOCK,HOLDLOCK) WHERE project_id=? AND id=? AND state='pending'",pid,identifier).fetchone()
             if not job:
                 return True
@@ -333,12 +418,19 @@ class SqlServer:
             role=c.execute('SELECT role FROM kn.memberships WITH (HOLDLOCK) WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
             state='dead'
             if role and ROLES[role[0]]>=ROLES['contributor'] and kind=='personal-rule':
-                statement=bounded_text(loads(raw)['statement'],4000,multiline=True)
+                try:
+                    payload=loads(raw)
+                    require(isinstance(payload,dict) and set(payload)=={'statement'},'invalid-job-payload')
+                    statement=bounded_text(payload['statement'],4000,multiline=True)
+                except KnowledgeError:
+                    c.execute("UPDATE kn.jobs SET state='dead',last_error='invalid-job-payload' WHERE project_id=? AND id=?",pid,identifier)
+                    self.audit(c,pid,actor,'job-dead',identifier)
+                    return True
                 hashed=digest(statement)
                 if not c.execute("SELECT id FROM kn.rules WHERE organization_id=? AND project_id=? AND principal_id=? AND scope='personal' AND digest=?",p[0],pid,actor,hashed).fetchone():
                     c.execute("INSERT INTO kn.rules(organization_id,project_id,principal_id,scope,digest,statement,actor) VALUES(?,?,?,'personal',?,?,?)",p[0],pid,actor,hashed,statement,actor)
                 state='done'
-            c.execute('UPDATE kn.jobs SET state=? WHERE project_id=? AND id=?',state,pid,identifier)
+            c.execute('UPDATE kn.jobs SET state=?,last_error=? WHERE project_id=? AND id=?',state,None if state=='done' else 'insufficient-role',pid,identifier)
             self.audit(c,pid,actor,'job-'+state,identifier)
             return True
 
@@ -348,7 +440,7 @@ class SqlServer:
         return {'state':'captured','revision':row[0].strip(),'identity':row[1],'captured_at':row[2].isoformat()+'Z','freshness':'trusted-local-ref-only'} if row else {'state':'missing'}
 
     def source_work_once(self,configs):
-        from .discovery import scan
+        from .discovery import scan, unchanged
         # Choose a project whose prior lease expired or which has no active
         # source writer. All admission/lease transitions use the project fence.
         if not configs:
@@ -363,7 +455,7 @@ class SqlServer:
             if not row:
                 return False
             pid,identifier,name=row
-            c.execute('SELECT id FROM kn.projects WITH (UPDLOCK,HOLDLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
+            c.execute('SELECT id FROM kn.projects WITH (XLOCK,HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
             job=c.execute("""SELECT author,attempts FROM kn.jobs WHERE project_id=? AND id=?
                 AND ((state='pending' AND available_at<=SYSUTCDATETIME()) OR (state='running' AND lease_until<=SYSUTCDATETIME()))""",pid,identifier).fetchone()
             active=c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND kind='refresh-source' AND state='running' AND lease_until>SYSUTCDATETIME()",pid).fetchone()
@@ -372,45 +464,61 @@ class SqlServer:
             actor,attempts=job
             member=c.execute('SELECT role FROM kn.memberships WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
             if attempts>=3 or name not in configs or not member or ROLES[member[0]]<ROLES['contributor']:
-                c.execute("UPDATE kn.jobs SET state='dead',lease_id=NULL,lease_until=NULL WHERE project_id=? AND id=?",pid,identifier)
+                c.execute("UPDATE kn.jobs SET state='dead',lease_id=NULL,lease_until=NULL,last_error='attempt-limit-or-insufficient-role' WHERE project_id=? AND id=?",pid,identifier)
                 self.audit(c,pid,actor,'job-dead',identifier)
                 return True
             lease=str(uuid.uuid4())
             c.execute("UPDATE kn.jobs SET state='running',attempts=attempts+1,lease_id=?,lease_until=DATEADD(minute,20,SYSUTCDATETIME()) WHERE project_id=? AND id=?",lease,pid,identifier)
             old=c.execute('SELECT metadata FROM kn.source_snapshots WHERE project_id=?',pid).fetchone()
-            old_rows={p:(loads(raw),loads(obs)) for p,raw,obs in c.execute('SELECT path,payload,observations FROM kn.source_files WHERE project_id=?',pid)}
-            previous=dict(loads(old[0]),files={p:v[0] for p,v in old_rows.items()}) if old else None
+            previous=loads(old[0]) if old else None
         error=None
         try:
-            metadata,rows=scan(configs[name],previous,old_rows)
+            if unchanged(configs[name],previous):
+                metadata=dict(previous,changed_count=0)
+                rows=old_rows=None  # zero source-file reads on unchanged ref/policy
+            else:
+                with self.transaction() as c:
+                    c.execute('SELECT id FROM kn.projects WITH (HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
+                    require(c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND id=? AND lease_id=? AND state='running' AND lease_until>SYSUTCDATETIME()",pid,identifier,lease).fetchone(),'source-lease-expired')
+                    old_rows={p:(loads(raw),None) for p,raw in c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=?',pid)}
+                baseline=dict(previous,files={p:v[0] for p,v in old_rows.items()}) if previous else None
+                metadata,rows=scan(configs[name],baseline,old_rows)
         except Exception as exc:
-            error=type(exc).__name__
+            error=exc.code if isinstance(exc,KnowledgeError) and len(exc.code)<=80 else type(exc).__name__[:80]
         with self.transaction() as c:
-            c.execute('SELECT id FROM kn.projects WITH (UPDLOCK,HOLDLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
+            c.execute('SELECT id FROM kn.projects WITH (XLOCK,HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
             current=c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND id=? AND state='running' AND lease_id=? AND lease_until>SYSUTCDATETIME()",pid,identifier,lease).fetchone()
             if not current:
                 return True  # expired owners cannot publish
             member=c.execute('SELECT role FROM kn.memberships WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
             if error or not member or ROLES[member[0]]<ROLES['contributor']:
                 state='dead' if attempts>=2 or not member or ROLES[member[0]]<ROLES['contributor'] else 'pending'
-                c.execute("UPDATE kn.jobs SET state=?,lease_id=NULL,lease_until=NULL,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,pid,identifier)
+                c.execute("UPDATE kn.jobs SET state=?,lease_id=NULL,lease_until=NULL,last_error=?,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,error or 'insufficient-role',pid,identifier)
                 self.audit(c,pid,actor,'job-'+state,identifier)
                 return True
+            if rows is None:
+                old_rows=rows={}
             for path in old_rows.keys()-rows.keys():
+                clear_source_index(c,pid,digest(path))
                 c.execute('DELETE FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(path))
             for path,(entry,obs) in rows.items():
                 if old_rows.get(path)==(entry,obs):
                     continue
+                if obs is None:
+                    c.execute('UPDATE kn.source_files SET payload=? WHERE project_id=? AND path_digest=?',canonical_json(entry),pid,digest(path))
+                    continue
                 args=(canonical_json(entry),canonical_json(obs),pid,digest(path))
                 if path in old_rows:
+                    clear_source_index(c,pid,digest(path))
                     c.execute('UPDATE kn.source_files SET payload=?,observations=? WHERE project_id=? AND path_digest=?',*args)
                 else:
                     c.execute('INSERT INTO kn.source_files(project_id,path_digest,path,payload,observations) VALUES(?,?,?,?,?)',pid,digest(path),path,*args[:2])
+                insert_source_index(c,pid,digest(path),obs)
             if old:
                 c.execute('UPDATE kn.source_snapshots SET revision=?,[identity]=?,metadata=?,captured_at=SYSUTCDATETIME() WHERE project_id=?',metadata['revision'],metadata['identity'],canonical_json(metadata),pid)
             else:
                 c.execute('INSERT INTO kn.source_snapshots(project_id,revision,[identity],metadata) VALUES(?,?,?,?)',pid,metadata['revision'],metadata['identity'],canonical_json(metadata))
-            c.execute("UPDATE kn.jobs SET state='done',lease_id=NULL,lease_until=NULL WHERE project_id=? AND id=?",pid,identifier)
+            c.execute("UPDATE kn.jobs SET state='done',lease_id=NULL,lease_until=NULL,last_error=NULL WHERE project_id=? AND id=?",pid,identifier)
             self.audit(c,pid,actor,'source-refreshed',identifier)
         return True
 

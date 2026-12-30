@@ -171,8 +171,13 @@ class SqlIntegrationTests(unittest.TestCase):
         def review(identifier):
             try:return db.execute(reviewer,project,'review',{'id':identifier,'decision':'approved'})['state']
             except KnowledgeError as exc:return exc.code
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            decisions=list(pool.map(review,ids))
+        def read(_):
+            return db.execute(author,project,'context',{'task':'synthetic basket'})['ok']
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            writes=[pool.submit(review,i) for i in ids]
+            reads=[pool.submit(read,i) for i in range(40)]
+            decisions=[f.result() for f in writes]
+            self.assertTrue(all(f.result() for f in reads))
         self.assertEqual(decisions.count('approved'),1)
         self.assertEqual(decisions.count('generation-conflict'),11)
         self.assertEqual(db.execute(author,project,'status',{})['generation'],1)
@@ -200,7 +205,86 @@ class SqlIntegrationTests(unittest.TestCase):
                 identity=source.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
             target='migration-'+suffix
             migration_admin=db.provision(org,target,'migration-admin-'+suffix,'admin')
-            first=migrate(db,path,identity,target,migration_admin,True)
+            preview=migrate(None,path,identity,target,'',False)
+            with self.assertRaisesRegex(KnowledgeError,'migration-project-not-bound'):
+                migrate(db,path,identity,target,migration_admin,True,preview['digest'])
+            db.bind_migration(target,identity,migration_admin)
+            first=migrate(db,path,identity,target,migration_admin,True,preview['digest'])
             self.assertTrue(first['applied'])
-            self.assertTrue(migrate(db,path,identity,target,migration_admin,True)['duplicate'])
+            self.assertTrue(migrate(db,path,identity,target,migration_admin,True,preview['digest'])['duplicate'])
             self.assertEqual(db.execute(migration_admin,target,'status',{})['records'],2)
+
+    def test_real_source_refresh_confirmation_and_load(self):
+        import time
+        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);db.install();db.check_schema()
+        suffix=uuid.uuid4().hex;org='org-'+suffix;project='source-'+suffix
+        author=db.provision(org,project,'author-'+suffix,'contributor')
+        reviewer=db.provision(org,project,'reviewer-'+suffix,'reviewer')
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root);ref='refs/remotes/origin/main';git(root,'update-ref',ref,'HEAD')
+            configs={project:{'root':str(root),'ref':ref}}
+            db.execute(author,project,'enqueue',{'kind':'refresh-source','key':'refresh'})
+            self.assertTrue(db.source_work_once(configs))
+            status=db.execute(author,project,'source_status',{})
+            self.assertEqual(status['state'],'captured')
+            # Use an actual indexed .NET source path.
+            with db.transaction() as c:
+                pid,_,_,_=db.authorize(c,author,project,'reader',False)
+                paths=c.execute("SELECT path,payload FROM kn.source_files WHERE project_id=?",pid).fetchall()
+            from knowledge.core.util import loads
+            path,entry=next((path,loads(raw)) for path,raw in paths if path.endswith('.cs') and loads(raw).get('hash'))
+            records=legacy_addition('reviewed.source','Synthetic reviewed fact',status='INFERRED')['records']
+            proof=records['evidence'][0];proof.update(source=path,location=path+'#L1',content_hash=entry['hash'])
+            proposal=db.execute(author,project,'submit',{'expected_generation':0,'records':records})['id']
+            with self.assertRaisesRegex(KnowledgeError,'source-snapshot-conflict'):
+                db.execute(reviewer,project,'review',{'id':proposal,'decision':'approved','confirm_source':True,'source_revision':'bad','source_identity':status['identity']})
+            db.execute(reviewer,project,'review',{'id':proposal,'decision':'approved','confirm_source':True,'source_revision':status['revision'],'source_identity':status['identity']})
+            self.assertEqual(db.execute(author,project,'context',{'task':'synthetic reviewed','include_unconfirmed':False})['claims'][0]['status'],'CONFIRMED')
+            db.execute(author,project,'enqueue',{'kind':'refresh-source','key':'refresh-2'})
+            self.assertTrue(db.source_work_once(configs))
+            self.assertEqual(db.execute(author,project,'source_status',{})['identity'],status['identity'])
+            # New source revision invalidates verification without deleting history.
+            (root/path).write_text('// changed\n',encoding='utf-8')
+            git(root,'add','--',path);git(root,'commit','-m','source changed');git(root,'update-ref',ref,'HEAD')
+            db.execute(author,project,'enqueue',{'kind':'refresh-source','key':'refresh-3'})
+            self.assertTrue(db.source_work_once(configs))
+            self.assertEqual(db.execute(author,project,'context',{'task':'synthetic reviewed'})['claims'][0]['status'],'NEEDS_HUMAN_CONFIRMATION')
+            self.assertEqual(db.execute(author,project,'context',{'task':'synthetic reviewed','include_unconfirmed':False})['result'],'no-match')
+            tokens=[author,reviewer]+[db.provision(org,project,'reader-'+suffix+'-'+str(i),'reader') for i in range(18)]
+            for workers in (1,5,10,20):
+                def query(i):
+                    started=time.perf_counter()
+                    result=db.execute(tokens[i%workers],project,'context',{'task':'synthetic reviewed'})
+                    self.assertTrue(result['claims'])
+                    return (time.perf_counter()-started)*1000
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    timings=sorted(pool.map(query,range(40)))
+                print(f'MSSQL load workers={workers} requests={len(timings)} p95_ms={timings[37]:.2f}')
+
+    def test_large_project_index_and_multiuser_load(self):
+        import time
+        from knowledge.core.record_schema import validate_records
+        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);db.install()
+        suffix=uuid.uuid4().hex;org='org-'+suffix;project='large-'+suffix
+        admin=db.provision(org,project,'admin-'+suffix,'admin')
+        records=empty()
+        for i in range(7500):
+            value=legacy_addition('scale.'+str(i),'Synthetic Identifier'+str(i),status='INFERRED')['records']
+            for group in records:records[group].extend(value[group])
+        validate_records(records)
+        states={r['id']:{'lifecycle':'active','successor':None} for group in records for r in records[group]}
+        # Trusted fixture initialization on the disposable database.
+        with db.transaction() as c:
+            pid,_,generation,actor=db.authorize(c,admin,project,'admin',True)
+            db.publish(c,pid,actor,generation,empty(),records,states)
+        self.assertEqual(db.execute(admin,project,'status',{})['records'],15000)
+        tokens=[admin]+[db.provision(org,project,'load-'+suffix+'-'+str(i),'reader') for i in range(19)]
+        for workers in (1,5,10,20):
+            def query(i):
+                started=time.perf_counter()
+                result=db.execute(tokens[i%workers],project,'context',{'task':'Identifier7333'})
+                self.assertEqual([r['id'] for r in result['claims']],['scale.7333'])
+                return (time.perf_counter()-started)*1000
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                timings=sorted(pool.map(query,range(40)))
+            print(f'MSSQL large project records=15000 workers={workers} p95_ms={timings[37]:.2f}')

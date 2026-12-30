@@ -1,5 +1,7 @@
 """Backend-neutral contracts. No filesystem, SQLite or DSH dependencies."""
 from typing import Protocol
+import re
+from pathlib import PurePosixPath
 from knowledge.core.record_schema import empty, shape, validate_records
 from knowledge.core.util import canonical_json, digest, require, fit_read_response
 from knowledge.core.trust import effective_claim
@@ -68,19 +70,51 @@ def links(group, record):
             yield target, field
 
 
-def context(records, request, generation, source=None):
+def verified_patch(patch, existing, source_entry, actor, date):
+    """Reviewer attests the meaning; server verifies the exact source hash.
+
+    No contributor can promote a claim. This check is scoped to an immutable
+    server-captured Git revision, never an assertion of live worktree truth.
+    """
+    evidence={e['id']:e for e in existing['evidence']+patch['evidence']}
+    output={**patch,'claims':[]}
+    for claim in patch['claims']:
+        allowed={'direct-authoritative'} if claim['type']=='business_rule' else {'direct-authoritative','direct-technical'}
+        sufficient=False
+        for identifier in claim['evidence']:
+            proof=evidence.get(identifier)
+            if not proof or proof['type'] not in allowed or proof['status']!='active' or claim['id'] not in proof['substantiates']:
+                continue
+            path=proof['source']
+            if isinstance(path,dict):continue
+            if '\\' in path or PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts:continue
+            location=proof.get('location')
+            if isinstance(location,dict):location=location.get('reference')
+            if not isinstance(location,str) or not re.fullmatch(re.escape(path)+r'#L[1-9]\d*(?:-L[1-9]\d*)?',location):continue
+            entry=source_entry(path)
+            if entry and entry.get('hash') and proof.get('content_hash')==entry['hash'] and entry.get('status')!='blocked':
+                sufficient=True
+        require(sufficient,'server-source-verification-required',claim['id'])
+        output['claims'].append(dict(claim,status='CONFIRMED',last_verified=date,
+                                     provenance={'actor':str(actor),'method':'human-reviewed-source-v1'}))
+    require(bool(output['claims']),'no-claims-to-confirm')
+    shape(output)
+    return output
+
+
+def context(records, request, generation, source=None, verified_ids=(), candidate_limit=False):
     value=request.get('task')
     task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
     max_bytes = integer(request.get('max_bytes', 16000), 1024, 65536)
     max_items = integer(request.get('max_items', 10), 1, 50)
-    words = set(task.casefold().split())
+    words = set(re.findall(r'\w+',task.casefold()))
     evidence = {r['id']: r for r in records['evidence']}
     scored = []
     for raw in records['claims']:
         claim = effective_claim(raw, evidence)
-        if claim['status'] != 'CONFIRMED' and request.get('include_unconfirmed') is not True:
+        if (claim['status'] != 'CONFIRMED' or claim['id'] not in verified_ids) and request.get('include_unconfirmed',True) is not True:
             continue
-        score = len(words & set(claim['statement'].casefold().split()))
+        score = len(words & set(re.findall(r'\w+',claim['statement'].casefold())))
         if score:
             # Server cannot attest freshness without a verified checkout.
             scored.append((score, claim['id'], claim))
@@ -90,14 +124,21 @@ def context(records, request, generation, source=None):
                               'next_action': 'Verify source code; historical records are not current proof.'}}
     if source is not None:
         result['diagnostics']['source']=source
+    if candidate_limit:
+        result['diagnostics']['candidate_limit']=True
+    if verified_ids:
+        result['diagnostics']['verification_scope']='reviewed-against-captured-git-revision'
+        result['diagnostics']['freshness']='captured-revision-only'
     seen = set()
-    for _, _, claim in sorted(scored, key=lambda v: (-v[0], v[1]))[:max_items]:
+    for _, _, claim in sorted(scored, key=lambda v: (-v[0], v[1])):
+        if len(result['claims'])>=max_items:
+            break
         # Do not present historical or model-proposed content as confirmed.
-        item = dict(claim, status='NEEDS_HUMAN_CONFIRMATION', last_verified=None)
+        item = claim if claim['id'] in verified_ids and claim['status']=='CONFIRMED' else dict(claim, status='NEEDS_HUMAN_CONFIRMATION', last_verified=None)
         proofs = [evidence[i] for i in claim['evidence'] if i in evidence and i not in seen]
         candidate = dict(result, claims=result['claims']+[item], evidence=result['evidence']+proofs)
         if len(canonical_json(candidate).encode()) > max_bytes:
-            break
+            continue
         result = candidate
         seen.update(e['id'] for e in proofs)
     if not result['claims']:

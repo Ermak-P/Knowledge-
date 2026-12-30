@@ -83,7 +83,7 @@ Create your database user and role according to corporate policy, then grant
 only the following schema-scoped permissions to the role (not to clients).
 The service does not need DDL, token issuance, migration/archive writes or
 organization-admin provisioning rights. Use a separate DBA account for those
-operations. Run these grants once, after install:
+operations. Run these grants after install. Schema v2 requires the new index grants:
 
     CREATE ROLE knowledge_runtime;
     GRANT SELECT ON SCHEMA::kn TO knowledge_runtime;
@@ -97,6 +97,11 @@ operations. Run these grants once, after install:
     GRANT INSERT ON kn.audit TO knowledge_runtime;
     GRANT INSERT, UPDATE ON kn.source_snapshots TO knowledge_runtime;
     GRANT INSERT, UPDATE, DELETE ON kn.source_files TO knowledge_runtime;
+    GRANT INSERT, DELETE ON kn.claim_terms TO knowledge_runtime;
+    GRANT INSERT, DELETE ON kn.claim_statements TO knowledge_runtime;
+    GRANT INSERT, DELETE ON kn.source_observations TO knowledge_runtime;
+    GRANT INSERT, DELETE ON kn.source_terms TO knowledge_runtime;
+    GRANT INSERT ON kn.claim_verifications TO knowledge_runtime;
     -- ALTER ROLE knowledge_runtime ADD MEMBER [your_server_database_user];
 
 The broad schema SELECT supports the server's authorization and history reads;
@@ -115,13 +120,14 @@ workspace use an independent target project. Preview does not require ODBC:
 Record the returned digest/counts. With an admin token in
 `KNOWLEDGE_TOKEN`, a dedicated maintenance SQL account, and an empty target:
 
-    knowledge-server migrate --sqlite C:/Git/IPM/.knowledge/store.sqlite3 --identity SOURCE_ID --project IPM --apply
+    knowledge-server bind-migration --identity SOURCE_ID --project IPM
+    knowledge-server migrate --sqlite C:/Git/IPM/.knowledge/store.sqlite3 --identity SOURCE_ID --project IPM --expected-digest PREVIEW_DIGEST --apply
 
 The migration backs up the SQLite snapshot into a temporary local database,
-checks SQLite structure and record graph, archives original table rows and
+checks SQLite structure, compressed control records, plans, queue ownership, revisions, Confluence integrity and record graph, archives original table rows and
 schema definitions (including binary values), compares read-back SHA-256
 manifest, copies current records and revisions in one SQL transaction.
-A matching retry returns a duplicate receipt; a different snapshot refuses
+The one-time explicit binding prevents importing the same source identity into a different project. Apply requires the exact preview digest. A matching retry returns a duplicate receipt; a different snapshot refuses
 overwrite. It does not automatically consume old candidates or make legacy
 operational/Confluence/semantic state active. Original files are untouched.
 Allow sufficient temp space and SQL transaction-log capacity for the entire
@@ -155,6 +161,7 @@ Set semanticLearning=false to disable automatic personal rule delivery.
 `/knowledge-status` checks server state; `/knowledge-init` checks a provisioned
 project; `/knowledge-update` queues trusted source refresh; `/knowledge-learning-retry`
 retries outbox delivery. Context reads may coalesce a background refresh when the captured snapshot is missing or older than 15 minutes; no foreground blocking. Source verification is limited to a captured local ref.
+Approved advisory claims are included by default and remain clearly marked as needing confirmation. An independent reviewer can use the review RPC with confirm_source=true, source_revision and source_identity from source_status to attest a claim against an exact matching source file hash in the captured local Git revision. A different snapshot invalidates that verification for reads. This is human review of claim meaning, not compiler or upstream proof.
 No automatic legacy fallback on network failure; missing functions are
 reported by knowledge_capabilities. The original local mode is unchanged
 when serverUrl is absent.
@@ -197,3 +204,37 @@ lossless archive hash verification, idempotent replay, byte/UTF-16 bounds,
 HTTP request/response limits, redirect rejection and network retry outbox
 isolation. It also identified unresolved full-provider parity, incremental
 canonical validation, source freshness and SQL integration/load testing.
+
+## Schema v2 and review fixes R01–R14
+
+Run `knowledge-server install` using the installer credential before starting
+the revised service or worker, including when upgrading a v1 preview database.
+Stop old preview processes during the upgrade. The installer serializes schema
+updates, backfills the derived indexes in one transaction, and records schema
+version 2 only after success. No destructive migration is performed. Existing
+v1 imports must be explicitly bound to their archived source identity before
+a migration retry; do not bind based on a guessed checkout.
+
+Search now uses project-scoped inverted term indexes for claims and source
+observations, with a bounded candidate result and selective evidence reads.
+No whole-project cache cliff. Publication validates the connected components
+affected by old and new graph edges and separately checks global exact
+statement uniqueness. A densely interconnected graph may still require
+validation of a large component. Source jobs perform no file-row reads for an
+unchanged Git ref and policy; a changed revision reads compact prior inventory
+metadata to compute a consistent identity and reuses unchanged observations.
+Migration and index construction use parameter- and byte-bounded multi-row
+inserts. Readers and writers acquire shared/exclusive project fences in one
+order, and worker transaction failures back off without terminating the service.
+
+The profile regressions include a portable relational query harness for
+selection, isolation, batch bounds and graph validation; it does not simulate
+SQL Server locks, actual T-SQL or ODBC behavior. The real SQL suite is required
+for deployment. The GitHub CI SQL job creates a disposable database and
+exercises publication/reader contention, source review, migration and 1/5/10/20
+concurrent users. The load timings are observations, not production SLOs.
+
+Remaining product parity limits are unchanged: complete native Roslyn,
+Confluence, engineering graph and semantic learning, legacy workflow replay,
+and delta delivery are not yet fully ported. No production cutover until the
+actual database and deployment-specific acceptance tests pass.

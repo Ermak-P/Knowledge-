@@ -1,17 +1,33 @@
 """Server-owned Git Discovery. No client path, revision or shell execution."""
 from pathlib import Path
-from knowledge.core.discovery_source import git, primary_inventory, primary_blobs, extract, VERSION
+from knowledge.core.discovery_source import git, primary_inventory, primary_blobs, extract, VERSION, inventory_policy
 from knowledge.core.util import require, digest
 
 
-def scan(config, previous, old_rows):
+def source_ref(config):
     require(isinstance(config,dict) and set(config)=={'root','ref'},'invalid-source-configuration')
     root=Path(config['root']).resolve(strict=True)
     ref=config['ref']
     require(isinstance(ref,str) and ref.startswith('refs/remotes/') and not ref.endswith('/HEAD'),'invalid-source-ref')
     revision=git(root,'rev-parse','--verify',ref+'^{commit}',required=True)
     require(len(revision) in (40,64) and all(c in '0123456789abcdef' for c in revision),'invalid-source-revision')
-    inventory=primary_inventory(root,ref,revision,previous)
+    return root,ref,revision
+
+
+def unchanged(config,previous):
+    if not previous or previous.get('identity_version')!=2:return False
+    root,ref,revision=source_ref(config)
+    return (previous.get('primary_ref')==ref and previous.get('revision')==revision
+            and previous.get('extractor')==VERSION and previous.get('policy')==inventory_policy(root))
+
+
+def scan(config, previous, old_rows):
+    root,ref,revision=source_ref(config)
+    baseline=None
+    if previous:
+        baseline=dict(previous,files={path:{k:v for k,v in entry.items() if k not in ('analysis_status','analysis_reason')}
+                                      for path,entry in previous['files'].items()})
+    inventory=primary_inventory(root,ref,revision,baseline)
     files=inventory['files']
     results={}
     needed={}
@@ -32,6 +48,7 @@ def scan(config, previous, old_rows):
     require(git(root,'rev-parse','--verify',ref+'^{commit}',required=True)==revision,'source-ref-changed')
     metadata={k:v for k,v in inventory.items() if k!='files'}
     metadata['mode']='lexical-only'
+    metadata['identity_version']=2
     metadata['file_count']=len(files)
     metadata['changed_count']=sum(old_rows.get(p)!=v for p,v in results.items())+len(old_rows.keys()-results.keys())
     return metadata,results
