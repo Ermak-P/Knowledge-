@@ -158,6 +158,16 @@ jobs:
           finally:
               connection.close()
           PY
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile real Roslyn analyzer for SQL integration
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/knowledge-server-analyzer"
+          dotnet build tools/semantic-analyzer/Knowledge.SemanticAnalyzer.csproj -c Release -o "$output" -p:RestoreIgnoreFailedSources=true
+          test -f "$output/Knowledge.SemanticAnalyzer.dll"
+          echo "KNOWLEDGE_ROSLYN_ANALYZER=$output/Knowledge.SemanticAnalyzer.dll" >> "$GITHUB_ENV"
       - name: Real SQL Server integration and multi-user load
         run: python -m unittest discover -s tests -p "test_server*.py" -v
       - name: Remove disposable database container

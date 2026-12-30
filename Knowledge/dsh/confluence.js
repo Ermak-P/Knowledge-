@@ -80,7 +80,7 @@ export function snapshotFromResult(result, instanceOverride) {
       (typeof pageId !== 'string' && !Number.isSafeInteger(pageId)) ||
       typeof instance !== 'string') return;
   return {instance,page_id:String(pageId),version,title:page.title,url,content:normalize(content),
-    representation,retrieved_at:new Date().toISOString()};
+    representation,retrieved_at:new Date().toISOString(),...(typeof (page.space_key??page.spaceKey??page.space?.key)==='string'?{space_key:page.space_key??page.spaceKey??page.space.key}:{})};
 }
 
 const captureMetadata=({instance,page_id,version,title,url})=>({instance,page_id,version,title,url});

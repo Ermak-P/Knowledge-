@@ -102,11 +102,44 @@ def verified_patch(patch, existing, source_entry, actor, date):
     return output
 
 
+def source_hints(request):
+    paths=request.get('source_paths') or []
+    require(isinstance(paths,list) and len(paths)<=32,'invalid-source-path-hints')
+    result=[]
+    for hint in paths:
+        path=bounded_text(hint,512).split('#L',1)[0]
+        require(path.endswith(('.cs','.csproj','.props','.targets')) and not PurePosixPath(path).is_absolute() and '\\' not in path and ':' not in path and all(p not in ('','.','..') for p in path.split('/')),'invalid-source-path-hints')
+        result.append(path)
+    return sorted(set(result))
+
+
+def delta(result,request,source,max_bytes):
+    known=request.get('known')
+    if known is None:return result
+    require(isinstance(known,dict) and len(known)<=100 and all(isinstance(k,str) and len(k)<=300 and isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for k,v in known.items()),'invalid-context-known-fingerprints')
+    evidence={e['id']:e for e in result['evidence']};manifest={};unchanged=[];keep=[]
+    for claim in result['claims']:
+        proofs=[evidence[i] for i in claim['evidence'] if i in evidence]
+        fp=digest([(source or {}).get('identity'),claim,proofs]);manifest[claim['id']]=fp
+        if known.get(claim['id'])==fp and claim['status']=='CONFIRMED' and len(proofs)==len(claim['evidence']) and not claim['conflicts_with']:
+            unchanged.append({'id':claim['id'],'fingerprint':fp,'evidence_ids':claim['evidence']})
+        else:keep.append(claim)
+    needed={i for claim in keep for i in claim['evidence']}
+    response={**result,'claims':keep,'evidence':[e for e in result['evidence'] if e['id'] in needed],
+              'context_delivery':{'fingerprints':manifest,'unchanged':unchanged,'not_returned':sorted(set(known)-set(manifest)),
+                                  'full_claim_count':len(result['claims']),'changed_count':len(keep),
+                                  'note':'Reuse only exact client-held claim and evidence; not returned is not proof of retirement.'}}
+    return response if len(canonical_json(response).encode())<=max_bytes else result
+
+
 def context(records, request, generation, source=None, verified_ids=(), candidate_limit=False):
     value=request.get('task')
     task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
     max_bytes = integer(request.get('max_bytes', 16000), 1024, 65536)
     max_items = integer(request.get('max_items', 10), 1, 50)
+    require(type(request.get('include_unconfirmed',True)) is bool,'invalid-status-policy')
+    require(not request.get('use_dictionary',False),'server-dictionary-unavailable')
+    paths=set(source_hints(request))
     words = set(re.findall(r'\w+',task.casefold()))
     evidence = {r['id']: r for r in records['evidence']}
     scored = []
@@ -115,6 +148,7 @@ def context(records, request, generation, source=None, verified_ids=(), candidat
         if (claim['status'] != 'CONFIRMED' or claim['id'] not in verified_ids) and request.get('include_unconfirmed',True) is not True:
             continue
         score = len(words & set(re.findall(r'\w+',claim['statement'].casefold())))
+        score+=128*any(isinstance(evidence[i]['source'],str) and evidence[i]['source'] in paths for i in claim['evidence'] if i in evidence)
         if score:
             # Server cannot attest freshness without a verified checkout.
             scored.append((score, claim['id'], claim))
@@ -143,4 +177,4 @@ def context(records, request, generation, source=None, verified_ids=(), candidat
         seen.update(e['id'] for e in proofs)
     if not result['claims']:
         result['result'] = 'no-match'
-    return fit_read_response(result, max_bytes)
+    return fit_read_response(delta(result,request,source,max_bytes), max_bytes)

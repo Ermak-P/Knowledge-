@@ -102,6 +102,7 @@ class RelationalIndexTests(unittest.TestCase):
         self.db.executescript('''
           CREATE TABLE kn.records(project_id INTEGER,id TEXT,kind TEXT,type TEXT,status TEXT,lifecycle TEXT,successor TEXT,revision INTEGER,payload TEXT,digest TEXT,PRIMARY KEY(project_id,id));
           CREATE TABLE kn.record_links(project_id INTEGER,source_id TEXT,target_id TEXT,relation TEXT,PRIMARY KEY(project_id,source_id,target_id,relation));
+          CREATE TABLE kn.evidence_paths(project_id INTEGER,id TEXT,path_digest TEXT,PRIMARY KEY(project_id,id));
           CREATE TABLE kn.claim_terms(project_id INTEGER,term TEXT,id TEXT,PRIMARY KEY(project_id,term,id));
           CREATE TABLE kn.claim_statements(project_id INTEGER,id TEXT,statement_digest TEXT,PRIMARY KEY(project_id,id));
           CREATE TABLE kn.revisions(project_id INTEGER,id TEXT,revision INTEGER,payload TEXT,digest TEXT,actor INTEGER);

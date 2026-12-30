@@ -9,7 +9,7 @@ from knowledge.core.util import canonical_json, digest, loads, require, Knowledg
 from knowledge.core.record_schema import empty, validate_records
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
 from .indexes import (insert_rows, update_claim_indexes, insert_source_index, clear_source_index,
-                      affected_records, context_subset, source_matches, chunks, placeholders, record_subset)
+                      affected_records, context_subset, source_matches, chunks, placeholders, record_subset, update_evidence_paths)
 
 
 class SqlServer:
@@ -45,7 +45,7 @@ class SqlServer:
             c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
             versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
-            require(versions in ([1],[2]),'unsupported-server-schema')
+            require(versions in ([1],[2],[3]),'unsupported-server-schema')
             if versions==[1]:
                 c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
                 # Backfill existing preview data transactionally before declaring
@@ -53,10 +53,22 @@ class SqlServer:
                 for pid, in c.execute('SELECT id FROM kn.projects').fetchall():
                     self.rebuild_indexes(c,pid)
                 c.execute('UPDATE kn.schema_version SET version=2')
+            if versions in ([1],[2]):
+                c.execute(files('knowledge.server').joinpath('schema_v3.sql').read_text(encoding='utf-8'))
+                for pid, in c.execute('SELECT id FROM kn.projects').fetchall():
+                    after=''
+                    while True:
+                        rows=c.execute("SELECT TOP (100) id,payload,digest FROM kn.records WHERE project_id=? AND kind='evidence' AND id>? ORDER BY id",pid,after).fetchall()
+                        if not rows:break
+                        records=[]
+                        for identifier,raw,hashed in rows:
+                            record=loads(raw);require(record['id']==identifier and digest(record)==hashed,'record-integrity-failure');records.append(record)
+                        update_evidence_paths(c,pid,records);after=rows[-1][0]
+                c.execute('UPDATE kn.schema_version SET version=3')
 
     def check_schema(self):
         with self.transaction() as c:
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[2],'run-server-install')
+            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[3],'run-server-install')
 
     def rebuild_indexes(self,c,pid):
         after=''
@@ -222,6 +234,7 @@ class SqlServer:
             if successor:edges.append((pid,identifier,successor,'successor'))
         insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),edges)
         update_claim_indexes(c,pid,[r for group,r in changes.values() if group=='claims'])
+        update_evidence_paths(c,pid,[r for group,r in changes.values() if group=='evidence'])
         if changes:
             c.execute('UPDATE kn.projects SET generation=generation+1 WHERE id=? AND generation=?',pid,generation)
         return generation+bool(changes)
@@ -240,11 +253,37 @@ class SqlServer:
     def execute(self, token, project, action, request):
         roles = {'status':'reader','context':'reader','lookup':'reader','rules':'reader','proposals':'reviewer','proposal':'reviewer','history':'reader',
                  'submit':'contributor','review':'reviewer','enqueue':'contributor','add_rule':'contributor','jobs':'reader','audit':'admin','source_status':'reader','source_context':'reader'}
+        roles.update({'batch_submit':'contributor','batch_review':'reviewer','batch_get':'reviewer','batches':'reviewer',
+                      'legacy_candidates':'reviewer','legacy_candidate':'reviewer','legacy_decide':'reviewer',
+                      'document_scope':'admin','document_register':'reviewer','document_invalidate':'reviewer','document_get':'reader','document_search':'reader','document_list':'reader',
+                      'symbols':'reader','impact':'reader','tests':'reader','capabilities':'reader'})
         require(action in roles, 'unsupported-action')
         require(isinstance(request, dict), 'invalid-request')
-        write = action in {'submit','review','enqueue','add_rule'}
+        write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','legacy_decide','document_scope','document_register','document_invalidate'}
         with self.transaction() as c:
             pid, org, generation, actor = self.authorize(c, token, project, roles[action], write)
+            if action in ('batch_submit','batch_review','batch_get','batches'):
+                from . import review_batches as batches
+                if action=='batch_submit':return batches.submit(self,c,pid,actor,generation,request)
+                if action=='batch_review':return batches.review(self,c,pid,actor,generation,request)
+                if action=='batch_get':
+                    row,batch=batches.get(c,pid,bounded_text(request.get('id'),64))
+                    return {'ok':True,'state':row[2],'expected_generation':row[1],'batch':batch}
+                after=request.get('after','');require(isinstance(after,str) and len(after)<=64,'invalid-cursor')
+                limit=integer(request.get('limit',50),1,100)
+                rows=c.execute('SELECT TOP (?) id,state,expected_generation FROM kn.review_batches WHERE project_id=? AND id>? ORDER BY id',limit,pid,after).fetchall()
+                return {'ok':True,'items':[{'id':i,'state':s,'expected_generation':g} for i,s,g in rows],'next_after':rows[-1][0] if len(rows)==limit else None}
+            if action.startswith('legacy_'):
+                from .legacy_inbox import execute
+                return execute(self,c,pid,actor,generation,action,request)
+            if action.startswith('document_'):
+                from .documents import execute
+                return execute(self,c,pid,actor,action,request)
+            if action in ('symbols','impact','tests'):
+                from .semantic import query
+                return query(c,pid,self.source_status(c,pid),action,request)
+            if action=='capabilities':
+                return {'ok':True,'backend':'mssql-server','schema':3,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
                 return {'ok':True,'generation':generation,'records':c.execute('SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=?',pid).fetchone()[0],
                         'source_verification':'historical-records-unverified','source':self.source_status(c,pid)}
@@ -260,7 +299,8 @@ class SqlServer:
                 value=request.get('task')
                 task=bounded_text(value.strip() if isinstance(value,str) else value,10000,multiline=True)
                 source=self.source_status(c,pid)
-                records,truncated=context_subset(c,pid,task,request.get('include_unconfirmed',True) is True,source)
+                from .domain import source_hints
+                records,truncated=context_subset(c,pid,task,request.get('include_unconfirmed',True) is True,source,source_hints(request))
                 result=context(records,request,generation,source,self.verified_ids(c,pid,records,source),truncated)
                 return fit_read_response(result,integer(request.get('max_bytes',16000),1024,65536))
             if action == 'lookup':
@@ -321,6 +361,8 @@ class SqlServer:
                 return {'ok':True,'duplicate':bool(row)}
             if action == 'submit':
                 patch=proposal_records(request.get('records'))
+                from knowledge.core.confluence import is_binding
+                require(not any(is_binding(e.get('source')) for e in patch['evidence']),'confluence-requires-native-source-binding')
                 expected=integer(request.get('expected_generation'),0,2**63-1)
                 identifier=digest([actor,expected,patch])
                 row=c.execute('SELECT state FROM kn.proposals WHERE project_id=? AND id=?',pid,identifier).fetchone()
@@ -376,7 +418,7 @@ class SqlServer:
                 limit=integer(request.get('limit',50),1,100)
                 # Explicit bounded feeds; no raw private job payloads for peers.
                 query={'proposals':'SELECT TOP (?) id,state,expected_generation FROM kn.proposals WHERE project_id=? ORDER BY id',
-                       'jobs':'SELECT TOP (?) id,state,kind,attempts,last_error FROM kn.jobs WHERE project_id=? AND author=? ORDER BY available_at DESC,id',
+                       'jobs':'SELECT TOP (?) id,state,kind,attempts,last_error,result FROM kn.jobs WHERE project_id=? AND author=? ORDER BY available_at DESC,id',
                        'audit':'SELECT TOP (?) sequence,action,reference,created_at FROM kn.audit WHERE project_id=? ORDER BY sequence DESC'}[action]
                 args=(limit,pid,actor) if action=='jobs' else (limit,pid)
                 rows=c.execute(query,*args).fetchall()
@@ -385,16 +427,21 @@ class SqlServer:
 
     def enqueue(self,c,pid,actor,request):
         kind=request.get('kind')
-        require(kind in ('personal-rule','refresh-source'),'unsupported-job-kind')
+        require(kind in ('personal-rule','refresh-source','refresh-semantic','source-lesson'),'unsupported-job-kind')
         key=bounded_text(request.get('key'),128)
-        payload={'statement':bounded_text(request.get('statement'),4000,multiline=True)} if kind=='personal-rule' else {}
+        if kind=='personal-rule':
+            payload={'statement':bounded_text(request.get('statement'),4000,multiline=True)}
+        elif kind=='source-lesson':
+            from .lessons import normalize
+            payload=normalize(request.get('observation'))
+        else:payload={}
         identifier=digest([actor,kind,key])
         row=c.execute('SELECT state,payload FROM kn.jobs WHERE project_id=? AND id=?',pid,identifier).fetchone()
         if row:
             require(loads(row[1])==payload,'idempotency-conflict')
             return {'ok':True,'id':identifier,'state':row[0]}
-        if kind=='refresh-source':
-            active=c.execute("SELECT TOP (1) id,state FROM kn.jobs WHERE project_id=? AND kind='refresh-source' AND state IN ('pending','running') ORDER BY available_at,id",pid).fetchone()
+        if kind in ('refresh-source','refresh-semantic'):
+            active=c.execute("SELECT TOP (1) id,state FROM kn.jobs WHERE project_id=? AND kind=? AND state IN ('pending','running') ORDER BY available_at,id",pid,kind).fetchone()
             if active:
                 return {'ok':True,'id':active[0],'state':active[1],'coalesced':True}
         c.execute("INSERT INTO kn.jobs(project_id,id,author,kind,payload,state) VALUES(?,?,?,?,?,'pending')",pid,identifier,actor,kind,canonical_json(payload))
@@ -465,6 +512,7 @@ class SqlServer:
             member=c.execute('SELECT role FROM kn.memberships WHERE project_id=? AND principal_id=?',pid,actor).fetchone()
             if attempts>=3 or name not in configs or not member or ROLES[member[0]]<ROLES['contributor']:
                 c.execute("UPDATE kn.jobs SET state='dead',lease_id=NULL,lease_until=NULL,last_error='attempt-limit-or-insufficient-role' WHERE project_id=? AND id=?",pid,identifier)
+                c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
                 self.audit(c,pid,actor,'job-dead',identifier)
                 return True
             lease=str(uuid.uuid4())
@@ -473,16 +521,20 @@ class SqlServer:
             previous=loads(old[0]) if old else None
         error=None
         try:
-            if unchanged(configs[name],previous):
-                metadata=dict(previous,changed_count=0)
-                rows=old_rows=None  # zero source-file reads on unchanged ref/policy
-            else:
-                with self.transaction() as c:
-                    c.execute('SELECT id FROM kn.projects WITH (HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
-                    require(c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND id=? AND lease_id=? AND state='running' AND lease_until>SYSUTCDATETIME()",pid,identifier,lease).fetchone(),'source-lease-expired')
-                    old_rows={p:(loads(raw),None) for p,raw in c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=?',pid)}
-                baseline=dict(previous,files={p:v[0] for p,v in old_rows.items()}) if previous else None
-                metadata,rows=scan(configs[name],baseline,old_rows)
+            from .leases import heartbeat
+            config={k:configs[name][k] for k in ('root','ref')}
+            with heartbeat(self,pid,identifier,lease):
+                if unchanged(config,previous):
+                    metadata=dict(previous,changed_count=0)
+                    rows=old_rows=None  # zero source-file reads on unchanged ref/policy
+                else:
+                    with self.transaction() as c:
+                        c.execute('SELECT id FROM kn.projects WITH (HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
+                        require(c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND id=? AND lease_id=? AND state='running' AND lease_until>SYSUTCDATETIME()",pid,identifier,lease).fetchone(),'source-lease-expired')
+                        old_rows={p:(loads(raw),None) for p,raw in c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=?',pid)}
+                    baseline=dict(previous,files={p:v[0] for p,v in old_rows.items()}) if previous else None
+                    from .source_checkpoint import Checkpoint
+                    metadata,rows=scan(config,baseline,old_rows,Checkpoint(self,pid,identifier,lease))
         except Exception as exc:
             error=exc.code if isinstance(exc,KnowledgeError) and len(exc.code)<=80 else type(exc).__name__[:80]
         with self.transaction() as c:
@@ -494,6 +546,7 @@ class SqlServer:
             if error or not member or ROLES[member[0]]<ROLES['contributor']:
                 state='dead' if attempts>=2 or not member or ROLES[member[0]]<ROLES['contributor'] else 'pending'
                 c.execute("UPDATE kn.jobs SET state=?,lease_id=NULL,lease_until=NULL,last_error=?,available_at=DATEADD(second,30,SYSUTCDATETIME()) WHERE project_id=? AND id=?",state,error or 'insufficient-role',pid,identifier)
+                if state=='dead':c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
                 self.audit(c,pid,actor,'job-'+state,identifier)
                 return True
             if rows is None:
@@ -519,6 +572,7 @@ class SqlServer:
             else:
                 c.execute('INSERT INTO kn.source_snapshots(project_id,revision,[identity],metadata) VALUES(?,?,?,?)',pid,metadata['revision'],metadata['identity'],canonical_json(metadata))
             c.execute("UPDATE kn.jobs SET state='done',lease_id=NULL,lease_until=NULL,last_error=NULL WHERE project_id=? AND id=?",pid,identifier)
+            c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
             self.audit(c,pid,actor,'source-refreshed',identifier)
         return True
 
@@ -527,7 +581,7 @@ class SqlServer:
             rows=c.execute('SELECT kind,state,COUNT_BIG(*) FROM kn.jobs GROUP BY kind,state').fetchall()
             values=['# TYPE knowledge_jobs gauge']
             for kind,state,count in rows:
-                if kind in ('personal-rule','refresh-source') and state in ('pending','running','done','dead'):
+                if kind in ('personal-rule','refresh-source','refresh-semantic','source-lesson') and state in ('pending','running','done','dead'):
                     values.append(f'knowledge_jobs{{kind="{kind}",state="{state}"}} {count}')
             oldest=c.execute("SELECT COALESCE(MAX(DATEDIFF_BIG(second,available_at,SYSUTCDATETIME())),0) FROM kn.jobs WHERE state='pending' AND available_at<=SYSUTCDATETIME()").fetchone()[0]
             values.extend(['# TYPE knowledge_oldest_ready_job_seconds gauge',f'knowledge_oldest_ready_job_seconds {oldest}'])

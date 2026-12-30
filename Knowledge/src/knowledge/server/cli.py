@@ -16,6 +16,9 @@ def run_worker(db,configs,*,once=False,sleep=time.sleep):
         try:
             worked=db.work_once()
             source_worked=db.source_work_once(configs) if configs else False
+            if configs:
+                from .background import run_once
+                source_worked=run_once(db,configs) or source_worked
             failures=0
             if once:
                 emit_json({'processed':worked or source_worked})
@@ -95,7 +98,7 @@ def main():
         elif args.command=='worker':
             from pathlib import Path
             configs=loads(Path(args.sources).read_text(encoding='utf-8')) if args.sources else {}
-            require(isinstance(configs,dict) and len(configs)<=1000,'invalid-source-configuration')
+            require(isinstance(configs,dict) and len(configs)<=1000 and all(isinstance(conf,dict) and {'root','ref'}<=set(conf)<={'root','ref','semantic'} for conf in configs.values()),'invalid-source-configuration')
             run_worker(db,configs,once=args.once)
         elif args.command=='migrate':
             emit_json(migrate(db,args.sqlite,args.identity,args.project,token,True,args.expected_digest))

@@ -261,3 +261,101 @@ This synthetic selective lexical-query baseline is not an SLA or evidence of
 production-scale import/Discovery throughput. Production qualification requires
 actual IPM/UMUH snapshots, corporate database permissions, fault testing and
 load covering both readers and writers.
+
+## Schema v3: native server completion
+
+Upgrade in a maintenance window: stop the server and workers, back up the
+SQL database, reinstall `.[server]`, run `knowledge-server install`, extend
+runtime grants, and restart both services. The installer upgrades in one
+transaction; no SQLite file is needed by SQL-mode workers or clients.
+
+### Native review and legacy data
+
+`batch_submit` accepts `{expected_generation, batch}` using the existing v2
+lifecycle envelope (add/update/retire/supersede/reactivate with exact expected
+record revisions). `batches` and `batch_get` show a pending review; a different
+reviewer calls `batch_review` with `{id,decision}`. For source confirmation
+include `confirm_source`, `source_identity`, `source_revision`. No automatic
+confirmation or historical replay. A confirmed claim's evidence cannot change
+without including it in the reviewed batch. Graph constraints are checked on
+connected components, and duplicate active statements are checked globally.
+
+Pending and deferred legacy candidates are transferred to `legacy_candidates`
+(read the exact candidate via `legacy_candidate`). `legacy_decide` with
+`decision=submit`, `expected_generation`, and its ID creates an independent
+review batch; `dismiss` preserves a deliberate rejection. Neither recreates
+historical authority or old plans automatically. An older imported project can
+activate this inbox and document snapshots by running the exact original
+migration again with the same verified digest. Legacy archive receipts are
+still verified. Source-bound outdated candidates need fresh review; they are
+not silently rebased. Old operational plans and job receipts are retained as
+archive evidence, not executed blindly.
+
+### Roslyn, documents and learning
+
+Worker source configuration now accepts optional server-controlled `semantic`:
+
+```json
+{"IPM":{"root":"C:/Git/IPM","ref":"refs/remotes/origin/main","semantic":{"analyzer":"C:/LLM/Knowledge/Knowledge.SemanticAnalyzer.dll","solution":"IPM.sln","configuration":"Debug","target":"net10.0","timeout":600}}}
+```
+
+The analyzer DLL must be installed outside the trusted checkout. An explicitly
+configured `evaluated: true` enables the existing trusted evaluated MSBuild
+path; keep it off for untrusted repositories. `/knowledge-update` captures
+Git; `/knowledge-semantic-refresh` enqueues Roslyn. SQL stores bounded,
+source-bound derived symbol, relationship and DI indexes. The read tools
+`knowledge_symbols`, `knowledge_impact`, `knowledge_tests` use indexed
+navigation for the captured primary revision. Runtime behavior, coverage and
+absence are not proven by a static graph. Secondary worktree/diff analysis is
+not a server capability.
+
+An admin uses `document_scope` with `{roots:["https://HOST/wiki"],spaces:[]}`
+(the roots are URL prefixes with path-boundary checks; spaces are optional).
+A reviewer can register a complete page with `document_register` and read it
+with `document_get` or `document_search`. The DSH setting
+`serverCollectConfluence: true` enables durable background collection from
+successful native Confluence page reads; the account needs reviewer rights.
+No arbitrary URL is fetched by the server. Versions are immutable and
+client-reported; imported page content starts unverified until re-registered.
+Exact document quotes may support independently reviewed advisory claims,
+never automatic implementation confirmation. `/knowledge-confluence` lists
+registered pages; automatic full space enumeration and certified coverage are
+not yet portable. Transport bounds page size; use explicit bounded collection
+for large documents.
+
+DSH background source learning uses the existing bounded independent model
+review of observed native reads, persists proposed lessons to the private
+outbox, and delivers them to the shared SQL queue. The worker rechecks exact
+Git hashes and line text before creating a pending independent human review.
+No local Python startup or SQLite runtime database. Exact explicit personal
+rules remain separately scoped. Source extraction checkpoints and lease
+heartbeats allow retry after interrupted scans, without publishing unfinished
+observations. Delta context `known={}` exposes exact returned fingerprints;
+only verified claims with complete unchanged evidence can be elided.
+
+### Additional runtime grants for v3
+
+```sql
+GRANT INSERT, UPDATE ON kn.review_batches TO knowledge_runtime;
+GRANT UPDATE ON kn.legacy_inbox TO knowledge_runtime;
+GRANT INSERT ON kn.lesson_admissions TO knowledge_runtime;
+GRANT INSERT, UPDATE ON kn.document_scopes TO knowledge_runtime;
+GRANT INSERT, UPDATE ON kn.documents TO knowledge_runtime;
+GRANT INSERT ON kn.document_versions TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.document_terms TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.evidence_paths TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.source_checkpoints TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_graphs TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_nodes TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_names TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_edges TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_di TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_di_links TO knowledge_runtime;
+```
+
+Legacy migration activation remains a maintenance operation. Do not grant the
+runtime identity INSERT on the archive, migration receipt or inbox tables.
+Corporate DB qualification and actual IPM/UMUH data cutover remain separate
+from disposable CI. The legacy engineering registry, autonomous Confluence
+coverage workflows, and external infrastructure configuration still require
+explicit migration/qualification; no silent SQLite fallback is introduced.

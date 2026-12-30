@@ -21,7 +21,7 @@ def unchanged(config,previous):
             and previous.get('extractor')==VERSION and previous.get('policy')==inventory_policy(root))
 
 
-def scan(config, previous, old_rows):
+def scan(config, previous, old_rows, checkpoint=None):
     root,ref,revision=source_ref(config)
     baseline=None
     if previous:
@@ -40,10 +40,20 @@ def scan(config, previous, old_rows):
             needed[path]=entry
         else:
             results[path]=(entry,[])
+    if checkpoint:
+        resumed=checkpoint.read(inventory['identity'],needed)
+        results.update(resumed)
+        needed={p:e for p,e in needed.items() if p not in resumed}
+    pending={}
     for path,raw in primary_blobs(root,needed):
         entry=dict(needed[path],_source_policy=inventory['policy'])
         observations,status,reason=extract(root,path,entry,raw=raw)
         results[path]=(dict(needed[path],analysis_status=status,analysis_reason=reason),observations)
+        if checkpoint:
+            pending[path]=results[path]
+            if len(pending)>=25:
+                checkpoint.write(inventory['identity'],pending);pending.clear()
+    if checkpoint:checkpoint.write(inventory['identity'],pending)
     # Never silently publish an old reference after another actor advanced it.
     require(git(root,'rev-parse','--verify',ref+'^{commit}',required=True)==revision,'source-ref-changed')
     metadata={k:v for k,v in inventory.items() if k!='files'}

@@ -73,19 +73,27 @@ def insert_source_index(c,pid,path_id,observations):
                 ((pid,t,path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
 
 
-def claim_candidates(c,pid,task,include_unconfirmed,source=None):
+def claim_candidates(c,pid,task,include_unconfirmed,source=None,paths=()):
     ts=query_terms(task)
-    if not ts:return []
+    if not ts and not paths:return []
     condition='';verification=()
     if not include_unconfirmed:
         if not source or source.get('state')!='captured':return []
         condition=" AND r.status='CONFIRMED' AND EXISTS (SELECT 1 FROM kn.claim_verifications v WHERE v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision AND v.source_identity=?)"
         verification=(source['identity'],)
-    # Rank just IDs using the inverted index, then materialize a bounded result.
-    rows=c.execute('SELECT TOP (?) t.id,COUNT_BIG(*) AS score FROM kn.claim_terms t '
-        'JOIN kn.records r ON r.project_id=t.project_id AND r.id=t.id '
-        'WHERE t.project_id=? AND r.lifecycle=\'active\' AND t.term IN ('+placeholders(len(ts))+')'+condition+
-        ' GROUP BY t.id ORDER BY score DESC,t.id',CANDIDATE_LIMIT,pid,*ts,*verification).fetchall()
+    # Rank indexed lexical IDs and exact evidence-path hints. Only selected
+    # record/evidence payloads are materialized.
+    if paths:
+        selections=[];args=[]
+        if ts:
+            selections.append('SELECT id,COUNT_BIG(*) AS score FROM kn.claim_terms WHERE project_id=? AND term IN ('+placeholders(len(ts))+') GROUP BY id');args.extend((pid,*ts))
+        selections.append("SELECT l.source_id,COUNT_BIG(*)+128 AS score FROM kn.evidence_paths e JOIN kn.record_links l ON l.project_id=e.project_id AND l.target_id=e.id AND l.relation='evidence' WHERE e.project_id=? AND e.path_digest IN ("+placeholders(len(paths))+') GROUP BY l.source_id');args.extend((pid,*(digest(p) for p in paths)))
+        rows=c.execute('SELECT TOP (?) t.id,SUM(t.score) score FROM ('+' UNION ALL '.join(selections)+") t JOIN kn.records r ON r.project_id=? AND r.id=t.id WHERE r.lifecycle='active'"+condition+' GROUP BY t.id ORDER BY score DESC,t.id',CANDIDATE_LIMIT,*args,pid,*verification).fetchall()
+    else:
+        rows=c.execute('SELECT TOP (?) t.id,COUNT_BIG(*) AS score FROM kn.claim_terms t '
+            'JOIN kn.records r ON r.project_id=t.project_id AND r.id=t.id '
+            'WHERE t.project_id=? AND r.lifecycle=\'active\' AND t.term IN ('+placeholders(len(ts))+')'+condition+
+            ' GROUP BY t.id ORDER BY score DESC,t.id',CANDIDATE_LIMIT,pid,*ts,*verification).fetchall()
     return [row[0] for row in rows]
 
 
@@ -101,8 +109,8 @@ def record_subset(c,pid,ids,*,active=False):
     return records,states,revs
 
 
-def context_subset(c,pid,task,include_unconfirmed,source=None):
-    ids=claim_candidates(c,pid,task,include_unconfirmed,source)
+def context_subset(c,pid,task,include_unconfirmed,source=None,paths=()):
+    ids=claim_candidates(c,pid,task,include_unconfirmed,source,paths)
     records,_,_=record_subset(c,pid,ids,active=True)
     evidence_ids={e for claim in records['claims'] for e in claim['evidence']}
     evidence,_,_=record_subset(c,pid,evidence_ids,active=True)
@@ -131,6 +139,16 @@ def affected_records(c,pid,patch):
     # Include both old and newly introduced edges, including successors.
     changed={r['id'] for group in patch for r in patch[group]}
     seeds=changed|{target for group in patch for r in patch[group] for target,_ in links(group,r)}
+    existing,states,revisions=graph_neighborhood(c,pid,seeds)
+    merged_records(existing,patch,states)
+    for claim in patch['claims']:
+        for identifier, in c.execute('SELECT s.id FROM kn.claim_statements s JOIN kn.records r ON r.project_id=s.project_id AND r.id=s.id '
+            "WHERE s.project_id=? AND s.statement_digest=? AND r.lifecycle='active'",pid,digest(claim['statement'])):
+            require(identifier in changed,'duplicate-statement')
+    return existing,revisions
+
+
+def graph_neighborhood(c,pid,seeds):
     seen=set();frontier=set(seeds)
     while frontier:
         part=sorted(frontier)[:BATCH]
@@ -140,9 +158,11 @@ def affected_records(c,pid,patch):
             'UNION SELECT source_id,target_id FROM kn.record_links WHERE project_id=? AND target_id IN ('+marks+')',pid,*part,pid,*part)
         frontier.update(i for row in rows for i in row if i not in seen)
     existing,states,revisions=record_subset(c,pid,seen)
-    merged_records(existing,patch,states)
-    for claim in patch['claims']:
-        for identifier, in c.execute('SELECT s.id FROM kn.claim_statements s JOIN kn.records r ON r.project_id=s.project_id AND r.id=s.id '
-            "WHERE s.project_id=? AND s.statement_digest=? AND r.lifecycle='active'",pid,digest(claim['statement'])):
-            require(identifier in changed,'duplicate-statement')
-    return existing,revisions
+    return existing,states,revisions
+
+
+def update_evidence_paths(c,pid,records):
+    records=list(records)
+    for ids in chunks([r['id'] for r in records]):
+        c.execute('DELETE FROM kn.evidence_paths WHERE project_id=? AND id IN ('+placeholders(len(ids))+')',pid,*ids)
+    insert_rows(c,'evidence_paths',('project_id','id','path_digest'),((pid,r['id'],digest(r['source'])) for r in records if isinstance(r['source'],str)))

@@ -141,6 +141,8 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
             if previous:
                 require(tuple(previous)==(hashed,count),'migration-already-exists')
                 require(manifest(readback())==(count,hashed),'migration-integrity-failure')
+                from .legacy_inbox import activate
+                activate(c,pid,db,hashed)
                 return dict(result,applied=True,duplicate=True)
             require(generation==0 and not any(storage.records(c,pid).values()),'migration-target-not-empty')
             for table in ('proposals','jobs','rules','source_snapshots','source_files','legacy_rows'):
@@ -173,6 +175,8 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                 current={i:v for i,v in c.execute('SELECT id,revision FROM kn.records WHERE project_id=?',pid)}
                 require(current=={i:state['revision'] for i,state in states.items()},'migration-revision-mismatch')
             require(storage.states(c,pid)=={i:{'lifecycle':v['lifecycle'],'successor':v.get('successor')} for i,v in states.items()},'migration-lifecycle-mismatch')
+            from .legacy_inbox import activate
+            activate(c,pid,db,hashed)
             c.execute('INSERT INTO kn.migrations VALUES(?,?,?)',pid,hashed,count)
             storage.audit(c,pid,actor,'migration',hashed)
         return dict(result,applied=True,generation=generation)

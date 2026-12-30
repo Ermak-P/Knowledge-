@@ -1,0 +1,126 @@
+"""Server-owned Roslyn indexing and bounded, index-backed graph navigation.
+
+The analyzer receives only immutable Git inputs from a trusted checkout. Its
+validated result is a derived graph, never a set of confirmed business facts.
+"""
+from collections import deque
+from knowledge.core import semantic_inputs, semantic_contract, semantic_index
+from knowledge.core.util import canonical_json,digest,loads,require,fit_read_response
+from .discovery import source_ref,unchanged
+from .domain import integer,bounded_text
+from .indexes import insert_rows,placeholders
+
+
+def build(config,snapshot):
+    root,ref,revision=source_ref({k:config[k] for k in ('root','ref')})
+    require(unchanged({'root':str(root),'ref':ref},snapshot),'semantic-primary-refresh-required')
+    settings=config.get('semantic');require(isinstance(settings,dict) and set(settings)<={'analyzer','solution','configuration','target','timeout','evaluated'},'semantic-not-configured')
+    timeout=integer(settings.get('timeout',600),1,1800);evaluated=settings.get('evaluated',False);require(type(evaluated) is bool,'invalid-semantic-configuration')
+    prepared=semantic_inputs.prepare(root,snapshot,settings.get('solution'),settings.get('configuration','Debug'),settings.get('target','net10.0'),evaluated=evaluated,timeout=min(timeout,120))
+    require(prepared['projects'],'semantic-no-supported-projects')
+    request={'version':semantic_contract.VERSION,'projects':prepared['projects']};request['input_id']=digest(request)
+    result,reason=semantic_index.run_analyzer(root,settings.get('analyzer'),request,timeout)
+    require(result is not None,reason or 'semantic-analyzer-failed')
+    proofs=semantic_contract.validate_output(result,request,prepared)
+    require(result['projects'],'semantic-no-successful-compilations')
+    require(unchanged({'root':str(root),'ref':ref},snapshot),'semantic-primary-changed-during-analysis')
+    if evaluated:
+        from knowledge.core.semantic_evaluated import clean
+        clean(root,revision)
+    meta={'solution':prepared['solution'],'configuration':prepared['configuration'],'target':prepared['target'],'compiler':result['compiler'],'revision':revision,'identity':snapshot['identity'],'authority':'offline-roslyn-evaluated' if evaluated else 'offline-roslyn-pilot','evaluated':evaluated,'complete':not (prepared['gaps'] or result['gaps']),'gaps':(prepared['gaps']+result['gaps'])[:100],'gap_count':len(prepared['gaps']+result['gaps']),'projects':result['projects'][:100],'unindexed_calls':result['unindexed_calls']}
+    def bind(proof):
+        registered=proofs[proof['path']]
+        return {**proof,'blob':registered['blob'],'content_hash':registered['hash'],'revision':revision}
+    nodes=[{**r,'evidence':[bind(p) for p in r['evidence']]} for r in result['symbols']]
+    edges=[{**r,'evidence':bind(r['evidence'])} for r in result['edges']]
+    di=list({digest(r):r for r in ({**r,'evidence':bind(r['evidence'])} for r in result['di'])}.values())
+    return meta,nodes,edges,di
+
+
+def publish(c,pid,result):
+    meta,nodes,edges,di=result
+    scope=digest([meta[k] for k in ('solution','configuration','target','evaluated')])
+    old=c.execute('SELECT source_identity,metadata FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,scope).fetchone()
+    if old and old[0]==meta['identity'] and loads(old[1])['complete'] and not meta['complete']:return
+    # Limit retained configurations; stale scopes are never returned.
+    if not old:
+        require(c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_graphs WHERE project_id=?',pid).fetchone()[0]<64,'semantic-scope-limit')
+    for table in ('semantic_di_links','semantic_di','semantic_edges','semantic_names','semantic_nodes','semantic_graphs'):
+        c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND scope=?',pid,scope)
+    c.execute('INSERT INTO kn.semantic_graphs VALUES(?,?,?,?,?)',pid,scope,meta['identity'],canonical_json(meta),digest(meta))
+    insert_rows(c,'semantic_nodes',('project_id','scope','id','payload','digest'),((pid,scope,digest(n['id']),canonical_json(n),digest(n)) for n in nodes))
+    def names():
+        for n in nodes:
+            keys={digest(s) for s in (n['id'],n['documentation_id'],n['name'],n['signature'],n['signature'].replace('global::',''))}
+            keys.update(digest(['path',p['path']]) for p in n['evidence'])
+            if (n.get('test') or {}).get('is_test'):
+                keys.add(digest(['nunit-test']));keys.add(digest(n['test']['full_name']))
+            yield from ((pid,scope,k,digest(n['id'])) for k in keys)
+    insert_rows(c,'semantic_names',('project_id','scope','term','id'),names())
+    insert_rows(c,'semantic_edges',('project_id','scope','ordinal','source_id','target_id','payload','digest'),((pid,scope,i,digest(e['from']),digest(e['to']),canonical_json(e),digest(e)) for i,e in enumerate(edges)))
+    insert_rows(c,'semantic_di',('project_id','scope','id','payload','digest'),((pid,scope,digest(r),canonical_json(r),digest(r)) for r in di))
+    insert_rows(c,'semantic_di_links',('project_id','scope','node','id'),((pid,scope,digest(node),digest(r)) for r in di for node in {r['caller'],r['service'],r['implementation']} if node))
+
+
+def checked(raw,hashed):
+    value=loads(raw);require(digest(value)==hashed,'semantic-index-integrity-failure');return value
+
+
+def query(c,pid,source,action,request):
+    max_items=integer(request.get('max_items',20),1,100);max_bytes=integer(request.get('max_bytes',16000),1024,65536)
+    depth=integer(request.get('depth',2),0,4 if action=='impact' else 2)
+    direction=request.get('direction','incoming' if action=='impact' else 'both');require(direction in ('both','incoming','outgoing'),'invalid-semantic-direction')
+    require(request.get('scope','primary')=='primary' and not request.get('base') and not request.get('head') and not request.get('compare_providers'),'unsupported-semantic-scope')
+    target=request.get('target','net10.0');configuration=request.get('configuration','Debug');solution=request.get('solution')
+    def unavailable(reason):return {'ok':True,'result':reason,'partial':True,'symbols':[],'relationships':[],'di':[],'absence_not_proven':True}
+    if source.get('state')!='captured':return unavailable('semantic-primary-refresh-required')
+    graphs=[]
+    for sid,raw,hashed in c.execute('SELECT scope,metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND source_identity=?',pid,source['identity']):
+        m=checked(raw,hashed)
+        if m['target']==target and m['configuration']==configuration and (not solution or m['solution']==solution):graphs.append((sid,m))
+    if not graphs:return unavailable('semantic-index-stale-or-scope-unavailable')
+    if len({m['solution'] for _,m in graphs})>1:return {**unavailable('semantic-solution-ambiguous'),'solutions':sorted({m['solution'] for _,m in graphs})}
+    scope,meta=max(graphs,key=lambda g:(g[1]['evaluated'],g[1]['complete']))
+    q=request.get('query');paths=request.get('source_paths') or []
+    require(isinstance(paths,list) and len(paths)<=32,'invalid-source-path-hints')
+    keys=[digest(['path',bounded_text(p,512).split('#L',1)[0]]) for p in paths]
+    if q:keys.append(digest(bounded_text(q,1024)))
+    if action=='tests' and not keys:keys=[digest(['nunit-test'])]
+    require(keys,'invalid-semantic-query')
+    rows=c.execute('SELECT DISTINCT TOP (?) id FROM kn.semantic_names WHERE project_id=? AND scope=? AND term IN ('+placeholders(len(keys))+') ORDER BY id',201,pid,scope,*keys).fetchall()
+    roots=[i for i, in rows];truncated=len(roots)>200;queue=deque((i,0) for i in roots[:200]);seen=set();found={};relations={};discovered=set(roots)
+    output={'ok':True,'result':'matches' if roots else 'semantic-no-match','partial':not meta['complete'] or truncated,'authority':meta['authority'],'revision':meta['revision'],'solution':meta['solution'],'configuration':configuration,'target':target,'compiler':meta['compiler'],'coverage':{'gap_count':meta['gap_count'],'gaps':meta['gaps'][:8],'unindexed_calls':meta['unindexed_calls'],'absence_not_proven':True},'symbols':[],'relationships':[],'di':[]}
+    def append(key,value):
+        output[key].append(value)
+        if len(canonical_json(output).encode())>max_bytes:
+            output[key].pop();output['partial']=True;return False
+        return True
+    while queue and len(found)<max_items and len(seen)<250:
+        i,level=queue.popleft()
+        if i in seen:continue
+        seen.add(i);row=c.execute('SELECT payload,digest FROM kn.semantic_nodes WHERE project_id=? AND scope=? AND id=?',pid,scope,i).fetchone();require(row,'semantic-index-integrity-failure')
+        node=checked(*row)
+        if level==0 and ((request.get('project') and node['project']!=request['project']) or (request.get('source_path') and not any(p['path']==request['source_path'] for p in node['evidence']))):continue
+        if action!='tests' or (node.get('test') or {}).get('is_test'):
+            if not append('symbols',node):continue
+            found[i]=node
+        if level>=depth:continue
+        for column,other in (('source_id','target_id'),('target_id','source_id')):
+            if column=='source_id' and direction=='incoming' or column=='target_id' and direction=='outgoing':continue
+            rows=c.execute('SELECT TOP (101) ordinal,'+other+',payload,digest FROM kn.semantic_edges WHERE project_id=? AND scope=? AND '+column+'=? ORDER BY ordinal',pid,scope,i).fetchall()
+            if len(rows)>100:output['partial']=True
+            for ordinal,j,raw,hashed in rows[:100]:
+                relations[ordinal]=checked(raw,hashed)
+                if j not in discovered and len(discovered)<500:
+                    discovered.add(j);queue.append((j,level+1))
+                elif j not in discovered:output['partial']=True
+    if queue:output['partial']=True
+    for e in relations.values():
+        if digest(e['from']) in found and digest(e['to']) in found:append('relationships',e)
+        else:output['partial']=True
+    if found:
+        rows=c.execute('SELECT TOP (101) d.payload,d.digest FROM kn.semantic_di d WHERE d.project_id=? AND d.scope=? AND EXISTS (SELECT 1 FROM kn.semantic_di_links l WHERE l.project_id=d.project_id AND l.scope=d.scope AND l.id=d.id AND l.node IN ('+placeholders(len(found))+')) ORDER BY d.id',pid,scope,*found).fetchall()
+        if len(rows)>100:output['partial']=True
+        for raw,hashed in rows[:100]:append('di',checked(raw,hashed))
+    if not output['symbols']:output['result']='semantic-no-match'
+    return fit_read_response(output,max_bytes)
