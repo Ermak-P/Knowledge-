@@ -66,6 +66,17 @@ class StorageSql(unittest.TestCase):
             self.assertEqual(bytes(row[0]).hex(),digest({'statement':request['statement']}));self.assertIsNotNone(row[1])
         self.assertEqual(enqueue(request),{'ok':True,'id':i,'state':'done'})
         self.assertIn(i,[row[0] for row in self.db.execute(self.token,self.project,'jobs',{})['items']])
+        pending=enqueue({**request,'key':'pending'})['id']
+        dead=enqueue({**request,'key':'dead'})['id']
+        with self.db.transaction() as c:
+            c.execute("UPDATE kn.jobs SET state='dead',finished_at=DATEADD(day,-91,SYSUTCDATETIME()) WHERE project_id=? AND id=?",pid,dead)
+        self.db.compact_jobs()
+        with self.db.transaction() as c:
+            self.assertEqual(c.execute('SELECT state FROM kn.jobs WHERE project_id=? AND id=?',pid,pending).fetchone()[0],'pending')
+            self.assertEqual(c.execute('SELECT state FROM kn.jobs WHERE project_id=? AND id=?',pid,dead).fetchone()[0],'dead')
+        self.assertEqual(self.db.execute(self.token,self.project,'gaps',{})['counts']['dead_jobs_over_90_days'],1)
+        self.assertIn(b'knowledge_dead_jobs_over_90_days ',self.db.metrics())
+
         with self.assertRaisesRegex(KnowledgeError,'idempotency-conflict'):
             enqueue({**request,'statement':'Different rule.'})
 

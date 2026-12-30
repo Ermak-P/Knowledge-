@@ -309,7 +309,8 @@ class SqlServer:
                     'unreviewed_legacy_candidates':c.execute('SELECT COUNT_BIG(*) FROM kn.legacy_inbox WHERE project_id=? AND decision IS NULL',pid).fetchone()[0],
                     'documents_requiring_registration':c.execute("SELECT COUNT_BIG(*) FROM kn.documents WHERE project_id=? AND state<>'available'",pid).fetchone()[0],
                     'advisory_claims':c.execute("SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=? AND kind='claims' AND lifecycle='active' AND status<>'CONFIRMED'",pid).fetchone()[0],
-                    'dead_jobs':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead'",pid).fetchone()[0]}
+                    'dead_jobs':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead'",pid).fetchone()[0],
+                    'dead_jobs_over_90_days':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead' AND finished_at<=DATEADD(day,-90,SYSUTCDATETIME())",pid).fetchone()[0]}
                 return {'ok':True,'result':'server-coverage-summary','source':source,'counts':stats,'partial':True,'absence_not_proven':True,'scope':'project-wide counts, not query-specific proof'}
             if action in ('symbols','impact','tests'):
                 from .semantic import query
@@ -638,5 +639,7 @@ class SqlServer:
                 if kind in ('personal-rule','refresh-source','refresh-semantic','source-lesson') and state in ('pending','running','done','dead'):
                     values.append(f'knowledge_jobs{{kind="{kind}",state="{state}"}} {count}')
             oldest=c.execute("SELECT COALESCE(MAX(DATEDIFF_BIG(second,available_at,SYSUTCDATETIME())),0) FROM kn.jobs WHERE state='pending' AND available_at<=SYSUTCDATETIME()").fetchone()[0]
+            overdue=c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE state='dead' AND finished_at<=DATEADD(day,-90,SYSUTCDATETIME())").fetchone()[0]
+            values.extend(['# TYPE knowledge_dead_jobs_over_90_days gauge',f'knowledge_dead_jobs_over_90_days {overdue}'])
             values.extend(['# TYPE knowledge_oldest_ready_job_seconds gauge',f'knowledge_oldest_ready_job_seconds {oldest}'])
             return ('\n'.join(values)+'\n').encode()

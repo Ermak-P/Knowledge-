@@ -182,7 +182,7 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                     require(manifest(readback())==(count,hashed),'migration-integrity-failure')
             else:
                 require(generation==0 and not any(storage.records(c,pid).values()),'migration-target-not-empty')
-                for table in ('proposals','review_batches','jobs','rules','source_snapshots','source_files','legacy_rows','documents','document_scopes','engineering_current','legacy_inbox'):
+                for table in ('proposals','review_batches','jobs','job_receipts','rules','source_snapshots','source_files','legacy_rows','documents','document_scopes','engineering_current','legacy_inbox'):
                     require(not c.execute('SELECT TOP (1) project_id FROM kn.'+table+' WHERE project_id=?',pid).fetchone(),'migration-target-not-empty')
             # Same source snapshot and its complete archive must exist before
             # any SQL data is released. Existing v4 archives remain untouched

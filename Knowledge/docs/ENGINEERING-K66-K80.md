@@ -455,7 +455,9 @@ A receipt retains ID, owner, kind, binary request digest, attempts, result
 and completion timestamp. Replays return the original completion state;
 changed inputs with the same key are rejected. Job listing and metrics
 include receipts. Pending, running and dead jobs are retained, and any
-job with a source checkpoint is skipped. Existing v4 terminal jobs start
+job with a source checkpoint is skipped. Failed jobs older than 90 days are
+visible via the gaps RPC and the knowledge_dead_jobs_over_90_days metric
+for operator review. Existing v4 terminal jobs start
 their retention window at upgrade time because exact completion was not
 recorded. The DBA can run `knowledge-server compact-jobs` for one batch.
 No automatic deletion of failed jobs or audit/proposal history is included;
