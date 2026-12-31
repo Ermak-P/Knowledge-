@@ -1,9 +1,9 @@
 """Background source lesson verification against trusted immutable Git blobs."""
 from pathlib import PurePosixPath
 import hashlib,re
-from knowledge.core import operations,source_reader,lifecycle as life
-from knowledge.core.discovery_source import primary_blobs
-from knowledge.core.util import digest,require,normalized
+from knowledge.shared import operations,source_reader,lifecycle as life
+from knowledge.shared.discovery_source import primary_blobs
+from knowledge.shared.util import digest,require,normalized
 from .discovery import source_ref,unchanged
 from .domain import bounded_text,integer
 

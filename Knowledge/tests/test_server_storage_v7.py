@@ -5,12 +5,12 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
-from confluence_fixtures import document
-from knowledge.core.util import canonical_json, digest, loads, KnowledgeError
+from server_document_fixture import document
+from knowledge.shared.util import canonical_json, digest, loads, KnowledgeError
 from knowledge.server import documents, engineering, semantic, source_storage
 from knowledge.server.mssql import SqlServer
 from test_server_storage_v6 import graph, scope
-from fixtures import legacy_addition
+from server_fixtures import record_addition
 
 
 class V7Contract(unittest.TestCase):
@@ -51,7 +51,7 @@ class V7Contract(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('KNOWLEDGE_TEST_MSSQL'),'requires disposable SQL Server')
 class V7Sql(unittest.TestCase):
     def setUp(self):
-        self.db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);self.db.install()
+        self.db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);self.db.initialize()
         s=uuid.uuid4().hex;self.project='v7-'+s;self.org='org-'+s
         self.token=self.db.provision(self.org,self.project,'admin-'+s,'admin')
         with self.db.transaction() as c:self.pid,_,_,_=self.db.authorize(c,self.token,self.project,'admin',True)
@@ -77,7 +77,7 @@ class V7Sql(unittest.TestCase):
             self.call('document_get',{'id':source['identity']})
 
     def test_archived_review_and_current_revision_pointer(self):
-        patch=legacy_addition('v7.rule','Synthetic v7 review',status='INFERRED')['records']
+        patch=record_addition('v7.rule','Synthetic v7 review',status='INFERRED')['records']
         s=uuid.uuid4().hex
         writer=self.db.provision(self.org,self.project,'contributor-'+s,'contributor')
         proposal=self.db.execute(writer,self.project,'submit',{'expected_generation':0,'records':patch})['id']

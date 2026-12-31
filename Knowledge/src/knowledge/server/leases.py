@@ -6,7 +6,7 @@ A lost lease owner may finish its computation but can never publish.
 from contextlib import contextmanager
 from threading import Event,Thread
 import logging
-from knowledge.core.util import require
+from knowledge.shared.util import require
 
 
 @contextmanager

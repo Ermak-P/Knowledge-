@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # /update-by-CR: architectural decisions with a durable interview
 
 The exact native command name is `/update-by-CR`. It keeps the current agent/model

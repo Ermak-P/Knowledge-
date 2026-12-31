@@ -1,7 +1,7 @@
 """Resumable client-reviewed document chunks; publication is a separate review."""
 import hashlib
-from knowledge.core import lifecycle as life,operations
-from knowledge.core.util import canonical_json,digest,loads,require
+from knowledge.shared import lifecycle as life,operations
+from knowledge.shared.util import canonical_json,digest,loads,require
 from . import documents,review_batches
 from .domain import integer
 

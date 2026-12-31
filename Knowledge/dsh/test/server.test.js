@@ -111,3 +111,28 @@ test('remote mode requires mapped local workspace and never checks SQLite',async
     assert.equal((await commands['knowledge-status'].handler({agent})).kind,'error');
   }finally{rmSync(root,{recursive:true,force:true});rmSync(other,{recursive:true,force:true});}
 });
+
+test('/knowledge-init uses the separate operator token and requests schema initialization',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'knowledge-init-test-'));
+  const commands={},session={id:'init'},agent={session};
+  const ctx={workingDirectory:{get:()=>root,host:()=>undefined},
+    tools:{getAll:()=>[],include:()=>{}},commands:{register:c=>{commands[c.name]=c;}},
+    on:()=>{},effect:()=>{},subagents:{rootOf:a=>a}};
+  const tokenEnv='KN_TEST_RUNTIME',initTokenEnv='KN_TEST_INIT';
+  process.env[tokenEnv]='ordinary-token';process.env[initTokenEnv]='bootstrap-token';
+  const received=[];
+  const server=createServer(async(req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    received.push({authorization:req.headers.authorization,body:JSON.parse(Buffer.concat(chunks))});
+    res.setHeader('Content-Type','application/json');res.end('{"ok":true,"schema":8,"state":"initialized"}');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    applyServer(ctx,{serverUrl:'http://127.0.0.1:'+server.address().port,serverProjects:{[root]:'p'},serverTokenEnv:tokenEnv,serverInitTokenEnv:initTokenEnv});
+    assert.equal((await commands['knowledge-init'].handler({agent})).kind,'success');
+    assert.deepEqual(received,[{authorization:'Bearer bootstrap-token',body:{project:'p',action:'initialize',request:{}}}]);
+    delete process.env[initTokenEnv];
+    assert.equal((await commands['knowledge-init'].handler({agent})).kind,'error');
+    assert.equal(received.length,1);
+  }finally{delete process.env[tokenEnv];delete process.env[initTokenEnv];await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true});}
+});

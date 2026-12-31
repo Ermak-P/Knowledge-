@@ -1,10 +1,11 @@
 """Bounded HTTP transport. Bind loopback behind an authenticated TLS proxy."""
+import hmac
 import logging
 import threading
 import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from knowledge.core.util import KnowledgeError, canonical_json, loads, require
+from knowledge.shared.util import KnowledgeError, canonical_json, loads, require
 
 MAX_BODY=2*1024*1024
 MAX_RESPONSE=2*1024*1024
@@ -34,10 +35,12 @@ class Server(ThreadingHTTPServer):
     daemon_threads=True
     request_queue_size=64
 
-    def __init__(self,address,storage,max_connections=32,metrics_token=None):
+    def __init__(self,address,storage,max_connections=32,metrics_token=None,init_token=None):
         self.storage=storage
         self.metrics=Metrics()
         self.metrics_token=metrics_token
+        require(init_token is None or 32<=len(init_token)<=256,'invalid-init-token')
+        self.init_token=init_token
         self.slots=threading.BoundedSemaphore(max_connections)
         super().__init__(address,Handler)
 
@@ -64,13 +67,18 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
-def dispatch(storage,authorization,body):
+def dispatch(storage,authorization,body,init_token=None):
     require(isinstance(authorization,str) and authorization.startswith('Bearer '),'unauthorized')
     token=authorization[7:]
     require(0<len(token)<=256,'unauthorized')
     request=loads(body.decode('utf-8'))
     require(isinstance(request,dict) and set(request)=={'project','action','request'},'invalid-request')
     require(isinstance(request['action'],str),'invalid-action')
+    if request['action']=='initialize':
+        require(init_token and hmac.compare_digest(token.encode(),init_token.encode()),'forbidden')
+        require(request['request']=={},'invalid-request')
+        storage.initialize()
+        return {'ok':True,'schema':storage.SCHEMA_VERSION,'state':'initialized'}
     return storage.execute(token,request['project'],request['action'],request['request'])
 
 
@@ -126,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             require(len(body)==size,'incomplete-request')
             auth=self.headers.get_all('Authorization') or []
             require(len(auth)==1,'unauthorized')
-            result=dispatch(self.server.storage,auth[0],body)
+            result=dispatch(self.server.storage,auth[0],body,self.server.init_token)
             data=canonical_json(result).encode()
             require(len(data)<=MAX_RESPONSE,'response-too-large')
             status=200

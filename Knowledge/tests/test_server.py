@@ -1,7 +1,6 @@
 """Transport, migration and pure server regressions; real SQL is opt-in below."""
 import json
 import os
-import sqlite3
 import tempfile
 import threading
 import unittest
@@ -11,19 +10,18 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fixtures import fixture, git, initialized, legacy_addition, addition, approve
-from knowledge.core.record_schema import empty
-from knowledge.core.util import KnowledgeError, canonical_json
+from server_fixtures import fixture, git, record_addition, addition
+from knowledge.shared.record_schema import empty
+from knowledge.shared.util import KnowledgeError, canonical_json
 from knowledge.server.domain import context, merged_records, proposal_records, bounded_text
 from knowledge.server.discovery import scan
 from knowledge.server.http import Server, dispatch
-from knowledge.server.migrate import snapshot, read_records, manifest, archive_rows, migrate
 from knowledge.server.mssql import SqlServer
 
 
 class DomainTests(unittest.TestCase):
     def test_remote_cannot_confirm_and_does_not_upgrade_historical_fact(self):
-        records=legacy_addition()['records']
+        records=record_addition()['records']
         with self.assertRaisesRegex(KnowledgeError,'server-source-verification-required'):
             proposal_records(records)
         result=context(records,{'task':'Synthetic basket'},12)
@@ -33,7 +31,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(result['generation'],12)
 
     def test_partial_patch_validates_against_existing_graph(self):
-        records=legacy_addition(status='INFERRED')['records']
+        records=record_addition(status='INFERRED')['records']
         patch=empty()
         patch['claims']=[dict(records['claims'][0],statement='Changed synthetic basket.')]
         states={r['id']:{'lifecycle':'active','successor':None} for group in records for r in records[group]}
@@ -44,7 +42,7 @@ class DomainTests(unittest.TestCase):
             merged_records(records,patch,states)
 
     def test_source_record_cannot_be_overwritten_by_remote_proposal(self):
-        records=legacy_addition(status='INFERRED')['records']
+        records=record_addition(status='INFERRED')['records']
         states={r['id']:{'lifecycle':'active','successor':None} for group in records for r in records[group]}
         patch=empty()
         patch['evidence']=[dict(records['evidence'][0],description='Forged')]
@@ -54,45 +52,16 @@ class DomainTests(unittest.TestCase):
     def test_multiline_task_and_rule(self):
         self.assertEqual(bounded_text('Always use\nthis rule',4000,multiline=True),'Always use\nthis rule')
         with self.assertRaises(KnowledgeError):bounded_text('invalid\nidentifier')
-        records=legacy_addition()['records']
+        records=record_addition()['records']
         self.assertTrue(context(records,{'task':'  Synthetic\n basket  '},1)['claims'])
 
     def test_bounds_utf16_and_byte_budget(self):
         with self.assertRaises(KnowledgeError):
             bounded_text('😀'*65,128)
-        record=legacy_addition(statement='Synthetic '+'X'*5000)['records']
+        record=record_addition(statement='Synthetic '+'X'*5000)['records']
         self.assertLessEqual(len(canonical_json(context(record,{'task':'Synthetic','max_bytes':1024},1)).encode()),1024)
 
 
-class MigrationTests(unittest.TestCase):
-    def test_real_legacy_store_lifecycle_and_non_destructive_preview(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            fixture(root)
-            store=initialized(root)
-            store.submit(addition())
-            approve(store)
-            path=root/'.knowledge/store.sqlite3'
-            with snapshot(path) as db:
-                identity=db.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
-                records,states=read_records(db,identity)
-                self.assertEqual(len(records['claims']),1)
-                self.assertEqual(states['synthetic.rule']['lifecycle'],'active')
-                expected=manifest(archive_rows(db))
-                with self.assertRaisesRegex(KnowledgeError,'legacy-project-mismatch'):
-                    read_records(db,'wrong')
-            original=path.read_bytes()
-            result=migrate(None,path,identity,'project','',False)
-            self.assertEqual((result['archive_rows'],result['digest']),expected)
-            self.assertFalse(result['applied'])
-            self.assertEqual(path.read_bytes(),original)
-
-    def test_archive_preserves_blob_and_duplicates(self):
-        with sqlite3.connect(':memory:') as db:
-            db.execute('CREATE TABLE raw(value BLOB)')
-            db.executemany('INSERT INTO raw VALUES(?)',[(b'\x00\xff',),(b'\x00\xff',)])
-            rows=list(archive_rows(db))
-            self.assertEqual([json.loads(p) for t,_,p in rows if t=='raw'],[[{'blob_base64':'AP8='}]]*2)
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -112,6 +81,23 @@ class DiscoveryTests(unittest.TestCase):
             (root/'Core/ExternalManagement.cs').write_text('public class Changed {}\n')
             metadata3,_=scan(config,previous,rows)
             self.assertEqual(metadata3['identity'],metadata2['identity'])
+
+    @unittest.skipUnless(os.environ.get('KNOWLEDGE_ROSLYN_ANALYZER'),'requires compiled real Roslyn analyzer')
+    def test_real_roslyn_graph_without_storage(self):
+        from knowledge.server.semantic import build
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture(root)
+            (root/'Core/ExternalManagement.cs').write_text('namespace Demo; public interface IService { int Run(); } public class Service : IService { public int Run()=>1; } public class Consumer { public int Call(IService service)=>service.Run(); }\n',encoding='utf8')
+            (root/'Pilot.slnx').write_text('<Solution><Project Path="Core/Core.csproj" /></Solution>',encoding='utf8')
+            git(root,'add','.');git(root,'commit','-m','semantic')
+            ref='refs/remotes/origin/main';git(root,'update-ref',ref,'HEAD')
+            config={'root':str(root),'ref':ref}
+            meta,rows=scan(config,None,{})
+            snapshot=dict(meta,files={path:row[0] for path,row in rows.items()})
+            graph,nodes,edges,_=build(dict(config,semantic={'analyzer':os.environ['KNOWLEDGE_ROSLYN_ANALYZER'],'solution':'Pilot.slnx'}),snapshot)
+            self.assertTrue(any(node['name']=='Run' for node in nodes))
+            self.assertTrue(edges)
+            self.assertTrue(graph['components'])
 
 
 class TransportTests(unittest.TestCase):
@@ -151,9 +137,9 @@ class TransportTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('KNOWLEDGE_TEST_MSSQL'), 'requires explicitly configured disposable SQL Server database')
 class SqlIntegrationTests(unittest.TestCase):
-    def test_concurrency_isolation_review_queue_migration(self):
+    def test_concurrency_isolation_review_queue(self):
         db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL'])
-        db.install()
+        db.initialize()
         suffix=uuid.uuid4().hex
         org='org-'+suffix
         project='project-'+suffix
@@ -165,7 +151,7 @@ class SqlIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'forbidden'):
             db.execute(outsider,project,'status',{})
         def submit(i):
-            return db.execute(author,project,'submit',{'expected_generation':0,'records':legacy_addition('synthetic.'+str(i),status='INFERRED')['records']})['id']
+            return db.execute(author,project,'submit',{'expected_generation':0,'records':record_addition('synthetic.'+str(i),status='INFERRED')['records']})['id']
         with ThreadPoolExecutor(max_workers=4) as pool:
             ids=list(pool.map(submit,range(12)))
         def review(identifier):
@@ -198,29 +184,9 @@ class SqlIntegrationTests(unittest.TestCase):
         db.revoke(author)
         with self.assertRaisesRegex(KnowledgeError,'unauthorized'):
             db.execute(author,project,'status',{})
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp)
-            fixture(root)
-            store=initialized(root)
-            store.submit(addition())
-            approve(store)
-            path=root/'.knowledge/store.sqlite3'
-            with snapshot(path) as source:
-                identity=source.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
-            target='migration-'+suffix
-            migration_admin=db.provision(org,target,'migration-admin-'+suffix,'admin')
-            preview=migrate(None,path,identity,target,'',False)
-            with self.assertRaisesRegex(KnowledgeError,'migration-project-not-bound'):
-                migrate(db,path,identity,target,migration_admin,True,preview['digest'])
-            db.bind_migration(target,identity,migration_admin)
-            first=migrate(db,path,identity,target,migration_admin,True,preview['digest'])
-            self.assertTrue(first['applied'])
-            self.assertTrue(migrate(db,path,identity,target,migration_admin,True,preview['digest'])['duplicate'])
-            self.assertEqual(db.execute(migration_admin,target,'status',{})['records'],2)
-
     def test_real_source_refresh_confirmation_and_load(self):
         import time
-        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);db.install();db.check_schema()
+        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);db.initialize();db.check_schema()
         suffix=uuid.uuid4().hex;org='org-'+suffix;project='source-'+suffix
         author=db.provision(org,project,'author-'+suffix,'contributor')
         reviewer=db.provision(org,project,'reviewer-'+suffix,'reviewer')
@@ -236,9 +202,9 @@ class SqlIntegrationTests(unittest.TestCase):
                 pid,_,_,_=db.authorize(c,author,project,'reader',False)
                 from knowledge.server.source_storage import file_rows
                 paths=file_rows(c,pid)
-            from knowledge.core.util import loads
+            from knowledge.shared.util import loads
             path,entry=next((path,entry) for path,entry in paths if path.endswith('.cs') and entry.get('hash'))
-            records=legacy_addition('reviewed.source','Synthetic reviewed fact',status='INFERRED')['records']
+            records=record_addition('reviewed.source','Synthetic reviewed fact',status='INFERRED')['records']
             proof=records['evidence'][0];proof.update(source=path,location=path+'#L1',content_hash=entry['hash'])
             proposal=db.execute(author,project,'submit',{'expected_generation':0,'records':records})['id']
             with self.assertRaisesRegex(KnowledgeError,'source-snapshot-conflict'):
@@ -268,20 +234,19 @@ class SqlIntegrationTests(unittest.TestCase):
 
     def test_large_project_index_and_multiuser_load(self):
         import time
-        from knowledge.core.record_schema import validate_records
-        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);db.install()
+        from knowledge.shared.record_schema import validate_records
+        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);db.initialize()
         suffix=uuid.uuid4().hex;org='org-'+suffix;project='large-'+suffix
         admin=db.provision(org,project,'admin-'+suffix,'admin')
         records=empty()
         for i in range(7500):
-            value=legacy_addition('scale.'+str(i),'Synthetic Identifier'+str(i),status='INFERRED')['records']
+            value=record_addition('scale.'+str(i),'Synthetic Identifier'+str(i),status='INFERRED')['records']
             for group in records:records[group].extend(value[group])
         validate_records(records)
-        states={r['id']:{'lifecycle':'active','successor':None} for group in records for r in records[group]}
         # Trusted fixture initialization on the disposable database.
         with db.transaction() as c:
             pid,_,generation,actor=db.authorize(c,admin,project,'admin',True)
-            db.publish(c,pid,actor,generation,empty(),records,states)
+            db.publish(c,pid,actor,generation,records)
         self.assertEqual(db.execute(admin,project,'status',{})['records'],15000)
         tokens=[admin]+[db.provision(org,project,'load-'+suffix+'-'+str(i),'reader') for i in range(19)]
         for workers in (1,5,10,20):

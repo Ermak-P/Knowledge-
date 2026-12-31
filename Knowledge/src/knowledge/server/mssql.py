@@ -7,9 +7,9 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from importlib.resources import files
-from knowledge.core.util import canonical_json, digest, loads, require, KnowledgeError, fit_read_response
-from knowledge.core.record_schema import empty, validate_records
-from knowledge.core.operations import reject_secrets
+from knowledge.shared.util import canonical_json, digest, loads, require, KnowledgeError, fit_read_response
+from knowledge.shared.record_schema import empty, validate_records
+from knowledge.shared.operations import reject_secrets
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
 from .source_storage import file_rows, file_entry, write_file, register_partitions
 from .indexes import (insert_rows, update_claim_indexes, insert_source_index, clear_source_index,
@@ -25,6 +25,7 @@ class SqlServer:
         self.connect = connect
         self.connection_string = connection_string
         self.snapshot_reads=snapshot_reads
+        self._schema_ready=False
         self._source_cache=OrderedDict()
         self._source_cache_lock=threading.Lock()
 
@@ -57,102 +58,37 @@ class SqlServer:
             db.execute('ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON')
         finally:db.close()
 
-    def install(self):
+    SCHEMA_VERSION = 8
+
+    def initialize(self):
+        """Create only the Knowledge schema in the operator-provided database.
+
+        Existing versions are never upgraded or destroyed. Concurrent service
+        starts share one transaction-owned lock before inspecting the schema.
+        """
         with self.transaction() as c:
-            # Serialize installer instances, including when schema is absent.
             c.execute("SELECT TOP (1) object_id FROM sys.objects").fetchall()
             c.execute("IF @@TRANCOUNT=0 BEGIN TRANSACTION;")
-            c.execute("DECLARE @r int; EXEC @r=sp_getapplock @Resource='knowledge-schema-v1', @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=5000; IF @r<0 THROW 50000, 'schema lock unavailable', 1;")
-            c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
-            c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
-            versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
-            require(versions in ([1],[2],[3],[4],[5],[6],[7]),'unsupported-server-schema')
-            if versions==[1]:
-                c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
-                # Backfill existing preview data transactionally before declaring
-                # the index version available. Iterate projects and bounded rows.
-                for pid, in c.execute('SELECT id FROM kn.projects').fetchall():
-                    self.rebuild_indexes(c,pid)
-                c.execute('UPDATE kn.schema_version SET version=2')
-            if versions in ([1],[2]):
-                c.execute(files('knowledge.server').joinpath('schema_v3.sql').read_text(encoding='utf-8'))
-                for pid, in c.execute('SELECT id FROM kn.projects').fetchall():
-                    after=''
-                    while True:
-                        rows=c.execute("SELECT TOP (100) id,payload,digest FROM kn.records WHERE project_id=? AND kind='evidence' AND id>? ORDER BY id",pid,after).fetchall()
-                        if not rows:break
-                        records=[]
-                        for identifier,raw,hashed in rows:
-                            record=loads(raw);require(record['id']==identifier and digest(record)==hashed,'record-integrity-failure');records.append(record)
-                        update_evidence_paths(c,pid,records);after=rows[-1][0]
-                c.execute('UPDATE kn.schema_version SET version=3')
-            if versions in ([1],[2],[3]):
-                c.execute(files('knowledge.server').joinpath('schema_v4.sql').read_text(encoding='utf-8'))
-                c.execute('UPDATE kn.schema_version SET version=4')
-            if versions in ([1],[2],[3],[4]):
-                c.execute(files('knowledge.server').joinpath('schema_v5.sql').read_text(encoding='utf-8'))
-                from .storage_v5 import upgrade
-                upgrade(c)
-                c.execute('UPDATE kn.schema_version SET version=5')
-            if versions in ([1],[2],[3],[4],[5]):
-                c.execute(files('knowledge.server').joinpath('schema_v6.sql').read_text(encoding='utf-8'))
-                from .storage_v6 import upgrade
-                upgrade(c)
-                c.execute('UPDATE kn.schema_version SET version=6')
-            if versions in ([1],[2],[3],[4],[5],[6]):
-                from .storage_v7 import upgrade
-                upgrade(c)
-                c.execute('UPDATE kn.schema_version SET version=7')
+            self.entity_lock(c,'knowledge-schema-v1')
+            present=c.execute("SELECT OBJECT_ID('kn.schema_version','U')").fetchone()[0]
+            if present is None:
+                require(not c.execute("SELECT TOP (1) object_id FROM sys.objects WHERE schema_id=SCHEMA_ID('kn')").fetchone(),
+                        'knowledge-schema-not-empty')
+                c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
+                c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
+            self._check_schema(c)
+        self._schema_ready=True
+
+    def _check_schema(self,c):
+        require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[self.SCHEMA_VERSION],
+                'unsupported-server-schema')
 
     def check_schema(self):
         with self.transaction() as c:
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[7],'run-server-install')
-
-    def rebuild_indexes(self,c,pid):
-        after=''
-        while True:
-            rows=c.execute("SELECT TOP (100) id,payload,digest FROM kn.records WHERE project_id=? AND kind='claims' AND id>? ORDER BY id",pid,after).fetchall()
-            if not rows:break
-            records=[]
-            for identifier,raw,hashed in rows:
-                record=loads(raw)
-                require(record['id']==identifier and digest(record)==hashed,'record-integrity-failure')
-                records.append(record)
-            update_claim_indexes(c,pid,records,legacy=True)
-            after=rows[-1][0]
-        insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),
-                    [(pid,i,j,'successor') for i,j in c.execute("SELECT id,successor FROM kn.records WHERE project_id=? AND successor IS NOT NULL",pid).fetchall()])
-        after=''
-        while True:
-            rows=c.execute('SELECT TOP (100) path_digest,observations FROM kn.source_files WHERE project_id=? AND path_digest>? ORDER BY path_digest',pid,after).fetchall()
-            if not rows:break
-            for key,raw in rows:
-                insert_source_index(c,pid,key,loads(raw),legacy=True)
-            after=rows[-1][0]
-
-    def bind_migration(self,project,identity,token):
-        bounded_text(identity,64)
-        require(len(identity)==64 and all(ch in '0123456789abcdef' for ch in identity),'invalid-source-identity')
-        with self.transaction() as c:
-            pid,_,generation,actor=self.authorize(c,token,project,'admin',True)
-            old=c.execute('SELECT source_identity FROM kn.migration_bindings WHERE project_id=?',pid).fetchone()
-            if old:
-                require(old[0]==identity,'migration-project-not-bound')
-                return
-            # Existing v1 imports require an explicit operator binding and
-            # cannot be reapplied without a matching archived receipt.
-            receipt=c.execute('SELECT digest FROM kn.migrations WHERE project_id=?',pid).fetchone()
-            if receipt:
-                # The original archive contains the exact source identity.
-                rows=c.execute("SELECT payload FROM kn.legacy_rows WHERE project_id=? AND table_name='metadata'",pid)
-                require(any(loads(raw)==['project',identity] for raw, in rows),'migration-project-not-bound')
-            else:
-                require(generation==0,'migration-target-not-empty')
-            other=c.execute('SELECT project_id FROM kn.migration_bindings WITH (UPDLOCK,HOLDLOCK) WHERE source_identity=?',identity).fetchone()
-            require(not other,'migration-source-already-bound')
-            c.execute('INSERT INTO kn.migration_bindings VALUES(?,?)',pid,identity)
-            self.audit(c,pid,actor,'migration-bind',identity)
-
+            require(c.execute("SELECT OBJECT_ID('kn.schema_version','U')").fetchone()[0] is not None,
+                    'knowledge-schema-not-initialized')
+            self._check_schema(c)
+        self._schema_ready=True
 
     def provision(self, organization, project, principal, role, days=30, organization_admin=False):
         for value in (organization, project, principal):
@@ -212,7 +148,7 @@ class SqlServer:
         hints = 'XLOCK,HOLDLOCK,ROWLOCK' if write else '' if snapshot else 'HOLDLOCK,ROWLOCK'
         identity=c.execute('SELECT id FROM kn.projects WHERE name=?',project).fetchone()
         require(identity,'forbidden')
-        # Force one physical fence for API readers/writers, migration and
+        # Force one physical fence for API readers/writers and
         # workers; name-index and clustered-index key locks are not equivalent.
         hints=(hints+',' if hints else '')+'INDEX(PK_kn_projects)'
         p=c.execute(f'SELECT id,organization_id,generation FROM kn.projects WITH ({hints}) WHERE id=?',identity[0]).fetchone()
@@ -247,11 +183,8 @@ class SqlServer:
         return {i:{'lifecycle':state,'successor':successor} for i,state,successor in c.execute(
             'SELECT id,lifecycle,successor FROM kn.records WHERE project_id=?',pid)}
 
-    def publish(self,c,pid,actor,generation,existing,patch,migration_states=None):
-        if migration_states is None:
-            existing,revisions=affected_records(c,pid,patch)
-        else:
-            revisions={}
+    def publish(self,c,pid,actor,generation,patch):
+        existing,revisions=affected_records(c,pid,patch)
         changes={r['id']:(group,r) for group in patch for r in patch[group]}
         old={r['id']:r for group in existing for r in existing[group]}
         changes={i:(group,r) for i,(group,r) in changes.items() if old.get(i)!=r}
@@ -259,16 +192,13 @@ class SqlServer:
         for identifier,(group,record) in changes.items():
             bounded_text(identifier,300);bounded_text(record['type'],128)
             payload,hashed=canonical_json(record),digest(record)
-            state=(migration_states or {}).get(identifier,{'lifecycle':'active','successor':None})
-            revision=state.get('revision',1)
+            revision=1
             if identifier in old:
                 revision=revisions[identifier]+1
                 updates.append((record['type'],record.get('status'),revision,pid,identifier))
             else:
-                new.append((pid,identifier,group,record['type'],record.get('status'),state['lifecycle'],state.get('successor'),revision))
-            # Legacy revision-aware snapshots insert the complete history separately.
-            if migration_states is None or 'revision' not in state:
-                history.append((pid,identifier,revision,payload,hashed,actor))
+                new.append((pid,identifier,group,record['type'],record.get('status'),'active',None,revision))
+            history.append((pid,identifier,revision,payload,hashed,actor))
         insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor'),history)
         insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision'),new)
         for args in updates:c.execute('UPDATE kn.records SET type=?,status=?,revision=? WHERE project_id=? AND id=?',*args)
@@ -277,8 +207,6 @@ class SqlServer:
         edges=[]
         for identifier,(group,record) in changes.items():
             edges.extend((pid,identifier,target,relation) for target,relation in links(group,record))
-            successor=(migration_states or {}).get(identifier,{}).get('successor')
-            if successor:edges.append((pid,identifier,successor,'successor'))
         insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),edges)
         update_claim_indexes(c,pid,[r for group,r in changes.values() if group=='claims'])
         update_evidence_paths(c,pid,[r for group,r in changes.values() if group=='evidence'])
@@ -301,14 +229,14 @@ class SqlServer:
         roles = {'status':'reader','context':'reader','lookup':'reader','rules':'reader','proposals':'reviewer','proposal':'reviewer','history':'reader',
                  'submit':'contributor','review':'reviewer','enqueue':'contributor','add_rule':'contributor','jobs':'reader','audit':'admin','source_status':'reader','source_context':'reader'}
         roles.update({'batch_submit':'contributor','batch_review':'reviewer','batch_get':'reviewer','batches':'reviewer',
-                      'legacy_candidates':'reviewer','legacy_candidate':'reviewer','legacy_decide':'reviewer',
                       'document_scope':'admin','document_register':'reviewer','document_invalidate':'reviewer','document_get':'reader','document_search':'reader','document_list':'reader','document_review_next':'reviewer','document_review_submit':'reviewer',
                       'symbols':'reader','impact':'reader','tests':'reader','capabilities':'reader',
                       'decisions':'reader','traceability':'reader','dictionary':'reader','runtime':'reader','test_runs':'reader','test_cases':'reader','engineering_save':'admin',
-                      'legacy_instructions':'admin','legacy_instruction_decide':'admin','architecture':'reader','gaps':'reader'})
+                      'architecture':'reader','gaps':'reader'})
         require(action in roles, 'unsupported-action')
         require(isinstance(request, dict), 'invalid-request')
-        write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','legacy_decide','document_scope','document_register','document_invalidate','document_review_submit','engineering_save','legacy_instruction_decide'}
+        if not self._schema_ready:self.check_schema()
+        write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','document_scope','document_register','document_invalidate','document_review_submit','engineering_save'}
         snapshot=self.snapshot_reads and not write
         with self.transaction(snapshot=snapshot) as c:
             pid, org, generation, actor = self.authorize(c, token, project, roles[action], write and action not in ('enqueue','add_rule'),snapshot=snapshot)
@@ -323,18 +251,12 @@ class SqlServer:
                 limit=integer(request.get('limit',50),1,100)
                 rows=c.execute('SELECT TOP (?) id,state,expected_generation FROM kn.review_batches WHERE project_id=? AND id>? ORDER BY id',limit,pid,after).fetchall()
                 return {'ok':True,'items':[{'id':i,'state':s,'expected_generation':g} for i,s,g in rows],'next_after':rows[-1][0] if len(rows)==limit else None}
-            if action in ('legacy_instructions','legacy_instruction_decide'):
-                from .engineering import legacy_rules
-                return legacy_rules(self,c,pid,org,actor,action,request)
             if action=='test_cases':
                 from .engineering import cases_page
                 return cases_page(c,pid,request)
             if action in ('decisions','traceability','dictionary','runtime','test_runs','engineering_save'):
                 from . import engineering
                 return engineering.save(self,c,pid,actor,request) if action=='engineering_save' else engineering.read(self,c,pid,action,request)
-            if action.startswith('legacy_'):
-                from .legacy_inbox import execute
-                return execute(self,c,pid,actor,generation,action,request)
             if action in ('document_review_next','document_review_submit'):
                 from . import document_review
                 return document_review.next_chunk(c,pid) if action=='document_review_next' else document_review.submit(self,c,pid,actor,generation,request)
@@ -348,7 +270,6 @@ class SqlServer:
                 source=self.source_status(c,pid)
                 stats={
                     'pending_batches':c.execute("SELECT COUNT_BIG(*) FROM kn.review_batches WHERE project_id=? AND state='pending'",pid).fetchone()[0],
-                    'unreviewed_legacy_candidates':c.execute('SELECT COUNT_BIG(*) FROM kn.legacy_inbox WHERE project_id=? AND decision IS NULL',pid).fetchone()[0],
                     'documents_requiring_registration':c.execute("SELECT COUNT_BIG(*) FROM kn.documents WHERE project_id=? AND state<>'available'",pid).fetchone()[0],
                     'advisory_claims':c.execute("SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=? AND kind='claims' AND lifecycle='active' AND status<>'CONFIRMED'",pid).fetchone()[0],
                     'dead_jobs':c.execute("SELECT COUNT_BIG(*) FROM kn.jobs WHERE project_id=? AND state='dead'",pid).fetchone()[0],
@@ -358,7 +279,7 @@ class SqlServer:
                 from .semantic import query
                 return query(c,pid,self.source_status(c,pid),action,request)
             if action=='capabilities':
-                return {'ok':True,'backend':'mssql-server','schema':7,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
+                return {'ok':True,'backend':'mssql-server','schema':self.SCHEMA_VERSION,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
                 return {'ok':True,'generation':generation,'records':c.execute('SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=?',pid).fetchone()[0],
                         'source_verification':'historical-records-unverified','source':self.source_status(c,pid)}
@@ -408,13 +329,12 @@ class SqlServer:
                 identifier=bounded_text(request.get('id'),300)
                 limit=integer(request.get('limit',20),1,100)
                 before=integer(request.get('before',2**63-1),1,2**63-1)
-                rows=c.execute('SELECT TOP (?) r.revision,r.payload,r.digest,r.legacy_payload,v.source_identity,v.source_revision FROM kn.revisions r LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC',limit,pid,identifier,before).fetchall()
-                from .storage_v5 import restore_envelope
+                rows=c.execute('SELECT TOP (?) r.revision,r.payload,r.digest,r.review_metadata,v.source_identity,v.source_revision FROM kn.revisions r LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC',limit,pid,identifier,before).fetchall()
                 result=[]
-                for revision,payload,hashed,legacy,identity,source_revision in rows:
+                for revision,payload,hashed,metadata,identity,source_revision in rows:
                     record=loads(payload)
                     require(digest(record)==hashed,'revision-integrity-failure')
-                    result.append({'revision':revision,'record':record,'legacy':restore_envelope(legacy,record),'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
+                    result.append({'revision':revision,'record':record,'review':loads(metadata) if metadata else None,'verification':{'identity':identity,'revision':source_revision.strip()} if identity and source_revision else None})
                 return {'ok':True,'partial':True,'freshness':'historical-only','items':result,'next_before':result[-1]['revision'] if len(result)==limit else None}
             if action == 'proposal':
                 identifier=bounded_text(request.get('id'),64)
@@ -449,7 +369,7 @@ class SqlServer:
                 return {'ok':True,'duplicate':bool(row)}
             if action == 'submit':
                 patch=proposal_records(request.get('records'))
-                from knowledge.core.confluence import is_binding
+                from knowledge.shared.confluence import is_binding
                 require(not any(is_binding(e.get('source')) for e in patch['evidence']),'confluence-requires-native-source-binding')
                 expected=integer(request.get('expected_generation'),0,2**63-1)
                 identifier=digest([actor,expected,patch])
@@ -488,7 +408,7 @@ class SqlServer:
                         def entry(path):
                             return file_entry(c,pid,path)
                         patch=verified_patch(patch,existing,entry,actor,datetime.now(timezone.utc).date().isoformat())
-                    generation=self.publish(c,pid,actor,generation,empty(),patch)
+                    generation=self.publish(c,pid,actor,generation,patch)
                     if source:
                         for claim in patch['claims']:
                             claim_id=claim['id']
@@ -696,7 +616,7 @@ class SqlServer:
                 self._source_cache.popitem(last=False)
 
     def compact_jobs(self):
-        from .storage_v5 import compact_jobs
+        from .job_retention import compact_jobs
         return compact_jobs(self)
 
     def metrics(self):

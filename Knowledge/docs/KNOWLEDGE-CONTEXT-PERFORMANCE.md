@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Knowledge context performance on large repositories
 
 A Knowledge context request on a large native Windows checkout timed out while

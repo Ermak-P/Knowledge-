@@ -4,8 +4,8 @@ The analyzer receives only immutable Git inputs from a trusted checkout. Its
 validated result is a derived graph, never a set of confirmed business facts.
 """
 from collections import deque,Counter,defaultdict
-from knowledge.core import semantic_inputs, semantic_contract, semantic_index
-from knowledge.core.util import canonical_json,digest,loads,require,fit_read_response
+from knowledge.shared import semantic_inputs, semantic_contract, semantic_index
+from knowledge.shared.util import canonical_json,digest,loads,require,fit_read_response
 from .discovery import source_ref,unchanged
 from .domain import integer,bounded_text
 from .indexes import insert_rows,placeholders
@@ -26,7 +26,7 @@ def build(config,snapshot):
     require(result['projects'],'semantic-no-successful-compilations')
     require(unchanged({'root':str(root),'ref':ref},snapshot),'semantic-primary-changed-during-analysis')
     if evaluated:
-        from knowledge.core.semantic_evaluated import clean
+        from knowledge.shared.semantic_evaluated import clean
         clean(root,revision)
     meta={'solution':prepared['solution'],'configuration':prepared['configuration'],'target':prepared['target'],'compiler':result['compiler'],'revision':revision,'identity':snapshot['identity'],'authority':'offline-roslyn-evaluated' if evaluated else 'offline-roslyn-pilot','evaluated':evaluated,'complete':not (prepared['gaps'] or result['gaps']),'gaps':(prepared['gaps']+result['gaps'])[:100],'gap_count':len(prepared['gaps']+result['gaps']),'compiled_project_count':len(result['projects']),'unindexed_calls':result['unindexed_calls']}
     def bind(proof):

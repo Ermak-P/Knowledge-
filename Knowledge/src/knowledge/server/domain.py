@@ -2,9 +2,9 @@
 from typing import Protocol
 import re
 from pathlib import PurePosixPath
-from knowledge.core.record_schema import empty, shape, validate_records
-from knowledge.core.util import canonical_json, digest, require, fit_read_response
-from knowledge.core.trust import effective_claim
+from knowledge.shared.record_schema import empty, shape, validate_records
+from knowledge.shared.util import canonical_json, digest, require, fit_read_response
+from knowledge.shared.trust import effective_claim
 
 ROLES = {'reader': 0, 'contributor': 1, 'reviewer': 2, 'admin': 3}
 
@@ -50,7 +50,7 @@ def merged_records(existing, patch, states=None):
     if states is None:
         validate_records(combined)
     else:
-        from knowledge.core.lifecycle import validate_model
+        from knowledge.shared.lifecycle import validate_model
         new_states = dict(states)
         for group in patch:
             for record in patch[group]:

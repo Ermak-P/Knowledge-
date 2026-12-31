@@ -3,8 +3,8 @@
 Reuse the original schema validators. Imported reviewed records are preserved
 as historical, and explicit admin writes re-review them under team authority.
 """
-from knowledge.core import engineering_records as er, engineering_intelligence as ei, lifecycle as life, operations
-from knowledge.core.util import loads,canonical_json,digest,require,fit_read_response,KnowledgeError
+from knowledge.shared import engineering_records as er, engineering_intelligence as ei, lifecycle as life
+from knowledge.shared.util import loads,canonical_json,digest,require,fit_read_response,KnowledgeError
 from .domain import integer,bounded_text
 from .indexes import insert_rows,terms,query_terms,placeholders
 from . import documents
@@ -94,29 +94,6 @@ def persist(c,pid,row,origin,*,current=True):
     if prior:c.execute('UPDATE kn.engineering_current SET revision=?,status=? WHERE project_id=? AND kind=? AND id=?',revision,status,pid,kind,i)
     else:c.execute('INSERT INTO kn.engineering_current(project_id,kind,id,revision,status) VALUES(?,?,?,?,?)',pid,kind,i,revision,status)
     index(c,pid,row)
-
-
-def activate(c,pid,source,hashed):
-    if c.execute('SELECT digest FROM kn.engineering_activations WHERE project_id=?',pid).fetchone():return
-    from .migrate import decoded
-    with decoded(source):
-        # Full validated histories, including archived typed observations.
-        records=er.all_records(source)
-        require(not c.execute('SELECT TOP (1) id FROM kn.engineering_current WHERE project_id=?',pid).fetchone(),'engineering-activation-conflict')
-        for items in records.values():
-            for history in items.values():
-                for row in history:history_insert(c,pid,row,'legacy')
-        def latest():
-            for kind,items in records.items():
-                for i,history in items.items():
-                    row=history[-1];yield pid,kind,i,row['revision'],row['data'].get('status')
-        insert_rows(c,'engineering_current',('project_id','kind','id','revision','status'),latest())
-        for items in records.values():
-            for history in items.values():index(c,pid,history[-1])
-        if operations.enabled(source):
-            records=operations.current(source)
-            insert_rows(c,'legacy_operational',('project_id','id','payload','digest'),((pid,r['id'],canonical_json(r),digest(r)) for r in records))
-    c.execute('INSERT INTO kn.engineering_activations VALUES(?,?)',pid,hashed)
 
 
 def resolve(db,c,pid,endpoint,source,*,depth=0,cache=None):
@@ -242,18 +219,3 @@ def save(db,c,pid,actor,request):
     require(len(canonical_json(row).encode())<=8*1024*1024,'engineering-record-too-large')
     persist(c,pid,row,'native');db.audit(c,pid,actor,'engineering-save',kind+':'+i)
     return {'ok':True,'record':row}
-
-
-def legacy_rules(db,c,pid,org,actor,action,request):
-    if action=='legacy_instructions':
-        rows=c.execute('SELECT TOP (100) id,payload,digest,decision FROM kn.legacy_operational WHERE project_id=? AND decision IS NULL ORDER BY id',pid).fetchall()
-        return {'ok':True,'items':[{'id':i,'kind':r['kind'],'status':r['status'],'text':r['original'][:1000]} for i,p,h,_ in rows for r in (checked(p,h),)],'partial':True,'historical_only':True}
-    i=bounded_text(request.get('id'),64);row=c.execute('SELECT payload,digest,decision FROM kn.legacy_operational WHERE project_id=? AND id=?',pid,i).fetchone();require(row,'not-found')
-    value=checked(row[0],row[1]);decision=request.get('decision');require(decision in ('personal','project','dismissed'),'invalid-decision')
-    if row[2]:require(row[2]==decision,'already-reviewed');return {'ok':True,'duplicate':True}
-    if decision!='dismissed':
-        require(value['kind']=='instruction' and value['status']=='unbound' and not value['applicability'] and not value.get('trigger') and value['provenance'].get('type')=='user-message','legacy-instruction-requires-manual-review')
-        statement=bounded_text(value['original'].strip(),4000,multiline=True);operations.reject_secrets(statement);owner=actor if decision=='personal' else None;hashed=digest(statement)
-        if not c.execute('SELECT id FROM kn.rules WHERE organization_id=? AND project_id=? AND scope=? AND digest=? AND (principal_id=? OR (principal_id IS NULL AND ? IS NULL))',org,pid,decision,hashed,owner,owner).fetchone():
-            c.execute('INSERT INTO kn.rules(organization_id,project_id,principal_id,scope,digest,statement,actor) VALUES(?,?,?,?,?,?,?)',org,pid,owner,decision,hashed,statement,actor)
-    c.execute('UPDATE kn.legacy_operational SET decision=? WHERE project_id=? AND id=?',decision,pid,i);db.audit(c,pid,actor,'legacy-instruction',i);return {'ok':True,'decision':decision}

@@ -4,10 +4,10 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {installEngineeringObservers} from '../../src/core/orchestration/engineering-observers.ts'
 import {knowledgeWriteOwner} from '../../src/core/orchestration/config.ts'
 
-test('native Knowledge is the sole Discovery/Learning owner even with legacy Python configured',()=>{
+test('native Knowledge is the sole Discovery/Learning owner',()=>{
   assert.equal(knowledgeWriteOwner('auto',true,'python'),'standalone')
   assert.equal(knowledgeWriteOwner('harness',true,'python'),'standalone')
-  assert.equal(knowledgeWriteOwner('auto',false,'python'),'harness')
+  assert.equal(knowledgeWriteOwner('auto',false,'python'),'none')
   assert.equal(knowledgeWriteOwner('standalone',false,'python'),'none')
   assert.equal(knowledgeWriteOwner('auto',false,undefined),'none')
 })

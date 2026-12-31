@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Large Knowledge stores: retrieval, audit, and physical compaction
 
 ## Runtime behavior

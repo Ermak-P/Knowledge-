@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # K12/K17 · Optional Roslyn semantic graph
 
 K17 extends the original pilot. See [engineering knowledge operations](ENGINEERING-K17-K21.md) for explicit evaluated MSBuild/NuGet mode, separate committed working scope, incremental component reuse and impact/test/trace tools. The original safe Git-only mode described below remains the default.

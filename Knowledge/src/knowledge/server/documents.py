@@ -5,8 +5,8 @@ client-reported snapshots; the service never follows arbitrary client URLs.
 """
 from urllib.parse import urlsplit
 import hashlib
-from knowledge.core import confluence as cf
-from knowledge.core.util import canonical_json, digest, loads, require, fit_read_response
+from knowledge.shared import confluence as cf
+from knowledge.shared.util import canonical_json, digest, loads, require, fit_read_response
 from .domain import bounded_text, integer
 from .indexes import insert_rows, terms, query_terms, placeholders
 
@@ -69,20 +69,20 @@ def ensure_body(c,pid,hashed,text):
         c.execute('INSERT INTO kn.document_bodies(project_id,content_hash,content,utf16_hash,char_count) VALUES(?,?,?,?,?)',pid,hashed,text,body_digest(text),len(text))
 
 
-def save(c,pid,meta,text,*,migration=False):
+def save(c,pid,meta,text):
     sid=meta['identity'];version=meta['version'];snapshot=meta['snapshot']
     current=c.execute('SELECT version,snapshot,state,metadata,content_hash FROM kn.document_data WHERE project_id=? AND id=?',pid,sid).fetchone()
-    require(migration or not current or current[2]!='deleted','confluence-page-confirmed-deleted')
+    require(not current or current[2]!='deleted','confluence-page-confirmed-deleted')
     existing=c.execute("SELECT v.snapshot,v.content_hash,b.utf16_hash,HASHBYTES('SHA2_256',b.content),b.char_count FROM kn.document_versions v JOIN kn.document_bodies b ON b.project_id=v.project_id AND b.content_hash=v.content_hash WHERE v.project_id=? AND v.id=? AND v.version=?",pid,sid,version).fetchone()
     if existing:
         require(existing[0]==snapshot and existing[1]==meta['content_hash'] and bytes(existing[2])==bytes(existing[3])==body_digest(text) and existing[4]==len(text),'confluence-version-content-conflict')
     if not current:
-        c.execute('INSERT INTO kn.documents(project_id,id,version,snapshot,state,metadata) VALUES(?,?,?,?,?,?)',pid,sid,version,snapshot,'unverified' if migration else 'available',pack_metadata(meta))
+        c.execute('INSERT INTO kn.documents(project_id,id,version,snapshot,state,metadata) VALUES(?,?,?,?,?,?)',pid,sid,version,snapshot,'available',pack_metadata(meta))
     if not existing:
         ensure_body(c,pid,meta['content_hash'],text)
         c.execute('INSERT INTO kn.document_versions(project_id,snapshot,id,version,content_hash,metadata) VALUES(?,?,?,?,?,?)',pid,snapshot,sid,version,meta['content_hash'],pack_metadata(meta))
-    if not current or version>=current[0] and (not migration or current[2]=='unverified'):
-        c.execute('UPDATE kn.documents SET version=?,snapshot=?,state=?,metadata=? WHERE project_id=? AND id=?',version,snapshot,'unverified' if migration else 'available',pack_metadata(meta),pid,sid)
+    if not current or version>=current[0]:
+        c.execute('UPDATE kn.documents SET version=?,snapshot=?,state=?,metadata=? WHERE project_id=? AND id=?',version,snapshot,'available',pack_metadata(meta),pid,sid)
         before=unpack_metadata(current[3],sid,current[0],current[1],current[4]) if current else {}
         if before.get('title')!=meta['title'] or before.get('content_hash')!=meta['content_hash']:
             reindex(c,pid,sid,meta,text)

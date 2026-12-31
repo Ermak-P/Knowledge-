@@ -39,71 +39,24 @@ jobs:
       - run: python -m pip install -r requirements-dev.lock
       - run: python -m pip install --no-build-isolation .
       - run: python -m compileall -q src tests
-      - name: Functional regressions
-        run: python -m unittest discover -s tests -v
-      - name: Separate performance regressions
-        timeout-minutes: 15
-        run: python -m unittest discover -s tests -p "load_*.py" -v
-      - name: Critical Knowledge mutation regressions
-        if: runner.os == 'Linux'
-        timeout-minutes: 5
-        run: python tests/mutate_safety.py
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Expose installed Python to native DSH tests
-        shell: pwsh
-        run: |
-          $python = python -c "import sys; print(sys.executable)"
-          "KNOWLEDGE_TEST_PYTHON=$python" >> $env:GITHUB_ENV
-      - name: Native DSH 0.3 lifecycle tests
-        working-directory: Knowledge/dsh
-        run: |
-          npm ci --no-audit --no-fund
-          npm test
-
-  roslyn-pilot:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: Knowledge
-    env:
-      PYTHONUTF8: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Use a canonical Windows temporary directory
-        if: runner.os == 'Windows'
+      - name: Compile real Roslyn analyzer
         shell: pwsh
         run: |
-          $tempPath = Join-Path $env:RUNNER_TEMP 'knowledge-roslyn-tests'
-          New-Item -ItemType Directory -Force -Path $tempPath | Out-Null
-          foreach ($name in 'TEMP', 'TMP', 'TMPDIR') {
-            "$name=$tempPath" >> $env:GITHUB_ENV
-          }
-      - run: python -m pip install -r requirements-dev.lock
-      - run: python -m pip install --no-build-isolation .
-      - name: Compile SDK-matched Roslyn analyzer
-        shell: pwsh
-        run: |
-          $output = Join-Path $env:RUNNER_TEMP 'knowledge-roslyn-analyzer'
+          $output = Join-Path $env:RUNNER_TEMP 'knowledge-server-analyzer'
           dotnet build tools/semantic-analyzer/Knowledge.SemanticAnalyzer.csproj -c Release -o $output -p:RestoreIgnoreFailedSources=true
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $analyzer = Join-Path $output 'Knowledge.SemanticAnalyzer.dll'
-          if (!(Test-Path $analyzer)) { throw "Roslyn analyzer output missing" }
-          "KNOWLEDGE_ROSLYN_ANALYZER=$analyzer" >> $env:GITHUB_ENV
-      - name: Qualify actual Roslyn symbols on synthetic primary Git solution
-        run: python -m unittest discover -s tests -p test_semantic_index.py -v
+          "KNOWLEDGE_ROSLYN_ANALYZER=$(Join-Path $output 'Knowledge.SemanticAnalyzer.dll')" >> $env:GITHUB_ENV
+      - name: Server domain and transport regressions
+        run: python -m unittest discover -s tests -p "test_server*.py" -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: DSH server client tests
+        working-directory: Knowledge/dsh
+        run: npm test
 
   mssql:
     runs-on: ubuntu-latest
@@ -119,7 +72,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-dev.lock
-      - run: python -m pip install --no-build-isolation ".[server]"
+      - run: python -m pip install --no-build-isolation .
       - name: Install Microsoft ODBC 18 if needed
         shell: bash
         run: |
@@ -138,8 +91,7 @@ jobs:
           docker run --detach --rm --name knowledge-test-sql \
             -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e "MSSQL_SA_PASSWORD=$password" \
             -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
-          echo "KNOWLEDGE_TEST_MSSQL_UPGRADE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeUpgradeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
-          echo "KNOWLEDGE_TEST_MSSQL_NORMALIZE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeNormalizeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
+          echo "KNOWLEDGE_TEST_MSSQL_INIT=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeInitTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL_SCALE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeScaleTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
       - name: Create isolated test database
@@ -158,8 +110,7 @@ jobs:
               raise SystemExit('SQL Server did not become ready')
           try:
               connection.execute('CREATE DATABASE KnowledgeTest')
-              connection.execute('CREATE DATABASE KnowledgeUpgradeTest')
-              connection.execute('CREATE DATABASE KnowledgeNormalizeTest')
+              connection.execute('CREATE DATABASE KnowledgeInitTest')
               connection.execute('CREATE DATABASE KnowledgeScaleTest')
               connection.execute('ALTER DATABASE KnowledgeScaleTest SET RECOVERY SIMPLE')
           finally:

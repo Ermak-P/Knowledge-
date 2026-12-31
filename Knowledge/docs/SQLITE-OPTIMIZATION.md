@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # SQLite performance and compatible maintenance
 
 This revision retains the existing SQLite format, revision tables, optional operations, journal format,

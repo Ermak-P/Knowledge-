@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # K48–K54: background Learning and bounded work
 
 | ID | Change | Qualification |

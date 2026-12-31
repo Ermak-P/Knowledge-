@@ -4,11 +4,11 @@ import unittest
 import uuid
 from importlib.resources import files
 
-from knowledge.core.util import canonical_json, digest, loads, KnowledgeError
-from knowledge.server import documents, engineering, semantic, storage_v5
+from knowledge.shared.util import canonical_json, digest, loads, KnowledgeError
+from knowledge.server import documents, engineering, semantic
 from knowledge.server.mssql import SqlServer
 from knowledge.server.semantic_storage import Encoder, Reader, read_graph
-from confluence_fixtures import document
+from server_document_fixture import document
 
 
 def graph():
@@ -60,7 +60,7 @@ class ProofContract(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('KNOWLEDGE_TEST_MSSQL'),'requires disposable SQL Server')
 class NormalizedSql(unittest.TestCase):
     def setUp(self):
-        self.db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);self.db.install()
+        self.db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);self.db.initialize()
         s=uuid.uuid4().hex;self.project='v6-'+s;self.token=self.db.provision('v6-org-'+s,self.project,'admin-'+s,'admin')
         with self.db.transaction() as c:
             self.pid,_,_,_=self.db.authorize(c,self.token,self.project,'admin',True)
@@ -106,7 +106,7 @@ class NormalizedSql(unittest.TestCase):
         new={**row,'revision':2,'data':{'status':'active','value':'new'}}
         with self.db.transaction() as c:
             for _ in range(2):semantic.publish(c,self.pid,(meta,nodes,edges,di))
-            engineering.persist(c,self.pid,row,'legacy')
+            engineering.persist(c,self.pid,row,'native')
             engineering.persist(c,self.pid,new,'native')
             self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.semantic_files WHERE project_id=?',self.pid).fetchone()[0],1)
             raw,hashed=c.execute('SELECT metadata,digest FROM kn.semantic_graphs WHERE project_id=?',self.pid).fetchone()
@@ -122,54 +122,3 @@ class NormalizedSql(unittest.TestCase):
             origin,raw=c.execute('SELECT origin,payload FROM kn.engineering_current_data WHERE project_id=?',self.pid).fetchone()
             self.assertEqual((origin,loads(raw)),('native',new))
             self.assertEqual([loads(r[0]) for r in c.execute('SELECT payload FROM kn.engineering_history WHERE project_id=? ORDER BY revision',self.pid)],[row,new])
-
-
-@unittest.skipUnless(os.environ.get('KNOWLEDGE_TEST_MSSQL_NORMALIZE'),'requires dedicated v5 upgrade database')
-class UpgradeFromV5(unittest.TestCase):
-    def test_populated_upgrade_atomic_and_idempotent(self):
-        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL_NORMALIZE'])
-        meta,nodes,edges,di=graph();s=scope(meta)
-        page1,body=documents.prepare(document())
-        page2,_=documents.prepare(document(version=2))
-        row={'kind':'decision','id':'sample','revision':1,'data':{'status':'active','value':'old'}}
-        with db.transaction() as c:
-            c.execute("EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
-            for name in ('schema.sql','schema_v2.sql','schema_v3.sql','schema_v4.sql','schema_v5.sql'):
-                c.execute(files('knowledge.server').joinpath(name).read_text(encoding='utf-8'))
-            storage_v5.upgrade(c)
-            c.execute('UPDATE kn.schema_version SET version=5')
-            c.execute("INSERT INTO kn.organizations(name) VALUES(N'org')")
-            c.execute("INSERT INTO kn.projects(organization_id,name) VALUES(1,N'old')")
-            c.execute("INSERT INTO kn.documents VALUES(1,?,2,?,'available',?)",page2['identity'],page2['snapshot'],canonical_json(page2))
-            for m in (page1,page2):
-                c.execute('INSERT INTO kn.document_versions VALUES(1,?,?,?,?,?,?)',m['snapshot'],m['identity'],m['version'],m['content_hash'],canonical_json(m),body)
-            c.execute('INSERT INTO kn.semantic_graphs VALUES(1,?,?,?,?)',s,meta['identity'],canonical_json(meta),digest(meta))
-            for n in nodes:
-                c.execute('INSERT INTO kn.semantic_nodes VALUES(1,?,?,?,?)',s,digest(n['id']),canonical_json(n),digest(n))
-            for i,e in enumerate(edges):
-                c.execute('INSERT INTO kn.semantic_edges VALUES(1,?,?,?,?,?,?)',s,i,digest(e['from']),digest(e['to']),canonical_json(e),digest(e))
-            for d in di:
-                c.execute('INSERT INTO kn.semantic_di VALUES(1,?,?,?,?)',s,digest(d),canonical_json(d),digest(d))
-            c.execute("INSERT INTO kn.engineering_history VALUES(1,'decision','sample',1,'native',?,?)",canonical_json(row),digest(row))
-            # Deliberately corrupt the current copy, preserving the original in history.
-            c.execute("INSERT INTO kn.engineering_current VALUES(1,'decision','sample',1,'native','active',N'{}',?)",digest(row))
-        with self.assertRaisesRegex(KnowledgeError,'engineering-current-history-mismatch'):
-            db.install()
-        with db.transaction() as c:
-            self.assertEqual(c.execute('SELECT version FROM kn.schema_version').fetchone()[0],5)
-            self.assertIsNone(c.execute("SELECT OBJECT_ID('kn.document_bodies')").fetchone()[0])
-            self.assertEqual(c.execute('SELECT payload FROM kn.semantic_nodes WHERE id=?',digest('A')).fetchone()[0],canonical_json(nodes[0]))
-            c.execute('UPDATE kn.engineering_current SET payload=?',canonical_json(row))
-        db.install();db.install();db.check_schema()
-        with db.transaction() as c:
-            self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.document_bodies').fetchone()[0],1)
-            self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.document_versions').fetchone()[0],2)
-            for m in (page1,page2):
-                self.assertEqual(documents.read_version(c,1,{'kind':'confluence','identity':m['identity'],'revision':m['version'],'snapshot':m['snapshot']})[:2],(m,body))
-            restored,reader=read_graph(c,1,s,*c.execute('SELECT metadata,digest FROM kn.semantic_graphs').fetchone())
-            self.assertEqual(restored,{**{k:v for k,v in meta.items() if k!='projects'},'compiled_project_count':len(meta['projects'])})
-            for kind,table,expected,checksum in [('node','semantic_nodes',nodes,'digest'),('edge','semantic_edges',edges,'digest'),('di','semantic_di',di,'id')]:
-                actual=reader.decode_many(c.execute('SELECT payload,'+checksum+' FROM kn.'+table).fetchall(),kind)
-                self.assertEqual(sorted(map(canonical_json,actual)),sorted(map(canonical_json,expected)))
-            self.assertEqual(c.execute('SELECT COUNT(*) FROM kn.semantic_files').fetchone()[0],1)
-            self.assertEqual(loads(c.execute('SELECT payload FROM kn.engineering_current_data').fetchone()[0]),row)

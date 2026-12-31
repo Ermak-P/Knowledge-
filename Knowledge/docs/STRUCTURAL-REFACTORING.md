@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Structural refactoring — 2026-12-27
 
 Baseline: `cd45dc0b11fb36db82df18d8f8ba17c0ab8d484d`.

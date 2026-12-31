@@ -1,7 +1,7 @@
 """Server-owned Git Discovery. No client path, revision or shell execution."""
 from pathlib import Path
-from knowledge.core.discovery_source import git, primary_inventory, primary_blobs, extract, VERSION, inventory_policy
-from knowledge.core.util import require, digest
+from knowledge.shared.discovery_source import git, primary_inventory, primary_blobs, extract, VERSION, inventory_policy
+from knowledge.shared.util import require, digest
 
 
 def source_ref(config):

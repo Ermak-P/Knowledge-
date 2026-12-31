@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isPageRead, snapshotFromResult, recordPage } from '../confluence.js';
+import { isPageRead, snapshotFromResult } from '../confluence.js';
 
 test('only actual Confluence MCP page reads are selected',()=>{
   for (const name of ['mcp__confluence__confluence_get_page','mcp__atlassian__getConfluencePage','mcp__confluence__get_page'])
@@ -45,14 +45,4 @@ test('Confluence Server MCP metadata envelope preserves native revision and Mark
     {metadata:{...metadata,content:{...metadata.content,truncated:true}}},
     {metadata:{...metadata,content:undefined}},{metadata:{...metadata,version:undefined}}])
     assert.equal(snapshotFromResult(wrapped(input)),undefined);
-});
-
-test('conflicting reads and oversize pages are reported, never truncated or overwritten',()=>{
-  const state={pages:new Map(),confluenceReads:0,confluenceGaps:0,confluenceConflicts:new Set()};
-  recordPage(state,result(page));recordPage(state,result(page));
-  assert.equal(state.pages.size,1);
-  recordPage(state,result({...page,content:'conflicting'}));
-  assert.equal(state.pages.size,0);assert.equal(state.confluenceGaps,1);
-  recordPage(state,result({...page,id:'102',content:'x'.repeat(4*1024*1024)}));
-  assert.equal(state.pages.size,0);assert.equal(state.confluenceGaps,2);
 });

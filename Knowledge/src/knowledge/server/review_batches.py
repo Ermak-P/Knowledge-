@@ -1,7 +1,7 @@
 """Revision-aware native SQL review, using the existing pure lifecycle contract."""
-from knowledge.core import lifecycle as life
-from knowledge.core.record_schema import empty
-from knowledge.core.util import canonical_json, digest, loads, require
+from knowledge.shared import lifecycle as life
+from knowledge.shared.record_schema import empty
+from knowledge.shared.util import canonical_json, digest, loads, require
 from .domain import bounded_text, integer, links, verified_patch
 from .indexes import graph_neighborhood, insert_rows, update_claim_indexes, update_evidence_paths
 
@@ -89,12 +89,12 @@ def apply(c,pid,actor,generation,identifier,batch,changes):
             new.append((pid,i,kind,record['type'],record.get('status'),state,successor,revision))
         else:
             updates.append((record['type'],record.get('status'),state,successor,revision,pid,i))
-        envelope=dict(id=i,kind=kind,revision=revision,lifecycle=state,successor=successor,plan=identifier,reason=batch['reason'],source=batch['source'],captured_at=life.now(),verified_at=None)
+        envelope=dict(lifecycle=state,successor=successor,review_id=identifier,reason=batch['reason'],source=batch['source'])
         history.append((pid,i,revision,payload,hashed,actor,canonical_json(envelope)))
         c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id=?',pid,i)
         edges.extend((pid,i,target,relation) for target,relation in links(kind,record))
         if successor:edges.append((pid,i,successor,'successor'))
-    insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor','legacy_payload'),history)
+    insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor','review_metadata'),history)
     insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision'),new)
     for args in updates:c.execute('UPDATE kn.records SET type=?,status=?,lifecycle=?,successor=?,revision=? WHERE project_id=? AND id=?',*args)
     insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),edges)

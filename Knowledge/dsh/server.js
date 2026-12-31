@@ -19,6 +19,8 @@ export function serverSettings(config) {
     throw Error('Knowledge: remote server requires HTTPS (HTTP only on loopback)');
   const tokenEnv=config.serverTokenEnv??'KNOWLEDGE_TOKEN';
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv)) throw Error('Knowledge: invalid token environment variable');
+  const initTokenEnv=config.serverInitTokenEnv??'KNOWLEDGE_INIT_TOKEN';
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(initTokenEnv) || initTokenEnv===tokenEnv) throw Error('Knowledge: invalid initialization token environment variable');
   const projects=new Map();
   for (const [path,project] of Object.entries(config.serverProjects??{})) {
     if (!isAbsolute(path) || typeof project!=='string' || !project.trim() || project.length>128)
@@ -32,7 +34,7 @@ export function serverSettings(config) {
   if(!Number.isSafeInteger(timeout)||timeout<1000||timeout>30000)throw Error('Knowledge: invalid server timeout');
   const spoolDir=config.serverSpoolDir??join(homedir(),'.knowledge','server-outbox');
   if(typeof spoolDir!=='string'||!isAbsolute(spoolDir))throw Error('Knowledge: serverSpoolDir must be absolute');
-  return {spoolDir,url:new URL(url.pathname.replace(/\/$/,'')+'/v1/rpc',url).href,tokenEnv,projects,timeout,
+  return {spoolDir,url:new URL(url.pathname.replace(/\/$/,'')+'/v1/rpc',url).href,tokenEnv,initTokenEnv,projects,timeout,
     learning:config.semanticLearning!==false,autoRefresh:config.autoUpdateOnStale!==false,collectDocuments:config.serverCollectConfluence===true,confluenceInstance:config.confluenceInstance,reviewTimeout:Math.min(300000,Math.max(1000,config.reviewTimeoutMs??60000))};
 }
 
@@ -230,7 +232,7 @@ export function applyServer(ctx,config) {
     }catch(error){console.error('[knowledge-dsh] outbox unavailable: '+errorText(error));}
     finally{flushing.delete(project);}
   }
-  for(const [name,action] of [['knowledge-status','status'],['knowledge-update','enqueue'],['knowledge-init','status'],['knowledge-learning-retry','retry'],['knowledge-semantic-refresh','semantic'],['knowledge-confluence','document_list']]){
+  for(const [name,action] of [['knowledge-status','status'],['knowledge-update','enqueue'],['knowledge-init','initialize'],['knowledge-learning-retry','retry'],['knowledge-semantic-refresh','semantic'],['knowledge-confluence','document_list']]){
     ctx.commands.register({name,description:'Knowledge server: '+name,handler:async({agent,rawInput,signal})=>{
       if(rawInput?.trim()&&action!=='document_list')return {kind:'error',text:'Knowledge: no arguments expected'};
       const expected=binding(agent),rev=version(agent.session);
@@ -243,7 +245,7 @@ export function applyServer(ctx,config) {
         }
         if(action==='document_list')void flush(expected.project).then(()=>reviewDocuments(expected,agent));
         if(action==='retry'){await flush(expected.project);return {kind:'success',text:JSON.stringify({pending:outbox.records().filter(v=>v.project===expected.project).length,failed:outbox.failures().filter(v=>v.project===expected.project)})};}
-        const result=await rpc(expected.project,action==='semantic'?'enqueue':action,action==='enqueue'||action==='semantic'?{kind:action==='semantic'?'refresh-semantic':'refresh-source',key:randomUUID()}:{},signal);
+        const result=action==='initialize' ? await serverRpc({...options,tokenEnv:options.initTokenEnv,timeout:30000},expected.project,'initialize',{},signal) : await rpc(expected.project,action==='semantic'?'enqueue':action,action==='enqueue'||action==='semantic'?{kind:action==='semantic'?'refresh-semantic':'refresh-source',key:randomUUID()}:{},signal);
         if(binding(agent)?.root!==expected.root||version(agent.session)!==rev)return {kind:'error',text:'Knowledge: workspace changed; inspect the original project'};
         return {kind:'success',text:JSON.stringify(result,null,2)};
       }catch(error){return {kind:'error',text:errorText(error)};}

@@ -1,5 +1,5 @@
 """Per-job durable extraction checkpoints. Never visible as published source."""
-from knowledge.core.util import canonical_json,digest,loads,require
+from knowledge.shared.util import canonical_json,digest,loads,require
 from .indexes import insert_rows
 
 

@@ -28,13 +28,11 @@ const fileTask=(path,quote,expected)=>({objective:'Write '+path,codingFiles:[pat
 const source='App/Calculator.cs'
 
 const sdkScenarios=['build repair','test repair','TDD RED GREEN and refactor','TDD refactor rollback','TDD external Coding drift','existing RED recovery','existing RED recovery with project discovery','blocking quality rejects a wrong oracle']
-for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','read-only Knowledge MCP','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
+for(const scenario of ['first-attempt acceptance','native terminal conclusion','native conclusion preserves a blocked result','native conclusion with pending approval','planning metadata drift','local route without reasoning capability','review repair','Knowledge MCP protocol faults','Knowledge MCP disconnect','review refusal','repair limit','two tasks','verification cancellation','missing verification infrastructure','replaced check result','repeated tool errors','out-of-scope write',...sdkScenarios])test(
   'native Harness lifecycle with '+scenario,
-  {timeout:180000,skip:scenario==='read-only Knowledge MCP'&&!process.env.DSH_KNOWLEDGE_PYTHON||
-    sdkScenarios.includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
+  {timeout:180000,skip:sdkScenarios.includes(scenario)&&process.env.DSH_DOTNET_ACCEPTANCE!=='1'},
   async t=>{
   const repair=scenario==='review repair'
-  const knowledge=scenario==='read-only Knowledge MCP'
   const knowledgeFaults=scenario==='Knowledge MCP protocol faults'||scenario==='Knowledge MCP disconnect'
   const disconnect=scenario==='Knowledge MCP disconnect'
   const faultTools=(disconnect?['disconnect']:['malformed','denied','timeout','timeout','disconnect']).map(name=>'mcp__knowledge__'+name)
@@ -95,28 +93,11 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     await ctx.plugin(LocalSpillStore,{root:join(tmp,'spill'),cleanupPeriodDays:0})
     await ctx.plugin(spillPolicy,{maxInlineTokens:256})
   }
-  const knowledgeTool='mcp__knowledge__knowledge_context'
-  let databaseStatus
-  const knowledgeRoot=join(tmp,'knowledge')
-  if(knowledge){
-    const python=process.env.DSH_KNOWLEDGE_PYTHON
-    mkdirSync(knowledgeRoot)
-    const cli=command=>execFileSync(python,['-I','-B','-X','utf8','-m','knowledge.core.cli',command,'--root',knowledgeRoot],{encoding:'utf8'})
-    cli('init')
-    databaseStatus=()=>JSON.parse(cli('status'))
-    await ctx.plugin(mcp,{transport:'stdio',serverName:'knowledge',command:python,
-      args:['-I','-B','-X','utf8','-m','knowledge.adapters.dsh.mcp','--root',knowledgeRoot],cwd:tmp,failOnStartupError:true,
-      toolCallTimeoutMs:2000,reconnect:{enabled:false}})
-    const discovered=ctx.tools.getAll().map(tool=>tool.name).filter(name=>name.startsWith('mcp__knowledge__'))
-    assert.ok(discovered.includes(knowledgeTool),discovered.join(', '))
-    assert.ok(!discovered.some(name=>/submit|candidate/.test(name)))
-  }
   if(knowledgeFaults){
     await ctx.plugin(mcp,{transport:'stdio',serverName:'knowledge',command:process.execPath,
       args:[fileURLToPath(new URL('../fixtures/mcp-fault-server.mjs',import.meta.url))],
       cwd:tmp,failOnStartupError:true,startupTimeoutMs:5000,toolCallTimeoutMs:60000,reconnect:{enabled:false}})
   }
-  const before=databaseStatus?.()
   const request=recovery?'Fix App/App.csproj with the existing ArithmeticTests/ArithmeticTests.csproj suite':tdd?'Implement the special case where Calculator.Sum(10, 5) returns 16, preserving other sums':dotnet||unavailable?'Restore the existing calculator sum behavior':repair?'Write repaired to value.txt':two?'Write first to value.txt and second to other.txt':'Write first to value.txt'
   const task=fileTask('value.txt',two?'Write first to value.txt':request,repair?'value.txt contains repaired':'value.txt contains first')
   const alternate=fileTask('other.txt','second to other.txt','other.txt contains second')
@@ -181,7 +162,6 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     ['harness_run',{}],
     ...repeatedErrors?Array.from({length:3},()=>readFile('missing.txt')):[],
     ...knowledgeFaults?[...faultTools.map(name=>[name,{}]),readFile('.gitignore')]:[],
-    ...knowledge?[[knowledgeTool,{task:'write the value'}],['mcp__knowledge__knowledge_get_claim',{identifier:'missing'}]]:[],
     ...planningDrift?[readFile('.gitignore')]:[],
     ...planningSteps(tdd?[tddTask]:unavailable?[unavailableTask]:dotnet?[buildTask]:two?[task,alternate]:[task],dotnet||tdd||unavailable?[selectedScope]:[]),
     ...planningDrift?[]:[output({verdict:'pass',detail:'Independent plan covers the original request'})],
@@ -238,7 +218,7 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     if(exec.name.startsWith('mcp__knowledge__'))knowledgeResults.push(final)
   })
   await ctx.plugin(Loader)
-  const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledge?[knowledgeTool]:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
+  const entry=await ctx.loader.create({name:new URL('../../src/engineering.ts',import.meta.url).href,config:{workspace:root,...((dotnet||unavailable)&&!tdd?{tddMode:'off'}:{}),fingerprintStrategy:process.env.DSH_FINGERPRINT_STRATEGY??'auto',maxAttempts:limit?2:3,knowledgeReadTimeoutMs:1000,discoveredFacts,concludeRootTurn,...(awaitingApproval?{planApproval:'always'}:{}),readOnlyTools:knowledgeFaults?faultTools:[],presets:{planning:null,coding:null,testing:null,refactoring:null,verification:null,reviewing:null}}})
   await ctx.loader.await()
   await ctx.loader.resolve(entry).fiber?.await()
   assert.ok(ctx.tools.getAll().some(tool=>tool.name==='harness_run'))
@@ -384,14 +364,6 @@ for(const scenario of ['first-attempt acceptance','native terminal conclusion','
     assert.ok(names.includes('structured_output'),'read-only child retains structured output')
     assert.ok(names.includes('read'),'read-only child must retain native read')
     for(const name of ['write','edit','bash','pwsh','harness_run'])assert.ok(!names.includes(name),'read-only child must not advertise '+name)
-  }
-  if(knowledge){
-    assert.equal(knowledgeResults.length,2)
-    assert.equal(knowledgeResults[0].isError,false)
-    assert.equal(JSON.parse(knowledgeResults[0].value.content[0].text).ok,true)
-    assert.equal(knowledgeResults[1].isError,true)
-    assert.match(knowledgeResults[1].content[0].text,/outside the assigned role|unknown tool|not available|not found/i)
-    assert.deepEqual(databaseStatus(),before)
   }
   if(knowledgeFaults){
     assert.deepEqual(knowledgeResults.map(result=>result.isError),faultTools.map(()=>true))

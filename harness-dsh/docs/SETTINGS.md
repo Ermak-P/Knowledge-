@@ -26,36 +26,8 @@ The optional native `harness-dsh-ui` package registers a session-scoped `convers
 
 ## Knowledge writer ownership
 
-`knowledgeWriter` accepts `auto` (default), `standalone` or `harness`.
-With native `knowledge-dsh` registered, it is always the sole automatic
-Discovery/Learning owner, even when legacy `knowledgeDiscoveryPython` is set.
-Harness does not also run its Python collector. Without the native plugin,
-`auto` preserves the legacy opt-in Python behavior; `standalone` disables
-legacy Harness writes entirely. `harness` explicitly selects legacy ownership
-only if no native owner is registered. Remove the external MCP duplicate when
-using the standalone plugin. `knowledgeReadTimeoutMs` remains the deadline for
-external MCP reads; native reads and their automatic maintenance use the
-standalone plugin's independent budgets. Two consecutive actual native
-transport failures open the per-run read circuit rather than mistaking an
-in-progress update for a failed transport.
-
-## Automatic Knowledge Discovery (legacy opt-in)
-
-`knowledgeDiscoveryPython` is the absolute path to the trusted installed
-Knowledge Python interpreter outside the repository. Omit it to preserve the
-previous behavior. With it configured, the host runs the fixed
-`knowledge scan --root PROJECT --automatic` invocation before Planning and
-after a successful final review and trusted acceptance. Both steps use the
-same handoff journal, display elapsed time, and record skipped, partial,
-successful or failed results. They use the existing `checkTimeoutMs`,
-session cancellation, native shell policy and Windows job supervisor.
-No agent receives maintenance tools or shell permission. Failures with
-confirmed process cleanup are advisory; cancellation or unconfirmed cleanup
-uses the existing blocked/cancelled ownership contract. Post-review source
-freshness is checked again. Only main produces pending candidates; branch
-previews do not modify the main queue. Canonical approval remains explicit.
-Automatic extraction is lexical; Planning can use existing native LSP with
-the bounded changed-file hints. Update the installed Knowledge package
-before enabling this setting, and rebuild the UI from this checkout.
-
-Automatic Knowledge has two host stages: **Актуализация Knowledge** before Planning reads only the remote-default committed sources, while **Обучение Knowledge** after final Reviewing collects exact durable user quotations and primary-backed technical observations. Explicit remember/from-now-on instructions are also retained on blocked runs when cleanup is safe. Existing passive memory is delivered by role. Technical observations remain candidates subject to normal approval; learning cannot authorize execution or change acceptance.
+The standalone knowledge-dsh plugin is the sole Discovery/Learning owner.
+Set `knowledgeWriter` to `auto` (default) or `standalone`. No local Python
+collector is available. Configure the shared SQL Server service in the
+Knowledge plugin. `knowledgeReadTimeoutMs` remains the deadline for
+external MCP reads; native Knowledge reads use the plugin's own budgets.

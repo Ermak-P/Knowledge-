@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Engineering knowledge · K17–K21
 
 The later [K22–K28 operations](ENGINEERING-K22-K28.md) extend this layer with temporary worktree knowledge, evaluation, vocabulary, architecture maps, monitoring observations and gap inventory.

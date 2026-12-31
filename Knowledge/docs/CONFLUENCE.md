@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Native Confluence knowledge
 
 Knowledge has two explicit source kinds: local Git/filesystem and Confluence.

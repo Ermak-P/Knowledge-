@@ -4,10 +4,9 @@ import logging
 import os
 import sys
 import time
-from knowledge.core.util import KnowledgeError, emit_json, loads, require
+from knowledge.shared.util import KnowledgeError, emit_json, loads, require
 from .mssql import SqlServer
 from .http import Server
-from .migrate import migrate
 
 
 def run_worker(db,configs,*,once=False,sleep=time.sleep):
@@ -42,7 +41,6 @@ def run_worker(db,configs,*,once=False,sleep=time.sleep):
 def main():
     parser=argparse.ArgumentParser(prog='knowledge-server')
     commands=parser.add_subparsers(dest='command',required=True)
-    commands.add_parser('install')
     commands.add_parser('enable-snapshot-reads')
     diagnostics=commands.add_parser('diagnostics')
     diagnostics.add_argument('--plans',action='store_true')
@@ -62,16 +60,6 @@ def main():
     p=commands.add_parser('worker')
     p.add_argument('--once',action='store_true')
     p.add_argument('--sources',help='Trusted server-side JSON project-to-checkout mapping')
-    p=commands.add_parser('bind-migration')
-    p.add_argument('--identity',required=True)
-    p.add_argument('--project',required=True)
-    p=commands.add_parser('migrate')
-    p.add_argument('--sqlite',required=True)
-    p.add_argument('--identity',required=True,help='Exact metadata.project value from the source database')
-    p.add_argument('--project',required=True)
-    p.add_argument('--apply',action='store_true')
-    p.add_argument('--archive-dir',help='Protected external directory for verified SQLite migration backups')
-    p.add_argument('--expected-digest',help='SHA-256 digest returned by migration preview')
     commands.add_parser('compact-jobs')
     p=commands.add_parser('rpc')
     p.add_argument('--project',required=True)
@@ -79,17 +67,13 @@ def main():
     args=parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
-        # Preview needs no server, database driver or access token.
-        if args.command=='migrate' and not args.apply:
-            emit_json(migrate(None,args.sqlite,args.identity,args.project,'',False))
-            return 0
         db=SqlServer(os.environ.get('KNOWLEDGE_MSSQL'),snapshot_reads=os.environ.get('KNOWLEDGE_SNAPSHOT_READS')=='1')
         token=os.environ.get('KNOWLEDGE_TOKEN','')
-        if args.command!='install':
+        init_token=os.environ.get('KNOWLEDGE_INIT_TOKEN')
+        # Only the authenticated /knowledge-init RPC may bootstrap an empty DB.
+        if args.command!='serve' or not init_token:
             db.check_schema()
-        if args.command=='install':
-            db.install()
-        elif args.command=='enable-snapshot-reads':
+        if args.command=='enable-snapshot-reads':
             db.enable_snapshot_reads();emit_json({'ok':True,'snapshot_isolation':'enabled'})
         elif args.command=='diagnostics':
             from .diagnostics import report
@@ -107,20 +91,15 @@ def main():
             db.revoke(token)
         elif args.command=='revoke-principal':
             db.revoke_principal(args.principal)
-        elif args.command=='bind-migration':
-            db.bind_migration(args.project,args.identity,token)
-            emit_json({'ok':True,'project':args.project,'source_identity':args.identity})
         elif args.command=='serve':
             require(1<=args.port<=65535 and 1<=args.max_connections<=128,'invalid-server-options')
-            with Server(('127.0.0.1',args.port),db,args.max_connections,os.environ.get('KNOWLEDGE_METRICS_TOKEN')) as server:
+            with Server(('127.0.0.1',args.port),db,args.max_connections,os.environ.get('KNOWLEDGE_METRICS_TOKEN'),init_token) as server:
                 server.serve_forever()
         elif args.command=='worker':
             from pathlib import Path
             configs=loads(Path(args.sources).read_text(encoding='utf-8')) if args.sources else {}
             require(isinstance(configs,dict) and len(configs)<=1000 and all(isinstance(conf,dict) and {'root','ref'}<=set(conf)<={'root','ref','semantic'} for conf in configs.values()),'invalid-source-configuration')
             run_worker(db,configs,once=args.once)
-        elif args.command=='migrate':
-            emit_json(migrate(db,args.sqlite,args.identity,args.project,token,True,args.expected_digest,args.archive_dir))
         elif args.command=='compact-jobs':
             emit_json({'compacted':db.compact_jobs()})
         elif args.command=='rpc':

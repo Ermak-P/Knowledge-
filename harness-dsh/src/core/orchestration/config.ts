@@ -1,5 +1,3 @@
-import {realpathSync,statSync} from 'node:fs'
-import {isAbsolute,relative,resolve,sep} from 'node:path'
 import {projectRoot} from '../../dotnet/index.ts'
 import {evidenceBase} from '../evidence/check-evidence.ts'
 import {validateAnalyzerPath} from '../../dotnet/compiler/semantic-build.ts'
@@ -9,16 +7,16 @@ import {roleOutputLimits,defaultAgentTextLimit} from '../recovery/agent-progress
 import {roles} from './role-policy.ts'
 
 // Settings consumed by the shared runtime or its two platform adapters.
-const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","knowledgeDiscoveryPython","knowledgeWriter","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
+const supportedSettings=new Set(["workspace","checkEvidenceDirectory","experimentalSemanticCompilation","semanticFactsAnalyzer","experimentalEvaluatedGraph","experimentalCompilerProvenance","nativeTaskAssembly","discoveredFacts","concludeRootTurn","recoveryLimits","maxAttempts","fingerprintStrategy","fingerprintBudgetMs","fingerprintRecoveryBudgetMs","fingerprintMetrics","checkTimeoutMs","knowledgeReadTimeoutMs","knowledgeWriter","roleOutputLimits","agentTextLimit","readOnlyTools","presets","subagentReasoningEffort","planApproval","tddMode","trustedLocalExecution","opencodeAgents"])
 export function assertKnownEngineeringSettings(config){
   if(!config||typeof config!=='object'||Array.isArray(config))throw Error('invalid engineering settings')
   const unknown=Object.keys(config).filter(key=>!supportedSettings.has(key)).sort()
   if(unknown.length)throw Error('unknown engineering settings: '+unknown.join(', '))
 }
 
-// Native registration takes precedence over legacy implicit Harness writes.
+// Native Knowledge is the only writer.
 export function knowledgeWriteOwner(mode,native,python){
-  return native?'standalone':mode==='standalone'||!python?'none':'harness'
+  return native?'standalone':'none'
 }
 
 // Validate and resolve configuration before mounting any runtime hooks.
@@ -50,19 +48,7 @@ export function resolveEngineeringConfig(config){
   const knowledgeReadTimeoutMs=config.knowledgeReadTimeoutMs??8000
   if(!Number.isInteger(knowledgeReadTimeoutMs)||knowledgeReadTimeoutMs<1000||knowledgeReadTimeoutMs>60000)throw Error('invalid knowledgeReadTimeoutMs')
   const knowledgeWriter=config.knowledgeWriter??'auto'
-  if(!['auto','standalone','harness'].includes(knowledgeWriter))throw Error('invalid knowledgeWriter')
-  if(knowledgeWriter==='harness'&&!config.knowledgeDiscoveryPython)throw Error('knowledgeWriter harness requires knowledgeDiscoveryPython')
-  let knowledgeDiscoveryPython
-  if(config.knowledgeDiscoveryPython!==undefined){
-    const value=config.knowledgeDiscoveryPython
-    if(typeof value!=='string'||!isAbsolute(value)||/[\r\n"\x00$&;!%^\x60]/.test(value))throw Error('knowledgeDiscoveryPython requires an absolute trusted Python interpreter')
-    // Invoke the configured venv path rather than its symlink target.
-    knowledgeDiscoveryPython=resolve(value)
-    const resolved=realpathSync.native(knowledgeDiscoveryPython)
-    if(!statSync(resolved).isFile()||[knowledgeDiscoveryPython,resolved].some(path=>{
-      const rel=relative(root,path);return !(rel==='..'||rel.startsWith('..'+sep)||isAbsolute(rel))
-    }))throw Error('knowledgeDiscoveryPython must be an installed interpreter outside the workspace')
-  }
+  if(!['auto','standalone'].includes(knowledgeWriter))throw Error('invalid knowledgeWriter: use standalone or auto')
   if(config.roleOutputLimits!==undefined&&(!config.roleOutputLimits||typeof config.roleOutputLimits!=='object'||Array.isArray(config.roleOutputLimits)))throw Error('invalid roleOutputLimits')
   const outputLimits={...roleOutputLimits,...(config.roleOutputLimits??{})}
   if(Object.keys(outputLimits).some(r=>!roles.includes(r)||!Number.isInteger(outputLimits[r])||outputLimits[r]<512||outputLimits[r]>65536))throw Error('invalid roleOutputLimits')
@@ -79,5 +65,5 @@ export function resolveEngineeringConfig(config){
   if(!['auto','always','on-request'].includes(approval))throw Error('invalid planApproval')
   const tddMode=config.tddMode??'auto'
   if(!['auto','off'].includes(tddMode))throw Error('invalid tddMode')
-  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeWriter,...(knowledgeDiscoveryPython?{knowledgeDiscoveryPython}:{}),outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
+  return {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeWriter,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}
 }

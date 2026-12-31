@@ -1,6 +1,6 @@
 """Durable leased jobs for Roslyn and source-verified semantic lessons."""
 import uuid
-from knowledge.core.util import loads,canonical_json,digest,require,KnowledgeError
+from knowledge.shared.util import loads,canonical_json,digest,require,KnowledgeError
 from .domain import ROLES
 from .leases import heartbeat
 from . import semantic,lessons,review_batches

@@ -1,5 +1,5 @@
 """Lossless compact source-file metadata and minimal derived observations."""
-from knowledge.core.util import canonical_json, digest, loads, require
+from knowledge.shared.util import canonical_json, digest, loads, require
 
 FIELDS=('primary_blob','hash','bytes','partition','analysis_status')
 COLUMNS='primary_blob,content_hash,byte_count,partition_key,analysis_status'

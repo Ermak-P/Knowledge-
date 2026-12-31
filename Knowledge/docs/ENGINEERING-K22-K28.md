@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Knowledge · K22–K28
 
 These features complete the numbered audit roadmap. They keep existing

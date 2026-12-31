@@ -63,7 +63,6 @@ export interface EngineeringRuntime<A extends AgentHandle=AgentHandle>{
   preflight(agent:A,root:string,signal:AbortSignal,plan?:ExecutionTask[]):Promise<unknown>
   confirmWorkspaceChange?(call:ToolCall<A>,reason:string,signal:AbortSignal):Promise<'allowed-once'|'rejected'|'cancelled'|'unavailable'>
   knowledgeNative?(agent:A):boolean
-  knowledgeDiscovery?(agent:A,root:string,python:string,signal:AbortSignal,timeoutMs:number,options?:{when:'before'|'after',payload?:unknown}):Promise<any>
   startAgent(request:AgentRequest):Promise<AgentActivation>
   reasoningEffort(agent:A,mode:string,signal:AbortSignal):Promise<string|undefined>
   canConcludeTurn(call:ToolCall<A>):boolean
@@ -79,7 +78,7 @@ export const engineeringRuntimeMethods=[
   'canConcludeTurn','concludeRoot','setWriteAuthorizer'
 ] as const satisfies readonly (keyof EngineeringRuntime)[]
 type AssertNever<T extends never>=T
-export type RuntimeCapabilityCoverage=AssertNever<Exclude<keyof EngineeringRuntime,typeof engineeringRuntimeMethods[number]|'agentStats'|'agentContext'|'knowledgeDiscovery'|'knowledgeNative'|'confirmWorkspaceChange'>>
+export type RuntimeCapabilityCoverage=AssertNever<Exclude<keyof EngineeringRuntime,typeof engineeringRuntimeMethods[number]|'agentStats'|'agentContext'|'knowledgeNative'|'confirmWorkspaceChange'>>
 export function assertEngineeringRuntime(runtime:unknown):asserts runtime is EngineeringRuntime{
   for(const name of engineeringRuntimeMethods)if(typeof (runtime as Record<string,unknown>|null|undefined)?.[name]!=='function')throw Error('Missing engineering runtime capability: '+name)
 }

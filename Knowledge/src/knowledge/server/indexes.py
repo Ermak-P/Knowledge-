@@ -1,11 +1,11 @@
 """Transactional inverted indexes and graph neighborhood reads for SQL Server.
 
 All identifiers are bound parameters. Search indexes are derived from canonical
-records, installed/backfilled atomically, and maintained with publication.
+records, installed atomically, and maintained with publication.
 """
 import re
-from knowledge.core.util import canonical_json, digest, loads, require
-from knowledge.core.record_schema import empty
+from knowledge.shared.util import canonical_json, digest, loads, require
+from knowledge.shared.record_schema import empty
 from .domain import links, merged_records, bounded_text, integer
 
 BATCH=100
@@ -50,7 +50,7 @@ def query_terms(task):
     return terms(task)[:MAX_TERMS]
 
 
-def update_claim_indexes(c,pid,records,*,legacy=False):
+def update_claim_indexes(c,pid,records):
     records=list(records)
     for ids in chunks([r['id'] for r in records]):
         for table in ('claim_terms','claim_statements'):
@@ -58,7 +58,7 @@ def update_claim_indexes(c,pid,records,*,legacy=False):
     insert_rows(c,'claim_statements',('project_id','id','statement_digest'),
                 ((pid,r['id'],digest(r['statement'])) for r in records))
     insert_rows(c,'claim_terms',('project_id','term','id'),
-                ((pid,t if legacy else bytes.fromhex(t),r['id']) for r in records for t in terms(r['statement'])))
+                ((pid,bytes.fromhex(t),r['id']) for r in records for t in terms(r['statement'])))
 
 
 def clear_source_index(c,pid,path_id):
@@ -66,19 +66,15 @@ def clear_source_index(c,pid,path_id):
     c.execute('DELETE FROM kn.source_observations WHERE project_id=? AND path_digest=?',pid,path_id)
 
 
-def insert_source_index(c,pid,path_id,observations,*,legacy=False,path=None,entry=None):
-    if legacy:
-        insert_rows(c,'source_observations',('project_id','path_digest','ordinal','payload','digest'),
-                    ((pid,path_id,i,canonical_json(item),digest(item)) for i,item in enumerate(observations)))
-    else:
-        from .source_storage import observation,proof_hash
-        def data():
-            for i,item in enumerate(observations):
-                value=observation(item,path,entry)
-                yield pid,path_id,i,value['line'],value['statement'],value['category'],int(value['unsupported']),proof_hash(value,path,entry['hash'])
-        insert_rows(c,'source_observations',('project_id','path_digest','ordinal','line','statement','category','unsupported','digest'),data())
+def insert_source_index(c,pid,path_id,observations,*,path,entry):
+    from .source_storage import observation,proof_hash
+    def data():
+        for i,item in enumerate(observations):
+            value=observation(item,path,entry)
+            yield pid,path_id,i,value['line'],value['statement'],value['category'],int(value['unsupported']),proof_hash(value,path,entry['hash'])
+    insert_rows(c,'source_observations',('project_id','path_digest','ordinal','line','statement','category','unsupported','digest'),data())
     insert_rows(c,'source_terms',('project_id','term','path_digest','ordinal'),
-                ((pid,t if legacy else bytes.fromhex(t),path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
+                ((pid,bytes.fromhex(t),path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
 
 
 def claim_candidates(c,pid,task,include_unconfirmed,source=None,paths=()):

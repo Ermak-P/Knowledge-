@@ -1,3 +1,5 @@
+> Historical design notes (schemas v1–v7). Not deployment instructions for the current fresh-only v8 server. See [current setup](../README.md).
+
 # K66–K80: shared SQL Server mode (preview, not production cutover)
 
 The target is one shared SQL Server database, accessed only by the Knowledge

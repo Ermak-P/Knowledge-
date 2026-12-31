@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # Проверка Knowledge после рефакторинга — 12 декабря 2026
 
 Проверяемая база: `c14111170bd4076a0e7645c15e4e82af37a69ed1`.

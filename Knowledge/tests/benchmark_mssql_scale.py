@@ -7,14 +7,14 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from fixtures import legacy_addition
-from knowledge.core.util import canonical_json, digest
+from server_fixtures import record_addition
+from knowledge.shared.util import canonical_json, digest
 from knowledge.server.mssql import SqlServer
 from knowledge.server.diagnostics import report
 
 
 def seed(db,pid,actor,pairs):
-    patch=legacy_addition('scale.ScaleSentinel','Synthetic IdentifierScaleSentinel',status='INFERRED')['records']
+    patch=record_addition('scale.ScaleSentinel','Synthetic IdentifierScaleSentinel',status='INFERRED')['records']
     claim=canonical_json(patch['claims'][0])
     evidence=canonical_json(patch['evidence'][0])
     for start in range(0,pairs,10000):
@@ -51,7 +51,7 @@ def main():
     dsn=os.environ['KNOWLEDGE_TEST_MSSQL_SCALE']
     target=int(os.environ.get('KNOWLEDGE_SCALE_RECORDS','1000000'))
     assert 2000<=target<=1000000 and target%2==0
-    db=SqlServer(dsn);db.install();db.enable_snapshot_reads();db.snapshot_reads=True
+    db=SqlServer(dsn);db.initialize();db.enable_snapshot_reads();db.snapshot_reads=True
     suffix=uuid.uuid4().hex;org='scale-org-'+suffix;project='scale-'+suffix
     admin=db.provision(org,project,'scale-admin-'+suffix,'admin')
     with db.transaction() as c:pid,_,_,actor=db.authorize(c,admin,project,'admin',True)

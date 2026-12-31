@@ -6,20 +6,19 @@ import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
-from fixtures import fixture,git,initialized,addition,legacy_addition
-from confluence_fixtures import document
-from knowledge.core import lifecycle as life, confluence as cf
-from knowledge.core.util import KnowledgeError,digest
+from server_fixtures import fixture,git,addition,record_addition
+from server_document_fixture import document
+from knowledge.shared import lifecycle as life, confluence as cf
+from knowledge.shared.util import KnowledgeError,digest
 from knowledge.server import documents,review_batches,background
 from knowledge.server.discovery import scan
 from knowledge.server.domain import context
 from knowledge.server.mssql import SqlServer
-from knowledge.server.migrate import migrate,snapshot
 
 
 class ContractTests(unittest.TestCase):
     def test_delta_requires_verified_exact_evidence(self):
-        records=legacy_addition()['records'];claim=records['claims'][0];source={'identity':'source','state':'captured'}
+        records=record_addition()['records'];claim=records['claims'][0];source={'identity':'source','state':'captured'}
         full=context(records,{'task':'synthetic basket','known':{}},1,source,{claim['id']})
         known=full['context_delivery']['fingerprints']
         next_=context(records,{'task':'synthetic basket','known':known},1,source,{claim['id']})
@@ -52,7 +51,7 @@ class ContractTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('KNOWLEDGE_TEST_MSSQL'),'requires disposable SQL Server')
 class NativeSqlTests(unittest.TestCase):
     def setUp(self):
-        self.db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);self.db.install();suffix=uuid.uuid4().hex;self.org='org-'+suffix;self.project='native-'+suffix
+        self.db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL']);self.db.initialize();suffix=uuid.uuid4().hex;self.org='org-'+suffix;self.project='native-'+suffix
         self.author=self.db.provision(self.org,self.project,'writer-'+suffix,'contributor');self.reviewer=self.db.provision(self.org,self.project,'reviewer-'+suffix,'reviewer');self.admin=self.db.provision(self.org,self.project,'admin-'+suffix,'admin')
     def call(self,action,request=None,token=None):return self.db.execute(token or self.author,self.project,action,request or {})
     def submit(self,batch,generation):return self.call('batch_submit',{'batch':batch,'expected_generation':generation})['id']
@@ -67,7 +66,7 @@ class NativeSqlTests(unittest.TestCase):
         new['operations'].append(life.op('supersede','claims','old',1,successor='new'))
         i=self.submit(new,1);self.approve(i)
         previous=self.call('lookup',{'id':'old','kind':'claims'});self.assertEqual(previous['lifecycle'],'superseded')
-        self.assertEqual(self.call('history',{'id':'old'})['items'][0]['legacy']['successor'],'new')
+        self.assertEqual(self.call('history',{'id':'old'})['items'][0]['review']['successor'],'new')
         self.assertEqual([r['id'] for r in self.call('context',{'task':'synthetic rule'})['claims']],['new'])
         with self.assertRaisesRegex(KnowledgeError,'stale-expected-revision'):self.submit(life.batch([life.op('retire','claims','new',0)],'Stale revision'),2)
         # A successor chain must terminate at an active record; reject retirement.
@@ -103,40 +102,17 @@ class NativeSqlTests(unittest.TestCase):
         other=self.submit(addition('disjoint','Unrelated reviewed rule','INFERRED'),0);self.approve(other)
         self.call('batch_review',{'id':result['proposal'],'decision':'approved'},self.admin)
         self.assertEqual(self.call('status')['generation'],2)
-    def test_migration_activates_pending_candidates_and_documents(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);store=initialized(root);store.submit(addition('pending','Pending synthetic candidate','INFERRED'));cf.register(store,document())
-            path=root/'.knowledge/store.sqlite3'
-            with snapshot(path) as source:identity=source.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
-            preview=migrate(None,path,identity,self.project,'',False);self.db.bind_migration(self.project,identity,self.admin)
-            migrate(self.db,path,identity,self.project,self.admin,True,preview['digest'])
-            self.assertEqual(self.call('status')['records'],0)
-            self.assertEqual(self.call('document_list')['items'][0]['state'],'unverified')
-            pending=self.call('legacy_candidates',token=self.reviewer)['items'];self.assertEqual(len(pending),1)
-            result=self.call('legacy_decide',{'id':pending[0]['id'],'decision':'submit','expected_generation':0},self.reviewer)
-            self.call('batch_review',{'id':result['proposal'],'decision':'approved'},self.admin)
-            self.assertEqual(self.call('status')['records'],2)
-            self.assertTrue(migrate(self.db,path,identity,self.project,self.admin,True,preview['digest'])['duplicate'])
-            self.assertFalse(self.call('legacy_candidates',token=self.reviewer)['items'])
-    def test_native_decision_dictionary_and_legacy_registry(self):
-        from knowledge.core import engineering_records as er
+    def test_native_decision_dictionary_and_revision_history(self):
         decision={'decision':'Use synthetic architecture','reason':'Reviewed test decision','scope':['project-wide'],'constraints':[],'alternatives':[],'source':{'kind':'user','reference':'explicit test approval'},'status':'active','review_when':'Architecture changes','review_due':None,'superseded_by':None}
         term={'canonical':'Shipping','aliases':['Shipment'],'definition':'Synthetic vocabulary','source':{'kind':'user','reference':'explicit test approval'},'targets':[],'status':'active'}
-        with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);fixture(root);store=initialized(root)
-            with store.connection(True) as db:er.save(db,'decision','legacy',0,decision)
-            path=root/'.knowledge/store.sqlite3'
-            with snapshot(path) as source:identity=source.execute("SELECT value FROM metadata WHERE key='project'").fetchone()[0]
-            preview=migrate(None,path,identity,self.project,'',False);self.db.bind_migration(self.project,identity,self.admin)
-            migrate(self.db,path,identity,self.project,self.admin,True,preview['digest'])
-            migrated=self.call('decisions',{'query':'synthetic'})['decisions'][0];self.assertEqual(migrated['origin'],'legacy');self.assertFalse(migrated['current'])
-            self.call('engineering_save',{'kind':'decision','id':'legacy','expected_revision':1,'data':decision},self.admin)
-            self.assertTrue(self.call('decisions',{'query':'synthetic'})['decisions'][0]['current'])
-            self.call('engineering_save',{'kind':'term','id':'shipping','expected_revision':0,'data':term},self.admin)
-            self.assertTrue(self.call('dictionary',{'query':'Shipment'})['terms'][0]['current'])
-            self.approve(self.submit(addition('shipping','Shipping rules','INFERRED'),0))
-            result=self.call('context',{'task':'Shipment','use_dictionary':True});self.assertTrue(result['claims']);self.assertEqual(result['dictionary_aliases'][0]['canonical'],'Shipping')
-            self.assertEqual(len(self.call('decisions',{'history':True})['decisions'][0]['history']),2)
+        self.call('engineering_save',{'kind':'decision','id':'sample','expected_revision':0,'data':decision},self.admin)
+        self.call('engineering_save',{'kind':'decision','id':'sample','expected_revision':1,'data':decision},self.admin)
+        self.assertTrue(self.call('decisions',{'query':'synthetic'})['decisions'][0]['current'])
+        self.call('engineering_save',{'kind':'term','id':'shipping','expected_revision':0,'data':term},self.admin)
+        self.assertTrue(self.call('dictionary',{'query':'Shipment'})['terms'][0]['current'])
+        self.approve(self.submit(addition('shipping','Shipping rules','INFERRED'),0))
+        result=self.call('context',{'task':'Shipment','use_dictionary':True});self.assertTrue(result['claims']);self.assertEqual(result['dictionary_aliases'][0]['canonical'],'Shipping')
+        self.assertEqual(len(self.call('decisions',{'history':True})['decisions'][0]['history']),2)
     def test_background_lesson_reverified_on_source_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root);ref='refs/remotes/origin/main';git(root,'update-ref',ref,'HEAD');configs={self.project:{'root':str(root),'ref':ref}}

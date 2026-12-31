@@ -3,7 +3,7 @@
 Digests remain digests of the original public objects. Readers reconstruct
 the complete proof before checking them. File ids are private to a scope.
 """
-from knowledge.core.util import canonical_json, digest, loads, require
+from knowledge.shared.util import canonical_json, digest, loads, require
 from .indexes import insert_rows, chunks, placeholders
 
 ERROR = 'semantic-index-integrity-failure'

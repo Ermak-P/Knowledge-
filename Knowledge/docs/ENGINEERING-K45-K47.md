@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # K45–K47: consistent trust, bounded impact and maintenance input
 
 ## K45 — effective trust

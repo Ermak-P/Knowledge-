@@ -1,3 +1,5 @@
+> Historical design notes. Not current setup or migration instructions; see [README](../README.md) for the SQL Server-only release.
+
 # K55–K65: Learning reliability and performance
 
 - K55: transient SQLite/store errors abort the teaching transaction; the durable DSH intent is retried rather than acknowledged. Permanent validation rejections remain explicit gaps.

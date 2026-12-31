@@ -8,12 +8,12 @@ import {installEngineeringObservers} from './engineering-observers.ts'
 import {installEngineeringGuard} from './engineering-guard.ts'
 import {createSharedRegistration} from './shared-registration.ts'
 import {createAuthorValidation} from './author-validation.ts'
-import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification,runKnowledgeDiscovery,knowledgeLearningPayload} from './project-discovery-service.ts'
+import {createDiscoveryService,initializeProjectFacts,createExecutionContractQualification} from './project-discovery-service.ts'
 
 import {createRunFingerprintService} from '../workspace/run-fingerprint-service.ts'
 import {createRootRouting} from './root-routing.ts'
 import {createControlledCheckService} from './controlled-check-service.ts'
-import {resolveEngineeringConfig,knowledgeWriteOwner} from './config.ts'
+import {resolveEngineeringConfig} from './config.ts'
 import {assertEngineeringRuntime,defineTool} from '../../contracts/engineering-runtime.ts'
 import {authorizeWorkspaceWrite} from '../workspace/workspace-write-policy.ts'
 import {roles,commandTool,frozenTestPath,frozenTestEvidence,formatHarnessSummary} from './role-policy.ts'
@@ -55,7 +55,7 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
   const sessionId=agent=>runtime.sessionId(agent)
   const basisFor=agent=>userBasis(runtime.sessionEvents(agent),sessionId(agent))
   for(const role of roles)rolePrompt(role)
-  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,knowledgeDiscoveryPython,knowledgeWriter,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
+  const {root,checkEvidenceBase,semanticAnalyzer,nativeTaskAssembly,recoveryConfig,maxAttempts,fingerprintStrategy,budgetMs,recoveryBudgetMs,timeoutMs,knowledgeReadTimeoutMs,outputLimits,agentTextLimit,trustedReads,presets,subagentReasoningEffort,approval,tddMode}=resolveEngineeringConfig(config)
   const s=libs.s
   const runs=new Map(),assignments=new Map(),seenTurns=new Map(),pendingPlans=new Map(),blockedTurns=new Map()
   const fingerprints=createRunFingerprintService({root,s,runs,budgetMs,recoveryBudgetMs,fingerprintStrategy,config})
@@ -158,37 +158,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     run.phase='sandbox-preflight'
     const preflight=await runtime.preflight(parent,root,signal)
     log(run,{phase:'sandbox-preflight',detail:JSON.stringify(preflight)})
-    const nativeKnowledge=runtime.knowledgeNative?.(parent)===true
-    if(nativeKnowledge&&knowledgeWriter==='harness')log(run,{phase:'knowledge-owner-conflict',detail:'Native Knowledge is mounted; suppressing Harness Discovery/Learning to prevent duplicate writes. Configure knowledgeWriter: standalone.'})
-    const harnessKnowledge=knowledgeWriteOwner(knowledgeWriter,nativeKnowledge,knowledgeDiscoveryPython)==='harness'
-    const knowledgeStep=harnessKnowledge?async(when,payload,record=when)=>{
-      lock.assertOwned()
-      const {instructions,...result}=await runKnowledgeDiscovery({run,runtime,parent,root,python:knowledgeDiscoveryPython,timeoutMs,journal:handoffJournal,when,payload,log,failProcessCleanup})
-      ;(run.knowledgeDiscovery??={})[record]=result
-      if(when==='before')run.knowledgeRules=instructions??{}
-      lock.assertOwned()
-    }:undefined
-    if(knowledgeStep){
-      // Checkout identity is diagnostic/routing information, never a
-      // substitute for content freshness. Discovery still scans origin/HEAD.
-      const checkout=()=>{
-        const git=args=>{try{return execFileSync('git',args,{cwd:root,encoding:'utf8',timeout:5000,windowsHide:true,stdio:['ignore','pipe','ignore']}).trim()}catch{return null}}
-        return JSON.stringify([git(['symbolic-ref','--quiet','HEAD']),git(['rev-parse','--verify','HEAD'])])
-      }
-      let scannedCheckout
-      run.refreshKnowledgeCheckout=async()=>{
-        const current=checkout()
-        if(current===scannedCheckout)return
-        const previousPhase=run.phase
-        try{
-          await knowledgeStep('before',{task:request.slice(0,10000)},scannedCheckout===undefined?'before':'checkoutRefresh')
-          scannedCheckout=current
-          run.knowledgeCheckout=current
-          log(run,{phase:'knowledge-checkout',detail:current})
-        }finally{run.phase=previousPhase}
-      }
-      await run.refreshKnowledgeCheckout()
-    }
     const observedHostCheck=async(state,c,checkSignal,reuse)=>{
       const value=await controlledCheck(run,parent,state,c,checkSignal,reuse)
       if(value.outcome!=='pass'||value.cleanupIncomplete)handoffJournal.diagnostic(run.id,{kind:'check',taskId:state.task.id,phase:run.phase,criterion:c.id,check:value,detail:'Host-controlled check; RED may be expected before implementation'})
@@ -241,13 +210,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       planReady:(plan,replacement)=>handoffJournal.planReady(run.id,plan,replacement),
       settleReview:(result,status,detail)=>handoffJournal.settleReview(run.id,result?.producer?.agentId,{status,detail}),
       recoveryPolicy:run.recovery,
-      ...(knowledgeStep?{knowledgeTeaching:basis.filter(b=>b.kind==='user-message').slice(-6).map(b=>({eventRef:b.eventRef,text:b.text.slice(0,4000)})),
-        afterKnowledgeDiscovery:async(snapshot,suggestions,observedPaths)=>{
-          await run.refreshKnowledgeCheckout?.()
-          assertUnchanged(run,snapshot,fresh(),'Knowledge learning before final review observations')
-          await knowledgeStep('after',knowledgeLearningPayload(basis,suggestions,observedPaths,root))
-          assertUnchanged(run,snapshot,fresh(),'Knowledge learning after final review')
-        }}:{}),
       progress:p=>{run.phase=p.phase;handoffJournal.phase(run.id,p);if(p.detail&&/repair|failure|blocked|correction|diagnos|rollback|rejected|validation|no-change/i.test(p.phase))handoffJournal.diagnostic(run.id,{kind:'host-phase',...p});log(run,p)},
       async preflightPlan(plan){
         const result=await runtime.preflight(parent,root,signal,plan)
@@ -286,7 +248,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!repairOnly&&s.compareFingerprints(red.workspaceFingerprint,current)!=='same'){
           if(state.workspaceRecoveryUsed||state.regressionCodingPaths||!tdd.checkTdd(state,red))throw Error('pre-Coding workspace changed; frozen RED cannot be requalified')
           const accepted=await reconcilePlanWorkspace(run,red.workspaceFingerprint,current,'before Coding',{plan:run.architectureTasks,queries:[]},{execution:true})
-          await run.refreshKnowledgeCheckout?.()
           assertUnchanged(run,accepted,fresh([],state.task.id),'before RED requalification')
           const qualified=await tdd.requalifyRed(state,red,state.redBaseline,checkSignal,host.red)
           state.workspaceRecoveryUsed=true;state.red=red=qualified.red;state.redBaseline=qualified.baseline
@@ -337,7 +298,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(!external.length){state.codingHandoffSnapshot=candidate;return false}
         if(!canRetry||record.repairOnly||state.workspaceRecoveryUsed||!record.transaction||[...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('Coding workspace changed; safe frozen RED requalification unavailable: '+JSON.stringify(external))
         const accepted=await reconcilePlanWorkspace(run,record.workspace,candidate,'Coding',{plan:run.architectureTasks,queries:[]},{ownedPaths:record.paths,execution:true})
-        await run.refreshKnowledgeCheckout?.()
         const outside=fresh(record.paths.map(p=>'./'+p),state.task.id)
         assertUnchanged(run,accepted,fresh([],state.task.id),'Coding before owned rollback')
         record.transaction.assertRestorable()
@@ -360,7 +320,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(s.compareFingerprints(before,current)==='same')return false
         if([...run.book.tasks.values()].some(t=>frozenTestEvidence(t)&&!tdd.checkTdd(t,frozenTestEvidence(t))))throw Error('frozen TDD inputs changed during final verification')
         const accepted=await reconcilePlanWorkspace(run,before,current,'final verification/review',{plan:run.architectureTasks,queries:[]},{refreshEvidence:true})
-        await run.refreshKnowledgeCheckout?.()
         assertUnchanged(run,accepted,fresh(),'final verification recovery')
         await run.book.invalidateAfterTestRepair()
         run.checkReceipts.clear();run.failedCodingChecks.clear()
@@ -413,7 +372,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         if(next){
           state.workspaceBaselineRecoveryUsed=true
           await run.book.invalidateAfterTestRepair();run.checkReceipts.clear()
-          await run.refreshKnowledgeCheckout?.()
           log(run,{taskId:state.task.id,phase:'workspace-recovery',detail:'External changes confirmed; rerun RED without altering the original expected failures'})
         }
         return next
@@ -424,7 +382,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
         const current=fresh([],state.task.id)
         if(s.compareFingerprints(red.workspaceFingerprint,current)==='same')return null
         const accepted=await reconcilePlanWorkspace(run,red.workspaceFingerprint,current,'RED coverage review',{plan:run.architectureTasks,queries:[]},{execution:'red'})
-        await run.refreshKnowledgeCheckout?.()
         assertUnchanged(run,accepted,fresh([],state.task.id),'before coverage RED requalification')
         const qualified=await tdd.requalifyRed(state,red,base,checkSignal,host.red)
         state.workspaceCoverageRecoveryUsed=true
@@ -505,10 +462,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
     installPlanValidation({run,lock,root,request,tddMode,preparePlan:host.preparePlan,readReviewSource:path=>host.readReviewSource(path)})
     run.scaffoldSelfCheck=(state,signal)=>host.scaffoldCheck(state,state.task.codingFiles,signal)
     const result=await runEngineering(host,run.book,request,basis,run.id,sessionId(parent),signal,maxAttempts)
-    if(knowledgeStep&&!run.knowledgeDiscovery?.after&&!run.signal.aborted&&!run.teardownFailed){
-      const explicit=knowledgeLearningPayload(basis,undefined,undefined,root)
-      if(explicit.user.length)await knowledgeStep('after',explicit)
-    }
     if(['awaiting_clarification','awaiting_plan_approval'].includes(result.status))run.recovery.verified('@root')
     else pendingPlans.delete(sid)
     lock.assertOwned()
@@ -517,7 +470,6 @@ export function mountEngineeringCore(runtime:EngineeringRuntime,config,libs,xml)
       displayResult={...blockedResult(run.id,result.failedStage??run.phase,result.reason,!run.teardownFailed&&result.failedStage==='planning'),fingerprint:fingerprintDiagnostic(run),...(result.plan?{plan:result.plan}: {}),...(result.lastFailure?{lastFailure:result.lastFailure}:{}),...(result.rollback?{rollback:result.rollback}:{}),...(result.planningDiagnostic?{planningDiagnostic:result.planningDiagnostic}:{})}
     }else displayResult={...result,runId:run.id,fingerprint:fingerprintDiagnostic(run)}
     displayResult={...displayResult,planningMetrics:{...result.planningMetrics,actualActivations:run.planningActivations??0,restarts:run.planningRestarts??0,selfChecks:run.planSelfChecks??0,rejectedSelfChecks:run.planSelfCheckRejected??0,reviewProtocolRejected:run.planReviewProtocolRejected??0,retainedDiscovery:run.planningReads?.length??0,submittedPlans:run.planValidationCalls,rejectedSubmissions:run.planValidationRejected,submissionDiagnosticCodes:run.planValidationCodes,...(result.planningDiagnostics?{diagnostics:result.planningDiagnostics}:{})}}
-    if(run.knowledgeDiscovery)displayResult={...displayResult,knowledgeDiscovery:run.knowledgeDiscovery}
     const recoverySummary=run.recovery.snapshot()
     if(run.testingAudits?.size)displayResult={...displayResult,testingAuditMetrics:Object.fromEntries(run.testingAudits)}
     if(recoverySummary.length)displayResult={...displayResult,recovery:recoverySummary}
