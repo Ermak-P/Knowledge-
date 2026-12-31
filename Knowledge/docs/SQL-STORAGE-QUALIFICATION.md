@@ -71,3 +71,53 @@ business evidence.
    writes begin, rollback requires reconciliation (no silently lost writes).
    The version switch is a separate operator-approved deployment, not an
    implicit /knowledge-init upgrade.
+
+## Recorded qualification: 2026-12-31
+
+Code commit [b55c856](https://github.com/Ermak-P/Knowledge-/commit/b55c8560760ea2a763852b8df2e05e35d2344a20),
+[Knowledge CI run 70](https://github.com/Ermak-P/Knowledge-/actions/runs/52967238674).
+Windows, Linux and MSSQL jobs passed. The SQL job ran 62 tests and completed
+the isolated prototypes and the million-record regression.
+
+| Experiment | v8 | Prototype | Decision |
+| --- | ---: | ---: | --- |
+| J05 edge table + directional indexes, used bytes (600 nodes, 4801 edges) | 5144576 | 2998272 | 41.7% smaller; no promotion |
+| J05 median full publication, five runs each | 758.91 ms | 701.443 ms | 7.6% faster median; noisy |
+| J06 review metadata projection, used bytes (207 revisions, 205 reviewed) | 843776 | 65536 | 92.2% smaller projection; verify real review distribution |
+| J06 metadata read p95 | 1.8 ms | 1.72 ms | Comparable; not full history latency |
+| J07 complete graph vs independent header bytes | 44506 | 736 | Header only; summary retained (43772 bytes) |
+| J07 complete graph read vs header-only read p95 | 5.463 ms | 1.791 ms | 67.2% lower on header-only microbenchmark |
+
+J05 response digests and order matched in all four bounded query scenarios:
+
+| Query | v8 p95 (ms) | Typed p95 (ms) |
+| --- | ---: | ---: |
+| symbols: both directions | 156.487 | 160.868 |
+| impact: incoming | 49.158 | 56.397 |
+| symbols: project filter + 1 KiB budget | 21.501 | 22.639 |
+| symbols: outgoing + file filter | 49.565 | 64.28 |
+
+The maximum p95 regression was 29.7%, above
+the 5% gate. A smaller edge table is not sufficient justification to deploy
+the prototype. Review metadata results are intentionally a large shared
+reason (200 revisions) plus small independent batches, not a population
+estimate for a real project. J07 is a reduced-data read, not a complete
+end-to-end symbols speedup.
+
+J08: 2,000 popular-term claims/evidence pairs p95 32.481 ms;
+one claim with 64 evidence entries p95 9.257 ms.
+Checkpoint logical bytes during extraction: 14774;
+all checkpoint rows cleared after resumed publication. Three historical
+NUnit storage revisions, renamed Confluence title, exact job receipt replay
+and idempotency conflict rejection passed. Compressed review-batch archives
+occupied 5421 logical bytes in this fixture.
+
+The separate million-record regression returned p95 14.86, 24.11, 39.79
+and 72.70 ms with 1, 5, 10 and 20 readers; mixed 20 readers/20 writes p95
+60.38 ms. These are individual CI samples, not same-runner performance
+comparisons to previous commits.
+
+**J09: keep schema v8.** No production migration, no automatic upgrade and
+no destructive action. A representative restored IPM/UMUH comparison is
+still required before a schema change. J06 and J07 are the next candidates;
+J05 in this form fails the latency gate.
