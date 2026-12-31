@@ -74,7 +74,10 @@ class BootstrapSql(unittest.TestCase):
         # compatibility before creating any objects, then restore the setting.
         conn=db.connect(dsn,autocommit=True)
         try:
-            level=conn.execute('SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()').fetchone()[0]
+            # Reused ODBC sessions can retain implicit transaction settings.
+            conn.autocommit=True
+            conn.execute('SET IMPLICIT_TRANSACTIONS OFF; IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;')
+            level=conn.execute('SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()').fetchall()[0][0]
             conn.execute('ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL=120')
             try:
                 with self.assertRaisesRegex(KnowledgeError,'sql-compatibility-level-below-130'):
