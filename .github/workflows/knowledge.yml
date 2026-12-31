@@ -130,8 +130,8 @@ jobs:
           echo "KNOWLEDGE_ROSLYN_ANALYZER=$output/Knowledge.SemanticAnalyzer.dll" >> "$GITHUB_ENV"
       - name: Real SQL Server integration and multi-user load
         run: python -m unittest discover -s tests -p "test_server*.py" -v
-      - name: J05-J09 isolated storage prototypes
-        timeout-minutes: 10
+      - name: J10-J18 isolated storage prototypes
+        timeout-minutes: 15
         run: python tests/benchmark_mssql_storage_prototypes.py
       - name: Million-record SQL Server benchmark and concurrent writers
         timeout-minutes: 25

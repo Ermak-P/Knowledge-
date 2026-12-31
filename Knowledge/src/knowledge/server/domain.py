@@ -3,7 +3,7 @@ from typing import Protocol
 import re
 from pathlib import PurePosixPath
 from knowledge.shared.record_schema import empty, shape, validate_records
-from knowledge.shared.util import canonical_json, digest, require, fit_read_response
+from knowledge.shared.util import canonical_json,JsonBudget, digest, require, fit_read_response
 from knowledge.shared.trust import effective_claim
 
 ROLES = {'reader': 0, 'contributor': 1, 'reviewer': 2, 'admin': 3}
@@ -164,16 +164,15 @@ def context(records, request, generation, source=None, verified_ids=(), candidat
         result['diagnostics']['verification_scope']='reviewed-against-captured-git-revision'
         result['diagnostics']['freshness']='captured-revision-only'
     seen = set()
+    tracker=JsonBudget(result,max_bytes)
     for _, _, claim in sorted(scored, key=lambda v: (-v[0], v[1])):
         if len(result['claims'])>=max_items:
             break
         # Do not present historical or model-proposed content as confirmed.
         item = claim if claim['id'] in verified_ids and claim['status']=='CONFIRMED' else dict(claim, status='NEEDS_HUMAN_CONFIRMATION', last_verified=None)
         proofs = [evidence[i] for i in claim['evidence'] if i in evidence and i not in seen]
-        candidate = dict(result, claims=result['claims']+[item], evidence=result['evidence']+proofs)
-        if len(canonical_json(candidate).encode()) > max_bytes:
+        if not tracker.extend({'claims':[item],'evidence':proofs}):
             continue
-        result = candidate
         seen.update(e['id'] for e in proofs)
     if not result['claims']:
         result['result'] = 'no-match'

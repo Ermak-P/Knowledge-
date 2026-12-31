@@ -103,5 +103,6 @@ class Reader:
 
 
 def read_graph(c,pid,scope,raw,hashed):
-    reader=Reader(c,pid,scope,loads(raw)['revision'])
-    return reader.decode(raw,hashed,'graph'),reader
+    value=loads(raw)
+    reader=Reader(c,pid,scope,value['revision'])
+    return reader.decode_values([(value,hashed)],'graph')[0],reader

@@ -5,7 +5,7 @@ validated result is a derived graph, never a set of confirmed business facts.
 """
 from collections import deque,Counter,defaultdict
 from knowledge.shared import semantic_inputs, semantic_contract, semantic_index
-from knowledge.shared.util import canonical_json,digest,loads,require,fit_read_response
+from knowledge.shared.util import canonical_json,digest,loads,require,fit_read_response,JsonBudget
 from .discovery import source_ref,unchanged
 from .domain import integer,bounded_text
 from .indexes import insert_rows,placeholders
@@ -51,7 +51,7 @@ def build(config,snapshot):
     return meta,nodes,edges,di
 
 
-def publish(c,pid,result,*,edge_store=None):
+def publish(c,pid,result,*,edge_store=None,graph_store=None):
     meta,nodes,edges,di=result
     scope=digest([meta[k] for k in ('solution','configuration','target','evaluated')])
     old=c.execute('SELECT source_identity,metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,scope).fetchone()
@@ -62,10 +62,12 @@ def publish(c,pid,result,*,edge_store=None):
     if not old:
         require(c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_graphs WHERE project_id=?',pid).fetchone()[0]<64,'semantic-scope-limit')
     if edge_store is not None:edge_store.clear(c,pid,scope)
+    if graph_store is not None:graph_store.clear(c,pid,scope)
     for table in ('semantic_di_links','semantic_di','semantic_edges','semantic_names','semantic_nodes','semantic_files','semantic_graphs'):
         c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND scope=?',pid,scope)
     encoder=Encoder(meta['revision'])
-    c.execute('INSERT INTO kn.semantic_graphs(project_id,scope,source_identity,metadata,digest,solution_key) VALUES(?,?,?,?,?,?)',pid,scope,meta['identity'],encoder.encode(meta,'graph'),digest(meta),digest(meta['solution']))
+    graph_raw=encoder.encode(meta,'graph');graph_digest=digest(meta)
+    c.execute('INSERT INTO kn.semantic_graphs(project_id,scope,source_identity,metadata,digest,solution_key) VALUES(?,?,?,?,?,?)',pid,scope,meta['identity'],graph_raw,graph_digest,digest(meta['solution']))
     insert_rows(c,'semantic_nodes',('project_id','scope','id','payload','digest'),((pid,scope,digest(n['id']),encoder.encode(n,'node'),digest(n)) for n in nodes))
     def names():
         for n in nodes:
@@ -83,7 +85,8 @@ def publish(c,pid,result,*,edge_store=None):
     insert_rows(c,'semantic_di',('project_id','scope','id','payload'),((pid,scope,digest(r),encoder.encode(r,'di')) for r in di))
     insert_rows(c,'semantic_di_links',('project_id','scope','node','id'),((pid,scope,digest(node),digest(r)) for r in di for node in {r['caller'],r['service'],r['implementation']} if node))
     encoder.publish_files(c,pid,scope)
-    if edge_store is not None:edge_store.publish(c,pid,scope,edges,encoder)
+    if edge_store is not None:edge_store.publish(c,pid,scope,nodes,edges,encoder)
+    if graph_store is not None:graph_store.publish(c,pid,scope,graph_raw,graph_digest)
 
 
 def candidates(c,pid,source,target,configuration,solution):
@@ -95,7 +98,16 @@ def candidates(c,pid,source,target,configuration,solution):
     return c.execute(sql,*args).fetchall()
 
 
-def query(c,pid,source,action,request,*,edge_store=None):
+def read_candidates(c,pid,source,target,configuration,solution,graph_store,*,header_only):
+    if graph_store is not None:
+        yield from graph_store.candidates(c,pid,source,target,configuration,solution,header_only=header_only)
+    else:
+        for sid,raw,hashed in candidates(c,pid,source,target,configuration,solution):
+            meta,reader=read_graph(c,pid,sid,raw,hashed)
+            yield sid,meta,reader
+
+
+def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
     max_items=integer(request.get('max_items',20),1,100);max_bytes=integer(request.get('max_bytes',16000),1024,65536)
     depth=integer(request.get('depth',2),0,4 if action=='impact' else 2)
     direction=request.get('direction','incoming' if action=='impact' else 'both');require(direction in ('both','incoming','outgoing'),'invalid-semantic-direction')
@@ -104,8 +116,7 @@ def query(c,pid,source,action,request,*,edge_store=None):
     def unavailable(reason):return {'ok':True,'result':reason,'partial':True,'symbols':[],'relationships':[],'di':[],'absence_not_proven':True}
     if source.get('state')!='captured':return unavailable('semantic-primary-refresh-required')
     graphs=[]
-    for sid,raw,hashed in candidates(c,pid,source,target,configuration,solution):
-        m,reader=read_graph(c,pid,sid,raw,hashed)
+    for sid,m,reader in read_candidates(c,pid,source,target,configuration,solution,graph_store,header_only=True):
         if m['target']==target and m['configuration']==configuration and (not solution or m['solution']==solution):graphs.append((sid,m,reader))
     if not graphs:return unavailable('semantic-index-stale-or-scope-unavailable')
     if len({m['solution'] for _,m,_ in graphs})>1:return {**unavailable('semantic-solution-ambiguous'),'solutions':sorted({m['solution'] for _,m,_ in graphs})}
@@ -142,11 +153,10 @@ def query(c,pid,source,action,request,*,edge_store=None):
     rows=c.execute(sql+' ORDER BY n.id',*args).fetchall()
     roots=[i for i, in rows];truncated=len(roots)>200;queue=deque((i,0) for i in roots[:200]);seen=set();found={};relations={};discovered=set(roots)
     output={'ok':True,'result':'matches' if roots else 'semantic-no-match','partial':not meta['complete'] or truncated,'authority':meta['authority'],'revision':meta['revision'],'solution':meta['solution'],'configuration':configuration,'target':target,'compiler':meta['compiler'],'coverage':{'gap_count':meta['gap_count'],'gaps':meta['gaps'][:8],'unindexed_calls':meta['unindexed_calls'],'absence_not_proven':True},'symbols':[],'relationships':[],'di':[]}
+    budget=JsonBudget(output,max_bytes)
     def append(key,value):
-        output[key].append(value)
-        if len(canonical_json(output).encode())>max_bytes:
-            output[key].pop();output['partial']=True;return False
-        return True
+        if budget.append(key,value):return True
+        budget.set('partial',True);return False
     # Fetch one BFS layer at a time; per-node TOP limits still apply.
     while queue and len(found)<max_items and len(seen)<250:
         level=queue[0][1];layer=[]
@@ -161,7 +171,7 @@ def query(c,pid,source,action,request,*,edge_store=None):
         expandable=[]
         for i in layer:
             if len(found)>=max_items:
-                output['partial']=True;break
+                budget.set('partial',True);break
             node=by_id[i]
             if level==0 and ((request.get('project') and node['project']!=request['project']) or (request.get('source_path') and not any(p['path']==request['source_path'] for p in node['evidence']))):continue
             if action!='tests' or (node.get('test') or {}).get('is_test'):
@@ -183,7 +193,7 @@ def query(c,pid,source,action,request,*,edge_store=None):
             for i,ordinal,j,raw,hashed in material:by_node[i].append((ordinal,j,raw,hashed))
             for i in expandable:
                 rows=by_node[i]
-                if len(rows)>100:output['partial']=True
+                if len(rows)>100:budget.set('partial',True)
                 rows=rows[:100]
                 grouped[i].extend(rows)
         unique={ordinal:(raw,hashed) for rows in grouped.values() for ordinal,_,raw,hashed in rows}
@@ -195,20 +205,20 @@ def query(c,pid,source,action,request,*,edge_store=None):
                 relations[ordinal]=edge_by_id[ordinal]
                 if j not in discovered and len(discovered)<500:
                     discovered.add(j);queue.append((j,level+1))
-                elif j not in discovered:output['partial']=True
-    if queue:output['partial']=True
+                elif j not in discovered:budget.set('partial',True)
+    if queue:budget.set('partial',True)
     for e in relations.values():
         if digest(e['from']) in found and digest(e['to']) in found:append('relationships',e)
-        else:output['partial']=True
+        else:budget.set('partial',True)
     if found:
         rows=c.execute('SELECT TOP (101) d.payload,d.id FROM kn.semantic_di d WHERE d.project_id=? AND d.scope=? AND EXISTS (SELECT 1 FROM kn.semantic_di_links l WHERE l.project_id=d.project_id AND l.scope=d.scope AND l.id=d.id AND l.node IN ('+placeholders(len(found))+')) ORDER BY d.id',pid,scope,*found).fetchall()
-        if len(rows)>100:output['partial']=True
+        if len(rows)>100:budget.set('partial',True)
         for value in reader.decode_many(rows[:100],'di'):append('di',value)
     if not output['symbols']:output['result']='semantic-no-match'
     return fit_read_response(output,max_bytes)
 
 
-def architecture(c,pid,source,request):
+def architecture(c,pid,source,request,*,graph_store=None):
     require(request.get('scope','primary')=='primary','unsupported-semantic-scope')
     query=request.get('query','');require(isinstance(query,str) and len(query)<=1024,'invalid-architecture-query')
     limit=integer(request.get('max_items',30),1,100);budget=integer(request.get('max_bytes',24000),1024,65536)
@@ -216,18 +226,14 @@ def architecture(c,pid,source,request):
     result={'ok':True,'result':'semantic-index-stale-or-scope-unavailable','partial':True,'components':[],'relationships':[],'absence_not_proven':True}
     if source.get('state')!='captured':return result
     graphs=[]
-    for sid,raw,hashed in candidates(c,pid,source,target,config,solution):
-        m,_=read_graph(c,pid,sid,raw,hashed)
+    for _,m,_ in read_candidates(c,pid,source,target,config,solution,graph_store,header_only=False):
         if m['target']==target and m['configuration']==config and (not solution or m['solution']==solution):graphs.append(m)
     if not graphs:return result
     if len({m['solution'] for m in graphs})>1:return {**result,'result':'semantic-solution-ambiguous','solutions':sorted({m['solution'] for m in graphs})}
     meta=max(graphs,key=lambda m:(m['evaluated'],m['complete']))
     if 'components' not in meta:return {**result,'result':'semantic-refresh-required'}
     result.update(result='architecture',authority=meta['authority'],revision=meta['revision'],solution=meta['solution'],gap_count=meta['gap_count'],connection_count=meta.get('connection_count',len(meta.get('connections',[]))))
-    def append(key,row):
-        result[key].append(row)
-        if len(canonical_json(result).encode())>budget:result[key].pop();return False
-        return True
+    append=JsonBudget(result,budget).append
     selected=set()
     for item in meta['components']:
         if query and query.casefold() not in item['project'].casefold():continue

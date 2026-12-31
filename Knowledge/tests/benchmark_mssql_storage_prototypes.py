@@ -5,6 +5,8 @@ DDL. Run with KNOWLEDGE_TEST_MSSQL_PROTOTYPE. Never point at an existing DB.
 """
 import os
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import tempfile
 import uuid
 from pathlib import Path
@@ -13,13 +15,14 @@ from knowledge.server.discovery import scan
 from statistics import median
 from time import perf_counter
 from unittest import TestCase
+from unittest.mock import patch
 from knowledge.server import semantic, engineering, diagnostics, source_storage
 from knowledge.server.mssql import SqlServer
 from knowledge.server.semantic_storage import Reader
 from knowledge.shared import lifecycle as life
 from knowledge.shared.semantic_contract import identifier
 from knowledge.shared.util import canonical_json, digest, loads, KnowledgeError
-from storage_prototype import TypedEdges, install, publish_reviews, reviews, graph_parts, graph_join
+from storage_prototype import TypedEdges, SplitGraph, install, publish_reviews, reviews, graph_parts, graph_join, graph_header
 from server_fixtures import addition, record_addition, fixture, git
 from server_document_fixture import document
 from test_server_storage_v6 import graph, scope
@@ -82,11 +85,17 @@ def large_graph(count=600,configuration="Debug"):
     return meta,nodes,edges,di
 
 
+def metrics(times):
+    times=sorted(times);n=len(times)
+    return {'samples':n,'p50_ms':round(median(times),3),'p95_ms':round(times[(95*n+99)//100-1],3)}
+
+
 def edge_experiment(db):
     result=large_graph();meta,nodes,edges,di=result
     p0,_,_=project(db,'edge-v8');p1,_,_=project(db,'edge-typed')
-    typed=TypedEdges()
+    typed=TypedEdges();split=SplitGraph()
     source={'state':'captured','identity':meta['identity']}
+    variants={'v8':(p0,None,None),'typed':(p1,typed,None),'split':(p0,None,split),'typed_split':(p1,typed,split)}
     timings=[[],[]]
     requests=[('symbols',{'query':'Node0','direction':'both','max_items':50,'max_bytes':65536}),
               ('impact',{'query':'Node0','direction':'incoming','max_items':25,'max_bytes':24000}),
@@ -98,50 +107,101 @@ def edge_experiment(db):
             def publish():
                 with db.transaction() as c:semantic.publish(c,pid,result,edge_store=store)
             elapsed,_=clock(publish);timings[index].append(round(elapsed,3))
-    # Rebuild indexes on disposable tables for comparable physical page totals.
-    # Both carry the same clustered PK and directional indexes.
     with db.transaction() as c:
-        for table in ('semantic_edges','lab_edges'):
+        for table in ('semantic_edges','lab_edges','lab_node_ids'):
             c.execute('ALTER INDEX ALL ON kn.'+table+' REBUILD')
-    sizes=[pages(db,['semantic_edges']),pages(db,['lab_edges'])]
-    edge_metrics=[]
-    for action,request in requests:
-        def read(pid,store):
-            with db.transaction() as c:return semantic.query(c,pid,source,action,request,edge_store=store)
-        expected=read(p0,None)
-        assert expected==read(p1,typed),(action,request)
-        for variant in (0,1):
-            pid,store=(p0,None) if variant==0 else (p1,typed)
-            metrics,value=samples(lambda:read(pid,store),20)
-            assert value==expected
-            edge_metrics.append({'action':action,'request':request,'variant':['v8','typed'][variant],
-                                 'response_digest':digest(value),**metrics})
-    # Two configurations and project isolation, plus direct all-edge roundtrip
-    # (the bounded API intentionally truncates high-degree traversals).
+    sizes=[pages(db,['semantic_edges']),pages(db,['lab_edges','lab_node_ids'])]
+    # Populate projections of those very same graphs, with public graph hash binding.
+    sid=scope(meta)
+    with db.transaction() as c:
+        for pid in (p0,p1):
+            raw,hashed=c.execute('SELECT metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,sid).fetchone()
+            split.publish(c,pid,sid,raw,hashed)
+    def read(variant,action,request):
+        pid,edge_store,graph_store=variants[variant]
+        with db.transaction() as c:
+            return semantic.query(c,pid,source,action,request,edge_store=edge_store,graph_store=graph_store)
+    expected=[read('v8',action,request) for action,request in requests]
+    for variant,(pid,_,gs) in variants.items():
+        for i,(action,request) in enumerate(requests):
+            assert read(variant,action,request)==expected[i],(variant,action,request)
+        with db.transaction() as c:
+            normal=semantic.architecture(c,p0,source,{'max_bytes':65536})
+            other=semantic.architecture(c,pid,source,{'max_bytes':65536},graph_store=gs)
+            assert normal==other
+    # J10: full-query A/B against a serializer that rescans the entire growing
+    # response. Both versions use the same v8 schema and actual SQL reads.
+    class RescanBudget:
+        def __init__(self,value,limit):
+            self.value=value;self.limit=limit
+        def set(self,key,value):
+            self.value[key]=value
+        def append(self,key,value):
+            self.value[key].append(value)
+            if len(canonical_json(self.value).encode())<=self.limit:return True
+            self.value[key].pop();return False
+    baseline=[]
+    for i,(action,request) in enumerate(requests):
+        times={'rescan':[],'incremental':[]}
+        for cycle in range(5):
+            for variant in (('rescan','incremental') if cycle%2==0 else ('incremental','rescan')):
+                if variant=='rescan':
+                    with patch.object(semantic,'JsonBudget',RescanBudget):
+                        elapsed,value=clock(lambda:read('v8',action,request))
+                else:elapsed,value=clock(lambda:read('v8',action,request))
+                assert value==expected[i]
+                times[variant].append(elapsed)
+        baseline.append({'query':i,'response_digest':digest(expected[i]),**{k:metrics(v) for k,v in times.items()}})
+    emit('J10',queries=baseline)
+    # Five independently timed, alternating variant rounds; each worker issues
+    # all four actual public requests. Every response is compared, not just last.
+    results=[]
+    for readers in (1,5,20):
+        rounds={v:[[] for _ in requests] for v in variants}
+        for cycle in range(5):
+            ordered=list(variants)
+            ordered=ordered[cycle%len(ordered):]+ordered[:cycle%len(ordered)]
+            for variant in ordered:
+                barrier=Barrier(readers)
+                def worker():
+                    barrier.wait(timeout=60)
+                    result=[]
+                    for _ in range(max(1,(8+readers-1)//readers)):
+                        for i,(action,request) in enumerate(requests):
+                            elapsed,value=clock(lambda:read(variant,action,request))
+                            assert value==expected[i],(variant,readers,i)
+                            result.append(elapsed)
+                    return result
+                with ThreadPoolExecutor(max_workers=readers) as pool:
+                    for timings_ in pool.map(lambda _:worker(),range(readers)):
+                        for i,elapsed in enumerate(timings_):rounds[variant][i%len(requests)].append(elapsed)
+        for variant,series in rounds.items():
+            for i,times in enumerate(series):
+                results.append({'readers':readers,'variant':variant,'query':i,'response_digest':digest(expected[i]),**metrics(times)})
     with db.transaction() as c:
         release=large_graph(configuration='Release')
-        semantic.publish(c,p1,release,edge_store=typed)
-        sid=scope(meta)
+        semantic.publish(c,p1,release,edge_store=typed,graph_store=split)
         reader=Reader(c,p1,sid,meta['revision'])
-        rows=[(tuple(r[:6]),r[6]) for r in c.execute('SELECT source_id,target_id,kind,file_id,line,[column],digest FROM kn.lab_edges WHERE project_id=? AND scope=? ORDER BY ordinal',p1,sid)]
+        rows=typed.all_rows(c,p1,sid)
         assert typed.decode(reader,rows)==edges
         for request in ({'query':'Node0','configuration':'Release'},{'query':'Node0','configuration':'Debug'}):
-            value=semantic.query(c,p1,source,'symbols',request,edge_store=typed)
+            value=semantic.query(c,p1,source,'symbols',request,edge_store=typed,graph_store=split)
             assert value['configuration']==request['configuration']
             assert all(x['configuration']==request['configuration'] for x in value['symbols'])
         assert c.execute('SELECT COUNT_BIG(*) FROM kn.lab_edges WHERE project_id=?',p0).fetchone()[0]==0
         assert c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_edges WHERE project_id=?',p1).fetchone()[0]==0
         first=rows[0];bad=(first[0],digest('corrupt'))
         with CHECK.assertRaisesRegex(KnowledgeError,'semantic-index-integrity-failure'):typed.decode(reader,[bad])
-    pairs=list(zip(edge_metrics[::2],edge_metrics[1::2]))
     space_gain=1-sizes[1]/sizes[0]
     publish_gain=1-median(timings[1])/median(timings[0])
-    p95_max_regression=max(b['p95_ms']/a['p95_ms']-1 for a,b in pairs)
-    emit('J05',nodes=len(nodes),edges=len(edges),v8_bytes=sizes[0],typed_bytes=sizes[1],
-         publish_ms=timings,space_gain=space_gain,publish_gain=publish_gain,p95_max_regression=p95_max_regression,
-         synthetic_gate=(space_gain>=.15 or publish_gain>=.15) and p95_max_regression<=.05,queries=edge_metrics)
+    table={(r['readers'],r['query'],r['variant']):r['p95_ms'] for r in results}
+    regressions={v:max(table[n,i,v]/table[n,i,'v8']-1 for n in (1,5,20) for i in range(len(requests))) for v in variants if v!='v8'}
+    emit('J13-J14',nodes=len(nodes),edges=len(edges),v8_bytes=sizes[0],typed_bytes_including_node_ids=sizes[1],
+         publish_ms=timings,space_gain=space_gain,publish_gain=publish_gain)
+    emit('J17',requests=requests,queries=results,p95_max_regression=regressions,
+         typed_synthetic_gate=(space_gain>=.15 or publish_gain>=.15) and regressions['typed']<=.05,
+         rounds=5,scope='warm same-runner concurrent reads; not representative IPM/UMUH')
     return p0,meta
-
 
 def review_experiment(db):
     pid,admin,_=project(db,'reviews')
@@ -205,26 +265,85 @@ def review_experiment(db):
     return pid,admin
 
 
+def review_size_experiment(db):
+    pid,admin,_=project(db,'review-sizes')
+    writer=db.provision('prototype-org','review-sizes','size-author','contributor')
+    def submit(ops,reason,generation):
+        batch=life.batch(ops,reason)
+        ident=db.execute(writer,'review-sizes','batch_submit',{'batch':batch,'expected_generation':generation})['id']
+        value=db.execute(admin,'review-sizes','batch_review',{'id':ident,'decision':'approved'})
+        return value['generation'],ident
+    seed_ops=[]
+    for i in range(100):
+        seed_ops.extend(addition(f'cohort{i}',f'Unique cohort statement {i}','INFERRED')['operations'])
+    gen,_=submit(seed_ops,'Seed cohort',0)
+    revisions={x['id']:1 for x in seed_ops}
+    # Real update operations through the same review path for six batch sizes.
+    # Reasons represent concise, typical paragraph and lengthy explanations.
+    for count in (1,2,10,24,100,200):
+        for reason in ('Clarify verified source behavior.', 'Review evidence and maintain the existing contract. '*5, 'Detailed review rationale and source comparison. '*32):
+            ops=[]
+            for old in seed_ops[:count]:
+                ident=old['id'];payload=dict(old['payload'])
+                # Change text on each revision, preserving IDs and graph references.
+                key='statement' if old['kind']=='claims' else 'description'
+                payload[key]=old['payload'][key]+f' (revision {revisions[ident]+1})'
+                ops.append(life.op('update',old['kind'],ident,revisions[ident],payload))
+            gen,review_id=submit(ops,reason.strip(),gen)
+            for op in ops:revisions[op['id']]+=1
+            with db.transaction() as c:
+                rows=[tuple(r) for r in c.execute("SELECT project_id,id,revision,review_metadata FROM kn.revisions WHERE project_id=? AND revision>1 AND JSON_VALUE(review_metadata,'$.review_id')=?",pid,review_id)]
+                assert len(rows)==count,(len(rows),count)
+                for table in ('lab_review_refs','lab_review_shared','lab_review_baseline'):
+                    c.execute('DELETE FROM kn.'+table)
+                publish_reviews(c,rows)
+                for table in ('lab_review_refs','lab_review_shared','lab_review_baseline'):
+                    c.execute('ALTER INDEX ALL ON kn.'+table+' REBUILD')
+                reconstructed=[(i,rev,dict(review_id=rid,lifecycle=state,successor=succ,reason=why,source=loads(src))) for i,rev,rid,state,succ,why,src in c.execute(
+                    'SELECT l.id,l.revision,l.review_id,l.lifecycle,l.successor,s.reason,s.source FROM kn.lab_review_refs l JOIN kn.lab_review_shared s ON s.project_id=l.project_id AND s.review_id=l.review_id WHERE l.project_id=? ORDER BY l.id,l.revision',pid)]
+                assert reconstructed==sorted((i,rev,loads(raw)) for _,i,rev,raw in rows)
+                baseline=c.execute('SELECT SUM(DATALENGTH(review_metadata)) FROM kn.lab_review_baseline').fetchone()[0]
+                shared,refs=c.execute('SELECT SUM(DATALENGTH(reason)+DATALENGTH(source)+DATALENGTH(review_id)),(SELECT SUM(DATALENGTH(review_id)+DATALENGTH(lifecycle)+COALESCE(DATALENGTH(successor),0)) FROM kn.lab_review_refs) FROM kn.lab_review_shared').fetchone()
+            def read_batch(normalized):
+                with db.transaction() as c:
+                    if not normalized:
+                        return sorted((i,rev,loads(raw)) for i,rev,raw in c.execute('SELECT id,revision,review_metadata FROM kn.lab_review_baseline WHERE project_id=?',pid))
+                    return sorted((i,rev,dict(review_id=rid,lifecycle=state,successor=succ,reason=why,source=loads(src))) for i,rev,rid,state,succ,why,src in c.execute(
+                        'SELECT l.id,l.revision,l.review_id,l.lifecycle,l.successor,s.reason,s.source FROM kn.lab_review_refs l JOIN kn.lab_review_shared s ON s.project_id=l.project_id AND s.review_id=l.review_id WHERE l.project_id=?',pid))
+            read_times={False:[],True:[]}
+            for cycle in range(5):
+                for normalized in ((False,True) if cycle%2==0 else (True,False)):
+                    elapsed,value=clock(lambda:read_batch(normalized))
+                    assert value==reconstructed
+                    read_times[normalized].append(elapsed)
+            emit('J16',operations=count,reason_chars=len(reason.strip()),baseline_json_bytes=baseline,normalized_data_bytes=shared+refs,
+                 baseline_projection_used_bytes=pages(db,['lab_review_baseline']),normalized_projection_used_bytes=pages(db,['lab_review_refs','lab_review_shared']),
+                 read={'v8':metrics(read_times[False]),'normalized':metrics(read_times[True])})
+
 def graph_experiment(db,pid,meta):
     sid=scope(meta)
     with db.transaction() as c:
         raw,hashed=c.execute('SELECT metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,sid).fetchone()
-        h,hh,s,sh=graph_parts(raw)
-        c.execute('INSERT INTO kn.lab_graph_split(project_id,scope,header,header_digest,summary,summary_digest) VALUES(?,?,?,?,?,?)',pid,sid,h,hh,s,sh)
-        assert graph_join(h,hh,s,sh)==loads(raw)
-        # Full public digest still checked using the original proof expansion.
+        h,hh,s,sh,manifest=graph_parts(raw,sid,hashed)
+        args=(sid,meta['identity'],hashed)
+        assert graph_join(h,hh,s,sh,manifest,*args)==loads(raw)
         r=Reader(c,pid,sid,meta['revision'])
-        assert digest(r.decode(canonical_json(graph_join(h,hh,s,sh)),hashed,'graph'))==hashed
-        with CHECK.assertRaisesRegex(KnowledgeError,'semantic-index-integrity-failure'):graph_join(h,digest('bad'),s,sh)
+        assert digest(r.decode_values([(graph_join(h,hh,s,sh,manifest,*args),hashed)],'graph')[0])==hashed
+        with CHECK.assertRaisesRegex(KnowledgeError,'semantic-index-integrity-failure'):
+            graph_join(h,digest('bad'),s,sh,manifest,*args)
+        # Another independently valid projection from the same scope and
+        # identity cannot be combined with the published header/manifest.
+        modified=loads(raw);modified['connections']=[];modified['connection_count']=0
+        _,_,s2,sh2,_=graph_parts(canonical_json(modified),sid,digest('different-graph'))
+        with CHECK.assertRaisesRegex(KnowledgeError,'semantic-index-integrity-failure'):
+            graph_join(h,hh,s2,sh2,manifest,*args)
     def full():
         with db.transaction() as c:
             raw,hash_=c.execute('SELECT metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,sid).fetchone()
             return Reader(c,pid,sid,meta['revision']).decode(raw,hash_,'graph')
     def header():
         with db.transaction() as c:
-            raw,hsh=c.execute('SELECT header,header_digest FROM kn.lab_graph_split WHERE project_id=? AND scope=?',pid,sid).fetchone()
-            value=loads(raw);assert digest(value)==hsh
-            return value
+            return list(SplitGraph.candidates(c,pid,{'identity':meta['identity']},meta['target'],meta['configuration'],meta['solution'],header_only=True))[0][1]
     fm,full_value=samples(full);hm,header_value=samples(header)
     assert {k:v for k,v in full_value.items() if k not in ('components','connections')}==header_value
     with db.transaction() as c:
@@ -232,9 +351,10 @@ def graph_experiment(db,pid,meta):
         di=[loads(r[0]) for r in c.execute('SELECT payload FROM kn.semantic_di WHERE project_id=? AND scope=?',pid,sid)]
         assert any(row['implementation'] is None for row in di)
         repetition={k:{'distinct':len({n.get(k) for n in nodes}),'bytes':sum(len(canonical_json(n.get(k)).encode('utf-16-le')) for n in nodes)} for k in ('project','target','configuration')}
-    emit('J07',full_json_bytes=len(raw.encode('utf-16-le')),header_json_bytes=len(h.encode('utf-16-le')),summary_json_bytes=len(s.encode('utf-16-le')),
-         full_read=fm,header_read=hm,node_repetition=repetition,di_rows=len(di),di_bytes=sum(len(canonical_json(d).encode('utf-16-le')) for d in di))
-
+    emit('J12-J15',full_json_bytes=len(raw.encode('utf-16-le')),header_json_bytes=len(h.encode('utf-16-le')),summary_json_bytes=len(s.encode('utf-16-le')),
+         full_read=fm,header_read=hm,node_repetition=repetition,di_rows=len(di),di_bytes=sum(len(canonical_json(d).encode('utf-16-le')) for d in di),
+         mixed_parts_rejected=True,architecture_public_digest_verified=True,
+         split_projection_used_bytes=pages(db,['lab_graph_split']))
 
 def history_experiment(db,pid,token):
     # Additional hot term fixture, with actual claim/evidence links.
@@ -334,8 +454,9 @@ def main():
     pid,meta=edge_experiment(db)
     p,token=review_experiment(db)
     graph_experiment(db,pid,meta)
+    review_size_experiment(db)
     history_experiment(db,p,token)
-    emit('J09',production_schema=8,decision='hold-production-schema-pending-representative-measurements')
+    emit('J18',production_schema=8,decision='hold-production-schema-pending-representative-measurements')
 
 
 if __name__=='__main__':main()

@@ -121,3 +121,28 @@ comparisons to previous commits.
 no destructive action. A representative restored IPM/UMUH comparison is
 still required before a schema change. J06 and J07 are the next candidates;
 J05 in this form fails the latency gate.
+
+## J10–J18 follow-up
+
+The default server keeps schema 8 and all documented public response contracts.
+The experiments below use the same disposable database and are not selectable
+through the public API or by DSH. Existing J05–J09 measurements above remain a
+historical baseline, not a same-run comparison.
+
+| Task | Implemented change / verification |
+| --- | --- |
+| J10 | Exact incremental canonical UTF-8 budgeting across semantic symbols/edges/DI, architecture, claims plus evidence (atomic), lexical observations and engineering history/cases. Keep final boundary validation. Compare full rescanning with incremental budgeting on the same SQL graph and assert identical output. |
+| J11 | Parse graph metadata once and reuse the validated object. Serialize engineering full history once for digest and wire size; serialize the reduced run header independently only when required. Preserve public digests and case history. |
+| J12 | Bind the header and summary digests to one scope, source identity and original public graph digest in a versioned manifest. Reject mixed independently valid parts, wrong scope/identity and mismatched digest. Full architecture reads additionally reconstruct and verify the original public digest. |
+| J13–J14 | Experimental integer endpoint keys, explicit stable kind codes, binary SHA-256 edge digests, composite scoped FKs, and two directional indexes. A scoped ID map returns public IDs in the traversal SQL without parsing node payload JSON. Include **all** ID map pages and indexes in storage comparison. Ordinals and original public proof digests remain unchanged. |
+| J15 | Experimental header-only candidate reads for the real symbols/impact traverser; full architecture reconstructs the summary and verifies the public digest. Missing projection fails closed. Header-only checks detect inconsistent parts relative to the stored manifest and authoritative graph digest; they do not prove the unread summary or protect against an attacker rewriting both data and its digests. Both full and split copies coexist solely for comparison. |
+| J16 | Actual approved lifecycle batches of 1, 2, 10, 24, 100 and 200 operations, with three reason lengths. Verify exact reconstructed revision metadata, compare logical payload and used projection pages including keys, and time five alternating reads. This is not a reduction estimate for the complete revisions table; real batch distribution and source metadata must still be measured. |
+| J17 | Four real traversal scenarios, each checked against the same v8 response with 1/5/20 simultaneous readers, comparing v8, typed, header-only and combined paths. Five alternating warm rounds; report per-query sample counts, median and p95. Five full alternating edge publications, including compact map overhead. |
+| J18 | Keep production schema 8; gate remains unchanged. A synthetic result cannot authorize v9. Compare restored representative IPM/UMUH copies, including cold/warm runs, total physical size, full publication and critical reads with concurrent writers before changing production DDL. |
+
+The J12/J15 manifest must be installed and published transactionally with its
+parts, never accepted from clients. For a future actual v9 design it should
+be anchored in the authoritative graph catalog rather than a duplicated
+projection. The existing v8 catalog stores the entire graph and verifies the
+complete public digest on every read. No history or production data is
+removed by J10–J18.

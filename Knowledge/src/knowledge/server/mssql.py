@@ -7,7 +7,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from importlib.resources import files
-from knowledge.shared.util import canonical_json, digest, loads, require, KnowledgeError, fit_read_response
+from knowledge.shared.util import canonical_json, digest, loads, require, KnowledgeError, fit_read_response, JsonBudget
 from knowledge.shared.record_schema import empty, validate_records
 from knowledge.shared.operations import reject_secrets
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
@@ -351,14 +351,12 @@ class SqlServer:
                 # as a separate, explicitly unverified result, not claim records.
                 if (result.get('result')=='no-match' and source.get('state')=='captured'
                         and request.get('include_unconfirmed',True) is True):
-                    observations=[]
+                    candidate={**result,'result':'source-match','source_observations':[],
+                               'source_authority':'captured-git-lexical-only'}
+                    tracker=JsonBudget(candidate,budget)
                     for item in source_matches(c,pid,task,integer(request.get('max_items',10),1,50)):
-                        candidate={**result,'result':'source-match','source_observations':observations+[item],
-                                   'source_authority':'captured-git-lexical-only'}
-                        if len(canonical_json(candidate).encode())<=budget:observations.append(item)
-                    if observations:
-                        result={**result,'result':'source-match','source_observations':observations,
-                                'source_authority':'captured-git-lexical-only'}
+                        tracker.append('source_observations',item)
+                    if candidate['source_observations']:result=candidate
                 return fit_read_response(result,budget)
             if action == 'lookup':
                 identifier = bounded_text(request.get('id'),300)

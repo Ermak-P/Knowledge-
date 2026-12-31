@@ -3,8 +3,9 @@
 Reuse the original schema validators. Imported reviewed records are preserved
 as historical, and explicit admin writes re-review them under team authority.
 """
+from hashlib import sha256
 from knowledge.shared import engineering_records as er, engineering_intelligence as ei, lifecycle as life
-from knowledge.shared.util import loads,canonical_json,digest,require,fit_read_response,KnowledgeError
+from knowledge.shared.util import loads,canonical_json,digest,require,fit_read_response,KnowledgeError,JsonBudget
 from .domain import integer,bounded_text
 from .indexes import insert_rows,terms,query_terms,placeholders
 from . import documents
@@ -59,22 +60,23 @@ def cases_page(c,pid,request):
     header=checked(row[0],row[1]);require(header['id']==run and header['revision']==row[2],'engineering-record-integrity-failure')
     rows=c.execute('SELECT TOP (?) ordinal,case_id,fullname,method,result,duration_ms,digest FROM kn.test_cases WHERE project_id=? AND run_id=? AND revision=? AND ordinal>? ORDER BY ordinal',limit+1,pid,run,row[2],after).fetchall()
     result={'ok':True,'run':run,'revision':row[2],'source_revision':header['data']['revision'],'authority':'operator-provided-nunit-xml','items':[],'next_after':None,'partial':True}
+    tracker=JsonBudget(result,budget)
     for record in rows[:limit]:
-        result['items'].append(case_value(record[1:]))
-        result['next_after']=record[0]
-        if len(canonical_json(result).encode())>budget:
-            result['items'].pop()
+        if not tracker.extend({'items':[case_value(record[1:])]},replace={'next_after':record[0]}):
             if not result['items']:return {'ok':False,'error':'response-budget-exceeded','partial':True}
-            result['next_after']=rows[len(result['items'])-1][0]
             break
     if len(result['items'])==len(rows):result['next_after']=None
-    return result
+    return fit_read_response(result,budget)
 
 
 def history_insert(c,pid,row,origin):
     body,cases=payload_parts(row)
+    wire=canonical_json(row).encode()
+    full_digest=sha256(wire).hexdigest()
+    raw=wire.decode() if body is row else canonical_json(body)
+    body_digest=full_digest if body is row else sha256(raw.encode()).hexdigest()
     c.execute('INSERT INTO kn.engineering_history(project_id,kind,id,revision,origin,payload,digest,payload_digest,wire_bytes) VALUES(?,?,?,?,?,?,?,?,?)',
-        pid,row['kind'],row['id'],row['revision'],origin,canonical_json(body),digest(row),digest(body),len(canonical_json(row).encode()))
+        pid,row['kind'],row['id'],row['revision'],origin,raw,full_digest,body_digest,len(wire))
     insert_cases(c,pid,row,cases)
 
 
@@ -87,7 +89,7 @@ def index(c,pid,row):
 
 
 def persist(c,pid,row,origin,*,current=True):
-    kind,i,revision=row['kind'],row['id'],row['revision'];raw=canonical_json(row);hashed=digest(row);status=row['data'].get('status')
+    kind,i,revision=row['kind'],row['id'],row['revision'];status=row['data'].get('status')
     history_insert(c,pid,row,origin)
     if not current:return
     prior=c.execute('SELECT revision FROM kn.engineering_current WHERE project_id=? AND kind=? AND id=?',pid,kind,i).fetchone()
@@ -189,6 +191,7 @@ def read(db,c,pid,action,request):
         sql=('SELECT id,payload,digest FROM (SELECT id,payload,digest,ROW_NUMBER() OVER(PARTITION BY id ORDER BY revision DESC) rn FROM kn.engineering_history WHERE project_id=? AND kind=? AND id IN ('+placeholders(len(ids))+') AND wire_bytes<=?) h WHERE rn<=20 ORDER BY id,rn')
         for ident,raw,hashed in c.execute(sql,pid,kind,*ids,budget).fetchall():
             history.setdefault(ident,[]).append((raw,hashed))
+    tracker=JsonBudget(result,budget)
     for r,origin in selected:
         d=r['data'];row={**r,'origin':origin,'current':False}
         if kind=='decision':row['current']=origin=='native' and d['status']=='active' and resolve(db,c,pid,d['source'],source,cache=cache)['state']=='current'
@@ -199,8 +202,7 @@ def read(db,c,pid,action,request):
         else:row['authority']='operator-reported-observation';row['revision_matches_captured_source']=d['revision']==source.get('revision')
         if request.get('history') or request.get('include_history'):
             row['history']=[read_record(c,pid,p,h) for p,h in history.get(r['id'],[])]
-        result[key].append(row)
-        if len(canonical_json(result).encode())>budget:result[key].pop();continue
+        tracker.append(key,row)
     return fit_read_response(result,budget)
 
 

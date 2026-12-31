@@ -21,6 +21,44 @@ def canonical_json(value):
         raise KnowledgeError('invalid-json-value') from e
 
 
+class JsonBudget:
+    """Track the exact canonical UTF-8 size of a JSON object incrementally.
+
+    The caller owns the object but must update tracked fields only through
+    this helper until finished. Appends across multiple lists are atomic.
+    Elements must not be modified after insertion.
+    """
+    def __init__(self, value, limit):
+        self.value = value
+        self.limit = limit
+        self.size = len(canonical_json(value).encode())
+
+    def set(self, key, value):
+        self.size += len(canonical_json(value).encode()) - len(canonical_json(self.value[key]).encode())
+        self.value[key] = value
+
+    def append(self, key, value):
+        return self.extend({key: [value]})
+
+    def extend(self, groups, *, replace=None):
+        replace = replace or {}
+        delta = 0
+        for key, items in groups.items():
+            current = self.value[key]
+            if items:
+                delta += sum(len(canonical_json(item).encode()) for item in items)
+                delta += len(items) - (not current)
+        for key, value in replace.items():
+            delta += len(canonical_json(value).encode()) - len(canonical_json(self.value[key]).encode())
+        if self.size + delta > self.limit:
+            return False
+        for key, items in groups.items():
+            self.value[key].extend(items)
+        self.value.update(replace)
+        self.size += delta
+        return True
+
+
 def fit_read_response(value, max_bytes):
     """Enforce an already validated JSON byte budget at a read boundary."""
     if len(canonical_json(value).encode('utf-8')) <= max_bytes:
