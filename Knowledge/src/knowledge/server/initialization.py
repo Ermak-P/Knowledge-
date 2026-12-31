@@ -4,7 +4,7 @@ No new tables or long-running HTTP requests: the client observes the exact
 project-scoped job until both source inventory and configured semantics exist.
 """
 import secrets
-from knowledge.shared.util import digest, loads, require
+from knowledge.shared.util import digest, loads, require, KnowledgeError
 from .domain import bounded_text
 from .discovery import unchanged, source_ref
 
@@ -29,29 +29,28 @@ def source_config(config):
 
 
 def start(db,token,project,configs,*,bootstrap=False,member_token=None):
-    config=configs.get(project)
-    require(config is not None,'project-source-not-configured')
     if bootstrap:
+        config=configs.get(project)
+        require(config is not None,'project-source-not-configured')
         settings=config.get('bootstrap')
         require(settings is not None,'project-bootstrap-not-configured')
         bounded_text(member_token,256)
         require(len(member_token)>=32 and member_token!=token,'invalid-bootstrap-member-token')
         # Validate trusted checkout before making any persistent changes.
-        source_ref(source_config(config))
+        try:source_ref(source_config(config))
+        except OSError as exc:raise KnowledgeError('project-checkout-unavailable') from exc
         db.initialize()
         db.enroll(settings['organization'],project,settings['principal'],member_token)
         token=member_token
-    return advance(db,token,project,config)
+    return advance(db,token,project,configs)
 
 
 def status(db,token,project,configs,request):
-    config=configs.get(project)
-    require(config is not None,'project-source-not-configured')
     require(isinstance(request,dict) and set(request)=={'stage','job'},'invalid-initialization-status')
     require(request['stage'] in ('source','semantic'),'invalid-initialization-stage')
     job=bounded_text(request['job'],64)
     require(len(job)==64 and all(ch in '0123456789abcdef' for ch in job),'invalid-initialization-job')
-    return advance(db,token,project,config,previous=(request['stage'],job))
+    return advance(db,token,project,configs,previous=(request['stage'],job))
 
 
 def _job(db,c,pid,actor,stage):
@@ -77,10 +76,12 @@ def _receipt(c,pid,stage,job):
     require(False,'initialization-job-not-found')
 
 
-def advance(db,token,project,config,previous=None):
+def advance(db,token,project,configs,previous=None):
     if not db._schema_ready:db.check_schema()
     with db.transaction() as c:
         pid,_,_,actor=db.authorize(c,token,project,'contributor',False)
+        config=configs.get(project)
+        require(config is not None,'project-source-not-configured')
         if previous:
             stage,job=previous
             state,attempts,error=_receipt(c,pid,stage,job)

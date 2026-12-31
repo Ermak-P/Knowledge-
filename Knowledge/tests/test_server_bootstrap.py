@@ -91,6 +91,10 @@ class BootstrapSql(unittest.TestCase):
             self.assertEqual(len({r['job'] for r in results}),1)
             first=results[0]
             self.assertEqual(poll(first)['state'],'pending')
+            with self.assertRaisesRegex(KnowledgeError,'unauthorized'):
+                call(token='bad',project='unmapped')
+            with self.assertRaisesRegex(KnowledgeError,'forbidden'):
+                call(project='unmapped')
             with self.assertRaisesRegex(KnowledgeError,'initialization-job-not-found'):
                 call('initialize_status',{'stage':'source','job':'f'*64})
             with self.assertRaisesRegex(KnowledgeError,'unauthorized'):
