@@ -51,7 +51,7 @@ def build(config,snapshot):
     return meta,nodes,edges,di
 
 
-def publish(c,pid,result):
+def publish(c,pid,result,*,edge_store=None):
     meta,nodes,edges,di=result
     scope=digest([meta[k] for k in ('solution','configuration','target','evaluated')])
     old=c.execute('SELECT source_identity,metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,scope).fetchone()
@@ -61,6 +61,7 @@ def publish(c,pid,result):
     # Limit retained configurations; stale scopes are never returned.
     if not old:
         require(c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_graphs WHERE project_id=?',pid).fetchone()[0]<64,'semantic-scope-limit')
+    if edge_store is not None:edge_store.clear(c,pid,scope)
     for table in ('semantic_di_links','semantic_di','semantic_edges','semantic_names','semantic_nodes','semantic_files','semantic_graphs'):
         c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND scope=?',pid,scope)
     encoder=Encoder(meta['revision'])
@@ -74,10 +75,15 @@ def publish(c,pid,result):
                 keys.add(digest(['nunit-test']));keys.add(digest(n['test']['full_name']))
             yield from ((pid,scope,bytes.fromhex(k),digest(n['id'])) for k in keys)
     insert_rows(c,'semantic_names',('project_id','scope','term','id'),names())
-    insert_rows(c,'semantic_edges',('project_id','scope','ordinal','source_id','target_id','payload','digest'),((pid,scope,i,digest(e['from']),digest(e['to']),encoder.encode(e,'edge'),digest(e)) for i,e in enumerate(edges)))
+    if edge_store is None:
+        insert_rows(c,'semantic_edges',('project_id','scope','ordinal','source_id','target_id','payload','digest'),((pid,scope,i,digest(e['from']),digest(e['to']),encoder.encode(e,'edge'),digest(e)) for i,e in enumerate(edges)))
+    else:
+        # The experimental FK-backed store needs all referenced files first.
+        for e in edges:encoder.proof(e['evidence'])
     insert_rows(c,'semantic_di',('project_id','scope','id','payload'),((pid,scope,digest(r),encoder.encode(r,'di')) for r in di))
     insert_rows(c,'semantic_di_links',('project_id','scope','node','id'),((pid,scope,digest(node),digest(r)) for r in di for node in {r['caller'],r['service'],r['implementation']} if node))
     encoder.publish_files(c,pid,scope)
+    if edge_store is not None:edge_store.publish(c,pid,scope,edges,encoder)
 
 
 def candidates(c,pid,source,target,configuration,solution):
@@ -89,7 +95,7 @@ def candidates(c,pid,source,target,configuration,solution):
     return c.execute(sql,*args).fetchall()
 
 
-def query(c,pid,source,action,request):
+def query(c,pid,source,action,request,*,edge_store=None):
     max_items=integer(request.get('max_items',20),1,100);max_bytes=integer(request.get('max_bytes',16000),1024,65536)
     depth=integer(request.get('depth',2),0,4 if action=='impact' else 2)
     direction=request.get('direction','incoming' if action=='impact' else 'both');require(direction in ('both','incoming','outgoing'),'invalid-semantic-direction')
@@ -171,7 +177,8 @@ def query(c,pid,source,action,request):
             # directional edge index rather than ranking the entire graph.
             sql=("SELECT f.value,e.ordinal,e."+other+",e.payload,e.digest FROM OPENJSON(?) f CROSS APPLY "
                  "(SELECT TOP (101) ordinal,"+other+",payload,digest FROM kn.semantic_edges WHERE project_id=? AND scope=? AND "+column+"=CONVERT(char(64),f.value) ORDER BY ordinal) e ORDER BY CONVERT(int,f.[key]),e.ordinal")
-            material=c.execute(sql,canonical_json(expandable),pid,scope).fetchall()
+            material=(c.execute(sql,canonical_json(expandable),pid,scope).fetchall()
+                      if edge_store is None else edge_store.frontier(c,pid,scope,expandable,column,other))
             by_node=defaultdict(list)
             for i,ordinal,j,raw,hashed in material:by_node[i].append((ordinal,j,raw,hashed))
             for i in expandable:
@@ -180,7 +187,8 @@ def query(c,pid,source,action,request):
                 rows=rows[:100]
                 grouped[i].extend(rows)
         unique={ordinal:(raw,hashed) for rows in grouped.values() for ordinal,_,raw,hashed in rows}
-        decoded=reader.decode_many(unique.values(),'edge')
+        decoded=(reader.decode_many(unique.values(),'edge') if edge_store is None
+                 else edge_store.decode(reader,unique.values()))
         edge_by_id=dict(zip(unique,decoded))
         for i in expandable:
             for ordinal,j,_,_ in grouped[i]:
