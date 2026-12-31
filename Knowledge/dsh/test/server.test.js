@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { serverSettings, serverRpc, applyServer } from '../server.js';
+import { serverSettings, serverRpc, applyServer, initializeProject } from '../server.js';
 import { createOutbox } from '../server-outbox.js';
 
 test('server config binds trusted roots and rejects insecure remote URLs',()=>{
@@ -112,7 +112,7 @@ test('remote mode requires mapped local workspace and never checks SQLite',async
   }finally{rmSync(root,{recursive:true,force:true});rmSync(other,{recursive:true,force:true});}
 });
 
-test('/knowledge-init uses the separate operator token and requests schema initialization',async()=>{
+test('/knowledge-init provisions once, waits for source and Roslyn, then reports ready',async()=>{
   const root=mkdtempSync(join(tmpdir(),'knowledge-init-test-'));
   const commands={},session={id:'init'},agent={session};
   const ctx={workingDirectory:{get:()=>root,host:()=>undefined},
@@ -120,19 +120,60 @@ test('/knowledge-init uses the separate operator token and requests schema initi
     on:()=>{},effect:()=>{},subagents:{rootOf:a=>a}};
   const tokenEnv='KN_TEST_RUNTIME',initTokenEnv='KN_TEST_INIT';
   process.env[tokenEnv]='ordinary-token';process.env[initTokenEnv]='bootstrap-token';
-  const received=[];
+  const received=[],source='a'.repeat(64),semantic='b'.repeat(64);
+  let enrolled=false,ready=false;
   const server=createServer(async(req,res)=>{
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
-    received.push({authorization:req.headers.authorization,body:JSON.parse(Buffer.concat(chunks))});
-    res.setHeader('Content-Type','application/json');res.end('{"ok":true,"schema":8,"state":"initialized"}');
+    const body=JSON.parse(Buffer.concat(chunks));
+    received.push({authorization:req.headers.authorization,body});
+    res.setHeader('Content-Type','application/json');
+    if(body.action==='initialize'&&!enrolled&&req.headers.authorization==='Bearer ordinary-token'){
+      res.statusCode=400;res.end('{"ok":false,"error":"knowledge-schema-not-initialized"}');return;
+    }
+    let result;
+    if(ready)result={ok:true,schema:8,state:'ready',files:12};
+    else if(body.action==='initialize'){enrolled=true;result={ok:true,state:'pending',stage:'source',job:source};}
+    else if(body.request.job===source)result={ok:true,state:'running',stage:'semantic',job:semantic};
+    else{ready=true;result={ok:true,schema:8,state:'ready',files:12};}
+    res.end(JSON.stringify(result));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
     applyServer(ctx,{serverUrl:'http://127.0.0.1:'+server.address().port,serverProjects:{[root]:'p'},serverTokenEnv:tokenEnv,serverInitTokenEnv:initTokenEnv});
-    assert.equal((await commands['knowledge-init'].handler({agent})).kind,'success');
-    assert.deepEqual(received,[{authorization:'Bearer bootstrap-token',body:{project:'p',action:'initialize',request:{}}}]);
+    const result=await commands['knowledge-init'].handler({agent});
+    assert.equal(result.kind,'success');
+    assert.equal(JSON.parse(result.text).state,'ready');
+    assert.deepEqual(received,[
+      {authorization:'Bearer ordinary-token',body:{project:'p',action:'initialize',request:{}}},
+      {authorization:'Bearer bootstrap-token',body:{project:'p',action:'initialize',request:{member_token:'ordinary-token'}}},
+      {authorization:'Bearer ordinary-token',body:{project:'p',action:'initialize_status',request:{stage:'source',job:source}}},
+      {authorization:'Bearer ordinary-token',body:{project:'p',action:'initialize_status',request:{stage:'semantic',job:semantic}}}
+    ]);
     delete process.env[initTokenEnv];
-    assert.equal((await commands['knowledge-init'].handler({agent})).kind,'error');
-    assert.equal(received.length,1);
+    assert.equal((await commands['knowledge-init'].handler({agent})).kind,'success');
+    assert.equal(received.length,5);
   }finally{delete process.env[tokenEnv];delete process.env[initTokenEnv];await new Promise(resolve=>server.close(resolve));rmSync(root,{recursive:true,force:true});}
+});
+
+test('initialization failure and cancellation cannot produce successful readiness',async()=>{
+  const tokenEnv='KN_TEST_FAILURE_RUNTIME',initTokenEnv='KN_TEST_FAILURE_BOOTSTRAP';
+  process.env[tokenEnv]='ordinary-token';
+  const options={url:'http://127.0.0.1:8765/v1/rpc',tokenEnv,initTokenEnv,initTimeout:20000,timeout:5000};
+  const job='c'.repeat(64),pending={ok:true,state:'pending',stage:'source',job};
+  const response=value=>new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
+  let calls=0;
+  try{
+    await assert.rejects(initializeProject(options,'p',undefined,()=>true,async()=>{
+      calls++;return response(calls===1?pending:{ok:true,state:'failed',stage:'source',job,last_error:'source-ref-unavailable'});
+    },async()=>{}),/initialization failed.*source-ref-unavailable/);
+    assert.equal(calls,2);
+    calls=0;
+    const controller=new AbortController();
+    await assert.rejects(initializeProject(options,'p',controller.signal,()=>true,async()=>{
+      calls++;return response(pending);
+    },async()=>controller.abort()),/shared jobs continue/);
+    assert.equal(calls,1);
+    let bound=true;
+    await assert.rejects(initializeProject(options,'p',undefined,()=>bound,async()=>response(pending),async()=>{bound=false;}),/workspace or credentials changed/);
+  }finally{delete process.env[tokenEnv];delete process.env[initTokenEnv];}
 });

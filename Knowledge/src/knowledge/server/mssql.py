@@ -90,19 +90,28 @@ class SqlServer:
             self._check_schema(c)
         self._schema_ready=True
 
-    def provision(self, organization, project, principal, role, days=30, organization_admin=False):
+    def _provision(self, organization, project, principal, role, days, organization_admin, token, *, enroll=False):
         for value in (organization, project, principal):
             bounded_text(value)
         require(role in ROLES, 'invalid-role')
         integer(days, 1, 365)
-        token = secrets.token_urlsafe(32)
+        hashed=self.token_digest(token)
         with self.transaction() as c:
+            if enroll:
+                c.execute('SELECT TOP (1) object_id FROM sys.objects').fetchall()
+                c.execute('IF @@TRANCOUNT=0 BEGIN TRANSACTION;')
+                self.entity_lock(c,'knowledge-project-enrollment')
+                prior=c.execute('SELECT principal_id,revoked,CASE WHEN expires_at>SYSUTCDATETIME() THEN 1 ELSE 0 END FROM kn.tokens WITH (UPDLOCK,HOLDLOCK) WHERE digest=?',hashed).fetchone()
+                if prior:
+                    require(not prior[1] and prior[2],'bootstrap-member-token-inactive')
+                    owner=c.execute('SELECT name FROM kn.principals WHERE id=?',prior[0]).fetchone()
+                    require(owner and owner[0]==principal,'bootstrap-member-token-owner-mismatch')
+            else:prior=None
             def entity(table, name):
                 row = c.execute(f'SELECT id FROM kn.{table} WHERE name=?',name).fetchone()
                 if not row:
                     row=c.execute(f'SELECT id FROM kn.{table} WITH (UPDLOCK,HOLDLOCK) WHERE name=?',name).fetchone()
-                if row:
-                    return row[0]
+                if row:return row[0]
                 return c.execute(f'INSERT INTO kn.{table}(name) OUTPUT inserted.id VALUES(?)', name).fetchone()[0]
             org = entity('organizations', organization)
             row = c.execute('SELECT id,organization_id FROM kn.projects WITH (UPDLOCK,HOLDLOCK) WHERE name=?', project).fetchone()
@@ -115,14 +124,26 @@ class SqlServer:
             uid = entity('principals', principal)
             row = c.execute('SELECT role FROM kn.memberships WITH (UPDLOCK,HOLDLOCK) WHERE project_id=? AND principal_id=?', pid, uid).fetchone()
             if row:
-                c.execute('UPDATE kn.memberships SET role=? WHERE project_id=? AND principal_id=?', role, pid, uid)
+                if enroll:
+                    # An initialization retry must never elevate or overwrite
+                    # a membership changed by an operator.
+                    require(ROLES[row[0]]>=ROLES['contributor'],'forbidden')
+                else:c.execute('UPDATE kn.memberships SET role=? WHERE project_id=? AND principal_id=?', role, pid, uid)
             else:
                 c.execute('INSERT INTO kn.memberships VALUES(?,?,?)', pid, uid, role)
-            c.execute('INSERT INTO kn.tokens(digest,principal_id,expires_at) VALUES(?,?,DATEADD(day,?,SYSUTCDATETIME()))', self.token_digest(token), uid, days)
+            if not prior:
+                c.execute('INSERT INTO kn.tokens(digest,principal_id,expires_at) VALUES(?,?,DATEADD(day,?,SYSUTCDATETIME()))', hashed, uid, days)
             if organization_admin and not c.execute('SELECT principal_id FROM kn.organization_admins WITH (UPDLOCK,HOLDLOCK) WHERE organization_id=? AND principal_id=?',org,uid).fetchone():
                 c.execute('INSERT INTO kn.organization_admins VALUES(?,?)',org,uid)
-            self.audit(c, pid, uid, 'provision', role)
+            if not enroll or not row or not prior:self.audit(c,pid,uid,'provision',role)
         return token
+
+    def provision(self,organization,project,principal,role,days=30,organization_admin=False):
+        return self._provision(organization,project,principal,role,days,organization_admin,secrets.token_urlsafe(32))
+
+    def enroll(self,organization,project,principal,token):
+        # Only the operator-authorized, allowlisted bootstrap route calls this.
+        return self._provision(organization,project,principal,'admin',30,False,token,enroll=True)
 
     @staticmethod
     def token_digest(token):
@@ -308,6 +329,19 @@ class SqlServer:
                 if aliases:
                     candidate={**result,'dictionary_aliases':aliases}
                     if len(canonical_json(candidate).encode())<=budget:result=candidate
+                # A freshly initialized workspace has derived evidence before
+                # any human-reviewed claims. Return bounded lexical observations
+                # as a separate, explicitly unverified result, not claim records.
+                if (result.get('result')=='no-match' and source.get('state')=='captured'
+                        and request.get('include_unconfirmed',True) is True):
+                    observations=[]
+                    for item in source_matches(c,pid,task,integer(request.get('max_items',10),1,50)):
+                        candidate={**result,'result':'source-match','source_observations':observations+[item],
+                                   'source_authority':'captured-git-lexical-only'}
+                        if len(canonical_json(candidate).encode())<=budget:observations.append(item)
+                    if observations:
+                        result={**result,'result':'source-match','source_observations':observations,
+                                'source_authority':'captured-git-lexical-only'}
                 return fit_read_response(result,budget)
             if action == 'lookup':
                 identifier = bounded_text(request.get('id'),300)

@@ -35,12 +35,13 @@ class Server(ThreadingHTTPServer):
     daemon_threads=True
     request_queue_size=64
 
-    def __init__(self,address,storage,max_connections=32,metrics_token=None,init_token=None):
+    def __init__(self,address,storage,max_connections=32,metrics_token=None,init_token=None,sources=None):
         self.storage=storage
         self.metrics=Metrics()
         self.metrics_token=metrics_token
         require(init_token is None or 32<=len(init_token)<=256,'invalid-init-token')
         self.init_token=init_token
+        self.sources=sources or {}
         self.slots=threading.BoundedSemaphore(max_connections)
         super().__init__(address,Handler)
 
@@ -67,18 +68,28 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
-def dispatch(storage,authorization,body,init_token=None):
+def dispatch(storage,authorization,body,init_token=None,sources=None):
     require(isinstance(authorization,str) and authorization.startswith('Bearer '),'unauthorized')
     token=authorization[7:]
     require(0<len(token)<=256,'unauthorized')
     request=loads(body.decode('utf-8'))
     require(isinstance(request,dict) and set(request)=={'project','action','request'},'invalid-request')
     require(isinstance(request['action'],str),'invalid-action')
-    if request['action']=='initialize':
-        require(init_token and hmac.compare_digest(token.encode(),init_token.encode()),'forbidden')
-        require(request['request']=={},'invalid-request')
-        storage.initialize()
-        return {'ok':True,'schema':storage.SCHEMA_VERSION,'state':'initialized'}
+    if request['action'] in ('initialize','initialize_status'):
+        from . import initialization
+        from .domain import bounded_text
+        project=bounded_text(request['project'])
+        payload=request['request'];require(isinstance(payload,dict),'invalid-request')
+        operator=bool(init_token and hmac.compare_digest(token.encode(),init_token.encode()))
+        if request['action']=='initialize_status':
+            require(not operator,'forbidden')
+            return initialization.status(storage,token,project,sources or {},payload)
+        if operator:
+            require(set(payload)=={'member_token'},'invalid-request')
+            return initialization.start(storage,token,project,sources or {},bootstrap=True,member_token=payload['member_token'])
+        require(payload=={},'forbidden')
+        return initialization.start(storage,token,project,sources or {})
+    require(not (init_token and hmac.compare_digest(token.encode(),init_token.encode())),'forbidden')
     return storage.execute(token,request['project'],request['action'],request['request'])
 
 
@@ -134,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
             require(len(body)==size,'incomplete-request')
             auth=self.headers.get_all('Authorization') or []
             require(len(auth)==1,'unauthorized')
-            result=dispatch(self.server.storage,auth[0],body,self.server.init_token)
+            result=dispatch(self.server.storage,auth[0],body,self.server.init_token,self.server.sources)
             data=canonical_json(result).encode()
             require(len(data)<=MAX_RESPONSE,'response-too-large')
             status=200
