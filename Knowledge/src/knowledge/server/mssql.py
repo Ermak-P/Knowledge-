@@ -534,9 +534,12 @@ class SqlServer:
             require(bytes(receipt[0])==bytes.fromhex(digest(payload)),'idempotency-conflict')
             return {'ok':True,'id':identifier,'state':'done'}
         if kind in ('refresh-source','refresh-semantic'):
-            active=c.execute("SELECT TOP (1) id,state FROM kn.jobs WHERE project_id=? AND kind=? AND state IN ('pending','running') ORDER BY available_at,id",pid,kind).fetchone()
-            if active:
-                return {'ok':True,'id':active[0],'state':active[1],'coalesced':True}
+            # A running worker may already have captured an older Git ref.
+            # Coalesce waiting refreshes, but allow one subsequent refresh.
+            # Same-key retries above remain idempotent even while running.
+            pending=c.execute("SELECT TOP (1) id,state FROM kn.jobs WHERE project_id=? AND kind=? AND state='pending' ORDER BY available_at,id",pid,kind).fetchone()
+            if pending:
+                return {'ok':True,'id':pending[0],'state':pending[1],'coalesced':True}
         c.execute("INSERT INTO kn.jobs(project_id,id,author,kind,payload,state) VALUES(?,?,?,?,?,'pending')",pid,identifier,actor,kind,canonical_json(payload))
         self.audit(c,pid,actor,'enqueue',identifier)
         return {'ok':True,'id':identifier,'state':'pending'}

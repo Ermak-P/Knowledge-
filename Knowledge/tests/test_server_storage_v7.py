@@ -143,6 +143,15 @@ class V7Sql(unittest.TestCase):
             jobs=list(pool.map(enqueue,range(16)))
         self.assertEqual(sum(not r['duplicate'] for r in result),4)
         self.assertEqual(len({r['id'] for r in jobs}),1)
+        running=jobs[0]['id']
+        with self.db.transaction() as c:
+            c.execute("UPDATE kn.jobs SET state='running',lease_id=?,lease_until=DATEADD(minute,20,SYSUTCDATETIME()) WHERE project_id=? AND id=?",str(uuid.uuid4()),self.pid,running)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            followups=list(pool.map(enqueue,range(16,32)))
+        self.assertEqual(len({r['id'] for r in followups}),1)
+        self.assertNotEqual(followups[0]['id'],running)
+        with self.db.transaction() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM kn.jobs WHERE project_id=? AND kind='refresh-source'",self.pid).fetchone()[0],2)
 
     def test_diagnostics(self):
         from knowledge.server.diagnostics import report

@@ -606,4 +606,6 @@ The read-only server RPC `test_cases` accepts a `run` ID, optional ordinal
 `after`, `limit`, and `max_bytes` to page through a large NUnit run.
 Auto Update reports `retry_count` for retries caused by transient maintenance
 locks. Refresh/import directives sharing a project and primary revision use
-one in-flight operation; a retry retains its original source proof.
+one in-flight operation; a retry retains its original source proof. The server
+coalesces pending refreshes separately from a running one, allowing one
+follow-up if the trusted Git ref advances while an earlier scan is running.
