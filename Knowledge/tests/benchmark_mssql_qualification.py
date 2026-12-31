@@ -13,6 +13,7 @@ from benchmark_safety import require_checks,require_empty_database
 from benchmark_mssql_init import MeasuredSql,run as init_benchmark
 from benchmark_mssql_storage_prototypes import large_graph,metrics,emit,clock
 from storage_prototype import install,install_catalog,CompactCatalog,TypedEdges
+from storage_optimized import SeekEdges,FastCatalog
 from test_server_storage_v6 import scope
 from storage_qualification_gate import assess
 
@@ -67,6 +68,12 @@ class CompactSql(QualificationSql):
 
     def semantic_edge_count(self,c,pid,scope):
         return c.execute('SELECT COUNT_BIG(*) FROM kn.lab_edges WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]
+
+
+class OptimizedCompactSql(CompactSql):
+    """Same physical layout; optimized, parity-checked J27/J28 reads."""
+    edges=SeekEdges()
+    catalog=FastCatalog()
 
 
 def provision(db,name):
@@ -329,7 +336,7 @@ def round_count(kind,minimum):
 def main():
     require_checks()
     databases={'v8':QualificationSql(os.environ['KNOWLEDGE_TEST_MSSQL_COMPARE_V8']),
-               'compact':CompactSql(os.environ['KNOWLEDGE_TEST_MSSQL_COMPARE_COMPACT'])}
+               'compact':OptimizedCompactSql(os.environ['KNOWLEDGE_TEST_MSSQL_COMPARE_COMPACT'])}
     # Preflight both targets before performing any mutation; they must differ.
     for db in databases.values():require_empty_database(db)
     if databases['v8'].connection_string==databases['compact'].connection_string:raise RuntimeError('distinct benchmark DBs required')
@@ -346,7 +353,7 @@ def main():
     for v,db in databases.items():
         emit('J22-init',variant=v)
         init_benchmark(db.connection_string,file_count=100,db_class=type(db))
-    emit('J26',**assess(profiles,representative=False,transfer_verified=False))
+    emit('J26',**assess(profiles,fresh_install_only=True))
 
 
 if __name__=='__main__':main()

@@ -1,0 +1,60 @@
+"""J31: nullable review references in revision core; shared metadata once."""
+from knowledge.shared.util import loads,require
+
+CORE_COLUMNS=('project_id','id','revision','payload','digest','actor','created_at')
+REVIEW_COLUMNS=('review_id','lifecycle','successor')
+
+
+def install_inline(c):
+    c.execute("""
+    CREATE TABLE kn.lab_review_inline_shared(
+      project_id int NOT NULL,review_id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+      reason nvarchar(max) NOT NULL,source nvarchar(max) NOT NULL CHECK(ISJSON(source)=1 OR source=N'null'),
+      PRIMARY KEY(project_id,review_id),
+      FOREIGN KEY(project_id,review_id) REFERENCES kn.review_batches(project_id,id));
+    CREATE TABLE kn.lab_revision_inline(
+      project_id int NOT NULL,id nvarchar(300) COLLATE Latin1_General_100_BIN2 NOT NULL,revision bigint NOT NULL,
+      payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1),digest char(64) NOT NULL,actor int NULL,
+      created_at datetime2 NOT NULL,review_id char(64) COLLATE Latin1_General_100_BIN2 NULL,
+      lifecycle varchar(16) NULL,successor nvarchar(300) COLLATE Latin1_General_100_BIN2 NULL,
+      PRIMARY KEY(project_id,id,revision),
+      FOREIGN KEY(project_id,review_id) REFERENCES kn.lab_review_inline_shared(project_id,review_id),
+      CHECK((review_id IS NULL AND lifecycle IS NULL AND successor IS NULL)
+            OR (review_id IS NOT NULL AND lifecycle IS NOT NULL)));
+    """)
+
+
+def inline_rows(rows,refs):
+    by_key={r[:3]:r[3:] for r in refs}
+    require(len(by_key)==len(refs),'review-prototype-conflict')
+    for row in rows:
+        meta=by_key.pop(row[:3],None)
+        require((meta is None)==(row[7] is None),'review-prototype-invalid')
+        yield (*row[:7],*(meta or (None,None,None)))
+    require(not by_key,'review-prototype-invalid')
+
+
+def read_history(c,variant,pid,ident,*,limit=None,before=2**63-1):
+    top='TOP (?) ' if limit is not None else ''
+    params=([limit] if limit is not None else [])+[pid,ident,before]
+    end=' WHERE r.project_id=? AND r.id=? AND r.revision<? ORDER BY r.revision DESC'
+    verification=' LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision'
+    fields='r.revision,r.payload,r.digest,r.actor,r.created_at,'
+    base='SELECT '+top+fields
+    if variant=='v8':
+        sql=base+'r.review_metadata,v.source_identity,v.source_revision FROM kn.lab_revision_full r'+verification+end
+        return [(*r[:5],loads(r[5]) if r[5] else None,*r[6:]) for r in c.execute(sql,*params)]
+    if variant=='normalized':
+        sql=(base+'l.review_id,l.lifecycle,l.successor,s.reason,s.source,v.source_identity,v.source_revision '
+             'FROM kn.lab_revision_core r LEFT JOIN kn.lab_review_refs l ON l.project_id=r.project_id AND l.id=r.id AND l.revision=r.revision '
+             'LEFT JOIN kn.lab_review_shared s ON s.project_id=l.project_id AND s.review_id=l.review_id')
+    elif variant=='inline':
+        sql=(base+'r.review_id,r.lifecycle,r.successor,s.reason,s.source,v.source_identity,v.source_revision '
+             'FROM kn.lab_revision_inline r LEFT JOIN kn.lab_review_inline_shared s WITH (FORCESEEK) '
+             'ON s.project_id=r.project_id AND s.review_id=r.review_id')
+    else:raise ValueError('unknown revision layout')
+    value=[]
+    for r in c.execute(sql+verification+end,*params):
+        require(r[5] is None or (r[8] is not None and r[9] is not None),'review-prototype-integrity-failure')
+        value.append((*r[:5],None if r[5] is None else dict(review_id=r[5],lifecycle=r[6],successor=r[7],reason=r[8],source=loads(r[9])),*r[10:]))
+    return value

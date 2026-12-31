@@ -331,3 +331,44 @@ a reproducible threshold violation from insufficient evidence. Fewer than
 scenario; therefore the default short cold/mixed trials are screening
 runs and cannot independently authorize release. Increase the counts
 on dedicated runners for a release qualification.
+
+## J27–J31 · fresh installs only (2027-01-01)
+
+Operator decision: there is no deployed MSSQL v8 database; the existing
+Knowledge database is SQLite. J29 (representative IPM/UMUH comparison)
+and J30 (existing MSSQL v8-to-v9 migration) are explicitly out of scope.
+The earlier release requirements for existing MSSQL installs remain available
+in the generic gate, but the current qualification selects the
+`fresh-install-only` policy. A passing synthetic gate can only make the
+candidate eligible for an operator's fresh-install schema review; no
+schema change/bootstrap or SQLite data transfer is implemented here.
+
+- J27: `SeekEdges` uses an explicitly bounded parameterized VALUES frontier
+  and seeks on existing scope-local endpoint indexes. The original
+  `TypedEdges` OPENJSON path is retained for direct A/B comparison on the
+  *same* compact database. Both paths use identical public ID validation,
+  ordering, per-node limits, proof decoding and graph digests.
+- J28: `FastCatalog` validates the header once and hashes canonical stored
+  parts directly, falling back to the original canonical-value hash if
+  formatting differs. Full architecture still reconstructs every proof and
+  validates the complete public graph digest. Partial corruption of unread
+  summary bytes remains outside header-only reads, as before.
+- J31: compare full per-revision JSON, the original three-table normalized
+  scheme, and an inline nullable review reference in the revision core plus
+  a single shared reason/source table. Measure full pages including indexes,
+  six rotated copy rounds, paged history p95, and reconstruction of every
+  revision and independent verification. Add 400 ordinary revisions through
+  the actual proposal/review API to avoid a nearly all-batch synthetic history.
+  Copy timing is not a full lifecycle API write benchmark. None of the
+  experimental layouts is selectable by the production server.
+
+The independent CI focused matrix job executes
+`python tests/benchmark_mssql_focus.py` against three separate preflighted
+disposable databases. It runs one kind of request per round (isolating SQL
+CPU/logical reads), measures the original and revised frontier directly,
+and compares all responses via the authenticated API for v8, original
+compact and optimized compact readers. The full matrix job repeats the
+existing SQL correctness, concurrency, storage, Roslyn initialization and
+million-record integration suite with the optimized candidate. The existing
+v8 schema remains unchanged until qualification supports an explicit
+fresh-install release decision.

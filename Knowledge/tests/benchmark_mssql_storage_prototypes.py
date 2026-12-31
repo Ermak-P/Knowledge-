@@ -321,15 +321,31 @@ def review_size_experiment(db):
                  baseline_projection_used_bytes=pages(db,['lab_review_baseline']),normalized_projection_used_bytes=pages(db,['lab_review_refs','lab_review_shared']),
                  read={'v8':metrics(read_times[False]),'normalized':metrics(read_times[True])})
 
+def seed_ordinary_reviews(db):
+    """Add non-batch revisions through the actual proposal/review APIs."""
+    name='ordinary-history';_,admin,_=project(db,name)
+    writer=db.provision('prototype-org',name,'ordinary-author','contributor')
+    gen=0
+    for cycle in range(4):
+        patch={'claims':[],'evidence':[],'relationships':[]}
+        for i in range(cycle*50,(cycle+1)*50):
+            for kind,items in record_addition(f'ordinary{i}',f'Ordinary history {i}','INFERRED')['records'].items():
+                patch[kind].extend(items)
+        proposal=db.execute(writer,name,'submit',{'expected_generation':gen,'records':patch})['id']
+        gen=db.execute(admin,name,'review',{'id':proposal,'decision':'approved'})['generation']
+
+
 def mixed_review_experiment(db):
-    """J25: copy complete mixed revision histories, including ordinary nulls."""
+    """J25/J31: all revision history, three physical layouts, exact pages."""
     from knowledge.server.indexes import insert_rows
     from storage_prototype import review_parts
+    from review_optimized import install_inline,inline_rows,read_history,CORE_COLUMNS,REVIEW_COLUMNS
+    seed_ordinary_reviews(db)
     with db.transaction() as c:
         rows=[tuple(r) for r in c.execute('SELECT project_id,id,revision,payload,digest,actor,created_at,review_metadata FROM kn.revisions ORDER BY project_id,id,revision')]
         shared,refs=review_parts([(r[0],r[1],r[2],r[7]) for r in rows])
         groups=Counter((pid,rid) for pid,_,_,rid,_,_ in refs)
-        assert any(r[7] is None for r in rows) and any(n==1 for n in groups.values()) and max(groups.values())>=200
+        assert sum(r[7] is None for r in rows)>=400 and any(n==1 for n in groups.values()) and max(groups.values())>=200
         c.execute("""
         CREATE TABLE kn.lab_revision_full(
           project_id int NOT NULL,id nvarchar(300) COLLATE Latin1_General_100_BIN2 NOT NULL,revision bigint NOT NULL,
@@ -341,54 +357,70 @@ def mixed_review_experiment(db):
           payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1),digest char(64) NOT NULL,actor int NULL,
           created_at datetime2 NOT NULL,PRIMARY KEY(project_id,id,revision));
         """)
-    tables={'v8':['lab_revision_full'],'normalized':['lab_revision_core','lab_review_refs','lab_review_shared']}
-    columns=('project_id','id','revision','payload','digest','actor','created_at')
+        install_inline(c)
+    tables={'v8':['lab_revision_full'],'normalized':['lab_revision_core','lab_review_refs','lab_review_shared'],
+            'inline':['lab_revision_inline','lab_review_inline_shared']}
     write={v:[] for v in tables}
-    for cycle in range(5):
-        for v in (list(tables) if cycle%2==0 else list(reversed(tables))):
+    def order(cycle):
+        variants=list(tables)
+        if cycle>=3:variants.reverse()
+        offset=cycle%3
+        return variants[offset:]+variants[:offset]
+    for cycle in range(6):
+        for v in order(cycle):
             def copy_rows():
                 with db.transaction() as c:
-                    for table in (list(reversed(tables[v])) if v=='v8' else ('lab_review_refs','lab_review_shared','lab_revision_core')):
-                        c.execute('DELETE FROM kn.'+table)
-                    if v=='v8':insert_rows(c,'lab_revision_full',(*columns,'review_metadata'),rows)
-                    else:
-                        insert_rows(c,'lab_revision_core',columns,(r[:7] for r in rows))
+                    delete_order={'v8':['lab_revision_full'],'normalized':['lab_review_refs','lab_review_shared','lab_revision_core'],
+                                  'inline':['lab_revision_inline','lab_review_inline_shared']}
+                    for table in delete_order[v]:c.execute('DELETE FROM kn.'+table)
+                    if v=='v8':insert_rows(c,'lab_revision_full',(*CORE_COLUMNS,'review_metadata'),rows)
+                    elif v=='normalized':
+                        insert_rows(c,'lab_revision_core',CORE_COLUMNS,(r[:7] for r in rows))
                         insert_rows(c,'lab_review_shared',('project_id','review_id','reason','source'),shared)
-                        insert_rows(c,'lab_review_refs',('project_id','id','revision','review_id','lifecycle','successor'),refs)
+                        insert_rows(c,'lab_review_refs',('project_id','id','revision',*REVIEW_COLUMNS),refs)
+                    else:
+                        insert_rows(c,'lab_review_inline_shared',('project_id','review_id','reason','source'),shared)
+                        insert_rows(c,'lab_revision_inline',(*CORE_COLUMNS,*REVIEW_COLUMNS),inline_rows(rows,refs))
             elapsed,_=clock(copy_rows);write[v].append(elapsed)
-    def read_rows(c,v,pid,ident):
-        if v=='v8':
-            return [(*r[:5],loads(r[5]) if r[5] else None,*r[6:]) for r in c.execute(
-                'SELECT r.revision,r.payload,r.digest,r.actor,r.created_at,r.review_metadata,v.source_identity,v.source_revision FROM kn.lab_revision_full r LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision WHERE r.project_id=? AND r.id=? ORDER BY r.revision DESC',pid,ident)]
-        return [(*r[:5],None if r[5] is None else dict(review_id=r[5],lifecycle=r[6],successor=r[7],reason=r[8],source=loads(r[9])),*r[10:]) for r in c.execute(
-            """SELECT r.revision,r.payload,r.digest,r.actor,r.created_at,l.review_id,l.lifecycle,l.successor,s.reason,s.source,v.source_identity,v.source_revision
-            FROM kn.lab_revision_core r LEFT JOIN kn.lab_review_refs l ON l.project_id=r.project_id AND l.id=r.id AND l.revision=r.revision
-            LEFT JOIN kn.lab_review_shared s ON s.project_id=l.project_id AND s.review_id=l.review_id
-            LEFT JOIN kn.claim_verifications v ON v.project_id=r.project_id AND v.id=r.id AND v.record_revision=r.revision
-            WHERE r.project_id=? AND r.id=? ORDER BY r.revision DESC""",pid,ident)]
     keys=sorted({(r[0],r[1]) for r in rows});expected={}
     with db.transaction() as c:
         for v in tables:
             for table in tables[v]:c.execute('ALTER INDEX ALL ON kn.'+table+' REBUILD')
         for pid,ident in keys:
-            original=read_rows(c,'v8',pid,ident);restored=read_rows(c,'normalized',pid,ident)
-            assert original==restored
-            assert all(digest(loads(r[1]))==r[2] for r in restored)
+            original=read_history(c,'v8',pid,ident)
+            for v in ('normalized','inline'):
+                restored=read_history(c,v,pid,ident)
+                assert original==restored
+                # Check a real history page sequence with exclusive revision cursor.
+                paged=[];before=2**63-1
+                while True:
+                    page=read_history(c,v,pid,ident,limit=3,before=before)
+                    if not page:break
+                    paged.extend(page);before=page[-1][0]
+                assert paged==original
+            assert all(digest(loads(r[1]))==r[2] for r in original)
             expected[pid,ident]=original
     times={v:[] for v in tables}
-    # Include varied history lengths and ordinary/verified/lifecycle rows.
-    selected=sorted(keys,key=lambda k:(-len(expected[k]),k))[:10]+keys[::max(1,len(keys)//10)]
-    for cycle in range(5):
-        for v in (list(tables) if cycle%2==0 else list(reversed(tables))):
+    # Long histories, ordinary rows, verified records and a deterministic sample.
+    ordinary=[k for k in keys if all(r[5] is None for r in expected[k])]
+    verified=[k for k in keys if any(r[6] is not None for r in expected[k])]
+    selected=list(dict.fromkeys(sorted(keys,key=lambda k:(-len(expected[k]),k))[:10]+
+                  ordinary[::max(1,len(ordinary)//10)]+verified+keys[::max(1,len(keys)//10)]))
+    for cycle in range(6):
+        for v in order(cycle):
             for pid,ident in selected:
                 def read():
-                    with db.transaction() as c:return read_rows(c,v,pid,ident)
-                elapsed,value=clock(read);assert value==expected[pid,ident];times[v].append(elapsed)
+                    with db.transaction() as c:return read_history(c,v,pid,ident,limit=20)
+                elapsed,value=clock(read);assert value==expected[pid,ident][:20];times[v].append(elapsed)
     emit('J25',revisions=len(rows),records=len(keys),ordinary=sum(r[7] is None for r in rows),batch_sizes=sorted(groups.values()),
          reason_chars=[min(len(r[2]) for r in shared),max(len(r[2]) for r in shared)],
          verified_rows=sum(r[6] is not None for rs in expected.values() for r in rs),
          bytes={v:pages(db,t) for v,t in tables.items()},copy_ms=write,history_read={v:metrics(t) for v,t in times.items()},
-         exact_history_restored=True,scope='complete synthetic revision history plus review refs; copy timing, no production DDL')
+         exact_history_restored=True,scope='complete synthetic history plus review refs; copy timing, no production DDL')
+    emit('J31',variants=list(tables),bytes={v:pages(db,t) for v,t in tables.items()},copy_ms=write,
+         history_read={v:metrics(t) for v,t in times.items()},records=len(keys),revisions=len(rows),
+         ordinary=sum(r[7] is None for r in rows),exact_history_and_pages=True,
+         public_release='retain-v8-until-qualified')
 
 
 def graph_experiment(db,pid,meta):

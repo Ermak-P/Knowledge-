@@ -59,6 +59,16 @@ def install(c):
     """)
 
 
+def frontier_output(rows,column):
+    result=[];checked={}
+    for r in rows:
+        for public,hashed in ((r[3 if column=='source_id' else 4],r[0]),(r[4 if column=='source_id' else 3],r[2])):
+            if public not in checked:checked[public]=digest(public)
+            require(checked[public]==hashed,ERROR)
+        result.append((r[0],r[1],r[2],tuple(r[3:9]),bytes(r[9]).hex()))
+    return result
+
+
 class TypedEdges:
     """Scope-local integer endpoints, stable kind codes, binary public digest."""
 
@@ -91,13 +101,7 @@ class TypedEdges:
              "JOIN kn.lab_node_ids a ON a.project_id=n.project_id AND a.scope=n.scope AND a.node_key=e.source_key "
              "JOIN kn.lab_node_ids b ON b.project_id=n.project_id AND b.scope=n.scope AND b.node_key=e.target_key "
              "ORDER BY CONVERT(int,f.[key]),e.ordinal")
-        result=[];checked={}
-        for r in c.execute(sql,canonical_json(frontier),pid,scope):
-            for public,hashed in ((r[3 if column=='source_id' else 4],r[0]),(r[4 if column=='source_id' else 3],r[2])):
-                if public not in checked:checked[public]=digest(public)
-                require(checked[public]==hashed,ERROR)
-            result.append((r[0],r[1],r[2],tuple(r[3:9]),bytes(r[9]).hex()))
-        return result
+        return frontier_output(c.execute(sql,canonical_json(frontier),pid,scope),column)
 
     @staticmethod
     def all_rows(c,pid,scope):

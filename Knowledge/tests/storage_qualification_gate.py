@@ -7,8 +7,8 @@ def ratio(baseline,candidate):
     return candidate/baseline
 
 
-def assess(profiles,*,representative=False,transfer_verified=False):
-    """No synthetic-only result can authorize a schema change.
+def assess(profiles,*,representative=False,transfer_verified=False,fresh_install_only=False):
+    """No result can authorize a schema change automatically.
 
     Round extrema are a conservative repeatability screen, not a confidence
     interval. Small samples and threshold-crossing rounds cannot certify p95.
@@ -49,8 +49,11 @@ def assess(profiles,*,representative=False,transfer_verified=False):
     qualified=bool(results) and all(r['status']=='pass' for r in results)
     synthetic='pass' if qualified else 'fail' if any(r['status']=='fail' for r in results) else 'insufficient-data'
     missing=[]
-    if not representative:missing.append('representative-ipm-umuh')
-    if not transfer_verified:missing.append('lossless-transfer-and-rollback')
+    if not fresh_install_only:
+        if not representative:missing.append('representative-ipm-umuh')
+        if not transfer_verified:missing.append('lossless-transfer-and-rollback')
+    release=('eligible-for-fresh-install-review' if fresh_install_only else 'eligible-for-operator-release-review') if qualified and not missing else 'retain-v8'
     return {'profiles':results,'synthetic_gate':synthetic,
             'missing':missing,'production_schema':8,
-            'release':'eligible-for-operator-release-review' if qualified and not missing else 'retain-v8'}
+            'policy':'fresh-install-only' if fresh_install_only else 'existing-install',
+            'release':release}
