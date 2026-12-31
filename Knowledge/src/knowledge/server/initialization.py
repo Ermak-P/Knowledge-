@@ -106,14 +106,11 @@ def advance(db,token,project,configs,previous=None):
             require(not dotnet,'semantic-not-configured')
             semantic={'state':'not-applicable'}
         else:
-            from .semantic import candidates
-            from .semantic_storage import read_graph
             target=settings.get('target','net10.0');configuration=settings.get('configuration','Debug')
             solution=settings.get('solution');evaluated=settings.get('evaluated',False)
             matches=[]
-            for scope,raw,hashed in candidates(c,pid,snapshot,target,configuration,solution):
+            for scope,meta,_ in db.semantic_candidates(c,pid,snapshot,target,configuration,solution):
                 # The public metadata is integrity checked before ready.
-                meta,_=read_graph(c,pid,scope,raw,hashed)
                 if meta['evaluated']==evaluated:matches.append((scope,meta))
             require(len(matches)<=1,'initialization-semantic-solution-ambiguous')
             if not matches:
@@ -132,7 +129,7 @@ def advance(db,token,project,configs,previous=None):
                 return _job(db,c,pid,actor,'semantic')
             scope,meta=matches[0]
             symbols=c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_nodes WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]
-            relationships=c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_edges WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]
+            relationships=db.semantic_edge_count(c,pid,scope)
             require(symbols>0,'initialization-semantic-empty')
             semantic={'state':'indexed','complete':meta['complete'],'gaps':meta['gap_count'],
                       'symbols':symbols,'relationships':relationships,'solution':meta['solution'],

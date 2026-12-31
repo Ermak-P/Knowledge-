@@ -72,7 +72,7 @@ def run_once(db,configs):
                 c.execute('INSERT INTO kn.lesson_admissions VALUES(?,?,?)',pid,key,proposal)
                 result={'proposal':proposal,'state':'pending-human-review'}
         else:
-            semantic.publish(c,pid,value)
+            db.publish_semantic(c,pid,value)
             result={'symbols':len(value[1]),'relationships':len(value[2]),'gaps':value[0]['gap_count'],'revision':value[0]['revision'],
                     'source_identity':value[0]['identity'],
                     'semantic':{key:value[0][key] for key in ('solution','target','configuration','evaluated')}}

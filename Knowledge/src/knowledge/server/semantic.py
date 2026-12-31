@@ -56,7 +56,7 @@ def publish(c,pid,result,*,edge_store=None,graph_store=None):
     scope=digest([meta[k] for k in ('solution','configuration','target','evaluated')])
     old=c.execute('SELECT source_identity,metadata,digest FROM kn.semantic_graphs WHERE project_id=? AND scope=?',pid,scope).fetchone()
     if old and old[0]==meta['identity'] and not meta['complete']:
-        previous,_=read_graph(c,pid,scope,old[1],old[2])
+        previous,_=(read_graph(c,pid,scope,old[1],old[2]) if graph_store is None else graph_store.read_previous(c,pid,scope,old[1],old[2]))
         if previous['complete']:return
     # Limit retained configurations; stale scopes are never returned.
     if not old:
@@ -67,7 +67,7 @@ def publish(c,pid,result,*,edge_store=None,graph_store=None):
         c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND scope=?',pid,scope)
     encoder=Encoder(meta['revision'])
     graph_raw=encoder.encode(meta,'graph');graph_digest=digest(meta)
-    c.execute('INSERT INTO kn.semantic_graphs(project_id,scope,source_identity,metadata,digest,solution_key) VALUES(?,?,?,?,?,?)',pid,scope,meta['identity'],graph_raw,graph_digest,digest(meta['solution']))
+    c.execute('INSERT INTO kn.semantic_graphs(project_id,scope,source_identity,metadata,digest,solution_key) VALUES(?,?,?,?,?,?)',pid,scope,meta['identity'],graph_raw if graph_store is None else graph_store.catalog_metadata(graph_raw),graph_digest,digest(meta['solution']))
     insert_rows(c,'semantic_nodes',('project_id','scope','id','payload','digest'),((pid,scope,digest(n['id']),encoder.encode(n,'node'),digest(n)) for n in nodes))
     def names():
         for n in nodes:
@@ -107,6 +107,16 @@ def read_candidates(c,pid,source,target,configuration,solution,graph_store,*,hea
             yield sid,meta,reader
 
 
+def ambiguous(result,solutions,max_bytes):
+    result={**result,'result':'semantic-solution-ambiguous','solutions':[],
+            'solutions_truncated':False}
+    tracker=JsonBudget(result,max_bytes)
+    for name in sorted(solutions):
+        if not tracker.append('solutions',name):
+            tracker.set('solutions_truncated',True)
+    return fit_read_response(result,max_bytes)
+
+
 def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
     max_items=integer(request.get('max_items',20),1,100);max_bytes=integer(request.get('max_bytes',16000),1024,65536)
     depth=integer(request.get('depth',2),0,4 if action=='impact' else 2)
@@ -119,7 +129,7 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
     for sid,m,reader in read_candidates(c,pid,source,target,configuration,solution,graph_store,header_only=True):
         if m['target']==target and m['configuration']==configuration and (not solution or m['solution']==solution):graphs.append((sid,m,reader))
     if not graphs:return unavailable('semantic-index-stale-or-scope-unavailable')
-    if len({m['solution'] for _,m,_ in graphs})>1:return {**unavailable('semantic-solution-ambiguous'),'solutions':sorted({m['solution'] for _,m,_ in graphs})}
+    if len({m['solution'] for _,m,_ in graphs})>1:return ambiguous(unavailable('semantic-solution-ambiguous'),{m['solution'] for _,m,_ in graphs},max_bytes)
     scope,meta,reader=max(graphs,key=lambda g:(g[1]['evaluated'],g[1]['complete']))
     q=request.get('query');paths=request.get('source_paths') or []
     require(isinstance(paths,list) and len(paths)<=32,'invalid-source-path-hints')
@@ -157,6 +167,7 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
     def append(key,value):
         if budget.append(key,value):return True
         budget.set('partial',True);return False
+    withheld=False
     # Fetch one BFS layer at a time; per-node TOP limits still apply.
     while queue and len(found)<max_items and len(seen)<250:
         level=queue[0][1];layer=[]
@@ -175,7 +186,8 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
             node=by_id[i]
             if level==0 and ((request.get('project') and node['project']!=request['project']) or (request.get('source_path') and not any(p['path']==request['source_path'] for p in node['evidence']))):continue
             if action!='tests' or (node.get('test') or {}).get('is_test'):
-                if not append('symbols',node):continue
+                if not append('symbols',node):
+                    withheld=True;continue
                 found[i]=node
             if level<depth:expandable.append(i)
         if not expandable:continue
@@ -214,7 +226,12 @@ def query(c,pid,source,action,request,*,edge_store=None,graph_store=None):
         rows=c.execute('SELECT TOP (101) d.payload,d.id FROM kn.semantic_di d WHERE d.project_id=? AND d.scope=? AND EXISTS (SELECT 1 FROM kn.semantic_di_links l WHERE l.project_id=d.project_id AND l.scope=d.scope AND l.id=d.id AND l.node IN ('+placeholders(len(found))+')) ORDER BY d.id',pid,scope,*found).fetchall()
         if len(rows)>100:budget.set('partial',True)
         for value in reader.decode_many(rows[:100],'di'):append('di',value)
-    if not output['symbols']:output['result']='semantic-no-match'
+    if not output['symbols']:
+        if withheld:
+            output.update(result='semantic-response-budget-exceeded',next_action='Increase max_bytes or refine the semantic query.')
+            if len(canonical_json(output).encode())>max_bytes:
+                return {**unavailable('semantic-response-budget-exceeded'),'next_action':'Increase max_bytes or refine the semantic query.'}
+        else:output['result']='semantic-no-match'
     return fit_read_response(output,max_bytes)
 
 
@@ -229,7 +246,7 @@ def architecture(c,pid,source,request,*,graph_store=None):
     for _,m,_ in read_candidates(c,pid,source,target,config,solution,graph_store,header_only=False):
         if m['target']==target and m['configuration']==config and (not solution or m['solution']==solution):graphs.append(m)
     if not graphs:return result
-    if len({m['solution'] for m in graphs})>1:return {**result,'result':'semantic-solution-ambiguous','solutions':sorted({m['solution'] for m in graphs})}
+    if len({m['solution'] for m in graphs})>1:return ambiguous(result,{m['solution'] for m in graphs},budget)
     meta=max(graphs,key=lambda m:(m['evaluated'],m['complete']))
     if 'components' not in meta:return {**result,'result':'semantic-refresh-required'}
     result.update(result='architecture',authority=meta['authority'],revision=meta['revision'],solution=meta['solution'],gap_count=meta['gap_count'],connection_count=meta.get('connection_count',len(meta.get('connections',[]))))

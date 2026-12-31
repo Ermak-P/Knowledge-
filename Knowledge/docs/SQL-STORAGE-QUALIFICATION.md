@@ -241,3 +241,63 @@ read workload. Do not promote typed-only storage or normalized review
 metadata independently yet. Require authorized restored IPM/UMUH copies,
 full publication and storage accounting, cold/warm and reader/writer
 workloads, and lossless transfer/rollback verification before promotion.
+
+## J19–J26 follow-up
+
+The server stays on schema v8. The J19 guard rejects optimized Python and
+requires a visible, empty user database before any bootstrap or snapshot
+configuration. Never use a live database DSN for a benchmark. J20 returns
+`semantic-response-budget-exceeded` when matching symbols were withheld by
+the response budget. J21 limits ambiguous solution lists and accounts for
+the final NUnit page cursor before committing each entry.
+
+The new qualification runner is separate from the default server. It
+requires two fresh disposable SQL databases, set via
+`KNOWLEDGE_TEST_MSSQL_COMPARE_V8` and
+`KNOWLEDGE_TEST_MSSQL_COMPARE_COMPACT`. CI provisions both. Run
+`python tests/benchmark_mssql_qualification.py` from Knowledge after setup.
+The full compact catalog stores the graph header in the primary graph row
+and the architecture summary in a separate table, without duplicating
+the original full metadata. It still includes the existing node JSON plus
+its additional ID map in all physical measurements. It is not a production
+schema or migration. The existing J05–J18 prototype remains for comparison.
+
+- J22 compares complete graph used pages, including directional indexes,
+  all other semantic tables, map and summary. The larger scenario includes
+  the earlier project's retained graph and isolation fixture on both sides.
+  Five replacements, first publication, changed publication, session CPU,
+  logical reads, physical reads, transaction log bytes and measured
+  Git/Roslyn initialization via the same server readiness path are recorded.
+- J23 uses authenticated server reads and project-fenced publication to
+  check exact old/new answers during both lock-based and snapshot reads.
+  Fault injection rolls back a partly written graph, including a failure
+  before summary publication. Restart, source change, missing projection,
+  summary damage and project isolation are checked. Header-only reads
+  verify the stored manifest and header, not the unread summary bytes.
+  Full architecture reads verify the complete original public digest.
+- J24 compares warm rounds and mixed reads for 1, 5 and 20 readers, with
+  multiple start points, a dense hub, NUnit and architecture. Cold-buffer
+  trials are enabled only by `KNOWLEDGE_TEST_DEDICATED_SQL=1` on a
+  dedicated disposable instance: DBCC DROPCLEANBUFFERS affects the whole
+  SQL instance. Never set that switch on a shared or production server.
+  It records per-round samples and differential SQL counters. Cold and mixed
+  samples are small, so p95 results are screening evidence, not precise
+  tail-latency estimates. The gate reports each scenario, storage and
+  publication deltas, and missing evidence instead of equating CI
+  correctness with a v9 release.
+- J25 copies the complete synthetic mixed revision history into two
+  physical layouts, one with per-revision metadata and the other with
+  full revision data plus shared review metadata and references. It checks
+  every reconstructed history and verification, counts pages with keys,
+  and times copy and history queries. Copy time is a storage transfer
+  measurement, not full lifecycle API publication time.
+- J26 preserves v8 pending representative IPM/UMUH results and verified
+  history-preserving transfer and rollback. Qualification works on
+  generated fixtures and actual Roslyn analysis of a generated Git repo;
+  it does not have access to those production corpora. A release must
+  qualify both the target operation and the other critical p95 values.
+
+The candidate is intentionally private to the test subclass. The server
+uses the unchanged v8 storage path by default, including initialization
+and background publication. Its internal adapter hooks are not exposed
+as configuration or RPC parameters.

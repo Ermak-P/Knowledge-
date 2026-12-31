@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from server_fixtures import record_addition
 from knowledge.shared.util import canonical_json, digest
 from knowledge.server.mssql import SqlServer
+from benchmark_safety import require_empty_database,require_checks
 from knowledge.server.diagnostics import report
 
 
@@ -48,10 +49,11 @@ def seed(db,pid,actor,pairs):
 
 
 def main():
+    require_checks()
     dsn=os.environ['KNOWLEDGE_TEST_MSSQL_SCALE']
     target=int(os.environ.get('KNOWLEDGE_SCALE_RECORDS','1000000'))
     assert 2000<=target<=1000000 and target%2==0
-    db=SqlServer(dsn);db.initialize();db.enable_snapshot_reads();db.snapshot_reads=True
+    db=SqlServer(dsn);require_empty_database(db);db.initialize();db.enable_snapshot_reads();db.snapshot_reads=True
     with db.transaction() as c:
         assert c.execute('SELECT COUNT_BIG(*) FROM kn.projects').fetchone()[0]==0,'benchmark requires an empty disposable database'
     suffix=uuid.uuid4().hex;org='scale-org-'+suffix;project='scale-'+suffix

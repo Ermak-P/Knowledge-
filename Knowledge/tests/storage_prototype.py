@@ -4,7 +4,7 @@ Use only with disposable benchmark databases; production never selects these
 adapters. The public query traverser and integrity checks are shared with v8.
 """
 from knowledge.server.indexes import insert_rows
-from knowledge.server.semantic_storage import Reader
+from knowledge.server.semantic_storage import Reader,read_graph
 from knowledge.server.semantic_storage import ERROR
 from knowledge.shared.semantic_contract import EDGES
 from knowledge.shared.util import canonical_json, digest, loads, require
@@ -183,6 +183,9 @@ def graph_join(header,hh,summary,sh,manifest,scope,identity,full_digest):
 
 class SplitGraph:
     """Header-only query path; architecture still verifies full public graph."""
+    catalog_metadata=staticmethod(lambda raw:raw)
+    read_previous=staticmethod(read_graph)
+
     @staticmethod
     def clear(c,pid,scope):
         c.execute('DELETE FROM kn.lab_graph_split WHERE project_id=? AND scope=?',pid,scope)
@@ -212,3 +215,65 @@ class SplitGraph:
                 reader=Reader(c,pid,sid,value['revision'])
                 value=reader.decode_values([(value,full_digest)],'graph')[0]
             yield sid,value,reader
+
+
+def install_catalog(c):
+    # The catalog retains only the header. Unlike J15's projection, the
+    # architecture data has exactly one physical copy.
+    c.execute("""
+    CREATE TABLE kn.lab_graph_summary(
+      project_id int NOT NULL, scope char(64) NOT NULL,
+      header_digest char(64) NOT NULL, summary nvarchar(max) NOT NULL CHECK(ISJSON(summary)=1),
+      summary_digest char(64) NOT NULL, manifest_digest char(64) NOT NULL,
+      PRIMARY KEY(project_id,scope),
+      FOREIGN KEY(project_id,scope) REFERENCES kn.semantic_graphs(project_id,scope))
+    """)
+
+
+class CompactCatalog:
+    @staticmethod
+    def catalog_metadata(raw):
+        header=loads(raw)
+        return canonical_json({k:v for k,v in header.items() if k not in ('components','connections')})
+
+    @staticmethod
+    def clear(c,pid,scope):
+        c.execute('DELETE FROM kn.lab_graph_summary WHERE project_id=? AND scope=?',pid,scope)
+
+    @staticmethod
+    def publish(c,pid,scope,raw,full_digest):
+        _,hh,summary,sh,manifest=graph_parts(raw,scope,full_digest)
+        c.execute('INSERT INTO kn.lab_graph_summary(project_id,scope,header_digest,summary,summary_digest,manifest_digest) VALUES(?,?,?,?,?,?)',
+                  pid,scope,hh,summary,sh,manifest)
+
+    @staticmethod
+    def decode(c,pid,row,header_only):
+        sid,identity,full_digest,h,hh,sh,manifest=row[:7]
+        require(hh is not None,ERROR)
+        value=graph_header(h,hh,sh,manifest,sid,identity,full_digest)
+        reader=Reader(c,pid,sid,value['revision'])
+        if not header_only:
+            value=graph_join(h,hh,row[7],sh,manifest,sid,identity,full_digest)
+            value=reader.decode_values([(value,full_digest)],'graph')[0]
+        return sid,value,reader
+
+    @staticmethod
+    def select(header_only):
+        return ('SELECT g.scope,g.source_identity,g.digest,g.metadata,p.header_digest,p.summary_digest,p.manifest_digest'+
+                ('' if header_only else ',p.summary')+
+                ' FROM kn.semantic_graphs g LEFT JOIN kn.lab_graph_summary p ON g.project_id=p.project_id AND g.scope=p.scope')
+
+    @classmethod
+    def candidates(cls,c,pid,source,target,configuration,solution,*,header_only):
+        sql=cls.select(header_only)+' WHERE g.project_id=? AND g.source_identity=? AND g.target_framework=? AND g.build_configuration=?'
+        args=[pid,source['identity'],target,configuration]
+        if solution:sql+=' AND g.solution_key=?';args.append(digest(solution))
+        for row in c.execute(sql,*args).fetchall():
+            yield cls.decode(c,pid,row,header_only)
+
+    @classmethod
+    def read_previous(cls,c,pid,scope,raw,hashed):
+        row=c.execute(cls.select(False)+' WHERE g.project_id=? AND g.scope=?',pid,scope).fetchone()
+        require(row is not None and row[2]==hashed and row[3]==raw,ERROR)
+        _,meta,reader=cls.decode(c,pid,row,False)
+        return meta,reader

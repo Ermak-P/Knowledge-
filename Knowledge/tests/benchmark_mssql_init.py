@@ -48,13 +48,15 @@ def measure(db,label,function):
     return result
 
 
-def run(dsn,*,file_count=100):
+def run(dsn,*,file_count=100,db_class=MeasuredSql):
+    from benchmark_safety import require_checks
+    require_checks() # this helper runs inside the preflighted scale benchmark
     analyzer=os.environ.get('KNOWLEDGE_ROSLYN_ANALYZER')
     if not analyzer:
         print(canonical_json({'scenario':'initialization','available':False,'reason':'Roslyn analyzer not configured'}),flush=True)
         return
     assert 20<=file_count<=1000
-    db=MeasuredSql(dsn,snapshot_reads=True)
+    db=db_class(dsn,snapshot_reads=True)
     tag=uuid.uuid4().hex;project='bench-init-'+tag;token='member-'+tag
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp);fixture(root)
@@ -71,19 +73,19 @@ def run(dsn,*,file_count=100):
             return initialization.status(db,token,project,configs,{'stage':job['stage'],'job':job['job']})
         def fill(label,first):
             assert first['stage']=='source',first
-            assert measure(db,label+'.source',lambda:db.source_work_once(configs))
+            worked=measure(db,label+'.source',lambda:db.source_work_once(configs));assert worked
             second=poll(first);assert second['stage']=='semantic',second
-            assert measure(db,label+'.roslyn',lambda:background.run_once(db,configs))
+            worked=measure(db,label+'.roslyn',lambda:background.run_once(db,configs));assert worked
             ready=poll(second);assert ready['state']=='ready' and ready['semantic']['symbols']>0,ready
             print(canonical_json({'scenario':label+'.ready','files':ready['files'],'observations':ready['observations'],
                                   'semantic':ready['semantic'],'claims':ready['claims']}),flush=True)
             return ready
         first=measure(db,'initialize.start',lambda:initialization.start(db,'operator',project,configs,bootstrap=True,member_token=token))
         ready=fill('initialize',first)
-        assert measure(db,'initialize.repeat',start)==ready
+        repeat=measure(db,'initialize.repeat',start);assert repeat==ready
         # A new DB client has no warm in-process inventory.
-        db=MeasuredSql(dsn,snapshot_reads=True);db.check_schema()
-        assert measure(db,'initialize.restart',start)==ready
+        db=db_class(dsn,snapshot_reads=True);db.check_schema()
+        repeat=measure(db,'initialize.restart',start);assert repeat==ready
         for action,args,check in [
             ('source_context',{'task':'Consumer'},lambda r:bool(r['observations'])),
             ('context',{'task':'Consumer'},lambda r:r['result']=='source-match'),
@@ -137,4 +139,4 @@ def run(dsn,*,file_count=100):
         assert latest['revision']!=ready['revision'] and latest['files']==ready['files']
         assert db.execute(token,project,'symbols',{'query':'NewType'})['symbols']
         assert not db.execute(token,project,'symbols',{'query':f'Item{file_count-1}'})['symbols']
-        assert measure(db,'refresh.repeat',start)==latest
+        repeat=measure(db,'refresh.repeat',start);assert repeat==latest

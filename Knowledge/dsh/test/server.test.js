@@ -86,6 +86,19 @@ test('RPC carries bearer, fails closed and does not redirect',async()=>{
   }
 });
 
+test('semantic budget exhaustion is a successful partial result for DSH',async()=>{
+  const tokenEnv='KNOWLEDGE_BUDGET_TEST_TOKEN';
+  process.env[tokenEnv]='private-test';
+  try{
+    const options=serverSettings({serverUrl:'http://localhost:8765',serverProjects:{[process.cwd()]:'p'},serverTokenEnv:tokenEnv});
+    const result={ok:true,result:'semantic-response-budget-exceeded',partial:true,symbols:[],next_action:'Increase max_bytes'};
+    for(const action of ['symbols','impact','tests']){
+      const value=await serverRpc(options,'p',action,{max_bytes:1024},undefined,async()=>new Response(JSON.stringify(result)));
+      assert.deepEqual(value,result);
+    }
+  }finally{delete process.env[tokenEnv];}
+});
+
 test('remote mode requires mapped local workspace and never checks SQLite',async()=>{
   const root=mkdtempSync(join(tmpdir(),'knowledge-mapping-test-'));
   const other=mkdtempSync(join(tmpdir(),'knowledge-other-test-'));

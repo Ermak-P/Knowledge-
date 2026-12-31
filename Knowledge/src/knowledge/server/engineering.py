@@ -61,11 +61,11 @@ def cases_page(c,pid,request):
     rows=c.execute('SELECT TOP (?) ordinal,case_id,fullname,method,result,duration_ms,digest FROM kn.test_cases WHERE project_id=? AND run_id=? AND revision=? AND ordinal>? ORDER BY ordinal',limit+1,pid,run,row[2],after).fetchall()
     result={'ok':True,'run':run,'revision':row[2],'source_revision':header['data']['revision'],'authority':'operator-provided-nunit-xml','items':[],'next_after':None,'partial':True}
     tracker=JsonBudget(result,budget)
-    for record in rows[:limit]:
-        if not tracker.extend({'items':[case_value(record[1:])]},replace={'next_after':record[0]}):
+    for index,record in enumerate(rows[:limit]):
+        next_after=None if index+1==len(rows) else record[0]
+        if not tracker.extend({'items':[case_value(record[1:])]},replace={'next_after':next_after}):
             if not result['items']:return {'ok':False,'error':'response-budget-exceeded','partial':True}
             break
-    if len(result['items'])==len(rows):result['next_after']=None
     return fit_read_response(result,budget)
 
 
