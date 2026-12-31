@@ -82,10 +82,10 @@ class TypedEdges:
         # The cache belongs to one scope and one query only.
         public=getattr(reader,'public_ids',{})
         for group in chunks(sorted(ids-public.keys())):
-            for i,raw in reader.c.execute(
-                'SELECT id,payload FROM kn.semantic_nodes WHERE project_id=? AND scope=? AND id IN ('+placeholders(len(group))+')',
+            for i,value in reader.c.execute(
+                "SELECT n.id,j.public_id FROM kn.semantic_nodes n CROSS APPLY OPENJSON(n.payload) "
+                "WITH (public_id nvarchar(max) '$.id') j WHERE n.project_id=? AND n.scope=? AND n.id IN ("+placeholders(len(group))+')',
                 reader.pid,reader.scope,*group):
-                value=loads(raw)['id']
                 require(digest(value)==i,ERROR)
                 public[i]=value
         require(ids<=public.keys(),ERROR)
@@ -96,8 +96,8 @@ class TypedEdges:
             value={'from':public[src],'to':public[dst],'kind':KINDS[kind],
                    'evidence':{'file_id':file,'line':line,'column':col}}
             # Same full-public-object hash verification as v8.
-            packed.append((canonical_json(value),hashed))
-        return reader.decode_many(packed,'edge')
+            packed.append((value,hashed))
+        return reader.decode_values(packed,'edge')
 
 
 def review_parts(rows):

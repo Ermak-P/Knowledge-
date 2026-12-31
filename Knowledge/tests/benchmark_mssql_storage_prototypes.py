@@ -17,6 +17,7 @@ from knowledge.server import semantic, engineering, diagnostics, source_storage
 from knowledge.server.mssql import SqlServer
 from knowledge.server.semantic_storage import Reader
 from knowledge.shared import lifecycle as life
+from knowledge.shared.semantic_contract import identifier
 from knowledge.shared.util import canonical_json, digest, loads, KnowledgeError
 from storage_prototype import TypedEdges, install, publish_reviews, reviews, graph_parts, graph_join
 from server_fixtures import addition, record_addition, fixture, git
@@ -57,12 +58,18 @@ def pages(db,tables):
     return sum(row['used_bytes'] for row in report['rows'] if row['table_name'] in tables)
 
 
-def large_graph(count=600):
+def large_graph(count=600,configuration="Debug"):
     meta,nodes,edges,di=graph()
     proof=nodes[0]['evidence'][0]
-    nodes=[{**nodes[0],'name':f'Node{i}','id':f'M:Demo.Component{i%100}.Service{i}.Execute(System.Collections.Generic.List{chr(123)}System.String{chr(125)})',
-            'documentation_id':f'M:Demo.Service{i}.Execute','signature':f'void Service{i}.Execute()',
-            'project':f'P{i%100}/P.csproj','evidence':[{**proof,'path':f'P{i%100}/Code{i}.cs'}]} for i in range(count)]
+    meta['configuration']=configuration
+    template=nodes[0];nodes=[]
+    for i in range(count):
+        project_path=f'P{i%100}/P.csproj'
+        doc=f'M:Demo.Component{i%100}.Service{i}.Execute(System.Collections.Generic.List{{System.String}})'
+        nodes.append({**template,'name':f'Node{i}','id':identifier(project_path,'net10.0',configuration,doc),
+                      'documentation_id':doc,'signature':f'void Service{i}.Execute()',
+                      'kind':'method','target':'net10.0','configuration':configuration,
+                      'project':project_path,'evidence':[{**proof,'path':f'P{i%100}/Code{i}.cs'}]})
     edges=[{'from':n['id'],'to':nodes[(i+j)%count]['id'],'kind':'calls',
             'evidence':{**n['evidence'][0],'line':j+1}} for i,n in enumerate(nodes) for j in range(8)]
     # Duplicate pair at different coordinates, self loops, cross-project edges.
@@ -70,8 +77,8 @@ def large_graph(count=600):
     meta['components']=[{'project':n['project'],'symbol_counts':{'method':6},'evidence':n['evidence']} for n in nodes[:100]]
     meta['connections']=[{'from':nodes[i]['project'],'to':nodes[(i+1)%count]['project'],'kind':'calls','count':1,'evidence':nodes[i]['evidence'][0]} for i in range(100)]
     meta['connection_count']=100
-    di=[{'caller':nodes[0]['id'],'service':nodes[1]['id'],'implementation':None,'resolved':False,'evidence':nodes[0]['evidence'][0]},
-        {'caller':nodes[0]['id'],'service':nodes[1]['id'],'implementation':nodes[2]['id'],'resolved':True,'evidence':nodes[0]['evidence'][0]}]
+    di=[{'caller':nodes[0]['id'],'name':'AddScoped','service':None,'implementation':None,'resolved':False,'evidence':nodes[0]['evidence'][0]},
+        {'caller':nodes[0]['id'],'name':'AddScoped','service':nodes[1]['id'],'implementation':nodes[2]['id'],'resolved':True,'evidence':nodes[0]['evidence'][0]}]
     return meta,nodes,edges,di
 
 
@@ -112,8 +119,8 @@ def edge_experiment(db):
     # Two configurations and project isolation, plus direct all-edge roundtrip
     # (the bounded API intentionally truncates high-degree traversals).
     with db.transaction() as c:
-        other={**meta,'configuration':'Release'}
-        semantic.publish(c,p1,(other,nodes,edges,di),edge_store=typed)
+        release=large_graph(configuration='Release')
+        semantic.publish(c,p1,release,edge_store=typed)
         sid=scope(meta)
         reader=Reader(c,p1,sid,meta['revision'])
         rows=[(tuple(r[:6]),r[6]) for r in c.execute('SELECT source_id,target_id,kind,file_id,line,[column],digest FROM kn.lab_edges WHERE project_id=? AND scope=? ORDER BY ordinal',p1,sid)]
@@ -121,6 +128,7 @@ def edge_experiment(db):
         for request in ({'query':'Node0','configuration':'Release'},{'query':'Node0','configuration':'Debug'}):
             value=semantic.query(c,p1,source,'symbols',request,edge_store=typed)
             assert value['configuration']==request['configuration']
+            assert all(x['configuration']==request['configuration'] for x in value['symbols'])
         assert c.execute('SELECT COUNT_BIG(*) FROM kn.lab_edges WHERE project_id=?',p0).fetchone()[0]==0
         assert c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_edges WHERE project_id=?',p1).fetchone()[0]==0
         first=rows[0];bad=(first[0],digest('corrupt'))
@@ -148,7 +156,7 @@ def review_experiment(db):
     ops=[]
     for i in range(100):
         ops.extend(addition(f'rule{i}',f'Common synthetic review statement {i}','INFERRED')['operations'])
-    gen=submit(life.batch(ops,'Long common review reason '*60),0)
+    gen=submit(life.batch(ops,('Long common review reason '*60).strip()),0)
     gen=submit(life.batch([life.op('retire','claims','rule0',1)],'Retire rule'),gen)
     gen=submit(life.batch([life.op('reactivate','claims','rule0',2,ops[0]['payload'])],'Reactivate rule'),gen)
     gen=submit(life.batch([life.op('supersede','claims','rule0',3,successor='rule1')],'Supersede rule'),gen)
@@ -236,6 +244,20 @@ def history_experiment(db,pid,token):
         return db.execute(hot_token,'hot-history','context',{'task':'synthetic','max_items':20,'max_bytes':16000})
     expected=hot_query();metric,actual=samples(hot_query)
     assert expected==actual and actual['claims'] and actual['partial']
+    writer=db.provision('prototype-org','hot-history','fanout-author','contributor')
+    patch=record_addition('fanout','Fanoutonly synthetic source claim','INFERRED')['records']
+    sample=patch['evidence'][0]
+    patch['evidence']=[{**sample,'id':f'fanout.evidence.{i}','location':f'Fixture.cs#L{i+1}'} for i in range(64)]
+    patch['claims'][0]['evidence']=[e['id'] for e in patch['evidence']]
+    proposal=db.execute(writer,'hot-history','submit',{'expected_generation':0,'records':patch})['id']
+    db.execute(hot_token,'hot-history','review',{'id':proposal,'decision':'approved'})
+    def fanout():
+        return db.execute(hot_token,'hot-history','context',{'task':'Fanoutonly','max_bytes':65536})
+    fanout_metric,fanout_result=samples(fanout)
+    assert len(fanout_result['claims'])==1 and len(fanout_result['evidence'])==64
+    bounded=db.execute(hot_token,'hot-history','context',{'task':'Fanoutonly','max_bytes':1024})
+    assert bounded['partial'] and len(canonical_json(bounded).encode())<=1024
+
     # Real documented version semantics, including changing title without changing body.
     def call(action,args):
         return db.execute(token,'reviews',action,args)
@@ -297,7 +319,7 @@ def history_experiment(db,pid,token):
     with CHECK.assertRaisesRegex(KnowledgeError,'idempotency-conflict'):call('enqueue',{**q,'statement':'different'})
     size=diagnostics.report(db,json_sizes=True)
     assert size['sections']['json_sizes']['available']
-    emit('J08',hot_claims=2000,hot_context=metric,response_digest=digest(expected),nunit_revisions=3,document_title_reindexed=True,receipt_replayed=True,checkpoint_peak_logical_bytes=cp_bytes,source_restart_identity=source['identity'],
+    emit('J08',hot_claims=2000,hot_context=metric,fanout_evidence=64,fanout_context=fanout_metric,response_digest=digest(expected),nunit_revisions=3,document_title_reindexed=True,receipt_replayed=True,checkpoint_peak_logical_bytes=cp_bytes,source_restart_identity=source['identity'],
          sizes=size['sections']['json_sizes']['rows'],storage=size['sections']['storage']['rows'])
 
 

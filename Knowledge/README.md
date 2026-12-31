@@ -99,6 +99,8 @@ Query Store/DMV visibility depends on the monitoring account permissions.
 
 ### SQL storage and indexing diagnostics (J01–J04)
 
+See [J05–J09 isolated storage qualification](docs/SQL-STORAGE-QUALIFICATION.md) for experiments and the schema release gate.
+
 - `knowledge-server diagnostics` includes per-index allocated/used pages,
   IO, blocking, Query Store CPU/read statistics, transaction log, version store
   and server/compatibility information. Missing permissions are reported.

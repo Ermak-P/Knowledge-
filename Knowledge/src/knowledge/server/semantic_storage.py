@@ -77,7 +77,11 @@ class Reader:
 
     def decode_many(self, rows, kind):
         """One lookup per bounded group of previously unseen files, not per proof."""
-        values=[(loads(raw),hashed) for raw,hashed in rows]
+        return self.decode_values([(loads(raw),hashed) for raw,hashed in rows],kind)
+
+    def decode_values(self, values, kind):
+        # The typed test store already has decoded fields; keep exactly the
+        # same batched proof reconstruction and public digest checks.
         ids=set()
         for value,_ in values:map_proofs(value,kind,lambda p:self._need(p,ids))
         for part in chunks(sorted(ids)):
