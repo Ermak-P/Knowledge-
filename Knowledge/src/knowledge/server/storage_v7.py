@@ -72,8 +72,8 @@ def migrate_documents(c,pid):
             c.execute('UPDATE kn.document_bodies SET utf16_hash=?,char_count=? WHERE project_id=? AND content_hash=?',documents.body_digest(text),len(text),pid,h)
         after=rows[-1][0]
     for table,key,query in (
-        ('document_versions','snapshot','SELECT TOP (100) snapshot,id,version,snapshot,content_hash,metadata FROM kn.document_versions WHERE project_id=? AND snapshot>? ORDER BY snapshot'),
-        ('documents','id','SELECT TOP (100) d.id,d.id,d.version,d.snapshot,v.content_hash,d.metadata FROM kn.documents d LEFT JOIN kn.document_versions v ON v.project_id=d.project_id AND v.snapshot=d.snapshot COLLATE Latin1_General_100_BIN2 AND v.id=d.id AND v.version=d.version WHERE d.project_id=? AND d.id>? ORDER BY d.id')):
+        ('document_versions','snapshot','SELECT TOP (100) v.snapshot AS row_key,v.id,v.version,v.snapshot,v.content_hash,v.metadata FROM kn.document_versions v WHERE v.project_id=? AND v.snapshot>? ORDER BY v.snapshot'),
+        ('documents','id','SELECT TOP (100) d.id AS row_key,d.id,d.version,d.snapshot,v.content_hash,d.metadata FROM kn.documents d LEFT JOIN kn.document_versions v ON v.project_id=d.project_id AND v.snapshot=d.snapshot COLLATE Latin1_General_100_BIN2 AND v.id=d.id AND v.version=d.version WHERE d.project_id=? AND d.id>? ORDER BY d.id')):
         after=''
         while True:
             rows=c.execute(query,pid,after).fetchall()

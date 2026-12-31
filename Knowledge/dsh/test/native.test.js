@@ -1257,7 +1257,11 @@ test('S01 overlapping context queries share a background update, with no next-st
   const finalPrompt=JSON.stringify(r.model.calls.at(-1));
   assert.ok(!finalPrompt.includes('completed_contexts'));
   await phaseSettled(r,'Auto Update','COMPLETED');
-  assert.equal(updates.length,1);
+  // A transient backend lock can require another CLI invocation after a
+  // completed scan. It must remain inside the original maintenance flight.
+  const maintenance=(await r.report())['Auto Update'];
+  assert.equal(updates.length,1+(maintenance.retry_count??0));
+  assert.equal(maintenance.operation_id,progress[0].maintenance.operation_id);
   for(const name of ['AlphaUnique','BetaUnique']){
     const claim=cli(f.project,['export']).records.claims.find(c=>c.statement.includes(name));
     assert.ok(claim);

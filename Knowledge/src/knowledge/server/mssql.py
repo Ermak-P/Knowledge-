@@ -49,6 +49,8 @@ class SqlServer:
         # identity. A dedicated SQL database is assumed by the installer.
         db=self.connect(self.connection_string,autocommit=True,timeout=5)
         try:
+            db.autocommit=True
+            db.execute('SET IMPLICIT_TRANSACTIONS OFF; IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;')
             db.execute('ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON')
         finally:db.close()
 
@@ -291,7 +293,7 @@ class SqlServer:
                       'legacy_candidates':'reviewer','legacy_candidate':'reviewer','legacy_decide':'reviewer',
                       'document_scope':'admin','document_register':'reviewer','document_invalidate':'reviewer','document_get':'reader','document_search':'reader','document_list':'reader','document_review_next':'reviewer','document_review_submit':'reviewer',
                       'symbols':'reader','impact':'reader','tests':'reader','capabilities':'reader',
-                      'decisions':'reader','traceability':'reader','dictionary':'reader','runtime':'reader','test_runs':'reader','engineering_save':'admin',
+                      'decisions':'reader','traceability':'reader','dictionary':'reader','runtime':'reader','test_runs':'reader','test_cases':'reader','engineering_save':'admin',
                       'legacy_instructions':'admin','legacy_instruction_decide':'admin','architecture':'reader','gaps':'reader'})
         require(action in roles, 'unsupported-action')
         require(isinstance(request, dict), 'invalid-request')
@@ -313,6 +315,9 @@ class SqlServer:
             if action in ('legacy_instructions','legacy_instruction_decide'):
                 from .engineering import legacy_rules
                 return legacy_rules(self,c,pid,org,actor,action,request)
+            if action=='test_cases':
+                from .engineering import cases_page
+                return cases_page(c,pid,request)
             if action in ('decisions','traceability','dictionary','runtime','test_runs','engineering_save'):
                 from . import engineering
                 return engineering.save(self,c,pid,actor,request) if action=='engineering_save' else engineering.read(self,c,pid,action,request)

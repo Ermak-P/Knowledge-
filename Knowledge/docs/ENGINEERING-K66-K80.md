@@ -598,3 +598,9 @@ parallel clients and overlapping personal-rule writes. The benchmark is in
 set `KNOWLEDGE_TEST_MSSQL_SCALE` to its DSN and optionally set
 `KNOWLEDGE_SCALE_RECORDS` to 2000–1000000. Measure actual corporate latency,
 plans, growth and blocking separately before making production tuning claims.
+
+The read-only server RPC `test_cases` accepts a `run` ID, optional ordinal
+`after`, `limit`, and `max_bytes` to page through a large NUnit run.
+Auto Update reports `retry_count` for retries caused by transient maintenance
+locks. Refresh/import directives sharing a project and primary revision use
+one in-flight operation; a retry retains its original source proof.

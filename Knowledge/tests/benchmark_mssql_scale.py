@@ -21,12 +21,12 @@ def seed(db,pid,actor,pairs):
         count=min(10000,pairs-start)
         with db.transaction() as c:
             # Number table, no dependency on catalog size or random row order.
-            c.execute("""CREATE TABLE #n(n int NOT NULL PRIMARY KEY);
-                WITH d(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n))
+            c.execute("CREATE TABLE #n(n int NOT NULL PRIMARY KEY)")
+            c.execute("""WITH d(n) AS (SELECT n FROM (VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) d(n))
                 INSERT INTO #n SELECT TOP (?) ?+a.n+10*b.n+100*c.n+1000*e.n FROM d a CROSS JOIN d b CROSS JOIN d c CROSS JOIN d e
                 ORDER BY a.n+10*b.n+100*c.n+1000*e.n;""",count,start)
-            c.execute("""CREATE TABLE #records(id nvarchar(300) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,kind varchar(16) NOT NULL,payload nvarchar(max) NOT NULL);
-                INSERT INTO #records SELECT CONCAT('scale.',n),'claims',REPLACE(CONVERT(nvarchar(max),?),N'ScaleSentinel',CONVERT(nvarchar(16),n)) FROM #n
+            c.execute("CREATE TABLE #records(id nvarchar(300) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,kind varchar(16) NOT NULL,payload nvarchar(max) NOT NULL)")
+            c.execute("""INSERT INTO #records SELECT CONCAT('scale.',n),'claims',REPLACE(CONVERT(nvarchar(max),?),N'ScaleSentinel',CONVERT(nvarchar(16),n)) FROM #n
                 UNION ALL SELECT CONCAT('evidence.scale.',n),'evidence',REPLACE(CONVERT(nvarchar(max),?),N'ScaleSentinel',CONVERT(nvarchar(16),n)) FROM #n;""",claim,evidence)
             # All fixture values are ASCII. SQL varchar bytes equal canonical_json UTF-8 bytes.
             c.execute("""INSERT INTO kn.revisions(project_id,id,revision,payload,digest,actor)

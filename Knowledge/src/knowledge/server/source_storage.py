@@ -38,10 +38,14 @@ def unpack(raw,flags,*values):
 
 
 def file_rows(c,pid,path_id=None):
-    sql='SELECT f.path,f.payload,f.field_mask,f.primary_blob,f.content_hash,f.byte_count,p.path,f.analysis_status FROM kn.source_files f LEFT JOIN kn.source_partitions p ON p.project_id=f.project_id AND p.partition_key=f.partition_key WHERE f.project_id=?'
+    sql='SELECT f.path,f.payload,f.field_mask,f.primary_blob,f.content_hash,f.byte_count,p.path,f.analysis_status,f.partition_key,f.path_digest FROM kn.source_files f LEFT JOIN kn.source_partitions p ON p.project_id=f.project_id AND p.partition_key=f.partition_key WHERE f.project_id=?'
     args=[pid]
     if path_id is not None:sql+=' AND f.path_digest=?';args.append(path_id)
-    return [(path,unpack(*row)) for path,*row in c.execute(sql,*args)]
+    result=[]
+    for path,*row,key,path_hash in c.execute(sql,*args):
+        require(digest(path)==path_hash and (key is None or row[5] is not None and bytes(key).hex()==digest(row[5])),'source-storage-integrity-failure')
+        result.append((path,unpack(*row)))
+    return result
 
 
 def file_entry(c,pid,path):

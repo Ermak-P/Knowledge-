@@ -133,8 +133,9 @@ export function createContextService(ctx, { options, lifetime, active, status, r
       // inside one turn; a new query/turn can observe the actual new scope.
       if(state.autoUpdateAttempted)return;
       state.autoUpdateAttempted=true;
-      return projectFlight(updates,key,state,'Auto Update',workerSignal=>
-        retryBusy(workerSignal,()=>serialized(root,workerSignal,async()=>{
+      return projectFlight(updates,key,state,'Auto Update',async workerSignal=>{
+        let retryCount=0;
+        const result=await retryBusy(workerSignal,()=>serialized(root,workerSignal,async()=>{
           const current=directive(await readBounded(workerSignal));
           if(!current)return {state:'SKIPPED',reason:'already-current'};
           const exact=current.action===target.action&&current.revision===target.revision&&
@@ -145,7 +146,9 @@ export function createContextService(ctx, { options, lifetime, active, status, r
           const resumableRefresh=target.action==='refresh'&&current.action==='import'&&current.revision===target.revision;
           if(!exact&&!resumableRefresh)return {state:'SKIPPED',reason:'source-changed'};
           return invokeMaintenance(ctx.subprocess,options,root,'auto-update',workerSignal,target);
-        })));
+        }),n=>{retryCount=n;});
+        return {...result,retry_count:retryCount};
+      });
     }
     function annotate(raw,reason,operationId,requestId){
       const value=JSON.parse(raw);

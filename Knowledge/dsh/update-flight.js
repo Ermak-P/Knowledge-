@@ -26,13 +26,14 @@ export function busyError(error){
   return ['maintenance-busy','project-writer-busy','store-busy-retry'].includes(code);
 }
 
-export async function retryBusy(signal,attempt){
+export async function retryBusy(signal,attempt,onRetry=()=>{}){
   const backoff=[100,250,500,1000,2000];
   for(let i=0;;i++){
     signal.throwIfAborted();
     try{return await attempt();}
     catch(error){
       if(!busyError(error)||i===backoff.length)throw error;
+      onRetry(i+1);
       await delay(backoff[i],undefined,{signal});
     }
   }

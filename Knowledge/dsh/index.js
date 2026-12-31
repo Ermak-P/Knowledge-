@@ -73,7 +73,7 @@ export function apply(ctx, config) {
       const result = await fn();
       row.state = result.state;
       for (const key of ['reason','mode','branch','revision','remote','processed_files','candidate_count',
-        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at','remaining_files','processed_this_call','checkpoint_pending','cache_hit','learning_profile','retry_pending','retry_after_ms','remaining_ready','token_usage'])
+        'failed_files','partial_files','reused_code_files','gap_reasons','coverage_complete','identity_complete','saved_rules','duplicate_rules','rejected','reasons','pages_read','pages_registered','pages_analyzed','pages_unchanged','pages_failed','coverage_gaps','retry_count','review_retries','review_retry_reasons','page_failures','publication','import','discovery','remote_check','checked_at','remaining_files','processed_this_call','checkpoint_pending','cache_hit','learning_profile','retry_pending','retry_after_ms','remaining_ready','token_usage'])
         if (result[key] !== undefined) row[key] = result[key];
       return result;
     } catch (error) {

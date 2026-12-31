@@ -49,6 +49,28 @@ def read_record(c,pid,raw,hashed):
     return row
 
 
+def cases_page(c,pid,request):
+    run=bounded_text(request.get('run'),128)
+    after=integer(request.get('after',-1),-1,10000)
+    limit=integer(request.get('limit',50),1,100)
+    budget=integer(request.get('max_bytes',16000),1024,65536)
+    row=c.execute("SELECT payload,payload_digest,revision,origin FROM kn.engineering_current_data WHERE project_id=? AND kind='run' AND id=?",pid,run).fetchone()
+    require(row,'not-found')
+    header=checked(row[0],row[1]);require(header['id']==run and header['revision']==row[2],'engineering-record-integrity-failure')
+    rows=c.execute('SELECT TOP (?) ordinal,case_id,fullname,method,result,duration_ms,digest FROM kn.test_cases WHERE project_id=? AND run_id=? AND revision=? AND ordinal>? ORDER BY ordinal',limit+1,pid,run,row[2],after).fetchall()
+    result={'ok':True,'run':run,'revision':row[2],'source_revision':header['data']['revision'],'authority':'operator-provided-nunit-xml','items':[],'next_after':None,'partial':True}
+    for record in rows[:limit]:
+        result['items'].append(case_value(record[1:]))
+        result['next_after']=record[0]
+        if len(canonical_json(result).encode())>budget:
+            result['items'].pop()
+            if not result['items']:return {'ok':False,'error':'response-budget-exceeded','partial':True}
+            result['next_after']=rows[len(result['items'])-1][0]
+            break
+    if len(result['items'])==len(rows):result['next_after']=None
+    return result
+
+
 def history_insert(c,pid,row,origin):
     body,cases=payload_parts(row)
     c.execute('INSERT INTO kn.engineering_history(project_id,kind,id,revision,origin,payload,digest,payload_digest,wire_bytes) VALUES(?,?,?,?,?,?,?,?,?)',

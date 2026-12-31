@@ -71,7 +71,8 @@ class V7Sql(unittest.TestCase):
         proposal=self.db.execute(writer,self.project,'submit',{'expected_generation':0,'records':patch})['id']
         self.call('review',{'id':proposal,'decision':'approved'})
         self.assertEqual(self.call('proposal',{'id':proposal})['records'],patch)
-        self.assertEqual(self.call('lookup',{'id':'v7.rule','kind':'claims'})['record'],patch['claims'][0])
+        self.assertEqual(self.call('history',{'id':'v7.rule'})['items'][0]['record'],patch['claims'][0])
+        self.assertEqual(self.call('lookup',{'id':'v7.rule','kind':'claims'})['record']['statement'],patch['claims'][0]['statement'])
         with self.db.transaction() as c:
             self.assertIsNone(c.execute("SELECT COL_LENGTH('kn.records','payload')").fetchone()[0])
             self.assertEqual(c.execute('SELECT state,payload FROM kn.proposals WHERE project_id=?',self.pid).fetchone()[:],('approved',None))
@@ -87,6 +88,9 @@ class V7Sql(unittest.TestCase):
             self.assertEqual(engineering.read_record(c,self.pid,raw,h),row)
             endpoint={'kind':'test_result','run':row['id'],'case':cases[3]['id']}
             self.assertEqual(engineering.resolve(self.db,c,self.pid,endpoint,{})['result'],'Passed')
+        page=self.call('test_cases',{'run':row['id'],'limit':4})
+        self.assertEqual(page['items'],cases[:4]);self.assertEqual(page['next_after'],3)
+        self.assertEqual(self.call('test_cases',{'run':row['id'],'after':3})['items'],cases[4:])
 
     def test_graph_20_nodes_batched_and_filtered(self):
         meta,nodes,edges,di=graph()
