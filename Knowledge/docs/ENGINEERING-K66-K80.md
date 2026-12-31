@@ -476,3 +476,43 @@ Only the maintenance/migration identity needs UPDATE on kn.migrations and
 DELETE on kn.legacy_rows. Do not grant the runtime identity archive access
 beyond its existing read permissions. Use a protected archive directory
 separate from Git and published artifacts.
+
+## Schema v6: normalized Roslyn, Confluence and engineering storage
+
+Stop every v5 server/worker and back up SQL Server before upgrading. Run
+`knowledge-server install` with the maintenance identity. The upgrade verifies
+old checksums and copies before removing redundant columns; all backfill and
+DDL are in a single transaction. If an inconsistency is detected the old
+schema and data remain intact. Allow sufficient transaction log space and
+a maintenance window for rewriting existing semantic payloads.
+
+- `kn.semantic_files` stores each evidenced file once per project and
+  semantic scope. Symbol, relationship, DI and architecture proofs store only
+  the file ID, line and column. The revision is provided by the graph.
+  Readers resolve file IDs in bounded batches and verify the checksum of the
+  fully reconstructed proof object. Existing graph digests remain valid.
+  DI IDs already are payload digests, so the duplicate digest column is
+  removed. Configurations remain separate; this is not a retention policy.
+- `kn.document_bodies` stores normalized document text once per project and
+  SHA-256, with a foreign key from every version. Separate pages, version
+  identities, review receipts and metadata are retained. Current metadata
+  may change even if the body and version do not; immutable version metadata
+  is therefore retained separately. A title/body-unchanged registration
+  avoids rebuilding the lexical index. No content is shared across projects.
+- `kn.engineering_history` is the canonical store of each full typed revision.
+  `kn.engineering_current` contains its foreign-key pointer and a small
+  status projection for filtering. `kn.engineering_current_data` joins the
+  current pointer with the historical payload, origin and checksum. Decisions,
+  dictionary entries, trace links, test runs and runtime observations retain
+  their original read contracts and complete history.
+
+Additional runtime grants (the runtime already has SELECT on kn schema):
+
+```sql
+GRANT INSERT ON kn.document_bodies TO knowledge_runtime;
+GRANT INSERT, DELETE ON kn.semantic_files TO knowledge_runtime;
+```
+
+No automatic shrink or removal of historical versions/scopes is performed.
+Freed database pages can be reused; measure actual allocated space and query
+latency on a representative restored database before resizing files.

@@ -45,28 +45,40 @@ def reindex(c,pid,sid,meta,text):
     insert_rows(c,'document_terms',('project_id','term','id'),((pid,t,sid) for t in words))
 
 
+def ensure_body(c,pid,hashed,text):
+    require(cf.normalize(text)==(text,hashed),'confluence-snapshot-integrity-failure')
+    row=c.execute('SELECT content FROM kn.document_bodies WHERE project_id=? AND content_hash=?',pid,hashed).fetchone()
+    if row:
+        require(row[0]==text,'confluence-content-hash-conflict')
+    else:
+        c.execute('INSERT INTO kn.document_bodies(project_id,content_hash,content) VALUES(?,?,?)',pid,hashed,text)
+
+
 def save(c,pid,meta,text,*,migration=False):
     sid=meta['identity'];version=meta['version'];snapshot=meta['snapshot']
-    current=c.execute('SELECT version,snapshot,state FROM kn.documents WHERE project_id=? AND id=?',pid,sid).fetchone()
+    current=c.execute('SELECT version,snapshot,state,metadata FROM kn.documents WHERE project_id=? AND id=?',pid,sid).fetchone()
     require(migration or not current or current[2]!='deleted','confluence-page-confirmed-deleted')
-    existing=c.execute('SELECT snapshot,content_hash,content FROM kn.document_versions WHERE project_id=? AND id=? AND version=?',pid,sid,version).fetchone()
+    existing=c.execute('SELECT v.snapshot,v.content_hash,b.content FROM kn.document_versions v JOIN kn.document_bodies b ON b.project_id=v.project_id AND b.content_hash=v.content_hash WHERE v.project_id=? AND v.id=? AND v.version=?',pid,sid,version).fetchone()
     if existing:
-        require(existing[0]==snapshot and existing[1]==meta['content_hash'] and cf.normalize(existing[2])[1]==meta['content_hash'],'confluence-version-content-conflict')
+        require(existing[0]==snapshot and existing[1]==meta['content_hash'] and existing[2]==text and cf.normalize(existing[2])[1]==meta['content_hash'],'confluence-version-content-conflict')
     if not current:
         c.execute('INSERT INTO kn.documents(project_id,id,version,snapshot,state,metadata) VALUES(?,?,?,?,?,?)',pid,sid,version,snapshot,'unverified' if migration else 'available',canonical_json(meta))
     if not existing:
-        c.execute('INSERT INTO kn.document_versions(project_id,snapshot,id,version,content_hash,metadata,content) VALUES(?,?,?,?,?,?,?)',pid,snapshot,sid,version,meta['content_hash'],canonical_json(meta),text)
+        ensure_body(c,pid,meta['content_hash'],text)
+        c.execute('INSERT INTO kn.document_versions(project_id,snapshot,id,version,content_hash,metadata) VALUES(?,?,?,?,?,?)',pid,snapshot,sid,version,meta['content_hash'],canonical_json(meta))
     if not current or version>=current[0] and (not migration or current[2]=='unverified'):
         c.execute('UPDATE kn.documents SET version=?,snapshot=?,state=?,metadata=? WHERE project_id=? AND id=?',version,snapshot,'unverified' if migration else 'available',canonical_json(meta),pid,sid)
-        reindex(c,pid,sid,meta,text)
+        before=loads(current[3]) if current else {}
+        if before.get('title')!=meta['title'] or before.get('content_hash')!=meta['content_hash']:
+            reindex(c,pid,sid,meta,text)
     return {'ok':True,'result':'existing' if existing else 'registered','source':{'kind':'confluence','identity':sid,'revision':version,'snapshot':snapshot},'content_hash':meta['content_hash'],'authority':meta['authority']}
 
 
 def read_version(c,pid,source):
     source=cf.binding_shape(source)
-    row=c.execute('SELECT v.metadata,v.content,v.content_hash,d.snapshot,d.state FROM kn.document_versions v JOIN kn.documents d ON d.project_id=v.project_id AND d.id=v.id WHERE v.project_id=? AND v.snapshot=? AND v.id=? AND v.version=?',pid,source['snapshot'],source['identity'],source['revision']).fetchone()
+    row=c.execute('SELECT v.metadata,b.content,v.content_hash,d.snapshot,d.state FROM kn.document_versions v JOIN kn.document_bodies b ON b.project_id=v.project_id AND b.content_hash=v.content_hash JOIN kn.documents d ON d.project_id=v.project_id AND d.id=v.id WHERE v.project_id=? AND v.snapshot=? AND v.id=? AND v.version=?',pid,source['snapshot'],source['identity'],source['revision']).fetchone()
     require(row,'unknown-confluence-snapshot')
-    meta=loads(row[0]);text,hashed=cf.normalize(row[1]);require(hashed==row[2]==meta['content_hash'],'confluence-snapshot-integrity-failure')
+    meta=loads(row[0]);text,hashed=cf.normalize(row[1]);require(text==row[1] and hashed==row[2]==meta['content_hash'],'confluence-snapshot-integrity-failure')
     return meta,text,row[3]==source['snapshot'] and row[4]=='available'
 
 

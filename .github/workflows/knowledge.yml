@@ -139,6 +139,7 @@ jobs:
             -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e "MSSQL_SA_PASSWORD=$password" \
             -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
           echo "KNOWLEDGE_TEST_MSSQL_UPGRADE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeUpgradeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
+          echo "KNOWLEDGE_TEST_MSSQL_NORMALIZE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeNormalizeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
       - name: Create isolated test database
         shell: bash
@@ -157,6 +158,7 @@ jobs:
           try:
               connection.execute('CREATE DATABASE KnowledgeTest')
               connection.execute('CREATE DATABASE KnowledgeUpgradeTest')
+              connection.execute('CREATE DATABASE KnowledgeNormalizeTest')
           finally:
               connection.close()
           PY

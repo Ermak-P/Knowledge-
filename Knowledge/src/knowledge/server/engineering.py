@@ -27,8 +27,8 @@ def persist(c,pid,row,origin,*,current=True):
     c.execute('INSERT INTO kn.engineering_history VALUES(?,?,?,?,?,?,?)',pid,kind,i,revision,origin,raw,hashed)
     if not current:return
     prior=c.execute('SELECT revision FROM kn.engineering_current WHERE project_id=? AND kind=? AND id=?',pid,kind,i).fetchone()
-    if prior:c.execute('UPDATE kn.engineering_current SET revision=?,origin=?,status=?,payload=?,digest=? WHERE project_id=? AND kind=? AND id=?',revision,origin,status,raw,hashed,pid,kind,i)
-    else:c.execute('INSERT INTO kn.engineering_current VALUES(?,?,?,?,?,?,?,?)',pid,kind,i,revision,origin,status,raw,hashed)
+    if prior:c.execute('UPDATE kn.engineering_current SET revision=?,status=? WHERE project_id=? AND kind=? AND id=?',revision,status,pid,kind,i)
+    else:c.execute('INSERT INTO kn.engineering_current(project_id,kind,id,revision,status) VALUES(?,?,?,?,?)',pid,kind,i,revision,status)
     index(c,pid,row)
 
 
@@ -46,9 +46,9 @@ def activate(c,pid,source,hashed):
         def latest():
             for kind,items in records.items():
                 for i,history in items.items():
-                    row=history[-1];yield pid,kind,i,row['revision'],'legacy',row['data'].get('status'),canonical_json(row),digest(row)
+                    row=history[-1];yield pid,kind,i,row['revision'],row['data'].get('status')
         insert_rows(c,'engineering_history',('project_id','kind','id','revision','origin','payload','digest'),historical())
-        insert_rows(c,'engineering_current',('project_id','kind','id','revision','origin','status','payload','digest'),latest())
+        insert_rows(c,'engineering_current',('project_id','kind','id','revision','status'),latest())
         for items in records.values():
             for history in items.values():index(c,pid,history[-1])
         if operations.enabled(source):
@@ -75,17 +75,18 @@ def resolve(db,c,pid,endpoint,source,*,depth=0):
         if row and row[0]==endpoint['path'] and source.get('revision')==endpoint['revision'] and loads(row[1]).get('hash')==endpoint['content_hash']:state='hash-matched-only'
     elif kind in ('symbol','test'):
         if source.get('revision')==endpoint['revision']:
-            rows=c.execute('SELECT n.payload,n.digest,g.metadata,g.digest FROM kn.semantic_nodes n JOIN kn.semantic_graphs g ON g.project_id=n.project_id AND g.scope=n.scope WHERE n.project_id=? AND n.id=? AND g.source_identity=?',pid,digest(endpoint['id']),source['identity']).fetchall()
-            for raw,hashed,meta,mhash in rows:
-                node=checked(raw,hashed);m=checked(meta,mhash)
+            from .semantic_storage import read_graph
+            rows=c.execute('SELECT n.scope,n.payload,n.digest,g.metadata,g.digest FROM kn.semantic_nodes n JOIN kn.semantic_graphs g ON g.project_id=n.project_id AND g.scope=n.scope WHERE n.project_id=? AND n.id=? AND g.source_identity=?',pid,digest(endpoint['id']),source['identity']).fetchall()
+            for scope,raw,hashed,meta,mhash in rows:
+                m,reader=read_graph(c,pid,scope,meta,mhash);node=reader.decode(raw,hashed,'node')
                 if node['id']==endpoint['id'] and all(m[k]==endpoint[k] for k in ('solution','configuration','target')) and (kind!='test' or (node.get('test') or {}).get('is_test')):state='current';detail={'authority':m['authority']};break
     elif kind=='decision' and depth<4:
-        row=c.execute("SELECT payload,digest,origin FROM kn.engineering_current WHERE project_id=? AND kind='decision' AND id=?",pid,endpoint['id']).fetchone()
+        row=c.execute("SELECT payload,digest,origin FROM kn.engineering_current_data WHERE project_id=? AND kind='decision' AND id=?",pid,endpoint['id']).fetchone()
         if row:
             d=checked(row[0],row[1]);active=d['revision']==endpoint['revision'] and d['data']['status']=='active' and row[2]=='native'
             state='current' if active and resolve(db,c,pid,d['data']['source'],source,depth=depth+1)['state']=='current' else 'historical'
     elif kind=='test_result':
-        row=c.execute("SELECT payload,digest FROM kn.engineering_current WHERE project_id=? AND kind='run' AND id=?",pid,endpoint['run']).fetchone()
+        row=c.execute("SELECT payload,digest FROM kn.engineering_current_data WHERE project_id=? AND kind='run' AND id=?",pid,endpoint['run']).fetchone()
         if row:
             d=checked(*row)['data'];case=next((x for x in d['cases'] if x['id']==endpoint['case']),None)
             if case:state='reported-observation';detail={'result':case['result'],'revision':d['revision'],'authority':'operator-provided-nunit-xml'}
@@ -104,7 +105,7 @@ def expand(db,c,pid,task,source):
         for length in range(1,min(8,len(tokens)-i)+1):forms.add(' '.join(tokens[i:i+length]))
     if not forms:return []
     forms=sorted(forms)[:1000];keys={digest(['alias',f]):f for f in forms}
-    rows=c.execute("SELECT TOP (1001) t.term,r.payload,r.digest,r.origin FROM kn.engineering_terms t JOIN kn.engineering_current r ON r.project_id=t.project_id AND r.kind=t.kind AND r.id=t.id WHERE t.project_id=? AND t.kind='term' AND t.term IN ("+placeholders(len(keys))+') ORDER BY t.term,t.id',pid,*keys).fetchall()
+    rows=c.execute("SELECT TOP (1001) t.term,r.payload,r.digest,r.origin FROM kn.engineering_terms t JOIN kn.engineering_current_data r ON r.project_id=t.project_id AND r.kind=t.kind AND r.id=t.id WHERE t.project_id=? AND t.kind='term' AND t.term IN ("+placeholders(len(keys))+') ORDER BY t.term,t.id',pid,*keys).fetchall()
     if len(rows)>1000:return []
     owners={};items={}
     for term,raw,hashed,origin in rows:
@@ -128,9 +129,9 @@ def read(db,c,pid,action,request):
     condition=' AND r.status=?' if status and status!='all' else '';filters=(status,) if condition else ()
     if kind=='term' and not request.get('history'):condition=" AND r.status='active'"
     if ts:
-        rows=c.execute('SELECT TOP (?) r.payload,r.digest,r.origin FROM (SELECT id,COUNT_BIG(*) score FROM kn.engineering_terms WHERE project_id=? AND kind=? AND term IN ('+placeholders(len(ts))+') GROUP BY id) t JOIN kn.engineering_current r ON r.project_id=? AND r.kind=? AND r.id=t.id WHERE 1=1'+condition+' ORDER BY t.score DESC,r.id',limit+1,pid,kind,*ts,pid,kind,*filters).fetchall()
+        rows=c.execute('SELECT TOP (?) r.payload,r.digest,r.origin FROM (SELECT id,COUNT_BIG(*) score FROM kn.engineering_terms WHERE project_id=? AND kind=? AND term IN ('+placeholders(len(ts))+') GROUP BY id) t JOIN kn.engineering_current_data r ON r.project_id=? AND r.kind=? AND r.id=t.id WHERE 1=1'+condition+' ORDER BY t.score DESC,r.id',limit+1,pid,kind,*ts,pid,kind,*filters).fetchall()
     else:
-        rows=c.execute('SELECT TOP (?) r.payload,r.digest,r.origin FROM kn.engineering_current r WHERE project_id=? AND kind=?'+condition+' ORDER BY id',limit+1,pid,kind,*filters).fetchall()
+        rows=c.execute('SELECT TOP (?) r.payload,r.digest,r.origin FROM kn.engineering_current_data r WHERE project_id=? AND kind=?'+condition+' ORDER BY id',limit+1,pid,kind,*filters).fetchall()
     key={'decision':'decisions','trace':'links','term':'terms','runtime':'observations','run':'runs'}[kind]
     result={'ok':True,'result':action,'partial':True,'absence_not_proven':True,key:[]}
     for raw,hashed,origin in rows[:limit]:

@@ -46,7 +46,7 @@ class SqlServer:
             c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
             versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
-            require(versions in ([1],[2],[3],[4],[5]),'unsupported-server-schema')
+            require(versions in ([1],[2],[3],[4],[5],[6]),'unsupported-server-schema')
             if versions==[1]:
                 c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
                 # Backfill existing preview data transactionally before declaring
@@ -74,10 +74,15 @@ class SqlServer:
                 from .storage_v5 import upgrade
                 upgrade(c)
                 c.execute('UPDATE kn.schema_version SET version=5')
+            if versions in ([1],[2],[3],[4],[5]):
+                c.execute(files('knowledge.server').joinpath('schema_v6.sql').read_text(encoding='utf-8'))
+                from .storage_v6 import upgrade
+                upgrade(c)
+                c.execute('UPDATE kn.schema_version SET version=6')
 
     def check_schema(self):
         with self.transaction() as c:
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[5],'run-server-install')
+            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[6],'run-server-install')
 
     def rebuild_indexes(self,c,pid):
         after=''
@@ -316,7 +321,7 @@ class SqlServer:
                 from .semantic import query
                 return query(c,pid,self.source_status(c,pid),action,request)
             if action=='capabilities':
-                return {'ok':True,'backend':'mssql-server','schema':5,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
+                return {'ok':True,'backend':'mssql-server','schema':6,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
                 return {'ok':True,'generation':generation,'records':c.execute('SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=?',pid).fetchone()[0],
                         'source_verification':'historical-records-unverified','source':self.source_status(c,pid)}
