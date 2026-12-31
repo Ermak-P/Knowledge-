@@ -118,7 +118,7 @@ class UpgradeSql(unittest.TestCase):
         from knowledge.server.indexes import insert_source_index
         db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL_UPGRADE'])
         record={'id':'old','statement':'old fact'}
-        obs={'statement':'Synthetic lexical observation'}
+        obs={'statement':'Synthetic lexical observation','path':'File.cs','content_hash':'sha256:'+'1'*64,'line':1,'category':'class'}
         with db.transaction() as c:
             c.execute("EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             for i in ('schema.sql','schema_v2.sql','schema_v3.sql','schema_v4.sql'):
@@ -129,8 +129,8 @@ class UpgradeSql(unittest.TestCase):
             c.execute("INSERT INTO kn.records(project_id,id,kind,type,revision,payload,digest) VALUES(1,N'old','claims',N'technical_fact',1,?,?)",canonical_json(record),digest(record))
             c.execute("INSERT INTO kn.revisions(project_id,id,revision,payload,digest,legacy_payload) VALUES(1,N'old',1,?,?,?)",canonical_json(record),digest(record),canonical_json({'record':record,'reason':'old review'}))
             key=digest('File.cs')
-            c.execute("INSERT INTO kn.source_files VALUES(1,?,N'File.cs',N'{}',?)",key,canonical_json([obs]))
-            insert_source_index(c,1,key,[obs])
+            c.execute("INSERT INTO kn.source_files VALUES(1,?,N'File.cs',?,?)",key,canonical_json({'hash':obs['content_hash']}),canonical_json([obs]))
+            insert_source_index(c,1,key,[obs],legacy=True)
             # Corrupt the secondary copy; installer must fail atomically.
             c.execute("UPDATE kn.source_files SET observations=N'[]'")
         with self.assertRaisesRegex(KnowledgeError,'source-observation-copy-mismatch'):
@@ -141,6 +141,7 @@ class UpgradeSql(unittest.TestCase):
         db.install();db.install();db.check_schema()
         with db.transaction() as c:
             self.assertIsNone(c.execute("SELECT COL_LENGTH('kn.source_files','observations')").fetchone()[0])
-            self.assertEqual(loads(c.execute('SELECT payload FROM kn.source_observations').fetchone()[0]),obs)
+            from knowledge.server.indexes import source_matches
+            self.assertEqual(source_matches(c,1,'Synthetic',10),[obs])
             raw=c.execute('SELECT legacy_payload FROM kn.revisions').fetchone()[0]
             self.assertEqual(restore_envelope(raw,record),{'record':record,'reason':'old review'})

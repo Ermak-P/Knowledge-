@@ -100,16 +100,18 @@ class RelationalIndexTests(unittest.TestCase):
         self.db=sqlite3.connect(':memory:');self.addCleanup(self.db.close)
         self.db.execute("ATTACH ':memory:' AS kn")
         self.db.executescript('''
-          CREATE TABLE kn.records(project_id INTEGER,id TEXT,kind TEXT,type TEXT,status TEXT,lifecycle TEXT,successor TEXT,revision INTEGER,payload TEXT,digest TEXT,PRIMARY KEY(project_id,id));
+          CREATE TABLE kn.records(project_id INTEGER,id TEXT,kind TEXT,type TEXT,status TEXT,lifecycle TEXT,successor TEXT,revision INTEGER,PRIMARY KEY(project_id,id));
           CREATE TABLE kn.record_links(project_id INTEGER,source_id TEXT,target_id TEXT,relation TEXT,PRIMARY KEY(project_id,source_id,target_id,relation));
           CREATE TABLE kn.evidence_paths(project_id INTEGER,id TEXT,path_digest TEXT,PRIMARY KEY(project_id,id));
           CREATE TABLE kn.claim_terms(project_id INTEGER,term TEXT,id TEXT,PRIMARY KEY(project_id,term,id));
           CREATE TABLE kn.claim_statements(project_id INTEGER,id TEXT,statement_digest TEXT,PRIMARY KEY(project_id,id));
           CREATE TABLE kn.revisions(project_id INTEGER,id TEXT,revision INTEGER,payload TEXT,digest TEXT,actor INTEGER);
+          CREATE VIEW kn.records_data AS SELECT r.*,h.payload,h.digest FROM records r JOIN revisions h ON h.project_id=r.project_id AND h.id=r.id AND h.revision=r.revision;
           CREATE TABLE kn.projects(id INTEGER PRIMARY KEY,generation INTEGER);
           INSERT INTO kn.projects VALUES (1,0),(2,0);
           CREATE TABLE kn.source_terms(project_id INTEGER,term TEXT,path_digest TEXT,ordinal INTEGER);
-          CREATE TABLE kn.source_observations(project_id INTEGER,path_digest TEXT,ordinal INTEGER,payload TEXT,digest TEXT);
+          CREATE TABLE kn.source_files(project_id INTEGER,path_digest TEXT,path TEXT,content_hash TEXT);
+          CREATE TABLE kn.source_observations(project_id INTEGER,path_digest TEXT,ordinal INTEGER,line INTEGER,statement TEXT,category TEXT,unsupported INTEGER,digest TEXT);
         ''')
         self.c=PortableCursor(self.db);self.storage=SqlServer('test',connect=Mock())
     def publish(self,pid,patch,generation):
@@ -142,7 +144,9 @@ class RelationalIndexTests(unittest.TestCase):
 
     def test_source_search_uses_project_and_terms(self):
         obs={'path':'Test.cs','line':1,'statement':'Special widget','content_hash':'sha256:'+'1'*64,'category':'class'}
-        insert_source_index(self.c,1,'a',[obs]);insert_source_index(self.c,2,'a',[dict(obs,path='Other.cs')])
+        self.c.execute('INSERT INTO kn.source_files VALUES(?,?,?,?)',1,'a',obs['path'],obs['content_hash'])
+        self.c.execute('INSERT INTO kn.source_files VALUES(?,?,?,?)',2,'a','Other.cs',obs['content_hash'])
+        insert_source_index(self.c,1,'a',[obs],path=obs['path'],entry={'hash':obs['content_hash']});insert_source_index(self.c,2,'a',[dict(obs,path='Other.cs')],path='Other.cs',entry={'hash':obs['content_hash']})
         self.assertEqual(source_matches(self.c,1,'special',10),[obs])
         self.assertEqual(source_matches(self.c,1,'missing',10),[])
 

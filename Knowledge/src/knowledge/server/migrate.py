@@ -203,8 +203,6 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                     c.execute('DELETE FROM kn.legacy_rows WHERE project_id=?',pid)
                     storage.audit(c,pid,actor,'migration-externalized',hashed)
                 return dict(result,applied=True,duplicate=True)
-            generation=storage.publish(c,pid,actor,generation,empty(),records,states)
-            require(digest(storage.records(c,pid))==digest({g:sorted(v,key=lambda r:r['id']) for g,v in records.items()}),'migration-record-mismatch')
             if db.execute("SELECT value FROM metadata WHERE key='p1'").fetchone()==('1',):
                 from .storage_v5 import compact_envelope,restore_envelope
                 def history():
@@ -214,6 +212,9 @@ def migrate(storage,path,identity,project,token,apply=False,expected_digest=None
                             require(state['id']==identifier and state['revision']==revision and record['id']==identifier,'legacy-revision-mismatch')
                             yield pid,identifier,revision,canonical_json(record),digest(record),actor,compact_envelope(payload,record)
                 insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor','legacy_payload'),history())
+            generation=storage.publish(c,pid,actor,generation,empty(),records,states)
+            require(digest(storage.records(c,pid))==digest({g:sorted(v,key=lambda r:r['id']) for g,v in records.items()}),'migration-record-mismatch')
+            if db.execute("SELECT value FROM metadata WHERE key='p1'").fetchone()==('1',):
                 # Stream the actual history back and compare the normalized
                 # record and the original decoded historical envelope.
                 with decoded(db):

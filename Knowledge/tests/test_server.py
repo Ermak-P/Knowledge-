@@ -234,9 +234,10 @@ class SqlIntegrationTests(unittest.TestCase):
             # Use an actual indexed .NET source path.
             with db.transaction() as c:
                 pid,_,_,_=db.authorize(c,author,project,'reader',False)
-                paths=c.execute("SELECT path,payload FROM kn.source_files WHERE project_id=?",pid).fetchall()
+                from knowledge.server.source_storage import file_rows
+                paths=file_rows(c,pid)
             from knowledge.core.util import loads
-            path,entry=next((path,loads(raw)) for path,raw in paths if path.endswith('.cs') and loads(raw).get('hash'))
+            path,entry=next((path,entry) for path,entry in paths if path.endswith('.cs') and entry.get('hash'))
             records=legacy_addition('reviewed.source','Synthetic reviewed fact',status='INFERRED')['records']
             proof=records['evidence'][0];proof.update(source=path,location=path+'#L1',content_hash=entry['hash'])
             proposal=db.execute(author,project,'submit',{'expected_generation':0,'records':records})['id']

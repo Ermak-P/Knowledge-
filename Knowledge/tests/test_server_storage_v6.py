@@ -167,7 +167,7 @@ class UpgradeFromV5(unittest.TestCase):
             for m in (page1,page2):
                 self.assertEqual(documents.read_version(c,1,{'kind':'confluence','identity':m['identity'],'revision':m['version'],'snapshot':m['snapshot']})[:2],(m,body))
             restored,reader=read_graph(c,1,s,*c.execute('SELECT metadata,digest FROM kn.semantic_graphs').fetchone())
-            self.assertEqual(restored,meta)
+            self.assertEqual(restored,{**{k:v for k,v in meta.items() if k!='projects'},'compiled_project_count':len(meta['projects'])})
             for kind,table,expected,checksum in [('node','semantic_nodes',nodes,'digest'),('edge','semantic_edges',edges,'digest'),('di','semantic_di',di,'id')]:
                 actual=reader.decode_many(c.execute('SELECT payload,'+checksum+' FROM kn.'+table).fetchall(),kind)
                 self.assertEqual(sorted(map(canonical_json,actual)),sorted(map(canonical_json,expected)))

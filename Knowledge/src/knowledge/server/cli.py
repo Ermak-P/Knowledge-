@@ -43,6 +43,10 @@ def main():
     parser=argparse.ArgumentParser(prog='knowledge-server')
     commands=parser.add_subparsers(dest='command',required=True)
     commands.add_parser('install')
+    commands.add_parser('enable-snapshot-reads')
+    diagnostics=commands.add_parser('diagnostics')
+    diagnostics.add_argument('--plans',action='store_true')
+    diagnostics.add_argument('--interval',type=int,default=0)
     p=commands.add_parser('provision')
     for field in ('organization','project','principal'):
         p.add_argument('--'+field,required=True)
@@ -79,12 +83,21 @@ def main():
         if args.command=='migrate' and not args.apply:
             emit_json(migrate(None,args.sqlite,args.identity,args.project,'',False))
             return 0
-        db=SqlServer(os.environ.get('KNOWLEDGE_MSSQL'))
+        db=SqlServer(os.environ.get('KNOWLEDGE_MSSQL'),snapshot_reads=os.environ.get('KNOWLEDGE_SNAPSHOT_READS')=='1')
         token=os.environ.get('KNOWLEDGE_TOKEN','')
         if args.command!='install':
             db.check_schema()
         if args.command=='install':
             db.install()
+        elif args.command=='enable-snapshot-reads':
+            db.enable_snapshot_reads();emit_json({'ok':True,'snapshot_isolation':'enabled'})
+        elif args.command=='diagnostics':
+            from .diagnostics import report
+            require(args.interval==0 or args.interval>=10,'invalid-diagnostics-interval')
+            while True:
+                emit_json(report(db,plans=args.plans))
+                if not args.interval:break
+                time.sleep(args.interval)
         elif args.command=='provision':
             # A DBA invokes it on a trusted console. Treat returned secret as
             # sensitive; do not redirect stdout to logs.

@@ -43,6 +43,7 @@ def simulate(c,pid,batch):
     for claim in combined['claims']:
         require(claim['id'] in touched or claim['status']!='CONFIRMED' or not evidence_changes.intersection(claim['evidence']),'confirmed-claim-evidence-requires-review')
     from .documents import validate_proofs
+    from .source_storage import file_entry
     validate_proofs(c,pid,batch)
     binding=batch['source']
     if binding and binding.get('kind')=='primary-commit':
@@ -51,8 +52,8 @@ def simulate(c,pid,batch):
         for op in batch['operations']:
             proof=op['payload'] if op['kind']=='evidence' else None
             if proof and isinstance(proof['source'],str):
-                row=c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(proof['source'])).fetchone()
-                require(row and row[0]==proof['source'] and loads(row[1]).get('hash')==proof.get('content_hash'),'server-source-verification-required')
+                entry=file_entry(c,pid,proof['source'])
+                require(entry and entry.get('hash')==proof.get('content_hash'),'server-source-verification-required')
     for i,kind,record,state,_,_ in changes:
         if kind!='claims' or state!='active':continue
         for other, in c.execute("SELECT s.id FROM kn.claim_statements s JOIN kn.records r ON r.project_id=s.project_id AND r.id=s.id WHERE s.project_id=? AND s.statement_digest=? AND r.lifecycle='active'",pid,digest(record['statement'])):
@@ -74,27 +75,28 @@ def submit(db,c,pid,actor,generation,request):
 
 
 def get(c,pid,identifier):
-    row=c.execute('SELECT author,expected_generation,state,payload FROM kn.review_batches WHERE project_id=? AND id=?',pid,identifier).fetchone()
+    row=c.execute('SELECT author,expected_generation,state,COALESCE(payload,CONVERT(nvarchar(max),DECOMPRESS(archive_payload))) FROM kn.review_batches WHERE project_id=? AND id=?',pid,identifier).fetchone()
     require(row,'not-found');batch=normalize(loads(row[3]))
     require(digest(['batch-v1',row[0],row[1],batch])==identifier,'proposal-integrity-failure')
     return row,batch
 
 
 def apply(c,pid,actor,generation,identifier,batch,changes):
-    new=[];history=[];edges=[]
+    new=[];history=[];edges=[];updates=[]
     for i,kind,record,state,successor,revision in changes:
         payload=canonical_json(record);hashed=digest(record)
         if revision==1:
-            new.append((pid,i,kind,record['type'],record.get('status'),state,successor,revision,payload,hashed))
+            new.append((pid,i,kind,record['type'],record.get('status'),state,successor,revision))
         else:
-            c.execute('UPDATE kn.records SET type=?,status=?,lifecycle=?,successor=?,revision=?,payload=?,digest=? WHERE project_id=? AND id=?',record['type'],record.get('status'),state,successor,revision,payload,hashed,pid,i)
+            updates.append((record['type'],record.get('status'),state,successor,revision,pid,i))
         envelope=dict(id=i,kind=kind,revision=revision,lifecycle=state,successor=successor,plan=identifier,reason=batch['reason'],source=batch['source'],captured_at=life.now(),verified_at=None)
         history.append((pid,i,revision,payload,hashed,actor,canonical_json(envelope)))
         c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id=?',pid,i)
         edges.extend((pid,i,target,relation) for target,relation in links(kind,record))
         if successor:edges.append((pid,i,successor,'successor'))
-    insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision','payload','digest'),new)
     insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor','legacy_payload'),history)
+    insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision'),new)
+    for args in updates:c.execute('UPDATE kn.records SET type=?,status=?,lifecycle=?,successor=?,revision=? WHERE project_id=? AND id=?',*args)
     insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),edges)
     update_claim_indexes(c,pid,[r for _,g,r,_,_,_ in changes if g=='claims'])
     update_evidence_paths(c,pid,[r for _,g,r,_,_,_ in changes if g=='evidence'])
@@ -122,8 +124,8 @@ def review(db,c,pid,actor,generation,request):
             patch=empty();patch['claims']=[r for _,g,r,state,_,_ in changes if g=='claims' and state=='active']
             existing=empty();existing['evidence']=[r for r in combined['evidence'] if states[r['id']]['lifecycle']=='active']
             def entry(path):
-                row=c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(path)).fetchone()
-                return loads(row[1]) if row and row[0]==path else None
+                from .source_storage import file_entry
+                return file_entry(c,pid,path)
             from datetime import datetime,timezone
             verified=verified_patch(patch,existing,entry,actor,datetime.now(timezone.utc).date().isoformat())
             confirmed={r['id']:r for r in verified['claims']}
@@ -135,6 +137,6 @@ def review(db,c,pid,actor,generation,request):
             for i,g,r,state,_,revision in changes:
                 if g=='claims' and state=='active' and r['status']=='CONFIRMED':
                     c.execute('INSERT INTO kn.claim_verifications(project_id,id,record_revision,source_identity,source_revision,actor) VALUES(?,?,?,?,?,?)',pid,i,revision,source['identity'],source['revision'],actor)
-    c.execute('UPDATE kn.review_batches SET state=?,reviewer=? WHERE project_id=? AND id=?',decision,actor,pid,identifier)
+    c.execute('UPDATE kn.review_batches SET state=?,reviewer=?,archive_payload=COMPRESS(payload),payload=NULL WHERE project_id=? AND id=?',decision,actor,pid,identifier)
     db.audit(c,pid,actor,'batch-'+decision,identifier)
     return {'ok':True,'state':decision,'generation':generation}

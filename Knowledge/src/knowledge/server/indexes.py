@@ -50,7 +50,7 @@ def query_terms(task):
     return terms(task)[:MAX_TERMS]
 
 
-def update_claim_indexes(c,pid,records):
+def update_claim_indexes(c,pid,records,*,legacy=False):
     records=list(records)
     for ids in chunks([r['id'] for r in records]):
         for table in ('claim_terms','claim_statements'):
@@ -58,7 +58,7 @@ def update_claim_indexes(c,pid,records):
     insert_rows(c,'claim_statements',('project_id','id','statement_digest'),
                 ((pid,r['id'],digest(r['statement'])) for r in records))
     insert_rows(c,'claim_terms',('project_id','term','id'),
-                ((pid,t,r['id']) for r in records for t in terms(r['statement'])))
+                ((pid,t if legacy else bytes.fromhex(t),r['id']) for r in records for t in terms(r['statement'])))
 
 
 def clear_source_index(c,pid,path_id):
@@ -66,15 +66,23 @@ def clear_source_index(c,pid,path_id):
     c.execute('DELETE FROM kn.source_observations WHERE project_id=? AND path_digest=?',pid,path_id)
 
 
-def insert_source_index(c,pid,path_id,observations):
-    insert_rows(c,'source_observations',('project_id','path_digest','ordinal','payload','digest'),
-                ((pid,path_id,i,canonical_json(item),digest(item)) for i,item in enumerate(observations)))
+def insert_source_index(c,pid,path_id,observations,*,legacy=False,path=None,entry=None):
+    if legacy:
+        insert_rows(c,'source_observations',('project_id','path_digest','ordinal','payload','digest'),
+                    ((pid,path_id,i,canonical_json(item),digest(item)) for i,item in enumerate(observations)))
+    else:
+        from .source_storage import observation,proof_hash
+        def data():
+            for i,item in enumerate(observations):
+                value=observation(item,path,entry)
+                yield pid,path_id,i,value['line'],value['statement'],value['category'],int(value['unsupported']),proof_hash(value,path,entry['hash'])
+        insert_rows(c,'source_observations',('project_id','path_digest','ordinal','line','statement','category','unsupported','digest'),data())
     insert_rows(c,'source_terms',('project_id','term','path_digest','ordinal'),
-                ((pid,t,path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
+                ((pid,t if legacy else bytes.fromhex(t),path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
 
 
 def claim_candidates(c,pid,task,include_unconfirmed,source=None,paths=()):
-    ts=query_terms(task)
+    ts=[bytes.fromhex(t) for t in query_terms(task)]
     if not ts and not paths:return []
     condition='';verification=()
     if not include_unconfirmed:
@@ -101,7 +109,7 @@ def record_subset(c,pid,ids,*,active=False):
     records=empty();states={};revs={}
     for part in chunks(sorted(set(ids))):
         for identifier,kind,raw,hashed,state,successor,revision in c.execute(
-            'SELECT id,kind,payload,digest,lifecycle,successor,revision FROM kn.records WHERE project_id=? AND id IN ('+placeholders(len(part))+')'+(" AND lifecycle='active'" if active else ''),pid,*part):
+            'SELECT id,kind,payload,digest,lifecycle,successor,revision FROM kn.records_data WHERE project_id=? AND id IN ('+placeholders(len(part))+')'+(" AND lifecycle='active'" if active else ''),pid,*part):
             record=loads(raw)
             require(record.get('id')==identifier and digest(record)==hashed,'record-integrity-failure')
             records[kind].append(record)
@@ -119,17 +127,20 @@ def context_subset(c,pid,task,include_unconfirmed,source=None,paths=()):
 
 
 def source_matches(c,pid,task,limit):
-    ts=query_terms(task)
+    ts=[bytes.fromhex(t) for t in query_terms(task)]
     if not ts:return []
-    rows=c.execute('SELECT TOP (?) o.payload,o.digest FROM '
+    rows=c.execute('SELECT TOP (?) f.path,f.content_hash,o.line,o.statement,o.category,o.unsupported,o.digest FROM '
         '(SELECT t.path_digest,t.ordinal,COUNT_BIG(*) score FROM kn.source_terms t '
         'WHERE t.project_id=? AND t.term IN ('+placeholders(len(ts))+') GROUP BY t.path_digest,t.ordinal) s '
         'JOIN kn.source_observations o ON o.project_id=? AND o.path_digest=s.path_digest AND o.ordinal=s.ordinal '
+        'JOIN kn.source_files f ON f.project_id=o.project_id AND f.path_digest=o.path_digest '
         'ORDER BY s.score DESC,s.path_digest,s.ordinal',limit,pid,*ts,pid).fetchall()
+    from .source_storage import proof_hash
     matches=[]
-    for raw,hashed in rows:
-        item=loads(raw);require(digest(item)==hashed,'source-index-integrity-failure')
-        matches.append({k:item[k] for k in ('path','line','statement','content_hash','category')})
+    for path,hashed,line,statement,category,unsupported,checksum in rows:
+        item=dict(line=line,statement=statement,category=category,unsupported=bool(unsupported))
+        require(proof_hash(item,path,hashed)==checksum,'source-index-integrity-failure')
+        matches.append(dict(path=path,content_hash=hashed,line=line,statement=statement,category=category))
     return matches
 
 

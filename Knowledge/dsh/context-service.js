@@ -126,7 +126,7 @@ export function createContextService(ctx, { options, lifetime, active, status, r
     const readBounded=(workerSignal,limit)=>read(AbortSignal.any([workerSignal,AbortSignal.timeout(Math.min(options.contextTimeoutMs,options.readTimeoutMs))]),limit);
 
     function ensureUpdate(target){
-      const key=JSON.stringify([root,target.revision,target.ref??target.scan]);
+      const key=JSON.stringify([root,target.revision]);
       const existing=updates.get(key);
       if(existing){state.autoUpdateAttempted=true;if(existing.report)state.report['Auto Update']=existing.report;return existing;}
       // Do not follow a moving primary or repeatedly attempt a failed write

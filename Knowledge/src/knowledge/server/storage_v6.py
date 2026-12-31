@@ -17,7 +17,9 @@ def migrate_documents(c,pid):
             require(meta['snapshot']==snapshot and meta['identity']==sid and meta['version']==version
                     and meta['content_hash']==hashed and cf.normalize(text)==(text,hashed),
                     'confluence-snapshot-integrity-failure')
-            documents.ensure_body(c,pid,hashed,text)
+            row=c.execute('SELECT content FROM kn.document_bodies WHERE project_id=? AND content_hash=?',pid,hashed).fetchone()
+            if row:require(row[0]==text,'confluence-content-hash-conflict')
+            else:c.execute('INSERT INTO kn.document_bodies(project_id,content_hash,content) VALUES(?,?,?)',pid,hashed,text)
         after=rows[-1][0]
 
 

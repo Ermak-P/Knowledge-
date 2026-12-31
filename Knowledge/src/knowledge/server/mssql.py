@@ -2,6 +2,8 @@
 import hashlib
 import secrets
 import uuid
+import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from importlib.resources import files
@@ -9,26 +11,31 @@ from knowledge.core.util import canonical_json, digest, loads, require, Knowledg
 from knowledge.core.record_schema import empty, validate_records
 from knowledge.core.operations import reject_secrets
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
+from .source_storage import file_rows, file_entry, write_file, register_partitions
 from .indexes import (insert_rows, update_claim_indexes, insert_source_index, clear_source_index,
                       affected_records, context_subset, source_matches, chunks, placeholders, record_subset, update_evidence_paths)
 
 
 class SqlServer:
-    def __init__(self, connection_string, connect=None):
+    def __init__(self, connection_string, connect=None, *, snapshot_reads=False):
         require(bool(connection_string), 'missing-sql-connection')
         if connect is None:
             import pyodbc
             connect = pyodbc.connect
         self.connect = connect
         self.connection_string = connection_string
+        self.snapshot_reads=snapshot_reads
+        self._source_cache=OrderedDict()
+        self._source_cache_lock=threading.Lock()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, snapshot=False):
         db = self.connect(self.connection_string, autocommit=False, timeout=5)
         try:
             db.timeout = 30
             cursor = db.cursor()
             cursor.execute('SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 5000; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;')
+            if snapshot:cursor.execute('SET TRANSACTION ISOLATION LEVEL SNAPSHOT')
             yield cursor
             db.commit()
         except BaseException:
@@ -36,6 +43,14 @@ class SqlServer:
             raise
         finally:
             db.close()
+
+    def enable_snapshot_reads(self):
+        # Must run outside a transaction with an appropriately privileged DBA
+        # identity. A dedicated SQL database is assumed by the installer.
+        db=self.connect(self.connection_string,autocommit=True,timeout=5)
+        try:
+            db.execute('ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON')
+        finally:db.close()
 
     def install(self):
         with self.transaction() as c:
@@ -46,7 +61,7 @@ class SqlServer:
             c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
             c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
             versions=[r[0] for r in c.execute('SELECT version FROM kn.schema_version')]
-            require(versions in ([1],[2],[3],[4],[5],[6]),'unsupported-server-schema')
+            require(versions in ([1],[2],[3],[4],[5],[6],[7]),'unsupported-server-schema')
             if versions==[1]:
                 c.execute(files('knowledge.server').joinpath('schema_v2.sql').read_text(encoding='utf-8'))
                 # Backfill existing preview data transactionally before declaring
@@ -79,10 +94,14 @@ class SqlServer:
                 from .storage_v6 import upgrade
                 upgrade(c)
                 c.execute('UPDATE kn.schema_version SET version=6')
+            if versions in ([1],[2],[3],[4],[5],[6]):
+                from .storage_v7 import upgrade
+                upgrade(c)
+                c.execute('UPDATE kn.schema_version SET version=7')
 
     def check_schema(self):
         with self.transaction() as c:
-            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[6],'run-server-install')
+            require([r[0] for r in c.execute('SELECT version FROM kn.schema_version')]==[7],'run-server-install')
 
     def rebuild_indexes(self,c,pid):
         after=''
@@ -94,7 +113,7 @@ class SqlServer:
                 record=loads(raw)
                 require(record['id']==identifier and digest(record)==hashed,'record-integrity-failure')
                 records.append(record)
-            update_claim_indexes(c,pid,records)
+            update_claim_indexes(c,pid,records,legacy=True)
             after=rows[-1][0]
         insert_rows(c,'record_links',('project_id','source_id','target_id','relation'),
                     [(pid,i,j,'successor') for i,j in c.execute("SELECT id,successor FROM kn.records WHERE project_id=? AND successor IS NOT NULL",pid).fetchall()])
@@ -103,7 +122,7 @@ class SqlServer:
             rows=c.execute('SELECT TOP (100) path_digest,observations FROM kn.source_files WHERE project_id=? AND path_digest>? ORDER BY path_digest',pid,after).fetchall()
             if not rows:break
             for key,raw in rows:
-                insert_source_index(c,pid,key,loads(raw))
+                insert_source_index(c,pid,key,loads(raw),legacy=True)
             after=rows[-1][0]
 
     def bind_migration(self,project,identity,token):
@@ -179,18 +198,19 @@ class SqlServer:
             require(row,'not-found')
             c.execute('UPDATE kn.tokens SET revoked=1 WHERE principal_id=?',row[0])
 
-    def authorize(self, c, token, project, role, write):
+    def authorize(self, c, token, project, role, write, *, snapshot=False):
         bounded_text(token, 256)
         bounded_text(project)
         # Membership and token locks keep permission checks valid until commit.
         user = c.execute('SELECT principal_id FROM kn.tokens WITH (HOLDLOCK) WHERE digest=? AND revoked=0 AND expires_at>SYSUTCDATETIME()', self.token_digest(token)).fetchone()
         require(user, 'unauthorized')
-        hints = 'XLOCK,HOLDLOCK,ROWLOCK' if write else 'HOLDLOCK,ROWLOCK'
+        hints = 'XLOCK,HOLDLOCK,ROWLOCK' if write else '' if snapshot else 'HOLDLOCK,ROWLOCK'
         identity=c.execute('SELECT id FROM kn.projects WHERE name=?',project).fetchone()
         require(identity,'forbidden')
         # Force one physical fence for API readers/writers, migration and
         # workers; name-index and clustered-index key locks are not equivalent.
-        p=c.execute(f'SELECT id,organization_id,generation FROM kn.projects WITH ({hints},INDEX(PK_kn_projects)) WHERE id=?',identity[0]).fetchone()
+        hints=(hints+',' if hints else '')+'INDEX(PK_kn_projects)'
+        p=c.execute(f'SELECT id,organization_id,generation FROM kn.projects WITH ({hints}) WHERE id=?',identity[0]).fetchone()
         require(p,'forbidden')
         member = c.execute('SELECT role FROM kn.memberships WITH (HOLDLOCK) WHERE project_id=? AND principal_id=?', p[0], user[0]).fetchone()
         require(member and ROLES[member[0]] >= ROLES[role], 'forbidden')
@@ -203,7 +223,7 @@ class SqlServer:
     @staticmethod
     def records(c, pid, active_only=False):
         records = empty()
-        for identifier, kind, payload, hashed in c.execute("SELECT id,kind,payload,digest FROM kn.records WHERE project_id=? AND (?=0 OR lifecycle='active') ORDER BY id", pid,int(active_only)):
+        for identifier, kind, payload, hashed in c.execute("SELECT id,kind,payload,digest FROM kn.records_data WHERE project_id=? AND (?=0 OR lifecycle='active') ORDER BY id", pid,int(active_only)):
             record = loads(payload)
             require(record.get('id')==identifier and digest(record) == hashed, 'record-integrity-failure')
             records[kind].append(record)
@@ -222,7 +242,7 @@ class SqlServer:
         changes={r['id']:(group,r) for group in patch for r in patch[group]}
         old={r['id']:r for group in existing for r in existing[group]}
         changes={i:(group,r) for i,(group,r) in changes.items() if old.get(i)!=r}
-        new=[];history=[]
+        new=[];history=[];updates=[]
         for identifier,(group,record) in changes.items():
             bounded_text(identifier,300);bounded_text(record['type'],128)
             payload,hashed=canonical_json(record),digest(record)
@@ -230,15 +250,15 @@ class SqlServer:
             revision=state.get('revision',1)
             if identifier in old:
                 revision=revisions[identifier]+1
-                c.execute('UPDATE kn.records SET type=?,status=?,revision=?,payload=?,digest=? WHERE project_id=? AND id=?',
-                          record['type'],record.get('status'),revision,payload,hashed,pid,identifier)
+                updates.append((record['type'],record.get('status'),revision,pid,identifier))
             else:
-                new.append((pid,identifier,group,record['type'],record.get('status'),state['lifecycle'],state.get('successor'),revision,payload,hashed))
+                new.append((pid,identifier,group,record['type'],record.get('status'),state['lifecycle'],state.get('successor'),revision))
             # Legacy revision-aware snapshots insert the complete history separately.
             if migration_states is None or 'revision' not in state:
                 history.append((pid,identifier,revision,payload,hashed,actor))
-        insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision','payload','digest'),new)
         insert_rows(c,'revisions',('project_id','id','revision','payload','digest','actor'),history)
+        insert_rows(c,'records',('project_id','id','kind','type','status','lifecycle','successor','revision'),new)
+        for args in updates:c.execute('UPDATE kn.records SET type=?,status=?,revision=? WHERE project_id=? AND id=?',*args)
         for part in chunks(changes):
             c.execute('DELETE FROM kn.record_links WHERE project_id=? AND source_id IN ('+placeholders(len(part))+')',pid,*part)
         edges=[]
@@ -276,8 +296,9 @@ class SqlServer:
         require(action in roles, 'unsupported-action')
         require(isinstance(request, dict), 'invalid-request')
         write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','legacy_decide','document_scope','document_register','document_invalidate','document_review_submit','engineering_save','legacy_instruction_decide'}
-        with self.transaction() as c:
-            pid, org, generation, actor = self.authorize(c, token, project, roles[action], write)
+        snapshot=self.snapshot_reads and not write
+        with self.transaction(snapshot=snapshot) as c:
+            pid, org, generation, actor = self.authorize(c, token, project, roles[action], write,snapshot=snapshot)
             if action in ('batch_submit','batch_review','batch_get','batches'):
                 from . import review_batches as batches
                 if action=='batch_submit':return batches.submit(self,c,pid,actor,generation,request)
@@ -321,7 +342,7 @@ class SqlServer:
                 from .semantic import query
                 return query(c,pid,self.source_status(c,pid),action,request)
             if action=='capabilities':
-                return {'ok':True,'backend':'mssql-server','schema':6,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
+                return {'ok':True,'backend':'mssql-server','schema':7,'actions':sorted(roles),'source_scope':'captured-local-git-reference','partial':True}
             if action == 'status':
                 return {'ok':True,'generation':generation,'records':c.execute('SELECT COUNT_BIG(*) FROM kn.records WHERE project_id=?',pid).fetchone()[0],
                         'source_verification':'historical-records-unverified','source':self.source_status(c,pid)}
@@ -355,7 +376,7 @@ class SqlServer:
                 identifier = bounded_text(request.get('id'),300)
                 kind = request.get('kind')
                 require(kind in empty(), 'unsupported-record-kind')
-                row = c.execute('SELECT payload,digest,revision,lifecycle FROM kn.records WHERE project_id=? AND id=? AND kind=?',pid,identifier,kind).fetchone()
+                row = c.execute('SELECT payload,digest,revision,lifecycle FROM kn.records_data WHERE project_id=? AND id=? AND kind=?',pid,identifier,kind).fetchone()
                 record = loads(row[0]) if row else None
                 verified_source=None
                 if row:
@@ -381,7 +402,7 @@ class SqlServer:
                 return {'ok':True,'partial':True,'freshness':'historical-only','items':result,'next_before':result[-1]['revision'] if len(result)==limit else None}
             if action == 'proposal':
                 identifier=bounded_text(request.get('id'),64)
-                row=c.execute('SELECT author,expected_generation,state,payload FROM kn.proposals WHERE project_id=? AND id=?',pid,identifier).fetchone()
+                row=c.execute('SELECT author,expected_generation,state,COALESCE(payload,CONVERT(nvarchar(max),DECOMPRESS(archive_payload))) FROM kn.proposals WHERE project_id=? AND id=?',pid,identifier).fetchone()
                 require(row,'not-found')
                 patch=loads(row[3])
                 require(digest([row[0],row[1],patch])==identifier,'proposal-integrity-failure')
@@ -427,7 +448,7 @@ class SqlServer:
                 identifier=bounded_text(request.get('id'),64)
                 decision=request.get('decision')
                 require(decision in ('approved','rejected'),'invalid-decision')
-                row=c.execute('SELECT author,expected_generation,state,payload FROM kn.proposals WHERE project_id=? AND id=?',pid,identifier).fetchone()
+                row=c.execute('SELECT author,expected_generation,state,COALESCE(payload,CONVERT(nvarchar(max),DECOMPRESS(archive_payload))) FROM kn.proposals WHERE project_id=? AND id=?',pid,identifier).fetchone()
                 require(row,'not-found')
                 require(row[0]!=actor,'self-review-forbidden')
                 if row[2]==decision:
@@ -448,18 +469,17 @@ class SqlServer:
                         active,_,_=record_subset(c,pid,[r['id'] for r in existing['evidence']],active=True)
                         existing['evidence']=active['evidence']
                         def entry(path):
-                            found=c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(path)).fetchone()
-                            return loads(found[1]) if found and found[0]==path else None
+                            return file_entry(c,pid,path)
                         patch=verified_patch(patch,existing,entry,actor,datetime.now(timezone.utc).date().isoformat())
                     generation=self.publish(c,pid,actor,generation,empty(),patch)
                     if source:
                         for claim in patch['claims']:
-                            identifier=claim['id']
-                            revision=c.execute('SELECT revision FROM kn.records WHERE project_id=? AND id=?',pid,identifier).fetchone()[0]
-                            c.execute('INSERT INTO kn.claim_verifications(project_id,id,record_revision,source_identity,source_revision,actor) VALUES(?,?,?,?,?,?)',pid,identifier,revision,source['identity'],source['revision'],actor)
+                            claim_id=claim['id']
+                            revision=c.execute('SELECT revision FROM kn.records WHERE project_id=? AND id=?',pid,claim_id).fetchone()[0]
+                            c.execute('INSERT INTO kn.claim_verifications(project_id,id,record_revision,source_identity,source_revision,actor) VALUES(?,?,?,?,?,?)',pid,claim_id,revision,source['identity'],source['revision'],actor)
                             self.audit(c,pid,actor,'source-confirmed',claim['id'])
 
-                c.execute('UPDATE kn.proposals SET state=?,reviewer=? WHERE project_id=? AND id=?',decision,actor,pid,identifier)
+                c.execute('UPDATE kn.proposals SET state=?,reviewer=?,archive_payload=COMPRESS(payload),payload=NULL WHERE project_id=? AND id=?',decision,actor,pid,identifier)
                 self.audit(c,pid,actor,decision,identifier)
                 return {'ok':True,'state':decision,'generation':generation}
             if action == 'enqueue':
@@ -587,7 +607,7 @@ class SqlServer:
                     with self.transaction() as c:
                         c.execute('SELECT id FROM kn.projects WITH (HOLDLOCK,ROWLOCK,INDEX(PK_kn_projects)) WHERE id=?',pid).fetchone()
                         require(c.execute("SELECT id FROM kn.jobs WHERE project_id=? AND id=? AND lease_id=? AND state='running' AND lease_until>SYSUTCDATETIME()",pid,identifier,lease).fetchone(),'source-lease-expired')
-                        old_rows={p:(loads(raw),None) for p,raw in c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=?',pid)}
+                        old_rows={p:(entry,None) for p,entry in self.source_inventory(c,pid,previous)}
                     baseline=dict(previous,files={p:v[0] for p,v in old_rows.items()}) if previous else None
                     from .source_checkpoint import Checkpoint
                     metadata,rows=scan(config,baseline,old_rows,Checkpoint(self,pid,identifier,lease))
@@ -605,24 +625,23 @@ class SqlServer:
                 if state=='dead':c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
                 self.audit(c,pid,actor,'job-'+state,identifier)
                 return True
+            changed_inventory=rows is not None
             if rows is None:
                 old_rows=rows={}
             for path in old_rows.keys()-rows.keys():
                 clear_source_index(c,pid,digest(path))
                 c.execute('DELETE FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(path))
+            if changed_inventory:register_partitions(c,pid,(entry for entry,_ in rows.values()))
             for path,(entry,obs) in rows.items():
                 if old_rows.get(path)==(entry,obs):
                     continue
                 if obs is None:
-                    c.execute('UPDATE kn.source_files SET payload=? WHERE project_id=? AND path_digest=?',canonical_json(entry),pid,digest(path))
+                    write_file(c,pid,path,entry,True)
                     continue
-                args=(canonical_json(entry),pid,digest(path))
-                if path in old_rows:
-                    clear_source_index(c,pid,digest(path))
-                    c.execute('UPDATE kn.source_files SET payload=? WHERE project_id=? AND path_digest=?',*args)
-                else:
-                    c.execute('INSERT INTO kn.source_files(project_id,path_digest,path,payload) VALUES(?,?,?,?)',pid,digest(path),path,canonical_json(entry))
-                insert_source_index(c,pid,digest(path),obs)
+                if path in old_rows:clear_source_index(c,pid,digest(path))
+                write_file(c,pid,path,entry,path in old_rows)
+                insert_source_index(c,pid,digest(path),obs,path=path,entry=entry)
+            if changed_inventory:c.execute('DELETE FROM kn.source_partitions WHERE project_id=? AND NOT EXISTS (SELECT 1 FROM kn.source_files f WHERE f.project_id=kn.source_partitions.project_id AND f.partition_key=kn.source_partitions.partition_key)',pid)
             if old:
                 c.execute('UPDATE kn.source_snapshots SET revision=?,[identity]=?,metadata=?,captured_at=SYSUTCDATETIME() WHERE project_id=?',metadata['revision'],metadata['identity'],canonical_json(metadata),pid)
             else:
@@ -630,7 +649,24 @@ class SqlServer:
             c.execute("UPDATE kn.jobs SET state='done',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error=NULL WHERE project_id=? AND id=?",pid,identifier)
             c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,identifier)
             self.audit(c,pid,actor,'source-refreshed',identifier)
+        if changed_inventory:self.remember_inventory(pid,metadata['identity'],rows)
         return True
+
+    def source_inventory(self,c,pid,previous):
+        key=(pid,previous['identity']) if previous else None
+        with self._source_cache_lock:
+            cached=self._source_cache.get(key)
+            if cached is not None:return list(cached.items())
+        return file_rows(c,pid)
+
+    def remember_inventory(self,pid,identity,rows):
+        # Never publish an uncommitted inventory. Bound by total encoded bytes,
+        # not just project count; large projects fall back to SQL after restart.
+        entries={p:entry for p,(entry,_) in rows.items()}
+        if len(canonical_json(entries).encode('utf-8'))>16*1024*1024:return
+        with self._source_cache_lock:
+            self._source_cache.clear()
+            self._source_cache[(pid,identity)]=entries
 
     def compact_jobs(self):
         from .storage_v5 import compact_jobs

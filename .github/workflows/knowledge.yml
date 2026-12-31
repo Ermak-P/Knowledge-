@@ -107,7 +107,7 @@ jobs:
 
   mssql:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: Knowledge
@@ -140,6 +140,7 @@ jobs:
             -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/server:2022-latest
           echo "KNOWLEDGE_TEST_MSSQL_UPGRADE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeUpgradeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL_NORMALIZE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeNormalizeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
+          echo "KNOWLEDGE_TEST_MSSQL_SCALE=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeScaleTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
           echo "KNOWLEDGE_TEST_MSSQL=Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,1433;Database=KnowledgeTest;UID=sa;PWD=$password;Encrypt=yes;TrustServerCertificate=yes" >> "$GITHUB_ENV"
       - name: Create isolated test database
         shell: bash
@@ -159,6 +160,8 @@ jobs:
               connection.execute('CREATE DATABASE KnowledgeTest')
               connection.execute('CREATE DATABASE KnowledgeUpgradeTest')
               connection.execute('CREATE DATABASE KnowledgeNormalizeTest')
+              connection.execute('CREATE DATABASE KnowledgeScaleTest')
+              connection.execute('ALTER DATABASE KnowledgeScaleTest SET RECOVERY SIMPLE')
           finally:
               connection.close()
           PY
@@ -174,6 +177,9 @@ jobs:
           echo "KNOWLEDGE_ROSLYN_ANALYZER=$output/Knowledge.SemanticAnalyzer.dll" >> "$GITHUB_ENV"
       - name: Real SQL Server integration and multi-user load
         run: python -m unittest discover -s tests -p "test_server*.py" -v
+      - name: Million-record SQL Server benchmark and concurrent writers
+        timeout-minutes: 25
+        run: python tests/benchmark_mssql_scale.py
       - name: Remove disposable database container
         if: always()
         run: docker stop knowledge-test-sql || true

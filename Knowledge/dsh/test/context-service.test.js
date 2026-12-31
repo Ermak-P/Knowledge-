@@ -26,7 +26,7 @@ function harness({partialBusy=false}={}){
       const row=state.report[phase]={state:'RUNNING',startedAt:performance.now()};
       const result=await fn();row.state=result.state;return result;
     }});
-  const call=(task,signal=new AbortController().signal)=>JSON.parse(service.refreshContext(agent,root,stale,async()=>published
+  const call=(task,signal=new AbortController().signal,initial=stale)=>JSON.parse(service.refreshContext(agent,root,initial,async()=>published
     ?JSON.stringify({ok:true,result:'matches',claims:[{id:task}],evidence:[]})
     :captured?JSON.stringify({ok:true,partial:true,claims:[],maintenance:{action:'import',revision:'a'.repeat(40),scan:'c'.repeat(64)}}):stale,signal,()=>true,16000));
   return {agent,session,active,state,lifetime,service,ready,publish,call,requests,starts:()=>starts};
@@ -85,5 +85,18 @@ test('S01 transient lock after scan capture resumes the original exact revision/
     h.publish();
     await eventually(()=>h.state.agentContexts?.get(h.agent)?.completed.length===1);
     assert.equal(h.state.agentContexts.get(h.agent).completed[0].context.claims[0].id,'NewClass');
+  }finally{h.publish();h.lifetime.abort();}
+});
+
+test('S01 refresh and import directives for the same revision share a flight',async()=>{
+  const h=harness();
+  try{
+    const first=h.call('first');
+    await h.ready;
+    const second=h.call('second',new AbortController().signal,JSON.stringify({ok:true,partial:true,claims:[],maintenance:{action:'import',revision:'a'.repeat(40),scan:'c'.repeat(64)}}));
+    assert.equal(first.maintenance.operation_id,second.maintenance.operation_id);
+    assert.equal(h.starts(),1);
+    h.publish();
+    await eventually(()=>h.service.maintenanceStatus(root).length===0);
   }finally{h.publish();h.lifetime.abort();}
 });

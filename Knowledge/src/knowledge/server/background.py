@@ -37,9 +37,10 @@ def run_once(db,configs):
                 payload=loads(payload)
                 if kind=='source-lesson':
                     payload=lessons.normalize(payload)
-                    files=c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(payload['path']))
-                else:files=c.execute('SELECT path,payload FROM kn.source_files WHERE project_id=?',pid)
-                snapshot['files']={p:loads(raw) for p,raw in files}
+                    from .source_storage import file_rows
+                    files=file_rows(c,pid,digest(payload['path']))
+                else:files=db.source_inventory(c,pid,snapshot)
+                snapshot['files']=dict(files)
             value=lessons.build(configs[name],snapshot,payload) if kind=='source-lesson' else semantic.build(configs[name],snapshot)
     except Exception as exc:error=exc.code if isinstance(exc,KnowledgeError) and len(exc.code)<=80 else type(exc).__name__[:80]
     with db.transaction() as c:

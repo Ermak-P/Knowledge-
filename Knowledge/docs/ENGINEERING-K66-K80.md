@@ -516,3 +516,85 @@ GRANT INSERT, DELETE ON kn.semantic_files TO knowledge_runtime;
 No automatic shrink or removal of historical versions/scopes is performed.
 Freed database pages can be reused; measure actual allocated space and query
 latency on a representative restored database before resizing files.
+
+## Schema v7: storage and query efficiency (DB14–DB31)
+
+Back up MSSQL, stop old server/worker processes, upgrade the installed package,
+then run `knowledge-server install` with the maintenance identity. The v7
+migration validates current record/revision equality, prior observation
+checksums, document hashes and metadata, and semantic/engineering records in
+the same transaction as DDL. It requires sufficient transaction log space.
+
+- Source file metadata stores common fields as typed columns and restores
+  original JSON on read, including the original snapshot identity. Git blob
+  aliases and known analysis reason text are reconstructed. Source partitions
+  are shared by files in the project. Lexical observations are regenerable
+  search projections containing line, statement, category, uncertainty and
+  integrity digest; the file key supplies path and hash.
+- Knowledge heads now reference immutable revisions via FK. All public
+  lookup/history shapes remain unchanged. Current filter fields remain indexed.
+- Confluence removes recoverable metadata fields and uses SQL SUBSTRING with
+  supplementary-character collation and stored Unicode length. A secondary
+  UTF-16 hash, checked inside SQL Server against the original body, protects
+  chunk reads without transferring the full body. Large quotes exceeding
+  SQL Server's CHARINDEX limit retain the verified full-body fallback.
+- Roslyn selection is indexed on snapshot/configuration/target/solution;
+  graph traversal fetches bounded frontier groups and per-node edge ranges.
+  Old compiled-project diagnostic detail is replaced by a count (a lower
+  bound when the previous stored list was capped); architecture connection
+  counts remain useful to disclose truncation.
+- Binary SHA-256 term keys cut the width of all five term indexes in half.
+  Public IDs, digests and other foreign keys retain compatible text forms.
+  Engineering terms tokenize content values, excluding JSON property names.
+  NUnit cases live in a typed child table; individual test-result resolution
+  no longer loads the run's full case array. History reads are batched;
+  large records above the requested response budget are omitted.
+- Closed proposals and review batches store a lossless SQL COMPRESS archive
+  retrievable by the original RPC with original digest validation. History
+  and audit are retained. User-visible meanings and confirmation requirements
+  are unchanged. No automatic DB shrinking or deletion of approved history.
+- The worker reuses one bounded (16 MiB encoded metadata) committed inventory
+  keyed by project and snapshot. An unchanged Git reference causes zero file
+  reads. Warm incremental refreshes avoid transferring the full old inventory;
+  cold starts and large inventories still load it to preserve the established
+  snapshot identity. Source file partitions unused by any current file are
+  removed.
+
+Runtime grants in addition to earlier versions (SELECT is already granted at
+schema level):
+
+```sql
+GRANT INSERT, DELETE ON kn.source_partitions TO knowledge_runtime;
+GRANT INSERT ON kn.test_cases TO knowledge_runtime;
+```
+
+### Concurrent readers and writes
+
+For a dedicated database the DBA may run
+`knowledge-server enable-snapshot-reads` and set
+`KNOWLEDGE_SNAPSHOT_READS=1` on the application server. This uses transaction
+snapshot isolation for read-only RPCs and allows a reader to see a committed
+snapshot during a concurrent publication. Token and membership authorization
+still use locking reads; writes keep the project serialization fence for
+graph/revision and source-publication invariants. Monitor tempdb/version store.
+Do not enable the runtime flag without enabling the database option.
+
+### Diagnostics and load qualification
+
+`knowledge-server diagnostics` returns JSON with per-table/index allocation,
+index usage, database IO, blocking, snapshot settings and Query Store runtime
+statistics. Use a DBA connection with permissions to read the required dynamic
+management views. Missing sections are explicitly marked unavailable.
+`--interval 60` streams periodic reports for time-series comparison without
+creating additional database tables. `--plans` includes recent Query Store
+plans; keep this output private because plans may contain parameter values.
+No query text or credentials are returned by default. Query Store must be
+enabled by the DBA to collect runtime plan metrics.
+
+CI includes a dedicated disposable database seeded with one million synthetic
+claim/evidence records using set-based SQL, then exact searches by 1/5/10/20
+parallel clients and overlapping personal-rule writes. The benchmark is in
+`tests/benchmark_mssql_scale.py`. Use an empty disposable database only;
+set `KNOWLEDGE_TEST_MSSQL_SCALE` to its DSN and optionally set
+`KNOWLEDGE_SCALE_RECORDS` to 2000–1000000. Measure actual corporate latency,
+plans, growth and blocking separately before making production tuning claims.

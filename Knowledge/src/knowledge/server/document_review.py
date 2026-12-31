@@ -13,15 +13,15 @@ def next_chunk(c,pid):
     row=c.execute("SELECT TOP (1) d.id,d.snapshot,d.version,COALESCE(p.next_offset,0) FROM kn.documents d LEFT JOIN kn.document_review_progress p ON p.project_id=d.project_id AND p.snapshot=d.snapshot COLLATE Latin1_General_100_BIN2 WHERE d.project_id=? AND d.state='available' AND d.snapshot IS NOT NULL AND COALESCE(p.complete,0)=0 ORDER BY CASE WHEN p.next_offset IS NULL THEN 0 ELSE 1 END,d.id",pid).fetchone()
     if not row:return {'ok':True,'work':None,'coverage':'client-reported-review-only'}
     sid,snapshot,version,start=row;source={'kind':'confluence','identity':sid,'snapshot':snapshot,'revision':version}
-    meta,text,current=documents.read_version(c,pid,source);require(current,'confluence-snapshot-conflict')
-    body=text[start:start+CHUNK]
+    meta,body,current,length=documents.read_slice(c,pid,source,start,CHUNK);require(current,'confluence-snapshot-conflict')
     return {'ok':True,'work':{'source':source,'title':meta['title'],'start':start,'end':start+len(body),'hash':hashlib.sha256(body.encode()).hexdigest(),'text':body},'coverage':'client-reported-review-only'}
 
 
 def submit(db,c,pid,actor,generation,request):
-    source=request.get('source');meta,text,current=documents.read_version(c,pid,source);require(current,'confluence-snapshot-conflict')
-    snapshot=source['snapshot'];start=integer(request.get('start'),0,len(text));end=integer(request.get('end'),start,len(text))
-    body=text[start:end];require(end==min(len(text),start+CHUNK) and hashlib.sha256(body.encode()).hexdigest()==request.get('hash'),'document-review-chunk-mismatch')
+    source=request.get('source');start=integer(request.get('start'),0,16*1024*1024)
+    meta,body,current,length=documents.read_slice(c,pid,source,start,CHUNK);require(current,'confluence-snapshot-conflict')
+    snapshot=source['snapshot'];end=integer(request.get('end'),start,length)
+    require(end==min(length,start+CHUNK) and hashlib.sha256(body.encode()).hexdigest()==request.get('hash'),'document-review-chunk-mismatch')
     findings=request.get('findings');require(isinstance(findings,list) and len(findings)<=12,'invalid-document-findings');hashed=digest(request)
     old=c.execute('SELECT digest,result FROM kn.document_review_receipts WHERE project_id=? AND snapshot=? AND start_offset=?',pid,snapshot,start).fetchone()
     if old:require(old[0]==hashed,'document-review-chunk-conflict');return loads(old[1])
@@ -49,7 +49,7 @@ def submit(db,c,pid,actor,generation,request):
     if candidates:
         batch=life.batch([op for _,e,i in candidates for op in (e,i)],'Client-reviewed document excerpts; implementation and meaning require independent human review',source)
         proposal=review_batches.submit(db,c,pid,actor,generation,{'batch':batch,'expected_generation':generation})['id']
-    complete=end==len(text)
+    complete=end==length
     if progress:c.execute('UPDATE kn.document_review_progress SET next_offset=?,complete=? WHERE project_id=? AND snapshot=?',end,int(complete),pid,snapshot)
     else:c.execute('INSERT INTO kn.document_review_progress VALUES(?,?,?,?)',pid,snapshot,end,int(complete))
     from .indexes import insert_rows
