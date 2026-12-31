@@ -28,7 +28,7 @@ python tests/benchmark_mssql_storage_prototypes.py
 
 The script refuses a database already containing user tables. CI provisions
 `KnowledgePrototypeTest` separately from the functional tests and the
-million-record benchmark. It emits JSON lines J05 through J09; preserve the
+million-record benchmark. The follow-up emits JSON lines for J10, J12–J18 and retained J06/J08 scenarios; preserve the
 whole log together with the original J01 statistics. Drop the disposable
 database after collecting results, not any shared Knowledge database.
 
@@ -146,3 +146,98 @@ be anchored in the authoritative graph catalog rather than a duplicated
 projection. The existing v8 catalog stores the entire graph and verifies the
 complete public digest on every read. No history or production data is
 removed by J10–J18.
+
+
+### J10 local CPU-only sanity check
+
+On the same 600-node synthetic graph, attempt 100 node objects and 300 edge
+objects in order with the old full-response serialization and incremental
+budgeting. Ten alternating samples per variant; exact output equality and
+public response digest at each budget. Median CPU wall time in milliseconds:
+
+| UTF-8 bytes | Full rescan | Incremental |
+| ---: | ---: | ---: |
+| 1024 | 3.485 | 3.580 |
+| 24000 | 51.331 | 3.069 |
+| 65536 | 129.787 | 3.529 |
+
+This is a budgeting-only stress case (not end-to-end search or SQL latency).
+The small budget has no performance benefit in this fixture. The separate
+SQL experiment measures real bounded graph queries on the same runner.
+
+### Recorded J10–J18 qualification: 2026-12-31
+
+Code [b1adc39](https://github.com/Ermak-P/Knowledge-/commit/b1adc395a56c616572f46aa10b71fa2851907924),
+[Knowledge CI run 53007772004](https://github.com/Ermak-P/Knowledge-/actions/runs/53007772004).
+Windows, Linux and MSSQL jobs passed. The MSSQL job ran all 67 tests,
+the follow-up prototypes and the million-record regression. Full extracted
+measurements: [sql-storage-qualification-j18.json](sql-storage-qualification-j18.json).
+
+J10 actual v8 queries, five alternating samples per variant (ms, p95):
+
+| Query | Full rescan | Incremental |
+| --- | ---: | ---: |
+| Symbols, both directions, 64 KiB | 157.486 | 94.349 |
+| Impact, incoming, 24 KiB | 49.220 | 38.943 |
+| Symbols, project, 1 KiB | 22.046 | 21.417 |
+| Symbols, file, outgoing, 64 KiB | 49.158 | 37.872 |
+
+J13/J14: 600 nodes and 4801 edges; v8 edge pages including indexes
+5,144,576 bytes; compact edges **including the extra ID map and its indexes**
+1,843,200 bytes (64.2% smaller). Five alternating full publications:
+median 813.839 vs 710.978 ms (12.6% lower); individual runs varied from
+~0.6 to ~4.3 seconds. Do not treat this publication difference as robust.
+
+J12/J15: full metadata JSON 44,506 bytes, header 736 bytes; summary
+43,772 bytes. Full decode p95 5.581 ms, projected header 2.181 ms.
+The split projection is still extra storage in the experiment; the
+full graph is retained. The architecture result and full graph digest
+match and deliberately mixed parts are rejected.
+
+J17 combined compact edges + split header vs optimized v8 (p95 ms, 5 warm
+rounds, 40/50/100 samples per scenario with 1/5/20 readers respectively):
+
+| Readers | Both-direction symbols | Incoming impact | Project, 1 KiB | File, outgoing |
+| ---: | --- | --- | --- | --- |
+| 1 | 98.092 → 40.142 | 41.581 → 22.863 | 23.430 → 18.661 | 42.113 → 21.703 |
+| 5 | 299.003 → 122.403 | 131.078 → 66.246 | 66.338 → 48.068 | 113.999 → 59.863 |
+| 20 | 1277.368 → 751.300 | 545.463 → 343.321 | 321.809 → 204.810 | 331.013 → 243.624 |
+
+Every response matched exactly. The combined variant has 20.4–59.1% lower
+p95 in this fixture; typed alone has a worst p95 regression of 24.1%,
+while header alone has a worst regression of 3.3%. The combination is
+the leading further candidate, not an authorized production schema.
+Its total physical storage, full combined publication and cold/warm
+real-corpus rates still need separate measurement.
+
+J16 actual approved review batches: used projection bytes (full base table
+keys included but excludes record payload/history common to both variants).
+Use the recorded reason lengths, not assumptions about real workloads.
+
+| Operations | 33 chars baseline → normalized | 259 chars | 1567 chars |
+| ---: | --- | --- | --- |
+| 1 | 16384 → 32768 | 16384 → 32768 | 16384 → 32768 |
+| 2 | 16384 → 32768 | 16384 → 32768 | 16384 → 32768 |
+| 10 | 16384 → 32768 | 32768 → 32768 | 57344 → 32768 |
+| 24 | 32768 → 32768 | 40960 → 32768 | 114688 → 32768 |
+| 100 | 65536 → 49152 | 114688 → 49152 | 425984 → 49152 |
+| 200 | 106496 → 65536 | 204800 → 65536 | 835584 → 65536 |
+
+Small batches do not justify splitting solely on physical allocation;
+large shared reasons can benefit substantially. Median latency was close,
+but the five-sample p95 for many individual cohorts rose (sample-size
+limited); a history migration is not qualified. The page comparison
+isolates one cohort at a time; it does not estimate page reuse across a
+whole real history.
+
+Million-record v8 context regression p95: 16.10, 25.88, 43.64 and
+78.83 ms at 1/5/10/20 readers, mixed 20 readers + 20 writes 64.86 ms.
+All checks passed; these are cross-run observations, not proof of a
+same-run speedup or a formal previous-version latency gate.
+
+**J18 decision:** retain schema v8. The combined compact-edge and
+header-only design is a strong candidate for v9 on the measured synthetic
+read workload. Do not promote typed-only storage or normalized review
+metadata independently yet. Require authorized restored IPM/UMUH copies,
+full publication and storage accounting, cold/warm and reader/writer
+workloads, and lossless transfer/rollback verification before promotion.
