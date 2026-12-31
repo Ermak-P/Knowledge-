@@ -5,6 +5,7 @@ for legacy and optimized readers; separate v8 baseline. All timed responses
 are compared in full through authenticated public reads.
 """
 import os
+import time
 from statistics import median
 from knowledge.server.mssql import SqlServer
 from knowledge.shared.util import digest
@@ -68,11 +69,11 @@ def profile(databases,members,graph):
         for n in worker_counts:
             # One request kind per round, so IO/CPU causally belongs to it.
             samples={v:[] for v in variants};rounds={v:[] for v in variants};work={v:[] for v in variants}
-            for cycle in range(6):
+            for cycle in range(12 if name.startswith('architecture') else 6):
                 for v in order(variants,cycle):
-                    db=databases[v];before=db.meter()
+                    db=databases[v];before=db.meter();cpu=time.process_time()
                     data=readings(db,members[v],[(action,args)],[expected],n,max(1,(8+n-1)//n))[0]
-                    samples[v].extend(data);rounds[v].append(metrics(data));work[v].append(db.delta(before))
+                    samples[v].extend(data);rounds[v].append(metrics(data));work[v].append({**db.delta(before),'python_cpu_ms':(time.process_time()-cpu)*1000})
             result={v:metrics(t) for v,t in samples.items()}
             emit('J27-J28',name=name,readers=n,nodes=len(graph[1]),metrics=result,rounds=rounds,
                  work=work,response_digest=digest(expected),exact=True,

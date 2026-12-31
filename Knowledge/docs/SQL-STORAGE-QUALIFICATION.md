@@ -399,3 +399,20 @@ committed inserts of review batches sized 1/24/200 and 24 ordinary
 revisions into already populated tables. Setup deletions and integrity
 checks are outside append timing. The short append series is a screen,
 not full lifecycle API write performance or a production rollout decision.
+
+[Second focused run](https://github.com/Ermak-P/Knowledge-/actions/runs/53057675985/job/164294768771)
+reproduced the exact frontier logical-read reduction and the 1-KiB p95
+improvement for both graph sizes. Architecture medians were close, but
+several aggregate p95 values exceeded +5% on that runner, so the first
+run alone is not proof of a release threshold. Extend architecture to
+12 paired rounds, record Python CPU, and remove the discarded first-pass
+graph/node copy from the shared proof reader. The public integrity checks
+and output remain unchanged.
+
+On the same 1818 revisions, integer keys reduced full used bytes from
+4,751,360 (v8) to 1,523,712 (keyed), but VALUES insertion remained the
+dominant cost of full copy and incremental append. Compare the same
+physical v8 and keyed layouts with a constant-shape typed OPENJSON
+transport as a separate variable. This is a bounded transient parameter,
+not stored review JSON. Full content/integrity and paginated history
+are checked, and only committed inserts are timed for the append trials.

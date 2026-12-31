@@ -1,11 +1,12 @@
 """Contract checks for the optimized, still experimental MSSQL layouts."""
 import unittest
+import os
 from unittest.mock import Mock,patch
 from knowledge.server.semantic_storage import Encoder,Reader
 from knowledge.shared.util import canonical_json,digest,KnowledgeError,loads
 from storage_prototype import graph_parts,TypedEdges,CompactCatalog,CODES
 from storage_optimized import SeekEdges,FastCatalog
-from review_optimized import inline_rows,keyed_rows,review_keys,read_history
+from review_optimized import inline_rows,keyed_rows,review_keys,read_history,bulk_insert,wire_batches
 from test_server_storage_v6 import scope
 from benchmark_mssql_storage_prototypes import large_graph
 
@@ -103,6 +104,26 @@ class HistoryContract(unittest.TestCase):
         with self.assertRaisesRegex(KnowledgeError,'review-prototype-integrity-failure'):
             read_history(c,'keyed',2,'r')
 
+    def test_bulk_transport_preserves_long_unicode_payload_and_nullable_columns(self):
+        from datetime import datetime
+        rid='a'*64;src=canonical_json({'identity':'b'*64});payload=canonical_json({'message':'Ж🚀'*5000})
+        base=(3,'r',1,payload,digest(loads(payload)),None,datetime(2026,1,1,1,2,3))
+        shared=[(3,rid,'Ж'*5000,src)];keys=review_keys(shared)
+        reviewed=(*base,canonical_json({'review_id':rid,'reason':shared[0][2],'source':loads(src),'lifecycle':'active','successor':None}))
+        ordinary=(3,'s',1,*base[3:],None)
+        links=[(3,'r',1,rid,'active',None)]
+        c=Mock()
+        bulk_insert(c,'keyed',[reviewed,ordinary],shared,links,keys)
+        sql,parents,revisions=c.execute.call_args.args
+        self.assertIn('FROM OPENJSON(?)',sql)
+        self.assertEqual(loads(parents)[0],[3,1,rid,shared[0][2],src])
+        parsed=loads(revisions)
+        self.assertEqual(parsed[0][3],payload)
+        self.assertEqual(parsed[0][6],'2026-01-01T01:02:03')
+        self.assertEqual(parsed[0][-3:],[1,'active',None])
+        self.assertEqual(parsed[1][-3:],[None,None,None])
+        self.assertEqual(len(list(wire_batches([['x'*50],['y'*50]],max_bytes=100))),2)
+
     def test_fresh_install_gate_does_not_require_migration_or_representative_data(self):
         from storage_qualification_gate import assess
         profile={'name':'demo','correctness':True,'storage':{'v8':100,'compact':60},'publication':{'v8':[100]*5,'compact':[100]*5},
@@ -114,3 +135,25 @@ class HistoryContract(unittest.TestCase):
         self.assertEqual(result['production_schema'],8)
         profile['correctness']=False
         self.assertEqual(assess([profile],fresh_install_only=True)['release'],'retain-v8')
+
+    def test_graph_proof_scan_does_not_copy_the_graph_and_preserves_wire(self):
+        from knowledge.server.semantic_storage import iter_proofs,map_proofs
+        meta,nodes,edges,di=large_graph(100)
+        for value,kind in ((meta,'graph'),(nodes[0],'node'),(edges[0],'edge'),(di[0],'di')):
+            old=[]
+            map_proofs(value,kind,lambda p:(old.append(p),p)[1])
+            self.assertEqual(list(iter_proofs(value,kind)),old)
+        enc=Encoder(meta['revision']);raw=enc.encode(meta,'graph')
+        packed=loads(raw);mapping={i:(p,b,h) for p,(i,b,h) in enc.files.items()}
+        restored=Reader.from_mapping(meta['revision'],mapping).decode_values(iter([(packed,digest(meta))]),'graph')
+        self.assertEqual(restored,[meta])
+
+
+    @unittest.skipUnless(os.environ.get('KNOWLEDGE_TEST_MSSQL'),'requires disposable SQL Server')
+    def test_sql_bulk_transport_preserves_values_beyond_json_value_limit(self):
+        from knowledge.server.mssql import SqlServer
+        db=SqlServer(os.environ['KNOWLEDGE_TEST_MSSQL'])
+        payload=canonical_json({'text':'Ж🚀'*5000})
+        with db.transaction() as c:
+            value=c.execute("SELECT payload,reason FROM OPENJSON(?) WITH (payload nvarchar(max) '$[0]',reason nvarchar(max) '$[1]')",canonical_json([[payload,'Ж'*5000]])).fetchone()
+        self.assertEqual(tuple(value),(payload,'Ж'*5000))

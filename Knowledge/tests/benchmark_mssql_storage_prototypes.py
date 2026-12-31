@@ -340,7 +340,7 @@ def mixed_review_experiment(db):
     from knowledge.server.indexes import insert_rows
     from storage_prototype import review_parts
     from review_optimized import (install_inline,install_keyed,inline_rows,keyed_rows,review_keys,read_history,
-                                 CORE_COLUMNS,REVIEW_COLUMNS,KEYED_COLUMNS)
+                                 CORE_COLUMNS,REVIEW_COLUMNS,KEYED_COLUMNS,bulk_insert)
     seed_ordinary_reviews(db)
     with db.transaction() as c:
         rows=[tuple(r) for r in c.execute('SELECT project_id,id,revision,payload,digest,actor,created_at,review_metadata FROM kn.revisions ORDER BY project_id,id,revision')]
@@ -366,13 +366,18 @@ def mixed_review_experiment(db):
     delete_order={'v8':['lab_revision_full'],'normalized':['lab_review_refs','lab_revision_core','lab_review_shared'],
                   'inline':['lab_revision_inline','lab_review_inline_shared'],
                   'keyed':['lab_revision_keyed','lab_review_keyed_shared']}
-    write={v:[] for v in tables};write_stages={v:[] for v in tables}
-    def order(cycle):
-        variants=list(tables)
+    # Compare transport as a separate variable against identical physical
+    # tables; bulk variants never create or count additional storage.
+    write_variants=('v8','v8_bulk','normalized','inline','keyed','keyed_bulk')
+    write={v:[] for v in write_variants};write_stages={v:[] for v in write_variants}
+    def physical(v):return v.removesuffix('_bulk')
+    def order(cycle,variants=tables):
+        variants=list(variants)
         if cycle>=len(variants):variants.reverse()
         offset=cycle%len(variants)
         return variants[offset:]+variants[:offset]
     def insert_layout(c,v,records,common,links):
+        if v.endswith('_bulk'):return bulk_insert(c,physical(v),records,common,links,key_map)
         if v=='v8':
             insert_rows(c,'lab_revision_full',(*CORE_COLUMNS,'review_metadata'),records)
         elif v=='normalized':
@@ -387,16 +392,26 @@ def mixed_review_experiment(db):
             insert_rows(c,'lab_review_keyed_shared',('project_id','review_key','review_id','reason','source'),
                         ((pid,key_map[pid,rid],rid,reason,source) for pid,rid,reason,source in common))
             insert_rows(c,'lab_revision_keyed',(*CORE_COLUMNS,*KEYED_COLUMNS),keyed_rows(records,links,key_map))
-    for cycle in range(8):
-        for v in order(cycle):
+    grouped_rows={}
+    for r in rows:grouped_rows.setdefault(r[:2],[]).append((*r[2:7],loads(r[7]) if r[7] else None))
+    for values in grouped_rows.values():values.reverse()
+    for cycle in range(6):
+        for v in order(cycle,write_variants):
             def copy_rows():
                 with db.transaction() as c:
                     start=perf_counter()
-                    for table in delete_order[v]:c.execute('DELETE FROM kn.'+table)
+                    for table in delete_order[physical(v)]:c.execute('DELETE FROM kn.'+table)
                     deleted=(perf_counter()-start)*1000;start=perf_counter()
                     insert_layout(c,v,rows,shared,refs)
                     return {'delete_ms':deleted,'insert_ms':(perf_counter()-start)*1000}
             elapsed,stages=clock(copy_rows);write[v].append(elapsed);write_stages[v].append(stages)
+            if v.endswith('_bulk'):
+                with db.transaction() as c:
+                    actual=[tuple(r) for r in c.execute('SELECT project_id,id,revision,payload,digest,actor,created_at FROM kn.'+tables[physical(v)][0]+' ORDER BY project_id,id,revision')]
+                    assert actual==[r[:7] for r in rows]
+                    if cycle==0:
+                        for (pid,ident),original in grouped_rows.items():
+                            assert [r[:6] for r in read_history(c,physical(v),pid,ident)]==original
     keys=sorted({(r[0],r[1]) for r in rows});expected={}
     with db.transaction() as c:
         for v in tables:
@@ -442,11 +457,11 @@ def mixed_review_experiment(db):
     cohorts.append(('ordinary-24',[r for r in rows if r[7] is None][:24],[],[]))
     append={}
     for name,records,common,links in cohorts:
-        sample={v:[] for v in tables}
-        for cycle in range(8):
-            for v in order(cycle):
+        sample={v:[] for v in write_variants}
+        for cycle in range(6):
+            for v in order(cycle,write_variants):
                 with db.transaction() as c:
-                    for table in delete_order[v]:
+                    for table in delete_order[physical(v)]:
                         if 'shared' in table:
                             for pid,rid,*_ in common:
                                 c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND review_id=?',pid,rid)
@@ -455,17 +470,16 @@ def mixed_review_experiment(db):
                 def append_rows():
                     with db.transaction() as c:insert_layout(c,v,records,common,links)
                 elapsed,_=clock(append_rows);sample[v].append(elapsed)
-            with db.transaction() as c:
-                for pid,ident in {r[:2] for r in records}:
-                    for v in tables:
-                        assert read_history(c,v,pid,ident)==expected[pid,ident]
+                with db.transaction() as c:
+                    for pid,ident in {r[:2] for r in records}:
+                        assert read_history(c,physical(v),pid,ident)==expected[pid,ident]
         append[name]={v:metrics(t) for v,t in sample.items()}
     emit('J25',revisions=len(rows),records=len(keys),ordinary=sum(r[7] is None for r in rows),batch_sizes=sorted(groups.values()),
          reason_chars=[min(len(r[2]) for r in shared),max(len(r[2]) for r in shared)],
          verified_rows=sum(r[6] is not None for rs in expected.values() for r in rs),
          bytes=sizes,copy_ms=write,history_read={v:metrics(t) for v,t in times.items()},
          exact_history_restored=True,scope='complete synthetic history plus review refs; copy timing, no production DDL')
-    emit('J31',variants=list(tables),bytes=sizes,copy_ms=write,
+    emit('J31',variants=list(tables),write_variants=list(write_variants),bytes=sizes,copy_ms=write,
          history_read={v:metrics(t) for v,t in times.items()},history_rounds=history_rounds,copy_stages=write_stages,append=append,records=len(keys),revisions=len(rows),
          ordinary=sum(r[7] is None for r in rows),exact_history_and_pages=True,
          public_release='retain-v8-until-qualified')

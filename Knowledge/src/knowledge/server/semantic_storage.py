@@ -23,6 +23,20 @@ def map_proofs(value, kind, transform):
     return dict(value, evidence=transform(value['evidence']))
 
 
+def iter_proofs(value,kind):
+    """Visit proof references without constructing a discarded graph copy."""
+    if kind=='graph':
+        for item in value.get('components',()):
+            yield from item['evidence']
+        for item in value.get('connections',()):
+            yield item['evidence']
+    elif kind=='node':
+        yield from value['evidence']
+    else:
+        require(kind in ('edge','di'),ERROR)
+        yield value['evidence']
+
+
 class Encoder:
     def __init__(self, revision):
         self.revision = revision
@@ -82,8 +96,10 @@ class Reader:
     def decode_values(self, values, kind):
         # The typed test store already has decoded fields; keep exactly the
         # same batched proof reconstruction and public digest checks.
+        values=tuple(values)
         ids=set()
-        for value,_ in values:map_proofs(value,kind,lambda p:self._need(p,ids))
+        for value,_ in values:
+            for proof in iter_proofs(value,kind):self._need(proof,ids)
         for part in chunks(sorted(ids)):
             require(self.c is not None,ERROR)
             for i,path,blob,hashed in self.c.execute(

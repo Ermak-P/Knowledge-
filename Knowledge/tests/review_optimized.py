@@ -104,3 +104,54 @@ def read_history(c,variant,pid,ident,*,limit=None,before=2**63-1):
         require(r[5] is None or (r[8] is not None and r[9] is not None),'review-prototype-integrity-failure')
         value.append((*r[:5],None if r[5] is None else dict(review_id=r[5],lifecycle=r[6],successor=r[7],reason=r[8],source=loads(r[9])),*r[10:12]))
     return value
+
+
+def wire_batches(rows,max_bytes=4*1024*1024):
+    """Bound transient parameter size, not SQL stored values."""
+    from knowledge.shared.util import canonical_json
+    parts=[];size=2
+    for row in rows:
+        encoded=canonical_json(row)
+        weight=len(encoded.encode('utf-16-le'))+2
+        if parts and size+weight>max_bytes:
+            yield '['+','.join(parts)+']';parts=[];size=2
+        parts.append(encoded);size+=weight
+    if parts:yield '['+','.join(parts)+']'
+
+
+_CORE_TYPES=('int','nvarchar(300)','bigint','nvarchar(max)','char(64)','int','datetime2(7)')
+_SHARED_COLUMNS=('project_id','review_key','review_id','reason','source')
+_SHARED_TYPES=('int','int','char(64)','nvarchar(max)','nvarchar(max)')
+
+
+def insert_json_sql(table,columns,types):
+    # All identifiers and SQL types are fixed internal declarations. JSON is
+    # only a transient bound parameter. Every value is projected into the
+    # same typed physical columns and constraints as the VALUES path.
+    names=','.join('['+col+']' for col in columns)
+    fields=','.join(f"[{col}] {kind} '$[{i}]'" for i,(col,kind) in enumerate(zip(columns,types)))
+    return f'INSERT INTO kn.{table}({names}) SELECT {names} FROM OPENJSON(?) WITH ({fields});'
+
+
+def wire_record(row):
+    return (*row[:6],row[6].isoformat(),*row[7:])
+
+
+def bulk_insert(c,variant,records,shared,refs,keys):
+    if variant=='v8':
+        sql=insert_json_sql('lab_revision_full',(*CORE_COLUMNS,'review_metadata'),(*_CORE_TYPES,'nvarchar(max)'))
+        for batch in wire_batches(wire_record(r) for r in records):c.execute(sql,batch)
+        return
+    require(variant=='keyed','review-prototype-invalid')
+    shared_sql=insert_json_sql('lab_review_keyed_shared',_SHARED_COLUMNS,_SHARED_TYPES)
+    revision_sql=insert_json_sql('lab_revision_keyed',(*CORE_COLUMNS,*KEYED_COLUMNS),(*_CORE_TYPES,'int','varchar(16)','nvarchar(300)'))
+    common=iter(wire_batches((p,keys[p,rid],rid,reason,source) for p,rid,reason,source in shared))
+    # Combine the final shared insert and the first revisions in one round
+    # trip. All shared parents are written before any revision references.
+    pending=next(common,'[]')
+    for batch in common:
+        c.execute(shared_sql,pending);pending=batch
+    revisions=iter(wire_batches(wire_record(r) for r in keyed_rows(records,refs,keys)))
+    first=next(revisions,'[]')
+    c.execute(shared_sql+revision_sql,pending,first)
+    for batch in revisions:c.execute(revision_sql,batch)
