@@ -1,6 +1,6 @@
 """Per-job durable extraction checkpoints. Never visible as published source."""
 from knowledge.shared.util import canonical_json,digest,loads,require
-from .indexes import insert_rows
+from .indexes import insert_rows, chunks, placeholders
 
 
 class Checkpoint:
@@ -26,6 +26,6 @@ class Checkpoint:
         if not rows:return
         with self.db.transaction() as c:
             self.fence(c)
-            for path in rows:
-                c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=? AND path_digest=?',self.pid,self.job,digest(path))
+            for paths in chunks(rows):
+                c.execute('DELETE FROM kn.source_checkpoints WHERE project_id=? AND job_id=? AND path_digest IN ('+placeholders(len(paths))+')',self.pid,self.job,*(digest(path) for path in paths))
             insert_rows(c,'source_checkpoints',('project_id','job_id','path_digest','source_identity','payload','digest'),((self.pid,self.job,digest(path),identity,canonical_json([path,entry,obs]),digest([path,entry,obs])) for path,(entry,obs) in rows.items()))

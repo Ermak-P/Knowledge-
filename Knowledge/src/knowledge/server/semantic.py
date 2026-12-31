@@ -110,7 +110,30 @@ def query(c,pid,source,action,request):
     if q:keys.append(digest(bounded_text(q,1024)))
     if action=='tests' and not keys:keys=[digest(['nunit-test'])]
     require(keys,'invalid-semantic-query')
-    rows=c.execute('SELECT DISTINCT TOP (?) id FROM kn.semantic_names WHERE project_id=? AND scope=? AND term IN ('+placeholders(len(keys))+') ORDER BY id',201,pid,scope,*(bytes.fromhex(k) for k in keys)).fetchall()
+    roots_project=request.get('project')
+    roots_path=request.get('source_path')
+    sql=('SELECT DISTINCT TOP (?) n.id FROM kn.semantic_names n '
+         'WHERE n.project_id=? AND n.scope=? AND n.term IN ('+placeholders(len(keys))+')')
+    args=[201,pid,scope,*(bytes.fromhex(k) for k in keys)]
+    # Narrow the root candidates before TOP. Keep traversal of neighbors across
+    # project/file boundaries; the same path digest is indexed at publication.
+    if roots_path:
+        roots_path=bounded_text(roots_path,4096)
+        sql+=(' AND EXISTS (SELECT 1 FROM kn.semantic_names p WHERE p.project_id=n.project_id '
+              'AND p.scope=n.scope AND p.id=n.id AND p.term=?)')
+        args.append(bytes.fromhex(digest(['path',roots_path])))
+    if roots_project:
+        roots_project=bounded_text(roots_project,4096)
+        # OPENJSON WITH avoids JSON_VALUE's 4000-character scalar limit.
+        # Compare using a binary collation and byte length (SQL equality pads
+        # trailing spaces). The decoded object is still integrity checked.
+        sql+=(" AND EXISTS (SELECT 1 FROM kn.semantic_nodes s CROSS APPLY OPENJSON(s.payload) "
+              "WITH (project_path nvarchar(max) '$.project') j "
+              "WHERE s.project_id=n.project_id AND s.scope=n.scope AND s.id=n.id "
+              "AND j.project_path COLLATE Latin1_General_100_BIN2=CONVERT(nvarchar(max),?) COLLATE Latin1_General_100_BIN2 "
+              "AND DATALENGTH(j.project_path)=DATALENGTH(CONVERT(nvarchar(max),?)))")
+        args.extend((roots_project,roots_project))
+    rows=c.execute(sql+' ORDER BY n.id',*args).fetchall()
     roots=[i for i, in rows];truncated=len(roots)>200;queue=deque((i,0) for i in roots[:200]);seen=set();found={};relations={};discovered=set(roots)
     output={'ok':True,'result':'matches' if roots else 'semantic-no-match','partial':not meta['complete'] or truncated,'authority':meta['authority'],'revision':meta['revision'],'solution':meta['solution'],'configuration':configuration,'target':target,'compiler':meta['compiler'],'coverage':{'gap_count':meta['gap_count'],'gaps':meta['gaps'][:8],'unindexed_calls':meta['unindexed_calls'],'absence_not_proven':True},'symbols':[],'relationships':[],'di':[]}
     def append(key,value):

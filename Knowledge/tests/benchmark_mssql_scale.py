@@ -52,6 +52,8 @@ def main():
     target=int(os.environ.get('KNOWLEDGE_SCALE_RECORDS','1000000'))
     assert 2000<=target<=1000000 and target%2==0
     db=SqlServer(dsn);db.initialize();db.enable_snapshot_reads();db.snapshot_reads=True
+    with db.transaction() as c:
+        assert c.execute('SELECT COUNT_BIG(*) FROM kn.projects').fetchone()[0]==0,'benchmark requires an empty disposable database'
     suffix=uuid.uuid4().hex;org='scale-org-'+suffix;project='scale-'+suffix
     admin=db.provision(org,project,'scale-admin-'+suffix,'admin')
     with db.transaction() as c:pid,_,_,actor=db.authorize(c,admin,project,'admin',True)
@@ -76,7 +78,12 @@ def main():
     with ThreadPoolExecutor(max_workers=21) as pool:
         future=pool.submit(writer);timings=sorted(pool.map(query,range(80)));future.result()
     print(f'MSSQL mixed records={target} readers=20 writes=20 p95_ms={timings[75]:.2f}',flush=True)
-    data=report(db)
+    # Exercise history as well as current claims. The benchmark project is synthetic.
+    history=db.execute(admin,project,'history',{'id':'scale.0'})
+    assert history['items'][0]['record']['id']=='scale.0'
+    from benchmark_mssql_init import run
+    run(dsn,file_count=int(os.environ.get('KNOWLEDGE_SCALE_SOURCE_FILES','100')))
+    data=report(db,json_sizes=True)
     print(canonical_json(data),flush=True)
 
 

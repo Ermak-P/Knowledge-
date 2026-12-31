@@ -68,11 +68,11 @@ def _job(db,c,pid,actor,stage):
 
 
 def _receipt(c,pid,stage,job):
-    row=c.execute('SELECT state,attempts,last_error FROM kn.jobs WHERE project_id=? AND id=? AND kind=?',
+    row=c.execute('SELECT state,attempts,last_error,result FROM kn.jobs WHERE project_id=? AND id=? AND kind=?',
                   pid,job,'refresh-'+stage).fetchone()
     if row:return row
-    if c.execute('SELECT id FROM kn.job_receipts WHERE project_id=? AND id=? AND kind=?',pid,job,'refresh-'+stage).fetchone():
-        return ('done',0,None)
+    row=c.execute('SELECT attempts,result FROM kn.job_receipts WHERE project_id=? AND id=? AND kind=?',pid,job,'refresh-'+stage).fetchone()
+    if row:return ('done',row[0],None,row[1])
     require(False,'initialization-job-not-found')
 
 
@@ -82,14 +82,16 @@ def advance(db,token,project,configs,previous=None):
         pid,_,_,actor=db.authorize(c,token,project,'contributor',False)
         config=configs.get(project)
         require(config is not None,'project-source-not-configured')
+        completed=None
         if previous:
             stage,job=previous
-            state,attempts,error=_receipt(c,pid,stage,job)
+            state,attempts,error,raw_result=_receipt(c,pid,stage,job)
             if state!='done':
                 result={'ok':True,'state':'failed' if state=='dead' else state,'stage':stage,'job':job,'attempts':attempts,'last_error':error}
                 if stage=='source' and state in ('pending','running'):
                     result['processed_files']=c.execute('SELECT COUNT_BIG(*) FROM kn.source_checkpoints WHERE project_id=? AND job_id=?',pid,job).fetchone()[0]
                 return result
+            if stage=='semantic' and raw_result:completed=loads(raw_result)
         row=c.execute('SELECT metadata FROM kn.source_snapshots WHERE project_id=?',pid).fetchone()
         snapshot=loads(row[0]) if row else None
         if not unchanged(source_config(config),snapshot):
@@ -113,8 +115,20 @@ def advance(db,token,project,configs,previous=None):
                 # The public metadata is integrity checked before ready.
                 meta,_=read_graph(c,pid,scope,raw,hashed)
                 if meta['evaluated']==evaluated:matches.append((scope,meta))
-            if len(matches)!=1:
-                require(not previous or previous[0]!='semantic','initialization-semantic-index-incomplete')
+            require(len(matches)<=1,'initialization-semantic-solution-ambiguous')
+            if not matches:
+                # A finished job can target a previously configured solution,
+                # framework or Git identity (including after a service restart).
+                # Requeue only if its completed input differs. A job that claims
+                # success for the requested scope but has no graph is an error.
+                if completed:
+                    scope=completed.get('semantic') or {}
+                    same_input=(completed.get('source_identity')==snapshot['identity']
+                                and scope.get('target')==target and scope.get('configuration')==configuration
+                                and scope.get('evaluated')==evaluated and (not solution or scope.get('solution')==solution))
+                    require(not same_input,'initialization-semantic-index-incomplete')
+                elif previous and previous[0]=='semantic':
+                    require(False,'initialization-semantic-index-incomplete')
                 return _job(db,c,pid,actor,'semantic')
             scope,meta=matches[0]
             symbols=c.execute('SELECT COUNT_BIG(*) FROM kn.semantic_nodes WHERE project_id=? AND scope=?',pid,scope).fetchone()[0]

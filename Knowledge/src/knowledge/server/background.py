@@ -72,7 +72,10 @@ def run_once(db,configs):
                 c.execute('INSERT INTO kn.lesson_admissions VALUES(?,?,?)',pid,key,proposal)
                 result={'proposal':proposal,'state':'pending-human-review'}
         else:
-            semantic.publish(c,pid,value);result={'symbols':len(value[1]),'relationships':len(value[2]),'gaps':value[0]['gap_count'],'revision':value[0]['revision']}
+            semantic.publish(c,pid,value)
+            result={'symbols':len(value[1]),'relationships':len(value[2]),'gaps':value[0]['gap_count'],'revision':value[0]['revision'],
+                    'source_identity':value[0]['identity'],
+                    'semantic':{key:value[0][key] for key in ('solution','target','configuration','evaluated')}}
         c.execute("UPDATE kn.jobs SET state='done',finished_at=SYSUTCDATETIME(),lease_id=NULL,lease_until=NULL,last_error=NULL,result=? WHERE project_id=? AND id=?",canonical_json(result),pid,identifier)
         db.audit(c,pid,actor,'job-done',identifier)
     return True

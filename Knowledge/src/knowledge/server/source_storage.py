@@ -62,13 +62,44 @@ def register_partitions(c,pid,entries):
         else:c.execute('INSERT INTO kn.source_partitions(project_id,partition_key,path) VALUES(?,?,?)',pid,key,path)
 
 
-def write_file(c,pid,path,entry,exists):
+def file_values(entry):
     values=list(pack(entry))
     values[5]=bytes.fromhex(digest(values[5])) if values[5] is not None else None
+    return values
+
+
+def write_file(c,pid,path,entry,exists):
+    values=file_values(entry)
     if exists:
         c.execute('UPDATE kn.source_files SET payload=?,field_mask=?,primary_blob=?,content_hash=?,byte_count=?,partition_key=?,analysis_status=? WHERE project_id=? AND path_digest=?',*values,pid,digest(path))
     else:
         c.execute('INSERT INTO kn.source_files(project_id,path_digest,path,payload,field_mask,'+COLUMNS+') VALUES(?,?,?,?,?,?,?,?,?,?)',pid,digest(path),path,*values)
+
+
+def publish_files(c,pid,old_rows,rows):
+    """Apply one complete inventory under the caller's publication transaction.
+
+    None observations preserve the old derived index. An empty list clears it.
+    Bounded groups share inserts/deletes across files; no per-group commits.
+    """
+    from .indexes import chunks, placeholders, insert_rows, clear_source_indexes, insert_source_indexes
+    for paths in chunks(sorted(old_rows.keys()-rows.keys())):
+        keys=[digest(path) for path in paths]
+        clear_source_indexes(c,pid,keys)
+        c.execute('DELETE FROM kn.source_files WHERE project_id=? AND path_digest IN ('+placeholders(len(keys))+')',pid,*keys)
+    register_partitions(c,pid,(entry for entry,_ in rows.values()))
+    for group in chunks(rows.items()):
+        changed=[(path,entry,obs) for path,(entry,obs) in group if old_rows.get(path)!=(entry,obs)]
+        clear_source_indexes(c,pid,(digest(path) for path,_,obs in changed if path in old_rows and obs is not None))
+        for path,entry,obs in changed:
+            if path in old_rows:
+                write_file(c,pid,path,entry,True)
+            else:
+                require(obs is not None,'source-index-file-mismatch')
+        insert_rows(c,'source_files',('project_id','path_digest','path','payload','field_mask',*COLUMNS.split(',')),
+                    ((pid,digest(path),path,*file_values(entry)) for path,entry,_ in changed if path not in old_rows))
+        insert_source_indexes(c,pid,((digest(path),path,entry,obs) for path,entry,obs in changed if obs is not None))
+    c.execute('DELETE FROM kn.source_partitions WHERE project_id=? AND NOT EXISTS (SELECT 1 FROM kn.source_files f WHERE f.project_id=kn.source_partitions.project_id AND f.partition_key=kn.source_partitions.partition_key)',pid)
 
 
 def observation(item,path,entry):

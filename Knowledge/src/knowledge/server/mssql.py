@@ -11,8 +11,8 @@ from knowledge.shared.util import canonical_json, digest, loads, require, Knowle
 from knowledge.shared.record_schema import empty, validate_records
 from knowledge.shared.operations import reject_secrets
 from .domain import ROLES, bounded_text, integer, proposal_records, links, context, verified_patch
-from .source_storage import file_rows, file_entry, write_file, register_partitions
-from .indexes import (insert_rows, update_claim_indexes, insert_source_index, clear_source_index,
+from .source_storage import file_rows, file_entry, publish_files
+from .indexes import (insert_rows, update_claim_indexes,
                       affected_records, context_subset, source_matches, chunks, placeholders, record_subset, update_evidence_paths)
 
 
@@ -60,6 +60,20 @@ class SqlServer:
 
     SCHEMA_VERSION = 8
 
+    @staticmethod
+    def _check_json_support(c):
+        level=c.execute('SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()').fetchone()
+        require(level is not None and level[0]>=130,'sql-compatibility-level-below-130')
+        try:
+            row=c.execute("SELECT item FROM OPENJSON(?) WITH (item int '$.item')",'[{"item":7}]').fetchone()
+        except Exception as exc:
+            # Do not expose SQL/driver details; retain transient connection or
+            # timeout errors for the normal retry path.
+            if exc.args and str(exc.args[0]) in ('42000','S0002','42S02'):
+                raise KnowledgeError('sql-openjson-unavailable') from exc
+            raise
+        require(row is not None and row[0]==7,'sql-openjson-unavailable')
+
     def initialize(self):
         """Create only the Knowledge schema in the operator-provided database.
 
@@ -74,9 +88,11 @@ class SqlServer:
             if present is None:
                 require(not c.execute("SELECT TOP (1) object_id FROM sys.objects WHERE schema_id=SCHEMA_ID('kn')").fetchone(),
                         'knowledge-schema-not-empty')
+                self._check_json_support(c)
                 c.execute("IF SCHEMA_ID('kn') IS NULL EXEC('CREATE SCHEMA kn AUTHORIZATION dbo')")
                 c.execute(files('knowledge.server').joinpath('schema.sql').read_text(encoding='utf-8'))
             self._check_schema(c)
+            if present is not None:self._check_json_support(c)
         self._schema_ready=True
 
     def _check_schema(self,c):
@@ -88,6 +104,7 @@ class SqlServer:
             require(c.execute("SELECT OBJECT_ID('kn.schema_version','U')").fetchone()[0] is not None,
                     'knowledge-schema-not-initialized')
             self._check_schema(c)
+            self._check_json_support(c)
         self._schema_ready=True
 
     def _provision(self, organization, project, principal, role, days, organization_admin, token, *, enroll=False):
@@ -601,22 +618,7 @@ class SqlServer:
                 self.audit(c,pid,actor,'job-'+state,identifier)
                 return True
             changed_inventory=rows is not None
-            if rows is None:
-                old_rows=rows={}
-            for path in old_rows.keys()-rows.keys():
-                clear_source_index(c,pid,digest(path))
-                c.execute('DELETE FROM kn.source_files WHERE project_id=? AND path_digest=?',pid,digest(path))
-            if changed_inventory:register_partitions(c,pid,(entry for entry,_ in rows.values()))
-            for path,(entry,obs) in rows.items():
-                if old_rows.get(path)==(entry,obs):
-                    continue
-                if obs is None:
-                    write_file(c,pid,path,entry,True)
-                    continue
-                if path in old_rows:clear_source_index(c,pid,digest(path))
-                write_file(c,pid,path,entry,path in old_rows)
-                insert_source_index(c,pid,digest(path),obs,path=path,entry=entry)
-            if changed_inventory:c.execute('DELETE FROM kn.source_partitions WHERE project_id=? AND NOT EXISTS (SELECT 1 FROM kn.source_files f WHERE f.project_id=kn.source_partitions.project_id AND f.partition_key=kn.source_partitions.partition_key)',pid)
+            if changed_inventory:publish_files(c,pid,old_rows,rows)
             if old:
                 c.execute('UPDATE kn.source_snapshots SET revision=?,[identity]=?,metadata=?,captured_at=SYSUTCDATETIME() WHERE project_id=?',metadata['revision'],metadata['identity'],canonical_json(metadata),pid)
             else:

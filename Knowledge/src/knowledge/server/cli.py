@@ -47,6 +47,7 @@ def main():
     commands.add_parser('enable-snapshot-reads')
     diagnostics=commands.add_parser('diagnostics')
     diagnostics.add_argument('--plans',action='store_true')
+    diagnostics.add_argument('--json-sizes',action='store_true',help='Scan JSON/archive columns on a test copy (potentially expensive)')
     diagnostics.add_argument('--interval',type=int,default=0)
     p=commands.add_parser('provision')
     for field in ('organization','project','principal'):
@@ -93,8 +94,9 @@ def main():
         elif args.command=='diagnostics':
             from .diagnostics import report
             require(args.interval==0 or args.interval>=10,'invalid-diagnostics-interval')
+            require(not (args.json_sizes and args.interval),'json-size-scan-requires-one-shot')
             while True:
-                emit_json(report(db,plans=args.plans))
+                emit_json(report(db,plans=args.plans,json_sizes=args.json_sizes))
                 if not args.interval:break
                 time.sleep(args.interval)
         elif args.command=='provision':

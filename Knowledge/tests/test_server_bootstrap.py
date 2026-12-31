@@ -70,6 +70,20 @@ class BootstrapSql(unittest.TestCase):
         db=SqlServer(dsn)
         with self.assertRaisesRegex(KnowledgeError,'knowledge-schema-not-initialized'):
             db.check_schema()
+        # This DSN is reserved for a disposable database. Reject low
+        # compatibility before creating any objects, then restore the setting.
+        conn=db.connect(dsn,autocommit=True)
+        try:
+            level=conn.execute('SELECT compatibility_level FROM sys.databases WHERE database_id=DB_ID()').fetchone()[0]
+            conn.execute('ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL=120')
+            try:
+                with self.assertRaisesRegex(KnowledgeError,'sql-compatibility-level-below-130'):
+                    db.initialize()
+                self.assertIsNone(conn.execute("SELECT OBJECT_ID('kn.schema_version','U')").fetchone()[0])
+            finally:
+                conn.execute('ALTER DATABASE CURRENT SET COMPATIBILITY_LEVEL='+str(int(level)))
+        finally:
+            conn.close()
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);fixture(root)
             (root/'Core/ExternalManagement.cs').write_text('namespace Demo; public interface IService { int Run(); } public class Service : IService { public int Run()=>1; } public class Consumer { public int Call(IService service)=>service.Run(); }\n',encoding='utf-8')
@@ -122,6 +136,30 @@ class BootstrapSql(unittest.TestCase):
             self.assertEqual(call(),ready)
             self.assertEqual(call(request={'member_token':MEMBER_TOKEN},token=INIT_TOKEN),ready)
             self.assertEqual(counts(),before)
+            # A completed job from an earlier build configuration must not
+            # fail or report ready for the newly requested graph.
+            config['semantic']['configuration']='Release'
+            pending=poll(semantic)
+            self.assertEqual((pending['stage'],pending['state']),('semantic','pending'))
+            resumed=SqlServer(dsn);resumed.check_schema()
+            self.assertTrue(background.run_once(resumed,configs))
+            release=poll(pending)
+            self.assertEqual(release['state'],'ready',release)
+            self.assertEqual(release['semantic']['configuration'],'Release')
+            # Advance the trusted ref; reuse an old completion receipt to
+            # verify that this starts a fresh source stage, then semantic stage.
+            (root/'Core/ExternalManagement.cs').write_text('namespace Demo; public class Service { public int Changed()=>2; }',encoding='utf-8')
+            git(root,'add','.');git(root,'commit','-m','advance');git(root,'update-ref',ref,'HEAD')
+            refreshed=poll(pending)
+            self.assertEqual(refreshed['stage'],'source')
+            self.assertTrue(resumed.source_work_once(configs))
+            refreshed=poll(refreshed)
+            self.assertEqual(refreshed['stage'],'semantic')
+            self.assertTrue(background.run_once(resumed,configs))
+            latest=poll(refreshed)
+            self.assertEqual(latest['state'],'ready',latest)
+            self.assertNotEqual(latest['revision'],ready['revision'])
+            self.assertEqual(call(),latest)
             # New project in same shared DB, same principal/token, no separate
             # provision or manual update; a .NET project cannot silently skip Roslyn.
             configs['second']={k:v for k,v in config.items() if k!='semantic'}

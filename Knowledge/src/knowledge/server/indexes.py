@@ -35,7 +35,7 @@ def insert_rows(c, table, columns, rows, *, max_bytes=4*1024*1024):
             batch.clear()
     cap=min(1000,2000//len(columns),BATCH)
     for row in rows:
-        weight=sum(len(v.encode('utf-8')) if isinstance(v,str) else 32 for v in row)
+        weight=sum(max(len(v.encode('utf-8')),len(v.encode('utf-16-le'))) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 32 for v in row)
         if len(batch)>=cap or size+weight>max_bytes:
             flush();size=0
         batch.append(row);size+=weight
@@ -61,20 +61,32 @@ def update_claim_indexes(c,pid,records):
                 ((pid,bytes.fromhex(t),r['id']) for r in records for t in terms(r['statement'])))
 
 
+def clear_source_indexes(c,pid,path_ids):
+    for ids in chunks(path_ids):
+        for table in ('source_terms','source_observations'):
+            c.execute('DELETE FROM kn.'+table+' WHERE project_id=? AND path_digest IN ('+placeholders(len(ids))+')',pid,*ids)
+
+
 def clear_source_index(c,pid,path_id):
-    c.execute('DELETE FROM kn.source_terms WHERE project_id=? AND path_digest=?',pid,path_id)
-    c.execute('DELETE FROM kn.source_observations WHERE project_id=? AND path_digest=?',pid,path_id)
+    clear_source_indexes(c,pid,[path_id])
+
+
+def insert_source_indexes(c,pid,files):
+    """Files already exist. Insert parent observations before term rows."""
+    from .source_storage import observation,proof_hash
+    files=list(files)
+    def data():
+        for path_id,path,entry,observations in files:
+            for i,item in enumerate(observations):
+                value=observation(item,path,entry)
+                yield pid,path_id,i,value['line'],value['statement'],value['category'],int(value['unsupported']),proof_hash(value,path,entry['hash'])
+    insert_rows(c,'source_observations',('project_id','path_digest','ordinal','line','statement','category','unsupported','digest'),data())
+    insert_rows(c,'source_terms',('project_id','term','path_digest','ordinal'),
+                ((pid,bytes.fromhex(t),path_id,i) for path_id,_,_,observations in files for i,item in enumerate(observations) for t in terms(item['statement'])))
 
 
 def insert_source_index(c,pid,path_id,observations,*,path,entry):
-    from .source_storage import observation,proof_hash
-    def data():
-        for i,item in enumerate(observations):
-            value=observation(item,path,entry)
-            yield pid,path_id,i,value['line'],value['statement'],value['category'],int(value['unsupported']),proof_hash(value,path,entry['hash'])
-    insert_rows(c,'source_observations',('project_id','path_digest','ordinal','line','statement','category','unsupported','digest'),data())
-    insert_rows(c,'source_terms',('project_id','term','path_digest','ordinal'),
-                ((pid,bytes.fromhex(t),path_id,i) for i,item in enumerate(observations) for t in terms(item['statement'])))
+    insert_source_indexes(c,pid,[(path_id,path,entry,list(observations))])
 
 
 def claim_candidates(c,pid,task,include_unconfirmed,source=None,paths=()):

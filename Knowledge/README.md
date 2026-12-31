@@ -16,7 +16,9 @@ separately after the target storage model is finalized.
 
 The operator creates the database and sets the service's `KNOWLEDGE_MSSQL`
 connection string. The application does not create or drop databases.
-SQL Server 2022 and Microsoft ODBC Driver 18 are qualified by CI.
+SQL Server 2022 and Microsoft ODBC Driver 18 are qualified by CI. Use database
+compatibility level 130 or higher. Initialization checks the level and probes
+OPENJSON before creating the schema. It does not change database settings.
 
 Install Python 3.12 and the package (`python -m pip install .`). Set a
 random operator-only `KNOWLEDGE_INIT_TOKEN` (32–256 characters) in a secure
@@ -94,6 +96,35 @@ Optional snapshot read isolation: the DBA enables it using
 `KNOWLEDGE_SNAPSHOT_READS=1`. Monitor tempdb/version store. Diagnostics:
 `knowledge-server diagnostics` (optional `--interval 60`, `--plans`).
 Query Store/DMV visibility depends on the monitoring account permissions.
+
+### SQL storage and indexing diagnostics (J01–J04)
+
+- `knowledge-server diagnostics` includes per-index allocated/used pages,
+  IO, blocking, Query Store CPU/read statistics, transaction log, version store
+  and server/compatibility information. Missing permissions are reported.
+- Run `knowledge-server diagnostics --json-sizes` only on a test/restored copy
+  or during a suitable maintenance window. This one-shot opt-in scan reports
+  per-column logical bytes (19 JSON columns and two compressed archives),
+  non-null counts and maximum length. It returns aggregates only. Do not
+  add `--interval` to an expensive sizing scan.
+- Source publication groups new files, observations, terms and checkpoint
+  deletions. The worker keeps one atomic snapshot publication and durable
+  checkpoint transactions. Size and parameter limits still apply. Existing
+  files whose observations were reused do not have their terms rebuilt.
+- Semantic root filters for .NET project and source path are applied before
+  the candidate cap. Traversal can still return related symbols from other
+  projects/files. A finished initialization job for a previous configuration
+  or source identity can lead to a subsequent refresh.
+- The scale benchmark runs a source/Roslyn scenario (100 generated C# files by
+  default when the real analyzer is configured). Set
+  `KNOWLEDGE_SCALE_SOURCE_FILES=20..1000` to vary the fixture. The benchmark
+  emits stage durations, Python CPU, SQL execute counts and approximate bound
+  parameter bytes, result digests, p50/p95 for concurrent RPC reads and storage
+  diagnostics. SQL execution duration includes driver/network effects and
+  excludes result iteration; it is not SQL CPU time. No production data is
+  needed. Capture real IPM/UMUH baselines separately with a test copy.
+
+These changes use the existing v8 schema and public knowledge contracts.
 
 ## Verification
 
