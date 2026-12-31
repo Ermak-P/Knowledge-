@@ -3,6 +3,7 @@ from knowledge.shared.util import loads,require
 
 CORE_COLUMNS=('project_id','id','revision','payload','digest','actor','created_at')
 REVIEW_COLUMNS=('review_id','lifecycle','successor')
+KEYED_COLUMNS=('review_key','lifecycle','successor')
 
 
 def install_inline(c):
@@ -22,6 +23,46 @@ def install_inline(c):
       CHECK((review_id IS NULL AND lifecycle IS NULL AND successor IS NULL)
             OR (review_id IS NOT NULL AND lifecycle IS NOT NULL)));
     """)
+
+
+def install_keyed(c):
+    c.execute("""
+    CREATE TABLE kn.lab_review_keyed_shared(
+      project_id int NOT NULL,review_key int NOT NULL CHECK(review_key>0),
+      review_id char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+      reason nvarchar(max) NOT NULL,source nvarchar(max) NOT NULL CHECK(ISJSON(source)=1 OR source=N'null'),
+      PRIMARY KEY(project_id,review_key),UNIQUE(project_id,review_id),
+      FOREIGN KEY(project_id,review_id) REFERENCES kn.review_batches(project_id,id));
+    CREATE TABLE kn.lab_revision_keyed(
+      project_id int NOT NULL,id nvarchar(300) COLLATE Latin1_General_100_BIN2 NOT NULL,revision bigint NOT NULL,
+      payload nvarchar(max) NOT NULL CHECK(ISJSON(payload)=1),digest char(64) NOT NULL,actor int NULL,
+      created_at datetime2 NOT NULL,review_key int NULL,
+      lifecycle varchar(16) NULL,successor nvarchar(300) COLLATE Latin1_General_100_BIN2 NULL,
+      PRIMARY KEY(project_id,id,revision),
+      FOREIGN KEY(project_id,review_key) REFERENCES kn.lab_review_keyed_shared(project_id,review_key),
+      CHECK((review_key IS NULL AND lifecycle IS NULL AND successor IS NULL)
+            OR (review_key IS NOT NULL AND lifecycle IS NOT NULL)));
+    """)
+
+
+def review_keys(shared):
+    """Deterministic experiment keys, separately allocated per project."""
+    counts={};keys={}
+    for pid,rid,*_ in sorted(shared):
+        counts[pid]=counts.get(pid,0)+1
+        require((pid,rid) not in keys,'review-prototype-conflict')
+        keys[pid,rid]=counts[pid]
+    return keys
+
+
+def keyed_rows(rows,refs,keys):
+    for row in inline_rows(rows,refs):
+        rid=row[7]
+        if rid is None:
+            yield row
+        else:
+            require((row[0],rid) in keys,'review-prototype-invalid')
+            yield (*row[:7],keys[row[0],rid],*row[8:])
 
 
 def inline_rows(rows,refs):
@@ -52,9 +93,14 @@ def read_history(c,variant,pid,ident,*,limit=None,before=2**63-1):
         sql=(base+'r.review_id,r.lifecycle,r.successor,s.reason,s.source,v.source_identity,v.source_revision '
              'FROM kn.lab_revision_inline r LEFT JOIN kn.lab_review_inline_shared s WITH (FORCESEEK) '
              'ON s.project_id=r.project_id AND s.review_id=r.review_id')
+    elif variant=='keyed':
+        sql=(base+'s.review_id,r.lifecycle,r.successor,s.reason,s.source,v.source_identity,v.source_revision,r.review_key '
+             'FROM kn.lab_revision_keyed r LEFT JOIN kn.lab_review_keyed_shared s WITH (FORCESEEK) '
+             'ON s.project_id=r.project_id AND s.review_key=r.review_key')
     else:raise ValueError('unknown revision layout')
     value=[]
     for r in c.execute(sql+verification+end,*params):
+        if variant=='keyed':require((r[5] is None)==(r[12] is None),'review-prototype-integrity-failure')
         require(r[5] is None or (r[8] is not None and r[9] is not None),'review-prototype-integrity-failure')
-        value.append((*r[:5],None if r[5] is None else dict(review_id=r[5],lifecycle=r[6],successor=r[7],reason=r[8],source=loads(r[9])),*r[10:]))
+        value.append((*r[:5],None if r[5] is None else dict(review_id=r[5],lifecycle=r[6],successor=r[7],reason=r[8],source=loads(r[9])),*r[10:12]))
     return value

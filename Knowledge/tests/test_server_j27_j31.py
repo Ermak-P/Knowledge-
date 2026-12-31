@@ -5,7 +5,7 @@ from knowledge.server.semantic_storage import Encoder,Reader
 from knowledge.shared.util import canonical_json,digest,KnowledgeError,loads
 from storage_prototype import graph_parts,TypedEdges,CompactCatalog,CODES
 from storage_optimized import SeekEdges,FastCatalog
-from review_optimized import inline_rows,read_history
+from review_optimized import inline_rows,keyed_rows,review_keys,read_history
 from test_server_storage_v6 import scope
 from benchmark_mssql_storage_prototypes import large_graph
 
@@ -85,6 +85,23 @@ class HistoryContract(unittest.TestCase):
         c.execute.return_value=[(*base,'a'*64,'active',None,None,None,None,None)]
         with self.assertRaisesRegex(KnowledgeError,'review-prototype-integrity-failure'):
             read_history(c,'inline',2,'r')
+
+    def test_keyed_reviews_have_project_local_identity_and_same_public_metadata(self):
+        rid='a'*64;shared=[(1,rid,'one','null'),(2,rid,'two','null'),(2,'b'*64,'three','null')]
+        keys=review_keys(shared)
+        self.assertEqual(keys,{(1,rid):1,(2,rid):1,(2,'b'*64):2})
+        rows=[(2,'r',1,'{}',digest({}),7,'date',canonical_json({'review_id':rid,'reason':'two','source':None,'lifecycle':'active','successor':None}))]
+        refs=[(2,'r',1,rid,'active',None)]
+        self.assertEqual(list(keyed_rows(rows,refs,keys))[0][-3:],(1,'active',None))
+        with self.assertRaisesRegex(KnowledgeError,'review-prototype-invalid'):
+            list(keyed_rows(rows,refs,{(1,rid):1}))
+        c=Mock()
+        base=(1,'{}',digest({}),7,'date')
+        c.execute.return_value=[(*base,rid,'active',None,'two','null',None,None,1)]
+        self.assertEqual(read_history(c,'keyed',2,'r')[0][5]['review_id'],rid)
+        c.execute.return_value=[(*base,None,None,None,None,None,None,None,1)]
+        with self.assertRaisesRegex(KnowledgeError,'review-prototype-integrity-failure'):
+            read_history(c,'keyed',2,'r')
 
     def test_fresh_install_gate_does_not_require_migration_or_representative_data(self):
         from storage_qualification_gate import assess

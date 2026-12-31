@@ -372,3 +372,30 @@ existing SQL correctness, concurrency, storage, Roslyn initialization and
 million-record integration suite with the optimized candidate. The existing
 v8 schema remains unchanged until qualification supports an explicit
 fresh-install release decision.
+
+### Focused results and J31 follow-up
+
+[First focused run](https://github.com/Ermak-P/Knowledge-/actions/runs/53057072166/job/164292821758)
+passed on SQL Server. For a single normal outgoing frontier on 600 nodes,
+median logical reads fell from 11284 to 52, with identical rows. With
+48/60/120 observations per variant and request (1/5/20 readers), the
+1-KiB project's depth-1 p95 was:
+
+| Readers | v8 ms | Legacy compact ms | Optimized compact ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 26.624 | 31.023 | 15.349 |
+| 5 | 79.732 | 102.018 | 41.192 |
+| 20 | 306.468 | 360.594 | 230.155 |
+
+All aggregated architecture p95 measurements of the optimized reader were
+within the 5% regression limit versus v8 (some per-round variation
+remained). On 1818 synthetic revisions, inline references saved a small
+additional amount of space and reduced history p95, but full replacement
+copy time increased. To examine writing separately, add a fourth layout
+with a project-local integer review reference and unique public review ID
+in the shared table. Compare all four layouts on the same fixtures, record
+per-round history p95, separate copy delete/insert times, and measure
+committed inserts of review batches sized 1/24/200 and 24 ordinary
+revisions into already populated tables. Setup deletions and integrity
+checks are outside append timing. The short append series is a screen,
+not full lifecycle API write performance or a production rollout decision.
