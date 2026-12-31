@@ -8,27 +8,49 @@ def ratio(baseline,candidate):
 
 
 def assess(profiles,*,representative=False,transfer_verified=False):
-    """No synthetic-only result can authorize a schema change."""
+    """No synthetic-only result can authorize a schema change.
+
+    Round extrema are a conservative repeatability screen, not a confidence
+    interval. Small samples and threshold-crossing rounds cannot certify p95.
+    """
     results=[]
     for p in profiles:
         checks=[]
         for row in p['reads']:
             change=ratio(row['v8']['p95_ms'],row['compact']['p95_ms'])-1
-            checks.append({'scenario':row['scenario'],'change':change,'pass':change<=.05})
+            rounds=row.get('paired_p95_ms',{})
+            baseline=rounds.get('v8',[]);candidate=rounds.get('compact',[])
+            spread=[ratio(a,b)-1 for a,b in zip(baseline,candidate)] if len(baseline)==len(candidate) else []
+            n=min(row['v8'].get('samples',0),row['compact'].get('samples',0))
+            sufficient=n>=20 and len(spread)>=3
+            if sufficient and change>.05 and min(spread)>.05:status='fail'
+            elif sufficient and change<=.05 and max(spread)<=.05:status='pass'
+            else:status='insufficient-data'
+            checks.append({'scenario':row['scenario'],'change':change,'status':status,'pass':status=='pass',
+                           'samples_per_variant':n,'observed_round_range':[min(spread),max(spread)] if spread else None})
         size_gain=1-ratio(p['storage']['v8'],p['storage']['compact'])
         pub_gain=1-ratio(median(p['publication']['v8']),median(p['publication']['compact']))
-        target_gain=max([size_gain,pub_gain]+[-c['change'] for c in checks])
-        pub_regression=pub_gain<-.05
+        pairs=[1-ratio(a,b) for a,b in zip(p['publication']['v8'],p['publication']['compact'])]
+        pub_pass=len(pairs)>=5 and pub_gain>=-.05 and min(pairs)>=-.05
+        pub_fail=len(pairs)>=5 and pub_gain<-.05 and max(pairs)<-.05
+        read_gains=[-c['observed_round_range'][1] for c in checks if c['pass']]
+        target_gain=max([size_gain,min(pairs) if pub_pass else 0]+read_gains)
         correctness=p['correctness']
-        measured=bool(checks and len(p['publication']['v8'])>=5 and len(p['publication']['compact'])>=5)
-        passed=correctness and not pub_regression and target_gain>=.15 and all(c['pass'] for c in checks)
-        results.append({'profile':p['name'],'status':'insufficient-data' if not measured else 'pass' if passed else 'fail',
-                        'storage_gain':size_gain,'publication_gain':pub_gain,'critical_reads':checks,
-                        'publication_regression':pub_regression,'correctness':correctness})
+        if not correctness or pub_fail or any(c['status']=='fail' for c in checks):
+            status='fail'
+        elif not (pub_pass and checks and all(c['pass'] for c in checks)):
+            status='insufficient-data'
+        elif target_gain<.15:
+            status='fail'
+        else:status='pass'
+        results.append({'profile':p['name'],'status':status,'storage_gain':size_gain,'publication_gain':pub_gain,
+                        'publication_round_gain_range':[min(pairs),max(pairs)] if pairs else None,
+                        'critical_reads':checks,'publication_regression':pub_gain<-.05,'correctness':correctness})
     qualified=bool(results) and all(r['status']=='pass' for r in results)
+    synthetic='pass' if qualified else 'fail' if any(r['status']=='fail' for r in results) else 'insufficient-data'
     missing=[]
     if not representative:missing.append('representative-ipm-umuh')
     if not transfer_verified:missing.append('lossless-transfer-and-rollback')
-    return {'profiles':results,'synthetic_gate':'pass' if qualified else 'fail',
+    return {'profiles':results,'synthetic_gate':synthetic,
             'missing':missing,'production_schema':8,
             'release':'eligible-for-operator-release-review' if qualified and not missing else 'retain-v8'}

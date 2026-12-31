@@ -103,11 +103,12 @@ def queries():
         ('tests',{'max_items':15,'max_bytes':16000}),
         ('architecture',{'max_items':60,'max_bytes':65536}),
         ('symbols',{'query':'Node129','direction':'both','max_bytes':16000}),
+        ('symbols',{'query':'Node4','configuration':'Release','max_bytes':16000}),
     ]
 
 
-def fixture_graph(count):
-    meta,nodes,edges,di=large_graph(count)
+def fixture_graph(count,configuration='Debug'):
+    meta,nodes,edges,di=large_graph(count,configuration)
     # Dense hub deliberately crosses the per-node 100-edge boundary.
     edges.extend({'from':nodes[0]['id'],'to':n['id'],'kind':'calls','evidence':{**nodes[0]['evidence'][0],'line':500+i}} for i,n in enumerate(nodes[8:160]))
     for n in nodes[::17]:
@@ -238,6 +239,9 @@ def integrity(db,member,old,new):
 
 
 def qualify(databases,count,name):
+    warm_rounds=round_count('WARM',5)
+    cold_rounds=round_count('COLD',5)
+    mixed_rounds=round_count('MIXED',2)
     members={v:provision(db,name) for v,db in databases.items()}
     old=fixture_graph(count);new=changed_graph(old);requests=queries()
     times={v:[] for v in databases};initial={};details={};sizes={};publication_work={v:[] for v in databases}
@@ -250,7 +254,12 @@ def qualify(databases,count,name):
             publication_work[v].append({'elapsed_ms':elapsed,'python_cpu_ms':(time.process_time()-cpu)*1000,**db.delta(before)})
             if cycle==0:initial[v]=elapsed
             else:times[v].append(elapsed)
+    # Exercise multiple configurations for the same project/source. The
+    # Release graph is deliberately left stale after a Debug source change.
+    release=fixture_graph(160,'Release')
+    for v,db in databases.items():publish(db,members[v],release)
     expected=[read(databases['v8'],members['v8'],a,r) for a,r in requests]
+    assert expected[-1]['symbols']
     expected_new=None
     for v,db in databases.items():
         assert [read(db,members[v],a,r) for a,r in requests]==expected
@@ -271,40 +280,50 @@ def qualify(databases,count,name):
     measurements=[]
     for workers in (1,5,20):
         rounds={v:[[] for _ in requests] for v in databases}
-        for cycle in range(5):
+        paired={v:[[] for _ in requests] for v in databases}
+        for cycle in range(warm_rounds):
             for v in (list(databases) if cycle%2==0 else list(reversed(databases))):
                 db=databases[v];db.snapshot_reads=True
                 before=db.meter();cpu=time.process_time()
                 data=readings(db,members[v],requests,expected,workers,max(1,(8+workers-1)//workers))
-                for i,arr in enumerate(data):rounds[v][i].extend(arr)
+                for i,arr in enumerate(data):
+                    rounds[v][i].extend(arr);paired[v][i].append(metrics(arr)['p95_ms'])
                 emit('J24-round',profile=name,readers=workers,variant=v,round=cycle,metrics=[metrics(a) for a in data],python_cpu_ms=(time.process_time()-cpu)*1000,work=db.delta(before))
         for i in range(len(requests)):
-            measurements.append({'scenario':f'warm/{workers}/{i}',**{v:metrics(r[i]) for v,r in rounds.items()}})
+            measurements.append({'scenario':f'warm/{workers}/{i}','paired_p95_ms':{v:r[i] for v,r in paired.items()},**{v:metrics(r[i]) for v,r in rounds.items()}})
     if os.environ.get('KNOWLEDGE_TEST_DEDICATED_SQL')=='1':
         samples={v:[[] for _ in requests] for v in databases}
-        for cycle in range(5):
+        for cycle in range(cold_rounds):
             for v in (list(databases) if cycle%2==0 else list(reversed(databases))):
                 for i,(action,args) in enumerate(requests):
                     cold_reset(databases[v]);elapsed,value=clock(lambda:read(databases[v],members[v],action,args))
                     assert value==expected[i];samples[v][i].append(elapsed)
         for i in range(len(requests)):
-            measurements.append({'scenario':f'cold/{i}',**{v:metrics(r[i]) for v,r in samples.items()}})
+            measurements.append({'scenario':f'cold/{i}','paired_p95_ms':{v:r[i] for v,r in samples.items()},**{v:metrics(r[i]) for v,r in samples.items()}})
     for snapshot in (False,True):
         for workers in (1,5,20):
             rounds={v:[[] for _ in requests] for v in databases}
-            for cycle in range(2):
+            paired={v:[[] for _ in requests] for v in databases}
+            for cycle in range(mixed_rounds):
                 for v,db in databases.items():
                     before=db.meter()
                     data,versions=overlap(db,members[v],old,new,requests,expected,expected_new,workers,snapshot)
-                    for i,arr in enumerate(data):rounds[v][i].extend(arr)
+                    for i,arr in enumerate(data):
+                        rounds[v][i].extend(arr);paired[v][i].append(metrics(arr)['p95_ms'])
                     emit('J23',profile=name,variant=v,readers=workers,snapshot=snapshot,round=cycle,old_new=versions,metrics=[metrics(a) for a in data],work=db.delta(before))
             for i in range(len(requests)):
-                measurements.append({'scenario':f'mixed/{snapshot}/{workers}/{i}',**{v:metrics(r[i]) for v,r in rounds.items()}})
+                measurements.append({'scenario':f'mixed/{snapshot}/{workers}/{i}','paired_p95_ms':{v:r[i] for v,r in paired.items()},**{v:metrics(r[i]) for v,r in rounds.items()}})
     result={'name':name,'nodes':len(old[1]),'edges':len(old[2]),'storage':sizes,'storage_detail':details,
             'publication':times,'publication_work':publication_work,'first_publication_ms':initial,'reads':measurements,'correctness':True,
             'cold_cache_measured':os.environ.get('KNOWLEDGE_TEST_DEDICATED_SQL')=='1'}
     emit('J22-J24',**result)
     return result
+
+
+def round_count(kind,minimum):
+    rounds=int(os.environ.get('KNOWLEDGE_QUALIFICATION_'+kind+'_ROUNDS',minimum))
+    if not minimum<=rounds<=100:raise ValueError('invalid qualification round count')
+    return rounds
 
 
 def main():

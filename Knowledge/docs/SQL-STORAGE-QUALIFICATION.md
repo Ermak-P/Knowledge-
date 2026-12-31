@@ -301,3 +301,33 @@ The candidate is intentionally private to the test subclass. The server
 uses the unchanged v8 storage path by default, including initialization
 and background publication. Its internal adapter hooks are not exposed
 as configuration or RPC parameters.
+
+### Profile a representative restored v8 copy
+
+Use a SQL principal with only the required SELECT permissions (and the
+standard schema/compatibility inspection rights). From `Knowledge`, set
+`KNOWLEDGE_MSSQL_PROFILE` to the connection for the restored copy and run:
+
+```powershell
+python tests/profile_mssql_qualification.py --project IPM
+python tests/profile_mssql_qualification.py --project UMUH
+```
+
+The optional `--snapshot` uses snapshot isolation only if already enabled.
+No bootstrap, writes, configuration changes, or content export occur.
+The output contains aggregate graph sizes, in/out degree statistics,
+revision/payload sizes, and review batch size/reason-byte/source counts.
+These scans may be expensive, and the default read-committed results need
+a quiescent copy for repeatability. They calibrate the synthetic fixtures
+but do not by themselves establish representative A/B qualification.
+
+For independent longer runs, set the optional
+`KNOWLEDGE_QUALIFICATION_WARM_ROUNDS`,
+`KNOWLEDGE_QUALIFICATION_COLD_ROUNDS` and
+`KNOWLEDGE_QUALIFICATION_MIXED_ROUNDS` (defaults 5/5/2).
+The repeatability gate records paired p95 round extrema and distinguishes
+a reproducible threshold violation from insufficient evidence. Fewer than
+20 observations per variant or three paired rounds cannot certify a
+scenario; therefore the default short cold/mixed trials are screening
+runs and cannot independently authorize release. Increase the counts
+on dedicated runners for a release qualification.
