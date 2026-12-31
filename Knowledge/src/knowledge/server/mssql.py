@@ -30,12 +30,15 @@ class SqlServer:
 
     @contextmanager
     def transaction(self, *, snapshot=False):
-        db = self.connect(self.connection_string, autocommit=False, timeout=5)
+        db = self.connect(self.connection_string, autocommit=True, timeout=5)
         try:
+            # Set session isolation outside any ODBC-managed transaction.
+            # Otherwise SNAPSHOT can fail with SQL Server error 3951.
+            db.autocommit = True
             db.timeout = 30
             cursor = db.cursor()
-            cursor.execute('SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 5000; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF;')
-            if snapshot:cursor.execute('SET TRANSACTION ISOLATION LEVEL SNAPSHOT')
+            cursor.execute('SET IMPLICIT_TRANSACTIONS OFF; IF @@TRANCOUNT>0 ROLLBACK TRANSACTION; SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 5000; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET QUOTED_IDENTIFIER ON; SET NUMERIC_ROUNDABORT OFF; SET TRANSACTION ISOLATION LEVEL '+('SNAPSHOT' if snapshot else 'READ COMMITTED')+';')
+            db.autocommit = False
             yield cursor
             db.commit()
         except BaseException:
@@ -219,6 +222,14 @@ class SqlServer:
         return p[0], p[1], p[2], user[0]
 
     @staticmethod
+    def entity_lock(c, resource):
+        # Shared project fence keeps worker/publication invariants stable.
+        # A transaction-owned SQL application lock serializes only the
+        # independent enqueue kind or individual rule key.
+        row=c.execute("DECLARE @r int; EXEC @r=sp_getapplock @Resource=?,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=5000; SELECT @r",resource).fetchone()
+        require(row and row[0]>=0,'entity-lock-unavailable')
+
+    @staticmethod
     def audit(c, pid, actor, action, reference):
         c.execute('INSERT INTO kn.audit(project_id,actor,action,reference) VALUES(?,?,?,?)', pid, actor, action, reference)
 
@@ -300,7 +311,7 @@ class SqlServer:
         write = action in {'submit','review','enqueue','add_rule','batch_submit','batch_review','legacy_decide','document_scope','document_register','document_invalidate','document_review_submit','engineering_save','legacy_instruction_decide'}
         snapshot=self.snapshot_reads and not write
         with self.transaction(snapshot=snapshot) as c:
-            pid, org, generation, actor = self.authorize(c, token, project, roles[action], write,snapshot=snapshot)
+            pid, org, generation, actor = self.authorize(c, token, project, roles[action], write and action not in ('enqueue','add_rule'),snapshot=snapshot)
             if action in ('batch_submit','batch_review','batch_get','batches'):
                 from . import review_batches as batches
                 if action=='batch_submit':return batches.submit(self,c,pid,actor,generation,request)
@@ -421,7 +432,7 @@ class SqlServer:
                 scope = request.get('scope')
                 require(scope in ('personal','project','organization'),'invalid-scope')
                 if scope=='project':
-                    self.authorize(c,token,project,'admin',True)
+                    self.authorize(c,token,project,'admin',False)
                 if scope=='organization':
                     require(c.execute('SELECT principal_id FROM kn.organization_admins WITH (HOLDLOCK) WHERE organization_id=? AND principal_id=?',org,actor).fetchone(),'organization-admin-required')
                     c.execute('SELECT id FROM kn.organizations WITH (UPDLOCK,HOLDLOCK) WHERE id=?',org).fetchone()
@@ -430,6 +441,7 @@ class SqlServer:
                 owner=actor if scope=='personal' else None
                 rule_project=None if scope=='organization' else pid
                 hashed=digest(statement)
+                self.entity_lock(c,'kn-rule:'+digest([org,rule_project,owner,scope,hashed]))
                 row=c.execute('SELECT id FROM kn.rules WHERE organization_id=? AND (project_id=? OR (project_id IS NULL AND ? IS NULL)) AND scope=? AND digest=? AND (principal_id=? OR (principal_id IS NULL AND ? IS NULL))',org,rule_project,rule_project,scope,hashed,owner,owner).fetchone()
                 if not row:
                     c.execute('INSERT INTO kn.rules(organization_id,project_id,principal_id,scope,digest,statement,actor) VALUES(?,?,?,?,?,?,?)',org,rule_project,owner,scope,hashed,statement,actor)
@@ -512,6 +524,7 @@ class SqlServer:
             payload=normalize(request.get('observation'))
         else:payload={}
         identifier=digest([actor,kind,key])
+        self.entity_lock(c,'kn-job:'+digest([pid,kind if kind in ('refresh-source','refresh-semantic') else identifier]))
         row=c.execute('SELECT state,payload FROM kn.jobs WHERE project_id=? AND id=?',pid,identifier).fetchone()
         if row:
             require(loads(row[1])==payload,'idempotency-conflict')
@@ -661,17 +674,23 @@ class SqlServer:
         key=(pid,previous['identity']) if previous else None
         with self._source_cache_lock:
             cached=self._source_cache.get(key)
-            if cached is not None:return list(cached.items())
+            if cached is not None:
+                self._source_cache.move_to_end(key)
+                return list(cached[0].items())
         return file_rows(c,pid)
 
     def remember_inventory(self,pid,identity,rows):
         # Never publish an uncommitted inventory. Bound by total encoded bytes,
         # not just project count; large projects fall back to SQL after restart.
         entries={p:entry for p,(entry,_) in rows.items()}
-        if len(canonical_json(entries).encode('utf-8'))>16*1024*1024:return
+        size=len(canonical_json(entries).encode('utf-8'))
         with self._source_cache_lock:
-            self._source_cache.clear()
-            self._source_cache[(pid,identity)]=entries
+            for k in list(self._source_cache):
+                if k[0]==pid:self._source_cache.pop(k)
+            if size>16*1024*1024:return
+            self._source_cache[(pid,identity)]=(entries,size)
+            while len(self._source_cache)>8 or sum(v[1] for v in self._source_cache.values())>64*1024*1024:
+                self._source_cache.popitem(last=False)
 
     def compact_jobs(self):
         from .storage_v5 import compact_jobs

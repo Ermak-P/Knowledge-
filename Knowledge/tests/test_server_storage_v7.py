@@ -25,6 +25,18 @@ class V7Contract(unittest.TestCase):
                 self.assertNotIn('head_blob',packed[0])
                 self.assertNotIn('analysis_reason',packed[0])
 
+    def test_inventory_cache_is_project_and_snapshot_scoped(self):
+        from unittest.mock import Mock,patch
+        db=SqlServer('test',connect=Mock())
+        db.remember_inventory(1,'rev1',{'A.cs':({'hash':'a'},None)})
+        db.remember_inventory(2,'rev2',{'B.cs':({'hash':'b'},None)})
+        c=Mock()
+        self.assertEqual(db.source_inventory(c,1,{'identity':'rev1'}),[('A.cs',{'hash':'a'})])
+        self.assertEqual(db.source_inventory(c,2,{'identity':'rev2'}),[('B.cs',{'hash':'b'})])
+        with patch('knowledge.server.mssql.file_rows',return_value=[('C.cs',{})]) as query:
+            self.assertEqual(db.source_inventory(c,1,{'identity':'other'}),[('C.cs',{})])
+            query.assert_called_once_with(c,1)
+
     def test_engineering_terms_skip_property_names(self):
         self.assertEqual(list(engineering.text_values({'property_name':['hello',False,33,{'nested':'world'}]})),['hello','world'])
 
@@ -75,7 +87,7 @@ class V7Sql(unittest.TestCase):
         self.assertEqual(self.call('lookup',{'id':'v7.rule','kind':'claims'})['record']['statement'],patch['claims'][0]['statement'])
         with self.db.transaction() as c:
             self.assertIsNone(c.execute("SELECT COL_LENGTH('kn.records','payload')").fetchone()[0])
-            self.assertEqual(c.execute('SELECT state,payload FROM kn.proposals WHERE project_id=?',self.pid).fetchone()[:],('approved',None))
+            self.assertEqual(tuple(c.execute('SELECT state,payload FROM kn.proposals WHERE project_id=?',self.pid).fetchone()),('approved',None))
             self.assertEqual(c.execute("SELECT COL_LENGTH('kn.claim_terms','term')").fetchone()[0],32)
 
     def test_case_projection_and_targeted_resolution(self):
@@ -120,6 +132,17 @@ class V7Sql(unittest.TestCase):
                 result=pool.submit(self.call,'status').result(timeout=4)
                 self.assertEqual(result['records'],0)
                 self.assertLess(perf_counter()-start,4)
+
+    def test_concurrent_independent_writes_and_refresh_coalescing(self):
+        def write(i):
+            return self.call('add_rule',{'scope':'personal','statement':'Synthetic repeated rule '+str(i%4)})
+        def enqueue(i):
+            return self.call('enqueue',{'kind':'refresh-source','key':'refresh-'+str(i)})
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            result=list(pool.map(write,range(16)))
+            jobs=list(pool.map(enqueue,range(16)))
+        self.assertEqual(sum(not r['duplicate'] for r in result),4)
+        self.assertEqual(len({r['id'] for r in jobs}),1)
 
     def test_diagnostics(self):
         from knowledge.server.diagnostics import report

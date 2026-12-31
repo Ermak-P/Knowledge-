@@ -553,8 +553,8 @@ the same transaction as DDL. It requires sufficient transaction log space.
   retrievable by the original RPC with original digest validation. History
   and audit are retained. User-visible meanings and confirmation requirements
   are unchanged. No automatic DB shrinking or deletion of approved history.
-- The worker reuses one bounded (16 MiB encoded metadata) committed inventory
-  keyed by project and snapshot. An unchanged Git reference causes zero file
+- The worker reuses up to eight committed inventories keyed by project and
+  snapshot (16 MiB encoded metadata per project, 64 MiB total). An unchanged Git reference causes zero file
   reads. Warm incremental refreshes avoid transferring the full old inventory;
   cold starts and large inventories still load it to preserve the established
   snapshot identity. Source file partitions unused by any current file are
@@ -575,8 +575,11 @@ For a dedicated database the DBA may run
 `KNOWLEDGE_SNAPSHOT_READS=1` on the application server. This uses transaction
 snapshot isolation for read-only RPCs and allows a reader to see a committed
 snapshot during a concurrent publication. Token and membership authorization
-still use locking reads; writes keep the project serialization fence for
-graph/revision and source-publication invariants. Monitor tempdb/version store.
+still use locking reads. Graph/revision and source publications keep the
+exclusive project fence. Independent rule writes and job enqueues hold a
+shared project fence and use transaction-owned application locks scoped to
+the rule key or queue identity/refresh kind; competing workers still take
+the exclusive fence. Monitor tempdb/version store.
 Do not enable the runtime flag without enabling the database option.
 
 ### Diagnostics and load qualification
